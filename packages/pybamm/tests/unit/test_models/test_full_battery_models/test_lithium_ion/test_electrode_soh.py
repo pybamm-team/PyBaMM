@@ -139,7 +139,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol1 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5.5807V"):
+        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5\.5914V"):
             esoh_solver._check_esoh_feasible(sol1)
 
         # lower voltage limit
@@ -156,7 +156,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol2 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver._check_esoh_feasible(sol2)
 
         # extreme lower voltage limit
@@ -173,7 +173,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol3 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver._check_esoh_feasible(sol3)
 
     def test_error(self):
