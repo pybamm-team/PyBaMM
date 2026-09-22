@@ -108,7 +108,7 @@ class BaseModel:
         discretisation.
     """
 
-    _DEFAULT_CONVERT_TO_FORMAT = "casadi"
+    _DEFAULT_CONVERT_TO_FORMAT = "rust"
     _VALID_CONVERT_TO_FORMATS = ("python", "casadi", "jax", "rust")
 
     def __init_subclass__(cls, **kwargs):
@@ -322,7 +322,7 @@ class BaseModel:
             - "jax": convert to JAX expression tree.
             - "rust": convert to a compiled Rust expression graph.
 
-        Default is "casadi".
+        Default is "rust".
         """
         return self._convert_to_format
 
