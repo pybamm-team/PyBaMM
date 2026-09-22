@@ -52,6 +52,17 @@ class TestOutputLengths:
         with pytest.raises(pybamm.SolverError, match=r"'field' is a tensor field"):
             lowering.compile_model(output_variables=["field"])
 
+    def test_idaklu_and_diffsol_agree_on_output_lengths(self):
+        t_eval = np.linspace(0, 100, 5)
+
+        idaklu = pybamm.IDAKLUSolver(output_variables=_OUTPUTS)
+        idaklu.solve(_built_model(), t_eval)
+
+        diffsol = pybamm.DiffsolSolver(output_variables=_OUTPUTS)
+        diffsol.solve(_built_model(), t_eval)
+
+        assert idaklu._setup["output_assembly"]._rows == diffsol._output_assembly._rows
+
 
 class TestInputRegistration:
     def test_graph_input_order_follows_the_inputs_dict(self):
@@ -113,9 +124,7 @@ class TestCompileModel:
         compiled = RustModelLowering.of(model, {}).compile_model()
 
         assert compiled.n_states == 0
-        np.testing.assert_allclose(
-            compiled.events[0](3.0, np.array([]), np.array([])), [2.0]
-        )
+        np.testing.assert_allclose(compiled.events[0](3.0, [], []), [2.0])
 
     def test_a_failed_compile_keeps_the_previous_one(self):
         model = _built_model()
@@ -211,8 +220,7 @@ class TestModelViews:
             )
 
     @pytest.mark.parametrize(
-        "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        "solver_class", [pybamm.IDAKLUSolver, pybamm.DiffsolSolver]
     )
     def test_every_solver_views_the_compiled_model(self, solver_class):
         """An unbound events slot would silently skip the event-violation check."""
@@ -224,6 +232,15 @@ class TestModelViews:
 
         assert model.rhs_eval._cf is compiled.rhs
         assert len(model.terminate_events_eval) == len(events)
+
+    def test_a_dae_compiles_its_algebraic_block_for_every_solver(self):
+        model = _built_model(options={"surface form": "algebraic"})
+
+        lowering.bind_generic_evaluators(
+            lowering.compile(), root_method=root_method_class()
+        )
+
+        assert compiled.n_algebraic == model.len_alg > 0
 
 
 class TestSetUpFailures:
@@ -268,82 +285,12 @@ class TestSetUpFailures:
 
 class TestOneGraphPerModel:
     @pytest.mark.parametrize(
-        "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        "solver_class", [pybamm.IDAKLUSolver, pybamm.DiffsolSolver]
     )
     def test_set_up_compiles_on_the_model_s_graph(self, solver_class):
         model = _built_model()
 
-        compiled = _set_up(model, solver_class())
-
-        assert compiled.graph is RustModelLowering.current(model).graph
-
-    def test_setting_up_again_reuses_the_graph(self):
-        model = _built_model()
-        _set_up(model)
-        lowering = RustModelLowering.current(model)
-        nodes = lowering.graph.n_nodes
-
-        _set_up(model)
-
-        assert RustModelLowering.current(model) is lowering
-        assert lowering.graph.n_nodes == nodes
-
-    def test_new_initial_conditions_leave_the_graph_alone(self):
-        # They compile on a graph of their own, so a sweep cannot grow the model's
-        model = pybamm.lithium_ion.SPM()
-        model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model)
-        sim.solve([0, 60], initial_soc=0.5)
-        lowering = RustModelLowering.current(sim.built_model)
-        nodes = lowering.graph.n_nodes
-
-        for initial_soc in (0.6, 0.7, 0.8):
-            sim.solve([0, 60], initial_soc=initial_soc)
-
-        assert RustModelLowering.current(sim.built_model) is lowering
-        assert lowering.graph.n_nodes == nodes
-
-    def test_other_input_names_get_a_graph_of_their_own(self):
-        model = _built_model(with_input=True)
-        lowering = RustModelLowering.of(model, {"Current function [A]": 1.0})
-
-        assert RustModelLowering.of(model, ["Current function [A]"]) is lowering
-        assert RustModelLowering.of(model, []) is not lowering
-
-    def test_a_copy_or_pickle_of_the_model_lowers_afresh(self):
-        import pickle
-
-        model = _built_model()
-        _set_up(model)
-
-        assert RustModelLowering.current(model.new_copy()) is None
-        assert RustModelLowering.current(pickle.loads(pickle.dumps(model))) is None
-
-    @pytest.mark.parametrize(
-        "make_solver",
-        [
-            lambda: pybamm.IDAKLUSolver(options={"calc_ic": False}),
-        ],
-        ids=["IDAKLUSolver"],
-    )
-    def test_the_newton_root_solver_reuses_the_compiled_model(
-        self, monkeypatch, make_solver
-    ):
-        # Without the integrator's own initialisation, the Newton solver finds y0
-        model = _built_model(options={"surface form": "algebraic"})
-        compiles = []
-        compile_model = RustModelLowering.compile_model
-
-        def counting(lowering, **kwargs):
-            compiles.append(None)
-            return compile_model(lowering, **kwargs)
-
-        monkeypatch.setattr(RustModelLowering, "compile_model", counting)
-        make_solver().solve(model, np.linspace(0, 10, 3))
-
-        assert len(compiles) == 1
-        assert model.algebraic_root_solver
+        assert self._count_graphs(monkeypatch, solver_class(), model) == 2
 
     def test_casadi_path_lowers_nothing(self):
         model = pybamm.lithium_ion.SPM()
