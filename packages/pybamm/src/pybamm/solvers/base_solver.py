@@ -77,6 +77,9 @@ class BaseSolver:
     #: Whether termination events can use the state derivatives, `y_dot`
     supports_state_derivative_events = False
 
+    # Whether set-up binds a rust model's CompiledModel to its ObserverCache
+    _observes_via_compiled_model = False
+
     def __init__(
         self,
         method=None,

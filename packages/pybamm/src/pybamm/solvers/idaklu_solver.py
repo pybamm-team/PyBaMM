@@ -14,7 +14,7 @@ import pybamm
 from pybamm.codegen.compilation import aot_compile
 from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.solvers.base_solver import flatten_inputs, process, stack_inputs
-from pybamm.solvers.observation import OutputAssembly
+from pybamm.solvers.observation import ObserverCache, OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
 
 _UNSET = object()
@@ -330,6 +330,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
     uses_rhs_jacobian = False
     supports_state_derivative_events = True
+    _observes_via_compiled_model = True
 
     class StateID(IntEnum):
         ALGEBRAIC = 0
@@ -576,6 +577,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
         options = self._rust_options()
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
+        if self._observes_via_compiled_model:
+            ObserverCache.of(model).bind_rust_model(compiled)
 
         if self._options["hermite_reduction_factor"] > 1.0 and sensitivity_names:
             warnings.warn(
