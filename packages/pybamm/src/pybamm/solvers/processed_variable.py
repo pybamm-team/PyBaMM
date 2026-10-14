@@ -95,6 +95,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self._sensitivities = None
         self._terms_with_sensitivities = None
         self.all_solution_sensitivities = solution._all_sensitivities
+        self._sensitivity_mismatch = getattr(solution, "_sensitivity_mismatch", None)
 
         # Store time
         self.t_pts = solution.t
@@ -515,21 +516,21 @@ class ProcessedVariable(BaseProcessedVariable):
         The keys are the input parameters, and the value is a matrix of size
         (n_x * n_t, n_p), where n_x is the number of states, n_t is the number of time
         points, and n_p is the size of the input parameter
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solve calculated no sensitivities, or the solution joins
+            segments solved for parameters none of which they share.
         """
-        # No sensitivities if there are no inputs
-        if len(self.all_inputs[0]) == 0:
+        if self._sensitivity_mismatch is None and len(self.all_inputs[0]) == 0:
+            # No inputs, so nothing to be sensitive to
             return {}
-        # Otherwise initialise and return sensitivities
         if self._sensitivities is None:
-            if self.all_solution_sensitivities:
-                self.initialise_sensitivity_explicit_forward()
-            else:
-                raise ValueError(
-                    "Cannot compute sensitivities. The 'calculate_sensitivities' "
-                    "argument of the solver.solve should be changed from 'None' to "
-                    "allow sensitivities calculations. Check solver documentation for "
-                    "details."
-                )
+            self._check_sensitivities_available(
+                bool(self.all_solution_sensitivities), self._name
+            )
+            self.initialise_sensitivity_explicit_forward()
         return self._sensitivities
 
     def initialise_sensitivity_explicit_forward(self):
@@ -575,15 +576,12 @@ class ProcessedVariable(BaseProcessedVariable):
             """
 
             class StubSolution:
-                def __init__(
-                    self, ts, gaps, ys, inputs, inputs_stacked, sensitivities, t_pts
-                ):
+                def __init__(self, ts, gaps, ys, inputs, inputs_stacked, t_pts):
                     self.all_ts = ts
                     self._gaps = gaps
                     self.all_ys = ys
                     self.all_inputs = inputs
                     self.all_inputs_stacked = inputs_stacked
-                    self.sensitivities = sensitivities
                     self.t = t_pts
 
             return StubSolution(
@@ -592,7 +590,6 @@ class ProcessedVariable(BaseProcessedVariable):
                 self.all_ys,
                 self.all_inputs,
                 self.all_inputs_stacked,
-                sensitivities or {},
                 self.t_pts,
             )
 
@@ -626,6 +623,7 @@ class ProcessedVariable(BaseProcessedVariable):
         # add sensitivities if they exist
         if sensitivities:
             cpv._sensitivities = sensitivities
+        cpv._sensitivity_mismatch = self._sensitivity_mismatch
 
         return cpv
 
