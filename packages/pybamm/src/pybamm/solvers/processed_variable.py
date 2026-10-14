@@ -11,6 +11,7 @@ from pybamm.solvers.variable_observer import (
     as_observer,
     fill_gaps,
     pack_sensitivity_dict,
+    time_integral_boundary_sensitivities,
 )
 
 
@@ -96,6 +97,10 @@ class ProcessedVariable(BaseProcessedVariable):
         self._terms_with_sensitivities = None
         self.all_solution_sensitivities = solution._all_sensitivities
         self._sensitivity_mismatch = getattr(solution, "_sensitivity_mismatch", None)
+        # How each segment's first and last time move with the inputs, and, for a
+        # first or last state, how its time moves
+        self.all_time_sensitivities = solution._segment_time_sensitivities()
+        self.point_time_sensitivities = solution._point_time_sensitivities
 
         # Store time
         self.t_pts = solution.t
@@ -234,8 +239,15 @@ class ProcessedVariable(BaseProcessedVariable):
             else:
                 starts = [start for _, start in self._gaps]
             breaks = np.searchsorted(t_pts, starts)
+        integrand = self._observe_raw().T
+        boundary = None
+        if with_sensitivities and time_integral.method == "continuous":
+            boundary = time_integral_boundary_sensitivities(
+                self, integrand, self.sensitivity_names
+            )
         return time_integral._sampled_terms(
-            self._observe_raw().T, t_pts, indices, rows, self.sensitivity_names, breaks
+            integrand, t_pts, indices, rows, self.sensitivity_names, breaks,
+            boundary_sensitivities=boundary,
         )
 
     def _time_integral_sensitivities(self):
