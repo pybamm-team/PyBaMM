@@ -414,6 +414,7 @@ class ProcessedVariableTimeIntegral:
         sensitivities=None,
         sensitivity_names=(),
         positions=None,
+        boundary_sensitivities=None,
     ) -> TimeIntegralTerms:
         """
         The terms the integral or sum adds up, from its integrand at sample times.
@@ -431,6 +432,9 @@ class ProcessedVariableTimeIntegral:
             The inputs the sensitivities are with respect to, in column order.
         positions : numpy.ndarray, optional
             A discrete sum's position of each sample time in its discrete times.
+        boundary_sensitivities : numpy.ndarray, optional
+            A continuous integral's sensitivity to its moving first and last
+            times, ``(n_entries, n_p)``, added to its term's.
 
         Returns
         -------
@@ -452,11 +456,16 @@ class ProcessedVariableTimeIntegral:
                 tuple(sensitivity_names),
                 np.asarray(positions, dtype=np.intp),
             )
+        if sensitivities is not None:
+            sensitivities = self._sum_over_time(sensitivities, t_pts)
+            if boundary_sensitivities is not None:
+                sensitivities = sensitivities + np.reshape(
+                    boundary_sensitivities, sensitivities.shape
+                )
+            sensitivities = sensitivities[np.newaxis]
         return TimeIntegralTerms(
             self._sum_over_time(values, t_pts)[np.newaxis],
-            None
-            if sensitivities is None
-            else self._sum_over_time(sensitivities, t_pts)[np.newaxis],
+            sensitivities,
             tuple(sensitivity_names),
         )
 

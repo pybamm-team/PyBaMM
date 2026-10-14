@@ -221,6 +221,7 @@ class OutputAssembly:
         *,
         sensitivities: npt.ArrayLike | None = None,
         sensitivity_names: Sequence[str] = (),
+        time_sensitivities: npt.NDArray[np.float64] | None = None,
     ) -> None:
         """Populate ``solution``'s variables from one outputs-only payload.
 
@@ -237,6 +238,10 @@ class OutputAssembly:
             to recompute them from.
         sensitivity_names : list of str, optional
             Sensitivity-parameter names, in ``sensitivities``' column order.
+        time_sensitivities : numpy.ndarray, optional
+            How the payload's first and last times move with the parameters,
+            ``[dt_first/dp, dt_last/dp]`` of shape ``(2, n_p)``; a time integral's
+            sensitivity includes the integrand's values there times these.
 
         Raises
         ------
@@ -278,15 +283,27 @@ class OutputAssembly:
                 if indices is None:
                     message = time_integral.missing_times_message(name, solution.t)
                     read_error = (pybamm.SolverError, message)
-                else:
+                elif time_integral.method == "discrete":
                     terms = time_integral.terms(
                         entries[indices],
                         solution.t[indices],
                         None if block is None else block[indices],
                         sensitivity_names,
-                        None
-                        if time_integral.method == "continuous"
-                        else time_integral.sample_positions(solution.t),
+                        time_integral.sample_positions(solution.t),
+                    )
+                else:
+                    # The integral's bounds move with the payload's first and last times
+                    boundary = None
+                    if block is not None and time_sensitivities is not None:
+                        boundary = np.outer(entries[-1], time_sensitivities[1]) - (
+                            np.outer(entries[0], time_sensitivities[0])
+                        )
+                    terms = time_integral.terms(
+                        entries,
+                        solution.t,
+                        block,
+                        sensitivity_names,
+                        boundary_sensitivities=boundary,
                     )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
