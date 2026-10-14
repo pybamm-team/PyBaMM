@@ -218,8 +218,7 @@ class OutputAssembly:
         Raises
         ------
         :class:`pybamm.SolverError`
-            If the payload does not match this layout, or if sensitivities were
-            requested for a variable whose CasADi rows are sparse.
+            If the payload does not match this layout.
 
         Notes
         -----
@@ -235,19 +234,18 @@ class OutputAssembly:
         for name, rows in zip(self._names, self._rows, strict=True):
             time_integral = self._time_integrals.get(name)
             entries = np.ascontiguousarray(data[:, rows])
+            block = None if sensitivities is None else sensitivities[:, rows, :]
             sparsity = self._sparse.get(name)
             if sparsity is not None:
-                # Scatter the returned structural nonzeros to their flat indices
+                # Scatter the returned structural nonzeros, and their sensitivities'
+                # rows, to their flat indices; the rest are always zero
                 dense = np.zeros((entries.shape[0], sparsity.numel()))
                 dense[:, sparsity.find()] = entries
                 entries = dense
-            block = None if sensitivities is None else sensitivities[:, rows, :]
-            if block is not None and sparsity is not None:
-                raise pybamm.SolverError(
-                    f"Sensitivity of sparse variables not supported. {name} is a "
-                    f"sparse variable with number of non-zeros {sparsity.nnz()} and "
-                    f"shape {sparsity.shape}"
-                )
+                if block is not None:
+                    dense = np.zeros((block.shape[0], sparsity.numel(), block.shape[2]))
+                    dense[:, sparsity.find(), :] = block
+                    block = dense
             values, read_error, terms = [entries], None, None
             if time_integral is not None:
                 # These rows are the integrand's trajectory, not the variable's;

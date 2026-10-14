@@ -147,8 +147,8 @@ class VariableObserver(ABC):
     Implementations read only these attributes of the ``variable`` handed to
     them: ``all_ts``, ``all_ys``, ``all_yps``, ``all_inputs``,
     ``all_inputs_stacked``, ``t_pts``, ``hermite_interpolation``,
-    ``sensitivity_names``, ``all_solution_sensitivities``, ``_leaf_expressions``
-    and ``_leaf_shape``.
+    ``sensitivity_names``, ``all_solution_sensitivities``, ``_name``,
+    ``_leaf_expressions`` and ``_leaf_shape``.
     """
 
     #: Derived caches: built on demand, never pickled (see __getstate__).
@@ -291,64 +291,205 @@ class CasadiObserver(VariableObserver):
 
     def sensitivities(self, variable):
         sensitivity_names = variable.sensitivity_names
+        all_dy_dp = variable.all_solution_sensitivities.get("all", [])
+        if len(all_dy_dp) != len(variable.all_ts):
+            raise pybamm.SolverError(
+                f"Cannot compute the sensitivities of {variable._name!r}: the "
+                f"solution has state sensitivities for {len(all_dy_dp)} of its "
+                f"{len(variable.all_ts)} segments."
+            )
+        # One chain-rule function per distinct leaf and input layout, as
+        # experiment steps that share a model repeat them
+        functions = {}
         all_S_var = []
         for ts, ys, inputs, expression, dy_dp in zip(
             variable.all_ts,
             variable.all_ys,
             variable.all_inputs,
             variable._leaf_expressions,
-            variable.all_solution_sensitivities["all"],
+            all_dy_dp,
             strict=True,
         ):
-            sensitivity_inputs = {
-                name: inputs[name] for name in sensitivity_names if name in inputs
-            }
-            sensitivity_inputs_stacked = casadi.vertcat(
-                *[sensitivity_inputs[name] for name in sensitivity_names]
+            missing = [name for name in sensitivity_names if name not in inputs]
+            if missing:
+                raise pybamm.SolverError(
+                    f"Cannot compute the sensitivities of {variable._name!r}: a "
+                    f"segment of the solution has no input values for {missing}."
+                )
+            sensitivity_values = [
+                np.asarray(inputs[name], dtype=float).reshape(-1)
+                for name in sensitivity_names
+            ]
+            other_names = [name for name in inputs if name not in sensitivity_names]
+            other_values = [
+                np.asarray(inputs[name], dtype=float).reshape(-1)
+                for name in other_names
+            ]
+            n_times, n_states = len(ts), ys.shape[0]
+            n_params = sum(value.size for value in sensitivity_values)
+            dy_dp = np.asarray(dy_dp)
+            if dy_dp.shape != (n_times * n_states, n_params):
+                raise pybamm.SolverError(
+                    f"Cannot compute the sensitivities of {variable._name!r}: a "
+                    f"segment's state sensitivities have shape {dy_dp.shape}, but "
+                    f"its {n_times} times, {n_states} states and {n_params} "
+                    f"sensitivity parameters need {(n_times * n_states, n_params)}."
+                )
+            if n_times == 0:
+                continue
+
+            sensitivity_inputs = dict(
+                zip(sensitivity_names, sensitivity_values, strict=True)
+            )
+            other_inputs = dict(zip(other_names, other_values, strict=True))
+            key = (
+                id(expression),
+                n_states,
+                tuple((name, value.size) for name, value in sensitivity_inputs.items()),
+                tuple((name, value.size) for name, value in other_inputs.items()),
+            )
+            function = functions.get(key)
+            if function is None:
+                function = _ChainRule(
+                    expression, n_states, sensitivity_inputs, other_inputs
+                )
+                functions[key] = function
+            all_S_var.append(
+                function.evaluate(
+                    ts,
+                    ys,
+                    np.concatenate([np.zeros(0), *sensitivity_values]),
+                    np.concatenate([np.zeros(0), *other_values]),
+                    dy_dp,
+                )
             )
 
-            t_casadi = casadi.MX.sym("t")
-            y_casadi = casadi.MX.sym("y", ys.shape[0])
-            p_casadi = {
-                name: casadi.MX.sym(name, value.shape[0])
-                for name, value in sensitivity_inputs.items()
-            }
+        if all_S_var:
+            S_var = np.vstack(all_S_var)
+        else:
+            S_var = np.zeros((0, len(sensitivity_names)))
+        return pack_sensitivity_dict(S_var, sensitivity_names)
 
-            p_casadi_stacked = casadi.vertcat(*[p for p in p_casadi.values()])
 
-            # Symbolic for the sensitivity inputs only; the others keep their values
-            inputs_for_casadi = {**inputs, **p_casadi}
+class _ChainRule:
+    """A variable's forward sensitivities over many times, by the chain rule.
 
-            var_casadi = expression.to_casadi(
-                t_casadi, y_casadi, inputs=inputs_for_casadi
-            )
-            dvar_dy = casadi.jacobian(var_casadi, y_casadi)
-            dvar_dp = casadi.jacobian(var_casadi, p_casadi_stacked)
+    At each time, the sensitivity to parameter ``k`` is ``dvar/dy @ dy/dp_k +
+    dvar/dp @ e_k``, a pair of directional derivatives. They are evaluated over
+    blocks of times at once, reading the state and its sensitivities in place.
 
-            dvar_dy_func = casadi.Function(
-                "dvar_dy", [t_casadi, y_casadi, p_casadi_stacked], [dvar_dy]
-            )
-            dvar_dp_func = casadi.Function(
-                "dvar_dp", [t_casadi, y_casadi, p_casadi_stacked], [dvar_dp]
-            )
-            dvar_dy_eval = casadi.diagcat(
-                *[
-                    dvar_dy_func(t, ys[:, idx], sensitivity_inputs_stacked)
-                    for idx, t in enumerate(ts)
-                ]
-            )
-            dvar_dp_eval = casadi.vertcat(
-                *[
-                    dvar_dp_func(t, ys[:, idx], sensitivity_inputs_stacked)
-                    for idx, t in enumerate(ts)
-                ]
-            )
+    Parameters
+    ----------
+    base_variable : :class:`pybamm.Symbol`
+        The variable's discretised expression.
+    n_states : int
+        The length of the state vector.
+    sensitivity_inputs : dict
+        The inputs to differentiate with respect to, in column order; only their
+        sizes are used.
+    other_inputs : dict
+        The remaining inputs; only their sizes are used.
+    """
 
-            S_var = dvar_dy_eval @ dy_dp + dvar_dp_eval
+    #: Times per evaluation; building a map costs time linear in its size
+    block_size = 256
 
-            all_S_var.append(S_var)
+    def __init__(
+        self,
+        base_variable: pybamm.Symbol,
+        n_states: int,
+        sensitivity_inputs: dict[str, npt.NDArray[np.float64]],
+        other_inputs: dict[str, npt.NDArray[np.float64]],
+    ):
+        t = casadi.MX.sym("t")
+        y = casadi.MX.sym("y", n_states)
+        symbols = {
+            name: casadi.MX.sym(name, value.size)
+            for name, value in {**sensitivity_inputs, **other_inputs}.items()
+        }
+        p_sensitivity = casadi.vertcat(*[symbols[name] for name in sensitivity_inputs])
+        p_other = casadi.vertcat(*[symbols[name] for name in other_inputs])
+        dy_dp = casadi.MX.sym("dy_dp", n_states)
+        direction = casadi.MX.sym("direction", p_sensitivity.shape[0])
+        var = base_variable.to_casadi(t, y, inputs=symbols)
+        total = casadi.densify(
+            casadi.jtimes(var, y, dy_dp) + casadi.jtimes(var, p_sensitivity, direction)
+        )
+        function = casadi.Function(
+            "chain_rule", [t, y, p_sensitivity, p_other, dy_dp, direction], [total]
+        )
+        try:
+            function = function.expand()
+        except RuntimeError as error:
+            # Some leaves, like interpolants, have no SX form
+            if "'eval_sx' not defined for" not in str(error):
+                raise  # pragma: no cover
+        self._function = function
+        self._n_states = n_states
+        self._n_params = p_sensitivity.shape[0]
+        self.var_len = function.numel_out(0)
+        self._buffers = {}
 
-        return pack_sensitivity_dict(np.vstack(all_S_var), sensitivity_names)
+    def _buffer(self, n_times):
+        """A buffer and evaluator for ``n_times`` times, built on first use."""
+        if n_times not in self._buffers:
+            # Inputs 2, 3 and 5 (the parameters and direction) are shared by all
+            mapped = self._function.map("chain_rule", "serial", n_times, [2, 3, 5], [])
+            self._buffers[n_times] = mapped.buffer()
+        return self._buffers[n_times]
+
+    def evaluate(
+        self,
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        p_sensitivity: npt.NDArray[np.float64],
+        p_other: npt.NDArray[np.float64],
+        dy_dp: npt.NDArray[np.float64],
+    ) -> npt.NDArray[np.float64]:
+        """The sensitivities of the variable at each of ``ts``.
+
+        Parameters
+        ----------
+        ts : numpy.ndarray
+            The times, of shape ``(n_t,)``.
+        ys : numpy.ndarray
+            The states at each time, of shape ``(n_states, n_t)``.
+        p_sensitivity, p_other : numpy.ndarray
+            The stacked input values.
+        dy_dp : numpy.ndarray
+            The state sensitivities, of shape ``(n_t * n_states, n_params)`` with
+            time outer.
+
+        Returns
+        -------
+        numpy.ndarray
+            Of shape ``(n_t * var_len, n_params)``, time outer.
+        """
+        n_times, n_states, var_len = len(ts), self._n_states, self.var_len
+        # Column-major, as CasADi reads them: each time's states are contiguous
+        ts = np.ascontiguousarray(ts, dtype=float)
+        ys = np.asfortranarray(ys, dtype=float).reshape(-1, order="F")
+        p_sensitivity = np.ascontiguousarray(p_sensitivity, dtype=float)
+        p_other = np.ascontiguousarray(p_other, dtype=float)
+        directions = np.eye(self._n_params)
+        S_var = np.empty((n_times * var_len, self._n_params), order="F")
+        for k in range(self._n_params):
+            dy_dp_k = np.ascontiguousarray(dy_dp[:, k], dtype=float)
+            S_var_k = S_var[:, k]
+            for start in range(0, n_times, self.block_size):
+                stop = min(start + self.block_size, n_times)
+                buffer, run = self._buffer(stop - start)
+                buffer.set_arg(0, memoryview(ts[start:stop]))
+                buffer.set_arg(1, memoryview(ys[start * n_states : stop * n_states]))
+                buffer.set_arg(2, memoryview(p_sensitivity))
+                buffer.set_arg(3, memoryview(p_other))
+                buffer.set_arg(
+                    4, memoryview(dy_dp_k[start * n_states : stop * n_states])
+                )
+                buffer.set_arg(5, memoryview(directions[k]))
+                buffer.set_res(0, memoryview(S_var_k[start * var_len : stop * var_len]))
+                run()
+        return S_var
 
 
 def as_observer(leaves: VariableObserver | list) -> VariableObserver:

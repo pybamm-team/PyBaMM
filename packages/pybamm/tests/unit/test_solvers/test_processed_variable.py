@@ -354,8 +354,11 @@ class TestProcessedVariable:
         )
 
         # test no sensitivity raises error
-        with pytest.raises(ValueError, match=r"Cannot compute sensitivities"):
-            print(processed_var.sensitivities)
+        with pytest.raises(
+            pybamm.SolverError,
+            match=r"Variable 'test' has no sensitivities because its solve did not",
+        ):
+            _ = processed_var.sensitivities
 
     def test_0D_call_at_repeated_solution_times(self):
         # A repeated time, e.g. at a step boundary, keeps both stored values
