@@ -168,8 +168,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         If either mesh already has an interface entry for the other (e.g. set
         up by 1D-stack auto-pairing in :class:`pybamm.Mesh` or by a manual
-        ``compute_interface_data`` call), this method is a no-op so existing
-        models keep their original face-tag scheme.
+        ``compute_interface_data`` call), this method is a no-op;
+        :meth:`_promote_stack_interfaces` tags those faces when needed.
         """
         if b_name in a_mesh.interface_data or a_name in b_mesh.interface_data:
             return False
@@ -204,40 +204,25 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             "other_mesh": a_mesh,
         }
 
-        # Add new face-tag buckets for these interfaces.  Order matches
-        # across both meshes so per-face BCs line up element-wise.
-        a_iface_tag = f"iface_{b_name}"
-        b_iface_tag = f"iface_{a_name}"
-        a_mesh.boundary_faces[a_iface_tag] = a_match
-        b_mesh.boundary_faces[b_iface_tag] = b_match
-
-        # Remove interface faces from the axis-aligned buckets so external
-        # BCs don't double-count them.
-        a_match_set = {int(i) for i in a_match}
-        b_match_set = {int(i) for i in b_match}
-        for tag in list(a_mesh.boundary_faces.keys()):
-            if tag.startswith("iface_"):
-                continue
-            keep = np.array(
-                [int(i) not in a_match_set for i in a_mesh.boundary_faces[tag]],
-                dtype=bool,
-            )
-            if keep.any():
-                a_mesh.boundary_faces[tag] = a_mesh.boundary_faces[tag][keep]
-            else:
-                del a_mesh.boundary_faces[tag]
-        for tag in list(b_mesh.boundary_faces.keys()):
-            if tag.startswith("iface_"):
-                continue
-            keep = np.array(
-                [int(i) not in b_match_set for i in b_mesh.boundary_faces[tag]],
-                dtype=bool,
-            )
-            if keep.any():
-                b_mesh.boundary_faces[tag] = b_mesh.boundary_faces[tag][keep]
-            else:
-                del b_mesh.boundary_faces[tag]
+        self._add_interface_buckets(a_mesh, b_mesh, a_name, b_name, a_match, b_match)
         return True
+
+    @staticmethod
+    def _add_interface_buckets(a_mesh, b_mesh, a_name, b_name, a_faces, b_faces):
+        """Tag matched interface faces as ``iface_<other>`` on both meshes and
+        drop them from the exterior buckets so external BCs skip them."""
+        # Order matches across both meshes so per-face BCs line up element-wise
+        a_mesh.boundary_faces[f"iface_{b_name}"] = np.asarray(a_faces)
+        b_mesh.boundary_faces[f"iface_{a_name}"] = np.asarray(b_faces)
+        for mesh, faces in ((a_mesh, a_faces), (b_mesh, b_faces)):
+            for tag in list(mesh.boundary_faces.keys()):
+                if tag.startswith("iface_"):
+                    continue
+                keep = ~np.isin(mesh.boundary_faces[tag], faces)
+                if keep.any():
+                    mesh.boundary_faces[tag] = mesh.boundary_faces[tag][keep]
+                else:
+                    del mesh.boundary_faces[tag]
 
     def _auto_compute_all_interfaces(self, mesh):
         """Walk every pair of unstructured submeshes; pair faces where they
@@ -258,6 +243,39 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             seen.add((a, b))
             # returns False when the pair shares no conformal interface
             self._compute_pair_interface(ma, mb, a, b)
+        self._promote_stack_interfaces(domains)
+
+    def _promote_stack_interfaces(self, domains):
+        """Give 1D-stack-paired interfaces ``iface_*`` buckets wherever they
+        join a mesh that already has one.
+
+        :class:`pybamm.Mesh` pairs consecutive x-stacked domains through
+        ``interface_data`` only, leaving the shared faces in the ``"left"`` /
+        ``"right"`` buckets. Once a graph interface is present the internal
+        BCs are built per ``iface_*`` bucket, so stack pairs in the same
+        connected component must be tagged the same way or their coupling is
+        replaced by the exterior ``"left"``/``"right"`` conditions. Pure
+        stacks are left untouched.
+        """
+
+        def has_iface(mesh):
+            return any(tag.startswith("iface_") for tag in mesh.boundary_faces)
+
+        meshes = dict(domains)
+        changed = True
+        while changed:
+            changed = False
+            for a, ma in domains:
+                for b, data in ma.interface_data.items():
+                    mb = meshes.get(b)
+                    if mb is None or mb is ma or f"iface_{b}" in ma.boundary_faces:
+                        continue
+                    if not (has_iface(ma) or has_iface(mb)):
+                        continue
+                    self._add_interface_buckets(
+                        ma, mb, a, b, data["left_faces"], data["right_faces"]
+                    )
+                    changed = True
 
     # ------------------------------------------------------------------
     # internal BC assembly for arbitrary-topology Concatenation

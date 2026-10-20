@@ -2460,6 +2460,70 @@ class TestProcessModelConcatenationZStack:
         rhs = model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
 
+    def test_stack_pairs_tagged_when_mixed_with_graph_interfaces(self):
+        """Three x-stacked boxes (paired by pybamm.Mesh) under a lid touching
+        all three (paired by face matching): every interface gets an
+        ``iface_*`` bucket, and child-level operators stay coupled across
+        the stack interfaces instead of seeing the exterior left/right BCs."""
+        boxes = {
+            "a": (0.0, 1.0, 0.0, 1.0),
+            "b": (1.0, 2.0, 0.0, 1.0),
+            "c": (2.0, 3.0, 0.0, 1.0),
+            "lid": (0.0, 3.0, 1.0, 2.0),
+        }
+        gen = pybamm.meshes.unstructured_submesh.UnstructuredMeshGenerator(
+            element_type="quad"
+        )
+        geometry, points = {}, {}
+        for name, (x_min, x_max, z_min, z_max) in boxes.items():
+            x = pybamm.SpatialVariable(f"x_{name}", domain=[name])
+            z = pybamm.SpatialVariable(f"z_{name}", domain=[name])
+            geometry[name] = {
+                x: {"min": x_min, "max": x_max},
+                z: {"min": z_min, "max": z_max},
+            }
+            points[x] = 9 if name == "lid" else 3
+            points[z] = 3
+        mesh = pybamm.Mesh(geometry, dict.fromkeys(boxes, gen), points)
+        # pybamm.Mesh pairs the stack before the spatial methods are built
+        assert "b" in mesh["a"].interface_data
+        assert "iface_b" not in mesh["a"].boundary_faces
+        disc = pybamm.Discretisation(
+            mesh, {name: FiniteVolumeUnstructured() for name in boxes}
+        )
+
+        for name in boxes:
+            submesh = mesh[name]
+            for neighbor in submesh.interface_data:
+                assert f"iface_{neighbor}" in submesh.boundary_faces
+        assert "right" not in mesh["a"].boundary_faces
+        assert not {"left", "right"} & set(mesh["b"].boundary_faces)
+        assert "left" not in mesh["c"].boundary_faces
+
+        children = [pybamm.Variable(f"u_{name}", domain=[name]) for name in boxes]
+        var = pybamm.concatenation(*children)
+        model = pybamm.BaseModel()
+        model.rhs = {
+            var: pybamm.concatenation(
+                *[pybamm.div(pybamm.grad(child)) for child in children]
+            )
+        }
+        model.initial_conditions = {var: pybamm.Scalar(0)}
+        model.boundary_conditions = {
+            var: {
+                "left": (pybamm.Scalar(0), "Dirichlet"),
+                "right": (pybamm.Scalar(3), "Dirichlet"),
+                "bottom": (pybamm.Scalar(0), "Neumann"),
+                "top": (pybamm.Scalar(0), "Neumann"),
+            }
+        }
+        model_disc = disc.process_model(model, inplace=False)
+
+        # u = x is the exact steady state
+        u = np.concatenate([mesh[name].cell_centroids[:, 0] for name in boxes])
+        rhs = model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
+        np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
+
 
 # ======================================================================
 # Tests: non-orthogonal correction
