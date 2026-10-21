@@ -819,7 +819,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             return {}
         if self._sensitivities is None and self._terms is not None:
             self._sensitivities = self._time_integral_sensitivities()
-        self._check_sensitivities_available(bool(self._sensitivities))
+        self._check_sensitivities_available(bool(self._sensitivities), self._name)
         return self._sensitivities
 
     def _time_integral_sensitivities(self):
