@@ -15,6 +15,15 @@ class TestProcessedVariableTimeIntegral:
             pybamm.DiscreteTimeSum(pybamm.Scalar(1) + data), 1
         )
 
+    @staticmethod
+    def _integral():
+        return pybamm.ProcessedVariableTimeIntegral(
+            method="continuous",
+            sum_node=pybamm.Scalar(0),
+            initial_condition=0.0,
+            discrete_times=None,
+        )
+
     def test_post_sum_is_deprecated_and_ignored(self):
         node = pybamm.StateVector(slice(0, 1))
         y = casadi.MX.sym("y")
@@ -114,3 +123,28 @@ class TestProcessedVariableTimeIntegral:
 
         with pytest.raises(pybamm.SolverError, match=r"2 of its discrete times"):
             time_integral.check_no_gaps("sum", joined)
+
+    def test_boundary_sensitivities_add_to_a_continuous_term(self):
+        t = np.array([0.0, 1.0, 2.0])
+        sensitivities = np.tile([1.0, 2.0], (3, 1, 1))
+
+        terms = self._integral().terms(
+            np.ones((3, 1)),
+            t,
+            sensitivities,
+            ["a", "b"],
+            boundary_sensitivities=np.array([[0.5, -0.5]]),
+        )
+
+        np.testing.assert_allclose(terms.sensitivities, [[[2.5, 3.5]]])
+
+    def test_boundary_sensitivities_of_the_wrong_size_raise(self):
+        t = np.array([0.0, 1.0, 2.0])
+        with pytest.raises(pybamm.ShapeError, match="boundary sensitivities"):
+            self._integral().terms(
+                np.ones((3, 1)),
+                t,
+                np.ones((3, 1, 2)),
+                ["a", "b"],
+                boundary_sensitivities=np.zeros((1, 1)),
+            )

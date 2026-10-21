@@ -441,6 +441,12 @@ class ProcessedVariableTimeIntegral:
         :class:`TimeIntegralTerms`
             One term per sample time for a discrete sum; one for the whole span for
             a continuous integral.
+
+        Raises
+        ------
+        :class:`pybamm.ShapeError`
+            If ``boundary_sensitivities`` has a different size to the term's
+            sensitivities.
         """
         n_times = len(t_pts)
         values = self._time_major(entries, n_times)
@@ -459,6 +465,12 @@ class ProcessedVariableTimeIntegral:
         if sensitivities is not None:
             sensitivities = self._sum_over_time(sensitivities, t_pts)
             if boundary_sensitivities is not None:
+                if np.size(boundary_sensitivities) != sensitivities.size:
+                    raise pybamm.ShapeError(
+                        "A time integral's boundary sensitivities have shape "
+                        f"{np.shape(boundary_sensitivities)}, not "
+                        f"{sensitivities.shape}."
+                    )
                 sensitivities = sensitivities + np.reshape(
                     boundary_sensitivities, sensitivities.shape
                 )
