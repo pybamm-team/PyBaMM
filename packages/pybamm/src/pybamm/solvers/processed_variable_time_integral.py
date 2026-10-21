@@ -475,6 +475,12 @@ class ProcessedVariableTimeIntegral:
         -------
         :class:`TimeIntegralTerms`
             One term per discrete sample or uninterrupted integration interval.
+
+        Raises
+        ------
+        :class:`pybamm.ShapeError`
+            If ``boundary_sensitivities`` has a different size to the term's
+            sensitivities.
         """
         n_times = len(t_pts)
         values = self._time_major(entries, n_times)
@@ -504,6 +510,12 @@ class ProcessedVariableTimeIntegral:
         if sensitivities is not None:
             sensitivities = integrate(sensitivities)
             if boundary_sensitivities is not None:
+                if np.size(boundary_sensitivities) != sensitivities[-1].size:
+                    raise pybamm.ShapeError(
+                        "A time integral's boundary sensitivities have shape "
+                        f"{np.shape(boundary_sensitivities)}, not "
+                        f"{sensitivities[-1].shape}."
+                    )
                 # The boundary correction already includes every segment.
                 sensitivities[-1] += np.reshape(
                     boundary_sensitivities, sensitivities[-1].shape
