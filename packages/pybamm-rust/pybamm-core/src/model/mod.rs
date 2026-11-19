@@ -566,7 +566,7 @@ impl std::fmt::Debug for CompiledModel {
 mod tests {
     use super::test_fixtures::{
         algebraic_options, assemble_dense, assemble_dense_no_mass, assert_matrices_match, compile,
-        dense_row_model, differential_then_algebraic_mass, doubling_model, element,
+        compile_with, dense_row_model, differential_then_algebraic_mass, doubling_model, element,
         finite_difference_jacobian, identity_mass_matrix, input, less_cj_on_the_diagonal,
         try_compile,
     };
@@ -968,6 +968,89 @@ mod tests {
                         "n={n} reach={reach} entry ({row}, {col}): batched {got}, tape {want}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_of_input_interpolants_matches_finite_differences() {
+        // dy0/dt = -r(y1) * y0 and dy1/dt = c(y0) - y1, with `r` and `c` tabulated on one grid.
+        let knots = vec![0.0, 0.25, 0.5, 1.0];
+        let n_knots = knots.len();
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
+        let table = |arena: &mut Arena, first: usize, child| {
+            for knot in 0..n_knots {
+                input(
+                    arena,
+                    &format!("p{}", first + knot),
+                    first + knot,
+                    first + knot,
+                    1,
+                );
+            }
+            let data = crate::node::InputInterpolantData::try_new(knots.clone(), first, first)
+                .expect("valid table");
+            arena.alloc(Node::InputInterpolant1DLinear {
+                data: Box::new(data),
+                child,
+            })
+        };
+        let r = table(&mut arena, 0, y1);
+        let c = table(&mut arena, n_knots, y0);
+        let decay = arena.alloc(Node::Mul(r, y0));
+        let d_y0 = arena.alloc(Node::Neg(decay));
+        let d_y1 = arena.alloc(Node::Sub(c, y1));
+        let rhs = arena.alloc(Node::Concat(vec![d_y0, d_y1]));
+
+        let n_params = 2 * n_knots;
+        let sens: Vec<ParamIdx> = (0..n_params).map(ParamIdx::from_usize).collect();
+        let options = CompiledModelOptions {
+            sensitivities: &sens,
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, n_params, options);
+        let mut ws = model.create_workspace();
+        let inputs: Vec<f64> = (0..n_params).map(|i| 1.0 + (i as f64).cos()).collect();
+        // Both states sit inside a segment, so a difference stencil stays on one slope.
+        let y = [0.6, 0.3];
+        let rhs_at = |ws: &mut Workspace, y: &[f64], inputs: &[f64]| {
+            let mut out = vec![0.0; 2];
+            model.eval_rhs(ws, 0.0, y, inputs, &mut out);
+            out
+        };
+
+        let jacobian = assemble_dense(&model, 0.0, &y, &inputs);
+        let mut dfdp = vec![0.0; n_params * 2];
+        model.eval_sens_all(&mut ws, 0.0, &y, &inputs, &mut dfdp);
+        // The rhs is piecewise linear in each state and linear in each ordinate.
+        let eps = 1e-3;
+        let central = |ws: &mut Workspace, state: Option<usize>, param: Option<usize>| {
+            let mut step = |sign: f64| {
+                let (mut y, mut inputs) = (y, inputs.clone());
+                if let Some(state) = state {
+                    y[state] += sign * eps;
+                }
+                if let Some(param) = param {
+                    inputs[param] += sign * eps;
+                }
+                rhs_at(ws, &y, &inputs)
+            };
+            let (plus, minus) = (step(1.0), step(-1.0));
+            [0, 1].map(|row| (plus[row] - minus[row]) / (2.0 * eps))
+        };
+        let by_state = [0, 1].map(|state| central(&mut ws, Some(state), None));
+        for (row, entries) in jacobian.iter().enumerate() {
+            for (col, got) in entries.iter().enumerate() {
+                let want = by_state[col][row];
+                assert!((got - want).abs() < 1e-10, "df{row}/dy{col}: {got}");
+            }
+        }
+        for (param, column) in dfdp.as_chunks::<2>().0.iter().enumerate() {
+            let expected = central(&mut ws, None, Some(param));
+            for (row, (got, want)) in column.iter().zip(expected).enumerate() {
+                assert!((got - want).abs() < 1e-10, "df{row}/dp{param}: {got}");
             }
         }
     }

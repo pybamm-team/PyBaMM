@@ -198,7 +198,7 @@ impl AdjointDenseRows {
     ) {
         self.tape.eval_forward(scratch, t, y, y_dot, inputs);
         for (row, targets) in scatter.iter().enumerate() {
-            self.tape.assemble_row(scratch, bar, grad, row);
+            self.tape.assemble_row(scratch, inputs, bar, grad, row);
             for &(col, slot) in targets {
                 out[slot] = grad[col];
             }

@@ -121,9 +121,11 @@ impl ParamRegistry {
     ///
     /// Whole-arena, so a parameter only an output or event reads stays registered.
     /// Conflicting or overlapping slots are refused; holes in the index space, such as a
-    /// rewrite leaves, are not.
+    /// rewrite leaves, are not. An input interpolant's ordinates widen both spaces to hold
+    /// them, naming no parameter.
     pub fn from_arena(arena: &Arena) -> Result<Self, CoreError> {
         let mut registry = Self::new();
+        let mut ordinate_extent = 0;
         for node in arena.nodes() {
             match node {
                 Node::InputParameter {
@@ -133,10 +135,18 @@ impl ParamRegistry {
                     width,
                 } => registry.absorb(name, param_index(*index)?, *offset, *width)?,
                 Node::TangentParameter { index } => registry.reserve(param_index(*index)?),
+                Node::InputInterpolant1DLinear { data, .. }
+                | Node::InputInterpolant1DLinearDeriv { data, .. }
+                | Node::InputInterpolant1DLinearTangent { data, .. } => {
+                    let ordinates = data.knots.len();
+                    registry.reserve(param_index(data.index + ordinates - 1)?);
+                    ordinate_extent = ordinate_extent.max(data.offset + ordinates);
+                },
                 _ => {},
             }
         }
-        registry.packed_width = registry.checked_packed_extent()?;
+        let named_extent = registry.checked_packed_extent()?.get();
+        registry.packed_width = PackedWidth::new(named_extent.max(ordinate_extent));
         Ok(registry)
     }
 
@@ -714,6 +724,29 @@ mod tests {
         let registry = registry_of(&arena);
         assert_eq!(registry.n_registered(), 2);
         assert_eq!(registry.packed_width(), PackedWidth::new(5));
+    }
+
+    #[test]
+    fn an_input_interpolants_ordinates_span_both_spaces_unnamed() {
+        let mut arena = Arena::new();
+        let _ = arena.alloc(Node::InputParameter {
+            name: "a".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let x = arena.alloc(Node::Scalar(0.5));
+        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], 4, 6)
+            .expect("valid table");
+        let _ = arena.alloc(Node::InputInterpolant1DLinear {
+            data: Box::new(data),
+            child: x,
+        });
+
+        let registry = registry_of(&arena);
+        assert_eq!(registry.n_registered(), 1);
+        assert_eq!(registry.index_extent(), 7);
+        assert_eq!(registry.packed_width(), PackedWidth::new(9));
     }
 
     #[test]

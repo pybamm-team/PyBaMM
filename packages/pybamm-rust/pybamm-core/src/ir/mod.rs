@@ -12,10 +12,12 @@ use crate::branch_regions::{
 };
 use crate::ir::ids::{
     ArrayIdx, Axis, BlockSpan, BlockSpanIdx, BranchOffsetIdx, BufSlot, Cols, ConcatSourceIdx,
-    CsrIdx, CubicInterpolantIdx, EntryCount, InputOffset, InstructionCount, InterpSourceIdx,
-    InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset, StateIdx, Width,
+    CsrIdx, CubicInterpolantIdx, EntryCount, InputInterpolantIdx, InputOffset, InstructionCount,
+    InterpSourceIdx, InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset, StateIdx, Width,
 };
-use crate::node::{CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Node};
+use crate::node::{
+    CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData, NdInterpolantData, Node,
+};
 use crate::params::ParamIdx;
 
 /// A contiguous window of the evaluation buffer: where one value lives.
@@ -280,6 +282,27 @@ pub enum Instruction {
         dst: BufSlot,
         len: Width,
     },
+    /// 1-D linear interpolation with ordinates read from the packed inputs.
+    InputInterp1DLinear {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// Derivative of [`InputInterp1DLinear`](Self::InputInterp1DLinear) with respect to `src`.
+    InputInterp1DLinearDeriv {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// [`InputInterp1DLinear`](Self::InputInterp1DLinear) over its ordinates' parameter seeds.
+    InputInterp1DLinearTangent {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
     /// 1-D cubic (pchip) interpolation.
     Interp1DCubic {
         interp_idx: CubicInterpolantIdx,
@@ -340,6 +363,7 @@ pub struct ConstPool {
     pub array_offsets: Vec<usize>,
     pub csr_data: Vec<CsrData>,
     pub interpolants: Vec<InterpolantData>,
+    pub input_interpolants: Vec<InputInterpolantData>,
     pub cubic_interpolants: Vec<CubicInterpolantData>,
     pub nd_interpolants: Vec<NdInterpolantData>,
     /// Concat source windows, one per operand.
@@ -378,6 +402,15 @@ impl ConstPool {
     pub(crate) fn add_interpolant(&mut self, data: &InterpolantData) -> InterpolantIdx {
         let idx = InterpolantIdx::of_next(&self.interpolants);
         self.interpolants.push(data.clone());
+        idx
+    }
+
+    pub(crate) fn add_input_interpolant(
+        &mut self,
+        data: &InputInterpolantData,
+    ) -> InputInterpolantIdx {
+        let idx = InputInterpolantIdx::of_next(&self.input_interpolants);
+        self.input_interpolants.push(data.clone());
         idx
     }
 
@@ -990,6 +1023,33 @@ impl IRBuilder {
                     len: out_len,
                 }
             },
+            Node::InputInterpolant1DLinear { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinear {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::InputInterpolant1DLinearDeriv { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinearDeriv {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::InputInterpolant1DLinearTangent { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinearTangent {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
             Node::Interpolant1DCubic { data, child } => {
                 let interp_idx = self.consts.add_cubic_interpolant(data);
                 Instruction::Interp1DCubic {
@@ -1207,6 +1267,8 @@ fn caller_buildable(node_id: NodeId, node: &Node) -> Result<(), String> {
         Node::TangentStateVector { .. } => "TangentStateVector",
         Node::TangentParameter { .. } => "TangentParameter",
         Node::Interpolant1DLinearDeriv { .. } => "Interpolant1DLinearDeriv",
+        Node::InputInterpolant1DLinearDeriv { .. } => "InputInterpolant1DLinearDeriv",
+        Node::InputInterpolant1DLinearTangent { .. } => "InputInterpolant1DLinearTangent",
         Node::Interpolant1DCubicDeriv { .. } => "Interpolant1DCubicDeriv",
         Node::InterpolantNdPartial { .. } => "InterpolantNdPartial",
         Node::MaskedMul(..) => "MaskedMul",
@@ -1442,6 +1504,9 @@ fn node_width(arena: &Arena, node: &Node, mut width_of: impl FnMut(NodeId) -> us
         | Node::Ceiling(a)
         | Node::Interpolant1DLinear { child: a, .. }
         | Node::Interpolant1DLinearDeriv { child: a, .. }
+        | Node::InputInterpolant1DLinear { child: a, .. }
+        | Node::InputInterpolant1DLinearDeriv { child: a, .. }
+        | Node::InputInterpolant1DLinearTangent { child: a, .. }
         | Node::Interpolant1DCubic { child: a, .. }
         | Node::Interpolant1DCubicDeriv { child: a, .. } => width_of(*a),
         Node::InterpolantNd { children, .. }
@@ -1570,6 +1635,9 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
         | Instruction::Index { dst, len, .. }
         | Instruction::Interp1DLinear { dst, len, .. }
         | Instruction::Interp1DLinearDeriv { dst, len, .. }
+        | Instruction::InputInterp1DLinear { dst, len, .. }
+        | Instruction::InputInterp1DLinearDeriv { dst, len, .. }
+        | Instruction::InputInterp1DLinearTangent { dst, len, .. }
         | Instruction::Interp1DCubic { dst, len, .. }
         | Instruction::Interp1DCubicDeriv { dst, len, .. }
         | Instruction::InterpNd { dst, len, .. }
@@ -1628,6 +1696,9 @@ fn for_each_src_extent(instr: &Instruction, consts: &ConstPool, mut visit: impl 
         Instruction::Unary { src, len, .. }
         | Instruction::Interp1DLinear { src, len, .. }
         | Instruction::Interp1DLinearDeriv { src, len, .. }
+        | Instruction::InputInterp1DLinear { src, len, .. }
+        | Instruction::InputInterp1DLinearDeriv { src, len, .. }
+        | Instruction::InputInterp1DLinearTangent { src, len, .. }
         | Instruction::Interp1DCubic { src, len, .. }
         | Instruction::Interp1DCubicDeriv { src, len, .. } => visit(SrcExtent::read(src, len)),
         Instruction::MaxReduce { src, src_len, .. }
@@ -1710,7 +1781,9 @@ fn classify_tangent_nodes(arena: &Arena, eval_order: &[NodeId]) -> Vec<bool> {
     for &nid in eval_order {
         let node = &arena[nid];
         let tainted = match node {
-            Node::TangentStateVector { .. } | Node::TangentParameter { .. } => true,
+            Node::TangentStateVector { .. }
+            | Node::TangentParameter { .. }
+            | Node::InputInterpolant1DLinearTangent { .. } => true,
             _ => {
                 let mut any_child_tangent = false;
                 node.for_each_child(|c| {
@@ -2106,7 +2179,22 @@ mod tests {
         let cubic = CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[0.0; 4]]).expect("valid");
         let nd =
             NdInterpolantData::try_new(vec![vec![0.0, 1.0]; 2], vec![0.0; 4], 2).expect("valid");
+        let input = Box::new(InputInterpolantData::try_new(vec![0.0, 1.0], 0, 0).expect("valid"));
         for (kind, node) in [
+            (
+                "InputInterpolant1DLinearDeriv",
+                Node::InputInterpolant1DLinearDeriv {
+                    data: input.clone(),
+                    child: x,
+                },
+            ),
+            (
+                "InputInterpolant1DLinearTangent",
+                Node::InputInterpolant1DLinearTangent {
+                    data: input,
+                    child: x,
+                },
+            ),
             ("ZeroVector", Node::ZeroVector { len: 1 }),
             (
                 "ReduceArgSelect",

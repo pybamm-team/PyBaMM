@@ -10,7 +10,8 @@ use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
 use crate::eval::{
     CompiledExpr, NdCell, arg_reduce, check_scratch, equality, interp_cubic_1d_deriv,
-    interp_linear_1d_deriv, nd_coords, nd_source_offset, sign, split_read_write,
+    interp_linear_1d_deriv, interp_linear_1d_slope_over, nd_coords, nd_source_offset, sign,
+    split_read_write,
 };
 use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, TypedIr, UnaryOp};
 use crate::products::{CsrTransposedProduct, DenseTransposedProduct};
@@ -42,6 +43,7 @@ impl AdjointTape {
                     instr,
                     Instruction::LoadTangentState { .. }
                         | Instruction::LoadTangentParameter { .. }
+                        | Instruction::InputInterp1DLinearTangent { .. }
                         | Instruction::ReduceArgSelect { .. }
                 ),
                 "adjoint tape requires a primal row: found derivative-only {instr:?}"
@@ -94,7 +96,8 @@ impl AdjointTape {
     }
 
     /// Assemble row `row` into `grad[..n_states]` from a `scratch` filled by
-    /// [`eval_forward`](Self::eval_forward); returns the instructions walked.
+    /// [`eval_forward`](Self::eval_forward) at the same `inputs`; returns the instructions
+    /// walked.
     ///
     /// Only the states the tape loads are written, re-zeroed first, so every other `grad`
     /// entry must already be zero; [`clear_state_reads`](Self::clear_state_reads) restores that.
@@ -105,6 +108,7 @@ impl AdjointTape {
     pub fn assemble_row(
         &self,
         scratch: &[f64],
+        inputs: &[f64],
         bar: &mut [f64],
         grad: &mut [f64],
         row: usize,
@@ -123,6 +127,7 @@ impl AdjointTape {
             &self.span_owner,
             &self.inert,
             scratch,
+            inputs,
             bar,
             grad,
         )
@@ -169,7 +174,7 @@ impl AdjointTape {
     ) -> usize {
         self.expr.eval(scratch, t, y, y_dot, inputs);
         grad[..self.n_states].fill(0.0);
-        self.assemble_row(scratch, bar, grad, 0)
+        self.assemble_row(scratch, inputs, bar, grad, 0)
     }
 
     /// Whether every `grad` entry outside the tape's state reads is zero.
@@ -516,6 +521,7 @@ fn backward(
     span_owner: &[u32],
     inert: &[bool],
     scratch: &[f64],
+    inputs: &[f64],
     bar: &mut [f64],
     grad: &mut [f64],
 ) -> usize {
@@ -542,7 +548,7 @@ fn backward(
                 let block = consts.branch_blocks[blocks_idx.index() + active].bounds(d);
                 walked += block.len();
                 for k in block.rev().filter(|&k| !inert[k]) {
-                    backward_instruction(consts, instructions[k], scratch, bar, grad);
+                    backward_instruction(consts, instructions[k], scratch, inputs, bar, grad);
                 }
             }
             i = d; // the Dispatch itself has no adjoint
@@ -550,18 +556,21 @@ fn backward(
         }
         walked += 1;
         if !inert[i] {
-            backward_instruction(consts, instructions[i], scratch, bar, grad);
+            backward_instruction(consts, instructions[i], scratch, inputs, bar, grad);
         }
     }
     walked
 }
 
 /// Accumulate one instruction's adjoint into `bar` (and `grad` for a state load).
+///
+/// `inputs` are those of the forward pass: an ordinate read in place is not in `scratch`.
 #[inline]
 fn backward_instruction(
     consts: &ConstPool,
     instr: Instruction,
     scratch: &[f64],
+    inputs: &[f64],
     bar: &mut [f64],
     grad: &mut [f64],
 ) {
@@ -574,6 +583,7 @@ fn backward_instruction(
         | Instruction::LoadStateVectorDot { .. }
         | Instruction::LoadInputParameter { .. }
         | Instruction::Interp1DLinearDeriv { .. }
+        | Instruction::InputInterp1DLinearDeriv { .. }
         | Instruction::Interp1DCubicDeriv { .. }
         | Instruction::InterpNdPartial { .. } => {},
 
@@ -587,6 +597,7 @@ fn backward_instruction(
         // Rejected in `AdjointTape::new`.
         Instruction::LoadTangentState { .. }
         | Instruction::LoadTangentParameter { .. }
+        | Instruction::InputInterp1DLinearTangent { .. }
         | Instruction::ReduceArgSelect { .. } => {
             unreachable!("derivative-only instruction in primal adjoint tape")
         },
@@ -715,6 +726,25 @@ fn backward_instruction(
                     continue;
                 }
                 let slope = interp_linear_1d_deriv(interp, scratch[src + i]);
+                bar[src + i] += slope * bd;
+            }
+        },
+        Instruction::InputInterp1DLinear {
+            interp_idx,
+            src,
+            dst,
+            len,
+        } => {
+            let interp = &consts.input_interpolants[interp_idx.index()];
+            let values = interp.ordinates(inputs, interp.offset);
+            let src = src.index();
+            let dst = dst.index();
+            for i in 0..len.index() {
+                let bd = bar[dst + i];
+                if bd == 0.0 {
+                    continue;
+                }
+                let slope = interp_linear_1d_slope_over(&interp.knots, values, scratch[src + i]);
                 bar[src + i] += slope * bd;
             }
         },
@@ -891,9 +921,9 @@ mod tests {
         let mut bar = vec![0.0; tape.scratch_len()];
         let mut grad = vec![7.0, 0.0, 7.0, 0.0];
         tape.eval_forward(&mut scratch, 0.0, &[1.0, 2.0, 3.0, 4.0], &[], &[]);
-        tape.assemble_row(&scratch, &mut bar, &mut grad, 0);
+        tape.assemble_row(&scratch, &[], &mut bar, &mut grad, 0);
         assert_eq!(grad, [1.0, 0.0, 0.0, 0.0]);
-        tape.assemble_row(&scratch, &mut bar, &mut grad, 1);
+        tape.assemble_row(&scratch, &[], &mut bar, &mut grad, 1);
         assert_eq!(grad, [0.0, 0.0, 1.0, 0.0]);
         tape.clear_state_reads(&mut grad);
         assert_eq!(grad, [0.0; 4]);

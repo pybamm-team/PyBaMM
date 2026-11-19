@@ -8,8 +8,9 @@ use crate::accumulate::dispatch;
 use crate::branch_regions::active_branch;
 use crate::eval::{
     CompiledExpr, arg_reduce, check_scratch, interp_cubic_1d, interp_cubic_1d_deriv,
-    interp_linear_1d, interp_linear_1d_deriv, interp_nd_lanes, max_reduce, min_reduce,
-    split_read_write, split_two_read_write, unary_apply, with_binary_op, with_unary_op, zip_apply,
+    interp_linear_1d, interp_linear_1d_deriv, interp_linear_1d_over, interp_linear_1d_slope_over,
+    interp_nd_lanes, max_reduce, min_reduce, split_read_write, split_two_read_write, unary_apply,
+    with_binary_op, with_unary_op, zip_apply,
 };
 use crate::ir::ids::{BlockSpan, BufSlot};
 use crate::ir::{BroadcastKind, ConstPool, Instruction, Slot};
@@ -206,7 +207,9 @@ fn eval_batch_instructions(
                 let values = &inputs[offset.index()..offset.index() + width.index()];
                 broadcast_lanes(&mut buf[dst.index() * k..], k, values);
             },
-            Instruction::LoadTangentState { .. } | Instruction::LoadTangentParameter { .. } => {
+            Instruction::LoadTangentState { .. }
+            | Instruction::LoadTangentParameter { .. }
+            | Instruction::InputInterp1DLinearTangent { .. } => {
                 return Err(BatchEvalError::NonPrimalInstruction);
             },
 
@@ -336,6 +339,31 @@ fn eval_batch_instructions(
             } => {
                 let interp = &consts.interpolants[interp_idx.index()];
                 let f = |x| interp_linear_1d_deriv(interp, x);
+                unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
+            },
+
+            // Inputs are shared by every lane, so the ordinates are too.
+            Instruction::InputInterp1DLinear {
+                interp_idx,
+                src,
+                dst,
+                len,
+            } => {
+                let interp = &consts.input_interpolants[interp_idx.index()];
+                let values = interp.ordinates(inputs, interp.offset);
+                let f = |x| interp_linear_1d_over(&interp.knots, values, x);
+                unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
+            },
+
+            Instruction::InputInterp1DLinearDeriv {
+                interp_idx,
+                src,
+                dst,
+                len,
+            } => {
+                let interp = &consts.input_interpolants[interp_idx.index()];
+                let values = interp.ordinates(inputs, interp.offset);
+                let f = |x| interp_linear_1d_slope_over(&interp.knots, values, x);
                 unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
             },
 

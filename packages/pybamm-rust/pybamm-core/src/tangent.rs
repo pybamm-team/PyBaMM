@@ -303,6 +303,8 @@ impl Differentiator<'_> {
             | Node::Equality(..)
             // Derivative-only nodes: the solver Jacobian never needs a second derivative.
             | Node::Interpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearTangent { .. }
             | Node::Interpolant1DCubicDeriv { .. }
             | Node::InterpolantNdPartial { .. }
             | Node::ReduceArgSelect { .. } => arena.alloc(Node::zero(width)),
@@ -529,6 +531,25 @@ impl Differentiator<'_> {
                 arena.alloc(Node::Mul(deriv_interp, d_child))
             },
 
+            // Linear in its ordinates, so their share of a parameter tangent is the same
+            // table read over their seeds.
+            Node::InputInterpolant1DLinear { ref data, child } => {
+                let [d_child] = self.ready([child])?;
+                let data = data.clone();
+                let deriv_interp = arena.alloc(Node::InputInterpolant1DLinearDeriv {
+                    data: data.clone(),
+                    child,
+                });
+                let by_argument = arena.alloc(Node::Mul(deriv_interp, d_child));
+                if mode == DiffMode::Tangent(DiffTarget::Params) {
+                    let by_ordinates =
+                        arena.alloc(Node::InputInterpolant1DLinearTangent { data, child });
+                    arena.alloc(Node::Add(by_argument, by_ordinates))
+                } else {
+                    by_argument
+                }
+            },
+
             Node::Interpolant1DCubic { ref data, child } => {
                 let [d_child] = self.ready([child])?;
                 let data = data.clone();
@@ -606,7 +627,8 @@ mod tests {
     use crate::arena::{Dag, DagRef};
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{
-        ArrayData, CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Shape,
+        ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
+        NdInterpolantData, Shape,
     };
     use crate::simplify::{cse, dce, simplify, simplify_pipeline};
     use crate::zero_propagate::zero_propagate;
@@ -661,6 +683,52 @@ mod tests {
         let mut grad = vec![0.0; y.len()];
         tape.assemble(&mut scratch, &mut bar, &mut grad, 0.0, y, &[], inputs);
         grad
+    }
+
+    #[test]
+    fn an_input_interpolant_differentiates_to_its_slope_and_its_ordinates_weights() {
+        // f = q * table(y0), the table's ordinates `[2, 5, 4]` registered after `q`.
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let q = arena.alloc(Node::InputParameter {
+            name: "q".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let data = InputInterpolantData::try_new(vec![0.0, 1.0, 3.0], 1, 1).expect("valid table");
+        let table = arena.alloc(Node::InputInterpolant1DLinear {
+            data: Box::new(data),
+            child: y0,
+        });
+        let root = arena.alloc(Node::Mul(q, table));
+        let (y, inputs) = ([1.5], [3.0, 2.0, 5.0, 4.0]);
+
+        // A quarter of the way along the second segment, whose slope is (4 - 5) / 2.
+        let (value, slope, t) = (4.75, -0.5, 0.25);
+        assert_eq!(forward_gradient(&arena, root, &y, &inputs), [3.0 * slope]);
+        assert_eq!(reverse_gradient(&arena, root, &y, &inputs), [3.0 * slope]);
+
+        let by_params = compile_tangent_pipeline(&arena, root, true);
+        let mut scratch = vec![0.0; by_params.scratch_len()];
+        let columns: Vec<f64> = (0..inputs.len())
+            .map(|param| {
+                let mut dp = [0.0; 4];
+                dp[param] = 1.0;
+                let seed = TangentInputs {
+                    dy: None,
+                    dp: Some(&dp),
+                };
+                by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &seed)[0]
+            })
+            .collect();
+        // Only the two ordinates bracketing `y0` carry weight, and their weights sum to one.
+        assert_eq!(columns, [value, 0.0, 3.0 * (1.0 - t), 3.0 * t]);
+
+        // No parameter seeds is a zero seed.
+        let unseeded = TangentInputs::default();
+        let out = by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &unseeded);
+        assert_eq!(out, [0.0]);
     }
 
     #[test]

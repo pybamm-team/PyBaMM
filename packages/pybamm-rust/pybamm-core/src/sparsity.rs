@@ -412,6 +412,8 @@ fn compute_node_deps(
         | Node::Floor(_)
         | Node::Ceiling(_)
         | Node::Interpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearTangent { .. }
         | Node::Interpolant1DCubicDeriv { .. }
         | Node::InterpolantNdPartial { .. }
         | Node::ReduceArgSelect { .. } => ElementDeps::empty(width),
@@ -429,6 +431,7 @@ fn compute_node_deps(
         | Node::Arctan(a)
         | Node::Erf(a)
         | Node::Interpolant1DLinear { child: a, .. }
+        | Node::InputInterpolant1DLinear { child: a, .. }
         | Node::Interpolant1DCubic { child: a, .. } => child_deps(deps, *a).clone(),
         Node::MaxReduce(a) | Node::MinReduce(a) => {
             ElementDeps::Scalar(child_deps(deps, *a).union_all().into())

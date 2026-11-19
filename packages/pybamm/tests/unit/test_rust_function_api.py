@@ -391,6 +391,69 @@ class TestJvp:
             f.jvp(0.0, y, p, vy, vp=np.zeros(3))
 
 
+class TestInputInterpolant:
+    KNOTS = (0.0, 0.1, 0.3, 0.7)
+    ORDINATES = (0.2, -1.3, 2.9, 0.05)
+
+    def _fitted(self, n_states=1):
+        """scale * table(y), the table's ordinates the scalar inputs v0..v3."""
+        g = ExprGraph()
+        scale = g.input_parameter("scale")
+        values = [g.input_parameter(f"v{i}") for i in range(len(self.KNOTS))]
+        table = g.interpolant_1d_linear_inputs(
+            self.KNOTS, values, g.state_vector(0, n_states)
+        )
+        return g.compile(g.mul(scale, table))
+
+    def _inputs(self, scale=1.0):
+        return {"scale": scale, **{f"v{i}": v for i, v in enumerate(self.ORDINATES)}}
+
+    def test_matches_the_fixed_table_of_its_ordinates(self):
+        g = ExprGraph()
+        fixed = g.compile(
+            g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, g.state_vector(0, 5))
+        )
+        fitted = self._fitted(n_states=5)
+        # Below, on, between and past the knots.
+        y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        np.testing.assert_array_equal(
+            fitted(0.0, y, self._inputs()), fixed(0.0, y, np.zeros(0))
+        )
+
+    def test_each_ordinate_carries_its_own_sensitivity(self):
+        fitted = self._fitted()
+        # A quarter of the way along the segment between knots 1 and 2.
+        y, weight = np.array([0.15]), 0.25
+        p = fitted.pack(self._inputs(scale=2.0))
+        value = float(fitted(0.0, y, p)[0])
+        expected = [value / 2.0, 0.0, 2.0 * (1 - weight), 2.0 * weight, 0.0]
+        np.testing.assert_allclose(
+            fitted.jacobian("p")(0.0, y, p).toarray(), [expected], rtol=1e-13
+        )
+        slope = (self.ORDINATES[2] - self.ORDINATES[1]) / (
+            self.KNOTS[2] - self.KNOTS[1]
+        )
+        np.testing.assert_allclose(
+            fitted.jacobian("y")(0.0, y, p).toarray(), [[2.0 * slope]], rtol=1e-13
+        )
+
+    def test_values_must_be_consecutive_scalar_inputs(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        a, b, c = (g.input_parameter(name) for name in "abc")
+        wide = g.input_parameter("wide", 2)
+        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, c], y)
+        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [c, wide], y)
+        with pytest.raises(ValueError, match=r"value 0 is not a scalar input"):
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [y, b], y)
+        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, b, c], y)
+        with pytest.raises(ValueError, match=r"at least 2 knots"):
+            g.interpolant_1d_linear_inputs([0.0], [a], y)
+
+
 class TestJacobian:
     def test_wrt_y_matches_fd(self):
         _, f = _make_fn()
