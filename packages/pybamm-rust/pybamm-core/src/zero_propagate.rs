@@ -76,6 +76,9 @@ fn infer_shape(
         | Node::Equality(..)
         | Node::Interpolant1DLinear { .. }
         | Node::Interpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinear { .. }
+        | Node::InputInterpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearTangent { .. }
         | Node::Interpolant1DCubic { .. }
         | Node::Interpolant1DCubicDeriv { .. }
         | Node::InterpolantNd { .. }

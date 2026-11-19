@@ -155,6 +155,12 @@ pool_index! {
 
 pool_index! {
     /// Index into
+    /// [`ConstPool::input_interpolants`](super::ConstPool::input_interpolants).
+    InputInterpolantIdx
+}
+
+pool_index! {
+    /// Index into
     /// [`ConstPool::cubic_interpolants`](super::ConstPool::cubic_interpolants).
     CubicInterpolantIdx
 }

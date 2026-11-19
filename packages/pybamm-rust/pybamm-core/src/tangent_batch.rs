@@ -8,8 +8,8 @@ use std::ops::Range;
 use crate::accumulate::dispatch;
 use crate::branch_regions::active_branch;
 use crate::eval::{
-    PrimalCache, SplitCompiledExpr, TangentInputs, check_scratch, split_read_write,
-    split_two_read_write, unary_apply, with_binary_op, with_unary_op,
+    PrimalCache, SplitCompiledExpr, TangentInputs, check_scratch, lerp, locate_fraction,
+    split_read_write, split_two_read_write, unary_apply, with_binary_op, with_unary_op,
 };
 use crate::eval_batch::broadcast_lanes;
 use crate::ir::ids::BufSlot;
@@ -172,6 +172,7 @@ fn walk_costs(expr: &SplitCompiledExpr) -> (usize, [usize; 2]) {
             | Instruction::Binary { len, .. }
             | Instruction::Unary { len, .. }
             | Instruction::Index { len, .. }
+            | Instruction::InputInterp1DLinearTangent { len, .. }
             | Instruction::Conditional { out_len: len, .. } => (len.index(), 0),
             Instruction::LoadTangentParameter { .. } => (1, 0),
             Instruction::Concat {
@@ -223,8 +224,14 @@ pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
     let tangent = |slot: BufSlot| slot.index() >= split.primal_buffer_size;
     let section = &ir.instructions()[split.primal_end..];
     let seeds = |is_load: fn(&Instruction) -> bool| section.iter().any(is_load);
-    if seeds(|i| matches!(i, Instruction::LoadTangentState { .. }))
-        && seeds(|i| matches!(i, Instruction::LoadTangentParameter { .. }))
+    let reads_parameter_seeds = |instr: &Instruction| {
+        matches!(
+            instr,
+            Instruction::LoadTangentParameter { .. }
+                | Instruction::InputInterp1DLinearTangent { .. }
+        )
+    };
+    if seeds(|i| matches!(i, Instruction::LoadTangentState { .. })) && seeds(reads_parameter_seeds)
     {
         return false;
     }
@@ -232,6 +239,8 @@ pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
         Instruction::LoadTangentState { .. }
         | Instruction::LoadTangentParameter { .. }
         | Instruction::Concat { .. } => true,
+        // Its argument is primal, so every lane reads the same segment's seeds.
+        Instruction::InputInterp1DLinearTangent { src, .. } => !tangent(src),
         Instruction::Unary { src, .. } | Instruction::Index { src, .. } => tangent(src),
         Instruction::MatMul { vec_src, .. } => tangent(vec_src),
         Instruction::Binary { a, b, .. } => tangent(a) || tangent(b),
@@ -352,6 +361,7 @@ fn writes_nothing(instr: &Instruction, consts: &ConstPool) -> bool {
         Instruction::LoadTangentState { width: len, .. }
         | Instruction::Index { len, .. }
         | Instruction::Unary { len, .. }
+        | Instruction::InputInterp1DLinearTangent { len, .. }
         | Instruction::Binary { len, .. } => len.index() == 0,
         Instruction::Concat {
             sources_idx,
@@ -476,6 +486,25 @@ fn exec<const K: usize>(
                     }
                 },
                 None => tan[dst..dst + len * K].fill(0.0),
+            }
+        },
+
+        Instruction::InputInterp1DLinearTangent {
+            interp_idx,
+            src,
+            dst,
+            len,
+        } => {
+            let interp = &consts.input_interpolants[interp_idx.index()];
+            let dst = tangent_base::<K>(dst.index(), primal_len);
+            let (out, _) = tan[dst..dst + len.index() * K].as_chunks_mut::<K>();
+            for (lanes, &x) in out.iter_mut().zip(&primal[src.index()..]) {
+                // One knot search per element serves the seeds of every lane.
+                let (lo, t) = locate_fraction(&interp.knots, x);
+                let (below, above) = seeds[(interp.index + lo) * K..][..2 * K].split_at(K);
+                for ((o, &y0), &y1) in lanes.iter_mut().zip(below).zip(above) {
+                    *o = lerp(y0, y1, t);
+                }
             }
         },
 
@@ -835,6 +864,37 @@ mod tests {
         let point: (&[f64], &[f64]) = (&[0.3, -1.7], &[0.25; 11]);
         // Each narrower walk follows a wider one, whose seeds it must not read.
         assert_planned_columns_match_scalar_sweeps(&arena, root, point, 11, &[8, 4]);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
+    }
+
+    #[test]
+    fn an_input_interpolants_ordinate_columns_batch_bit_for_bit() {
+        // `[q * table(y0), table(y)]`, eleven ordinates registered after `q`.
+        let n_knots = 11_usize;
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let q = arena.alloc(Node::InputParameter {
+            name: "q".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let knots: Vec<f64> = (0..n_knots).map(|i| 0.1 * i as f64).collect();
+        let data =
+            Box::new(crate::node::InputInterpolantData::try_new(knots, 1, 1).expect("valid table"));
+        let of_y0 = arena.alloc(Node::InputInterpolant1DLinear {
+            data: data.clone(),
+            child: y0,
+        });
+        let of_y = arena.alloc(Node::InputInterpolant1DLinear { data, child: y });
+        let scaled = arena.alloc(Node::Mul(q, of_y0));
+        let root = arena.alloc(Node::Concat(vec![scaled, of_y]));
+
+        // One state between knots, the other past the last one.
+        let inputs: Vec<f64> = (0..=n_knots).map(|i| (i as f64).sin() + 2.0).collect();
+        let point: (&[f64], &[f64]) = (&[0.37, 1.4], &inputs);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 12, &[8, 4]);
         assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
     }
 

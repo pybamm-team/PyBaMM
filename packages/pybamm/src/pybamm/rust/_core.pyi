@@ -156,6 +156,11 @@ class ExprGraph:
     def interpolant_1d_linear(
         self, x_data: _FloatSequence, y_data: _FloatSequence, child: Expr
     ) -> Expr: ...
+    def interpolant_1d_linear_inputs(
+        self, x_data: _FloatSequence, values: Sequence[Expr], child: Expr
+    ) -> Expr:
+        """``values`` are scalar inputs, one per knot, registered one after another."""
+
     def interpolant_1d_cubic(
         self, breakpoints: _FloatSequence, coeffs: _FloatSequence, child: Expr
     ) -> Expr:
