@@ -386,10 +386,27 @@ class TestInterpolantToRust:
         )
         np.testing.assert_array_equal(result, expected)
 
+    def test_1d_linear_symbolic_y_mixes_inputs_and_constants(self):
+        x = np.array([0.0, 0.1, 0.3, 0.7])
+        values = [pybamm.InputParameter("a"), -1.3, pybamm.InputParameter("b"), 0.05]
+        sv = pybamm.StateVector(slice(0, 3))
+        interp = pybamm.Interpolant(x, values, sv)
+
+        y_test = np.array([0.05, 0.2, 0.9])
+        inputs = {"a": 0.2, "b": 2.9}
+        g = ExprGraph()
+        result = g.eval_to_array(
+            interp.to_rust(g, {}), 0.0, y_test, np.array([]), [inputs["a"], inputs["b"]]
+        )
+        expected = interp.evaluate(y=y_test, inputs=inputs).ravel()
+        np.testing.assert_allclose(result, expected, rtol=1e-15)
+
     def test_1d_linear_symbolic_y_must_be_input_parameters(self):
         a = pybamm.InputParameter("a")
         interp = pybamm.Interpolant(np.array([0.0, 1.0]), [a, 2 * a], pybamm.t)
-        with pytest.raises(pybamm.ModelError, match=r"value 1 is not a scalar input"):
+        with pytest.raises(
+            pybamm.ModelError, match=r"value 1 is neither a scalar input"
+        ):
             interp.to_rust(ExprGraph(), {})
 
     def test_spline_above_cubic_raises_model_error(self, monkeypatch):

@@ -51,7 +51,7 @@ pub use jacobian::{JacobianData, JacobianScratch};
 pub use model::{CompiledModel, CompiledModelOptions};
 pub use node::{
     ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
-    NdInterpolantData, Node, Shape,
+    NdInterpolantData, Node, Ordinate, Shape,
 };
 pub use observable::ObservableKind;
 pub use params::{PackedWidth, ParamIdx, ParamRegistry, ParamSlot, resolve_input_width};

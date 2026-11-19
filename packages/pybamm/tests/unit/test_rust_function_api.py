@@ -447,16 +447,31 @@ class TestInputInterpolant:
             fitted.jacobian("y")(0.0, y, p).toarray(), [[2.0 * slope]], rtol=1e-13
         )
 
+    def test_constant_values_mix_with_inputs(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        values = [g.input_parameter("v0"), g.scalar(self.ORDINATES[1])]
+        values += [g.input_parameter(f"v{i}") for i in (2, 3)]
+        mixed = g.compile(g.interpolant_1d_linear_inputs(self.KNOTS, values, y))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+        inputs = mixed.pack({f"v{i}": self.ORDINATES[i] for i in (0, 2, 3)})
+        # One graph registers the inputs, so the fixed table takes the same vector.
+        np.testing.assert_array_equal(
+            mixed(0.0, points, inputs), fixed(0.0, points, inputs)
+        )
+
     def test_values_must_be_scalar_inputs_one_per_knot(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
         a, b = (g.input_parameter(name) for name in "ab")
         wide = g.input_parameter("wide", 2)
-        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
+        refused = r"value {} is neither a scalar input parameter nor a constant"
+        with pytest.raises(ValueError, match=refused.format(1)):
             g.interpolant_1d_linear_inputs([0.0, 1.0], [a, wide], y)
-        with pytest.raises(ValueError, match=r"value 0 is not a scalar input"):
+        with pytest.raises(ValueError, match=refused.format(0)):
             g.interpolant_1d_linear_inputs([0.0, 1.0], [y, b], y)
-        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
+        with pytest.raises(ValueError, match=refused.format(1)):
             g.interpolant_1d_linear_inputs([0.0, 1.0], [a, g.add(a, b)], y)
         with pytest.raises(ValueError, match=r"3 values for 2 knots"):
             g.interpolant_1d_linear_inputs([0.0, 1.0], [a, b, a], y)

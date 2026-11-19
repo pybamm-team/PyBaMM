@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use pybamm_core::{Arena, CompiledExpr, DagRef, Node, NodeId, TypedIr};
+use pybamm_core::{Arena, CompiledExpr, DagRef, Node, NodeId, Ordinate, TypedIr};
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -287,15 +287,14 @@ fn lower_expr(arena: &mut Arena, spec: &ExprSpec) -> NodeId {
             child,
         } => {
             let child = lower_expr(arena, child);
-            let indices = vec![0; offsets.len()];
+            let ordinates = offsets
+                .iter()
+                .map(|&offset| Ordinate::Input { index: 0, offset })
+                .collect();
             arena.alloc(Node::InputInterpolant1DLinear {
                 data: Box::new(
-                    pybamm_core::InputInterpolantData::try_new(
-                        knots.clone(),
-                        indices,
-                        offsets.clone(),
-                    )
-                    .expect("valid interpolant"),
+                    pybamm_core::InputInterpolantData::try_new(knots.clone(), ordinates)
+                        .expect("valid interpolant"),
                 ),
                 child,
             })

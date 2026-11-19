@@ -13,8 +13,8 @@ use pyo3::prelude::*;
 
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, InputInterpolantData,
-    InterpolantData, NdInterpolantData, Node, NodeId, ParamIdx, ParamRegistry, ReadExtents, Shape,
-    validate,
+    InterpolantData, NdInterpolantData, Node, NodeId, Ordinate, ParamIdx, ParamRegistry,
+    ReadExtents, Shape, validate,
 };
 
 use crate::arrays;
@@ -208,8 +208,8 @@ impl ExprGraph {
         Ok(CompiledExpr::new(dag))
     }
 
-    /// The registration indices and packed offsets of `values`, each a scalar input parameter.
-    fn scalar_input_slots(&self, values: &[NodeId]) -> PyResult<(Vec<usize>, Vec<usize>)> {
+    /// Where each of `values` reads from, each a scalar input parameter or a constant.
+    fn ordinates(&self, values: &[NodeId]) -> PyResult<Vec<Ordinate>> {
         values
             .iter()
             .enumerate()
@@ -219,9 +219,11 @@ impl ExprGraph {
                     offset,
                     width: 1,
                     ..
-                } => Ok((index, offset)),
+                } => Ok(Ordinate::Input { index, offset }),
+                Node::Scalar(value) => Ok(Ordinate::Constant(value)),
                 _ => Err(PyValueError::new_err(format!(
-                    "interpolant_1d_linear_inputs: value {knot} is not a scalar input parameter"
+                    "interpolant_1d_linear_inputs: value {knot} is neither a scalar input \
+                     parameter nor a constant"
                 ))),
             })
             .collect()
@@ -454,8 +456,8 @@ impl ExprGraph {
 
     /// Build a 1D linear interpolant whose ordinates are scalar input parameters.
     ///
-    /// `values` holds one scalar input parameter per knot, in any registration order, so each
-    /// can be fitted.
+    /// `values` holds one scalar input parameter or constant per knot, the parameters in any
+    /// registration order, so each can be fitted.
     fn interpolant_1d_linear_inputs(
         slf: Py<Self>,
         py: Python<'_>,
@@ -472,9 +474,8 @@ impl ExprGraph {
                 x_data.len()
             )));
         }
-        let (indices, offsets) = Self::borrow_graph(&slf, py)?.scalar_input_slots(&value_ids)?;
-        let data =
-            InputInterpolantData::try_new(x_data, indices, offsets).map_err(core_err_to_py)?;
+        let ordinates = Self::borrow_graph(&slf, py)?.ordinates(&value_ids)?;
+        let data = InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
         let node = Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: child_id,

@@ -727,6 +727,8 @@ mod tests {
 
     #[test]
     fn an_input_interpolants_ordinates_span_both_spaces_unnamed() {
+        use crate::node::Ordinate;
+
         let mut arena = Arena::new();
         let _ = arena.alloc(Node::InputParameter {
             name: "a".to_string(),
@@ -735,12 +737,20 @@ mod tests {
             width: 1,
         });
         let x = arena.alloc(Node::Scalar(0.5));
-        let data = crate::node::InputInterpolantData::try_new(
-            vec![0.0, 1.0, 2.0],
-            vec![4, 6, 5],
-            vec![8, 6, 7],
-        )
-        .expect("valid table");
+        // A constant ordinate reads neither space.
+        let ordinates = vec![
+            Ordinate::Input {
+                index: 4,
+                offset: 8,
+            },
+            Ordinate::Constant(2.5),
+            Ordinate::Input {
+                index: 6,
+                offset: 6,
+            },
+        ];
+        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates)
+            .expect("valid table");
         let _ = arena.alloc(Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: x,
