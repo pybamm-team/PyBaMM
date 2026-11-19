@@ -636,36 +636,47 @@ pub(crate) fn unit_param_columns(
     stride: usize,
     out: &mut [f64],
 ) {
+    // Each seed buffer is zeroed once, and a walk clears the seeds it set: zeroing per walk
+    // would cost the square of the column count.
+    dp.fill(0.0);
+    let mut zeroed_lanes = 0;
     let mut k = 0;
     while k < params.len() {
         let lanes = plan.lanes(params.len() - k);
         if lanes == 1 {
-            dp.fill(0.0);
-            dp[params[k].index()] = 1.0;
+            let seed = params[k].index();
+            dp[seed] = 1.0;
             let tangent = TangentInputs {
                 dy: None,
                 dp: Some(dp),
             };
             let result = primal.eval_tangent(&tangent);
             out[k * stride..][..result.len()].copy_from_slice(result);
+            dp[seed] = 0.0;
             k += 1;
             continue;
         }
+        if zeroed_lanes != lanes {
+            seed_lanes.clear();
+            seed_lanes.resize(dp.len() * lanes, 0.0);
+            zeroed_lanes = lanes;
+        }
         // Surplus lanes of a part-empty walk keep zero seeds, and nothing reads them.
-        let carried = lanes.min(params.len() - k);
-        seed_lanes.clear();
-        seed_lanes.resize(dp.len() * lanes, 0.0);
-        for (lane, param) in params[k..k + carried].iter().enumerate() {
+        let carried = &params[k..k + lanes.min(params.len() - k)];
+        for (lane, param) in carried.iter().enumerate() {
             seed_lanes[param.index() * lanes + lane] = 1.0;
         }
         let result = primal.eval_tangent_batch(lanes, tangent_lanes, seed_lanes);
-        for lane in 0..carried {
+        for lane in 0..carried.len() {
             let lane_values = result.iter().skip(lane).step_by(lanes);
             for (dst, &value) in out[(k + lane) * stride..].iter_mut().zip(lane_values) {
                 *dst = value;
             }
         }
-        k += carried;
+        for (lane, param) in carried.iter().enumerate() {
+            seed_lanes[param.index() * lanes + lane] = 0.0;
+        }
+        k += carried.len();
     }
 }
 
@@ -762,6 +773,69 @@ mod tests {
         );
         let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&got), bits(&want));
+    }
+
+    /// Assert the first `n_columns` parameter columns of `root`, walked by a plan that batches
+    /// them as `widths`, are bitwise what one scalar sweep each writes.
+    fn assert_planned_columns_match_scalar_sweeps(
+        arena: &Arena,
+        root: NodeId,
+        (y, inputs): (&[f64], &[f64]),
+        n_columns: usize,
+        widths: &[usize],
+    ) {
+        let tangent = simplify_pipeline(tangent_dag(DagRef::new(arena, root), tangent_wrt_params));
+        let expr = SplitCompiledExpr::compile(tangent.as_ref());
+        assert!(expr.is_batchable(), "a dp tape batches");
+        let n_out = expr.ir().output_len();
+        let mut tape = vec![0.0; expr.scratch_len()];
+        let plan = LanePlan::from_costs(100, [Some(260), Some(230)]);
+        assert_eq!(walks(plan, n_columns), widths);
+        let mut tangent_lanes = vec![0.0; tangent_scratch_len(&expr, plan.widest())];
+        // Stale from an earlier call, as a reused workspace's buffers are.
+        let mut dp = vec![f64::NAN; inputs.len()];
+        let mut seed_lanes = vec![f64::NAN; 5];
+
+        let params: Vec<ParamIdx> = (0..n_columns).map(ParamIdx::from_usize).collect();
+        let mut got = vec![f64::NAN; n_columns * n_out];
+        let mut primal = expr.eval_primal(&mut tape, 0.0, y, &[], inputs);
+        unit_param_columns(
+            &mut primal,
+            plan,
+            &params,
+            &mut dp,
+            &mut tangent_lanes,
+            &mut seed_lanes,
+            n_out,
+            &mut got,
+        );
+
+        let mut unit = vec![0.0; inputs.len()];
+        for (column, param) in got.chunks_exact(n_out).zip(&params) {
+            unit.fill(0.0);
+            unit[param.index()] = 1.0;
+            let tangent = TangentInputs {
+                dy: None,
+                dp: Some(&unit),
+            };
+            let want = primal.eval_tangent(&tangent);
+            assert_eq!(
+                column.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "column of parameter {param:?} among {n_columns}"
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_columns_ignore_the_seeds_earlier_walks_and_calls_left() {
+        let n_params = 11;
+        let mut arena = Arena::new();
+        let root = parametric_rhs(&mut arena, n_params);
+        let point: (&[f64], &[f64]) = (&[0.3, -1.7], &[0.25; 11]);
+        // Each narrower walk follows a wider one, whose seeds it must not read.
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 11, &[8, 4]);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
     }
 
     #[test]

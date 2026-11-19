@@ -11,6 +11,7 @@ use crate::eval::{
     interp_linear_1d, interp_linear_1d_deriv, interp_nd_lanes, max_reduce, min_reduce,
     split_read_write, split_two_read_write, unary_apply, with_binary_op, with_unary_op, zip_apply,
 };
+use crate::ir::ids::{BlockSpan, BufSlot};
 use crate::ir::{BroadcastKind, ConstPool, Instruction, Slot};
 use crate::products::{CsrLanesProduct, DenseLanesProduct};
 
@@ -91,6 +92,53 @@ struct BatchInputs<'a> {
     inputs: &'a [f64],
 }
 
+/// Branches of one `Dispatch` that a single pass over the lanes marks, as bits on the stack.
+const BRANCH_WINDOW: usize = 1024;
+
+/// Which of the branches `first..first + BRANCH_WINDOW` (of `n`) some lane of `selectors` takes.
+///
+/// One pass over the lanes, so a `Dispatch` costs its lanes plus the blocks they select.
+fn branches_taken(selectors: &[f64], n: usize, first: usize) -> [u64; BRANCH_WINDOW / 64] {
+    let mut taken = [0_u64; BRANCH_WINDOW / 64];
+    for &selector in selectors {
+        if let Some(offset) = active_branch(selector, n).and_then(|b| b.checked_sub(first))
+            && offset < BRANCH_WINDOW
+        {
+            taken[offset / 64] |= 1 << (offset % 64);
+        }
+    }
+    taken
+}
+
+/// Run each of a `Dispatch`'s `blocks` that some lane's `selector` takes, in tape order.
+///
+/// `dispatched` starts at the `Dispatch`. Out of line, so the interpreter's loop is compiled
+/// as it is without one.
+#[inline(never)]
+fn run_taken_blocks(
+    buf: &mut [f64],
+    dispatched: &[Instruction],
+    consts: &ConstPool,
+    lanes: BatchInputs<'_>,
+    selector: BufSlot,
+    blocks: &[BlockSpan],
+) -> Result<(), BatchEvalError> {
+    let (n, k) = (blocks.len(), lanes.k);
+    // No block writes the selector: the `Conditional` after them still reads it.
+    let selectors = selector.index() * k..(selector.index() + 1) * k;
+    for first in (0..n).step_by(BRANCH_WINDOW) {
+        let taken = branches_taken(&buf[selectors.clone()], n, first);
+        for (word, mut bits) in taken.into_iter().enumerate() {
+            while bits != 0 {
+                let b = first + 64 * word + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                eval_batch_instructions(buf, &dispatched[blocks[b].bounds(0)], consts, lanes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Execute a primal instruction slice against a lane-batched buffer.
 ///
 /// `Dispatch` runs every block any lane selects; `Conditional` still selects per lane.
@@ -116,18 +164,8 @@ fn eval_batch_instructions(
                 blocks_len,
                 span_len,
             } => {
-                let n = blocks_len.index();
-                let selectors = selector.index() * k..(selector.index() + 1) * k;
-                for b in 0..n {
-                    // No block writes the selector: the `Conditional` after them still reads it.
-                    if buf[selectors.clone()]
-                        .iter()
-                        .any(|&s| active_branch(s, n) == Some(b))
-                    {
-                        let block = consts.branch_blocks[blocks_idx.index() + b].bounds(pc);
-                        eval_batch_instructions(buf, &instructions[block], consts, lanes)?;
-                    }
-                }
+                let blocks = &consts.branch_blocks[blocks_idx.index()..][..blocks_len.index()];
+                run_taken_blocks(buf, &instructions[pc..], consts, lanes, selector, blocks)?;
                 pc += span_len.index();
                 continue;
             },
