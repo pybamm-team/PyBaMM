@@ -607,6 +607,16 @@ class TestSerialise:
         assert isinstance(interp2.y, np.ndarray)
         assert interp2.children[0].name == "z"
 
+    def test_interpolant_symbolic_y_serialisation(self):
+        values = [pybamm.InputParameter(f"v{i}") for i in range(3)]
+        interp = pybamm.Interpolant(
+            np.linspace(0, 1, 3), values, pybamm.Variable("z"), name="fitted"
+        )
+        interp2 = convert_symbol_from_json(convert_symbol_to_json(interp))
+
+        assert interp2 == interp
+        assert interp2.y is None
+
     def test_variable_serialisation(self):
         var = pybamm.Variable("var", domain="separator")
         json_dict = convert_symbol_to_json(var)
@@ -1895,6 +1905,14 @@ class TestExpressionFunctionParameter:
         assert 'name="D_interp"' in src
         assert 'interpolator="linear"' in src
         assert 'Parameter("scale")' in src
+
+    def test_interpolant_symbolic_y_raises(self):
+        sto = pybamm.Parameter("sto")
+        values = [pybamm.Parameter("a"), pybamm.Parameter("b")]
+        interp = pybamm.Interpolant(np.array([0.0, 1.0]), values, sto, name="fit")
+        efp = ExpressionFunctionParameter("f", interp, "f", ["sto"])
+        with pytest.raises(NotImplementedError, match=r"'fit' has symbolic y"):
+            efp.to_source()
 
     def test_interpolant_2d(self):
         """Test that 2D Interpolant is properly serialized with data arrays."""
