@@ -650,12 +650,29 @@ class TestInterpolantSymbolicY:
         json_dict["children"] = interp.children
         assert pybamm.Interpolant._from_json(json_dict) == interp
 
-    def test_fitted_values_solve_with_sensitivities_as_on_casadi(self):
+    def _values(self, construction):
+        """The table's values as inputs, some fixed, or in the slopes formulation."""
+        inputs = [pybamm.InputParameter(name) for name in self.NAMES]
+        if construction == "inputs":
+            return inputs
+        if construction == "some fixed":
+            return [inputs[0], self.VALUES[1], *inputs[2:]]
+        # The first value, then each the one before plus a slope times the knot spacing
+        values = [inputs[0]]
+        for knot, slope in enumerate(inputs[1:], start=1):
+            values.append(
+                values[-1] + slope * (self.KNOTS[knot] - self.KNOTS[knot - 1])
+            )
+        return values
+
+    @pytest.mark.parametrize("construction", ["inputs", "some fixed", "slopes"])
+    def test_fitted_values_solve_with_sensitivities_as_on_casadi(self, construction):
         def solve(convert_to_format):
             model = pybamm.BaseModel()
             u = pybamm.Variable("u")
+            table = pybamm.Interpolant(self.KNOTS, self._values(construction), u)
             # Starts above the knots, then crosses them as it decays
-            model.rhs = {u: -self._fitted(u)}
+            model.rhs = {u: -table}
             model.initial_conditions = {u: pybamm.Scalar(0.75)}
             model.variables = {"u": u}
             model.convert_to_format = convert_to_format
@@ -670,10 +687,9 @@ class TestInterpolantSymbolicY:
         rust, reference = solve("rust"), solve("casadi")
         t = np.linspace(0, 1, 21)
         np.testing.assert_allclose(rust["u"](t), reference["u"](t), rtol=1e-8)
-        for name in self.NAMES:
+        sensitivities = reference["u"].sensitivities
+        assert rust["u"].sensitivities.keys() == sensitivities.keys()
+        for name, expected in sensitivities.items():
             np.testing.assert_allclose(
-                rust["u"].sensitivities[name],
-                reference["u"].sensitivities[name],
-                rtol=1e-6,
-                atol=1e-10,
+                rust["u"].sensitivities[name], expected, rtol=1e-6, atol=1e-10
             )

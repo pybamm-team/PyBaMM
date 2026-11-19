@@ -391,7 +391,7 @@ class TestJvp:
             f.jvp(0.0, y, p, vy, vp=np.zeros(3))
 
 
-class TestInputInterpolant:
+class TestInterpolantOfExprs:
     KNOTS = (0.0, 0.1, 0.3, 0.7)
     ORDINATES = (0.2, -1.3, 2.9, 0.05)
     # The ordinates are registered out of knot order, with another input among them.
@@ -402,9 +402,7 @@ class TestInputInterpolant:
         g = ExprGraph()
         inputs = {name: g.input_parameter(name) for name in self.REGISTRATION_ORDER}
         values = [inputs[f"v{i}"] for i in range(len(self.KNOTS))]
-        table = g.interpolant_1d_linear_inputs(
-            self.KNOTS, values, g.state_vector(0, n_states)
-        )
+        table = g.interpolant_1d_linear(self.KNOTS, values, g.state_vector(0, n_states))
         return g.compile(g.mul(inputs["scale"], table))
 
     def _inputs(self, scale=1.0):
@@ -452,7 +450,7 @@ class TestInputInterpolant:
         y = g.state_vector(0, 4)
         values = [g.input_parameter("v0"), g.scalar(self.ORDINATES[1])]
         values += [g.input_parameter(f"v{i}") for i in (2, 3)]
-        mixed = g.compile(g.interpolant_1d_linear_inputs(self.KNOTS, values, y))
+        mixed = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
         fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
         points = np.array([0.05, 0.1, 0.2, 0.5])
         inputs = mixed.pack({f"v{i}": self.ORDINATES[i] for i in (0, 2, 3)})
@@ -461,22 +459,38 @@ class TestInputInterpolant:
             mixed(0.0, points, inputs), fixed(0.0, points, inputs)
         )
 
-    def test_values_must_be_scalar_inputs_one_per_knot(self):
+    def test_expression_values_match_the_fixed_table_and_differentiate(self):
+        g = ExprGraph()
+        a, b = (g.input_parameter(name) for name in "ab")
+        values = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        y = g.state_vector(0, 1)
+        table = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        p = table.pack({"a": 0.2, "b": -1.5})
+        ordinates = (0.2, 0.2 - 1.5, 0.2 * -1.5, 0.05)
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, ordinates, y))
+        # A quarter of the way along the segment between knots 1 and 2.
+        point, weight = np.array([0.15]), 0.25
+        np.testing.assert_allclose(table(0.0, point, p), fixed(0.0, point, p))
+        # a and b each move both ordinates beside the point, through a + b and a * b.
+        expected = [
+            (1 - weight) + weight * -1.5,
+            (1 - weight) + weight * 0.2,
+        ]
+        np.testing.assert_allclose(
+            table.jacobian("p")(0.0, point, p).toarray(), [expected], rtol=1e-13
+        )
+
+    def test_values_must_be_scalars_one_per_knot(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
         a, b = (g.input_parameter(name) for name in "ab")
         wide = g.input_parameter("wide", 2)
-        refused = r"value {} is neither a scalar input parameter nor a constant"
-        with pytest.raises(ValueError, match=refused.format(1)):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, wide], y)
-        with pytest.raises(ValueError, match=refused.format(0)):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [y, b], y)
-        with pytest.raises(ValueError, match=refused.format(1)):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, g.add(a, b)], y)
+        with pytest.raises(ValueError, match=r"value 1 has width 2, not 1"):
+            g.interpolant_1d_linear([0.0, 1.0], [a, wide], y)
         with pytest.raises(ValueError, match=r"3 values for 2 knots"):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, b, a], y)
+            g.interpolant_1d_linear([0.0, 1.0], [a, b, a], y)
         with pytest.raises(ValueError, match=r"at least 2 knots"):
-            g.interpolant_1d_linear_inputs([0.0], [a], y)
+            g.interpolant_1d_linear([0.0], [a], y)
 
 
 class TestJacobian:

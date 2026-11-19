@@ -423,6 +423,8 @@ const fn is_elementwise(node: &Node) -> bool {
         | Node::Interpolant1DLinearDeriv { .. }
         | Node::InputInterpolant1DLinearDeriv { .. }
         | Node::InputInterpolant1DLinearTangent { .. }
+        | Node::ExprInterpolant1DLinear { .. }
+        | Node::ExprInterpolant1DLinearDeriv { .. }
         | Node::Interpolant1DCubicDeriv { .. } => false,
     }
 }

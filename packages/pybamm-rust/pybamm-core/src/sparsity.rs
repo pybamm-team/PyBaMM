@@ -414,9 +414,15 @@ fn compute_node_deps(
         | Node::Interpolant1DLinearDeriv { .. }
         | Node::InputInterpolant1DLinearDeriv { .. }
         | Node::InputInterpolant1DLinearTangent { .. }
+        | Node::ExprInterpolant1DLinearDeriv { .. }
         | Node::Interpolant1DCubicDeriv { .. }
         | Node::InterpolantNdPartial { .. }
         | Node::ReduceArgSelect { .. } => ElementDeps::empty(width),
+        // Any ordinate may be read, so each element depends on all of them.
+        Node::ExprInterpolant1DLinear { values, child, .. } => {
+            let ordinates = ElementDeps::Scalar(child_deps(deps, *values).union_all().into());
+            combine_binary_deps(child_deps(deps, *child), &ordinates)
+        },
         Node::Neg(a)
         | Node::Abs(a)
         | Node::Sqrt(a)

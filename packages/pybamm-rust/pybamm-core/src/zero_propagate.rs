@@ -50,6 +50,9 @@ fn infer_shape(
         | Node::MaxReduce(c)
         | Node::MinReduce(c)
         | Node::ReduceArgSelect { basis: c, .. } => is_zero(c),
+        // Linear in its ordinates, as a product is in each factor.
+        Node::ExprInterpolant1DLinear { values, .. }
+        | Node::ExprInterpolant1DLinearDeriv { values, .. } => is_zero(values),
         // A conditional yields one of its branches or zeros, whatever the selector.
         Node::Concat(children)
         | Node::Conditional {
@@ -198,6 +201,12 @@ pub mod tests {
         let matrix = arena.alloc(array(vec![1.0, 2.0, 3.0, 4.0], Shape::matrix(2, 2)));
         let zero_matrix = arena.alloc(array(vec![0.0; 4], Shape::matrix(2, 2)));
         let conditional = |branches| Node::Conditional { selector, branches };
+        let knots = crate::node::ExprInterpolantData::try_new(vec![0.0, 1.0]).expect("valid");
+        let table = |values| Node::ExprInterpolant1DLinear {
+            data: Box::new(knots.clone()),
+            values,
+            child: selector,
+        };
         let cases = [
             (Node::Mul(zero, x), true),
             (Node::Mul(x, zero), true),
@@ -219,6 +228,9 @@ pub mod tests {
             (Node::Concat(vec![zero, x]), false),
             (conditional(vec![zero, zero]), true),
             (conditional(vec![zero, x]), false),
+            // Linear in its values, whatever it reads them at.
+            (table(zero), true),
+            (table(x), false),
         ];
         for (node, all_zero) in cases {
             let id = arena.alloc(node);

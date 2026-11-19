@@ -140,6 +140,36 @@ fn run_taken_blocks(
     Ok(())
 }
 
+/// Interpolate (or, with `slope`, differentiate) each lane over its own ordinates.
+///
+/// `slots` are the lane-scaled `[values, src, dst]` offsets. Out of line, so the interpreter's
+/// loop is compiled as it is without one.
+#[inline(never)]
+fn expr_interp_lanes(
+    buf: &mut [f64],
+    k: usize,
+    knots: &[f64],
+    [values, src, dst]: [usize; 3],
+    len: usize,
+    slope: bool,
+) {
+    let (ordinates, xs, out) = split_two_read_write(
+        buf,
+        (values, knots.len() * k),
+        (src, len * k),
+        (dst, len * k),
+    );
+    for (element, (o, &x)) in out.iter_mut().zip(xs).enumerate() {
+        let lane = element % k;
+        let ordinate = |knot: usize| ordinates[knot * k + lane];
+        *o = if slope {
+            interp_linear_1d_slope_by(knots, x, ordinate)
+        } else {
+            interp_linear_1d_by(knots, x, ordinate)
+        };
+    }
+}
+
 /// Execute a primal instruction slice against a lane-batched buffer.
 ///
 /// `Dispatch` runs every block any lane selects; `Conditional` still selects per lane.
@@ -364,6 +394,29 @@ fn eval_batch_instructions(
                 let ordinate = |j| interp.ordinate(inputs, j);
                 let f = |x| interp_linear_1d_slope_by(&interp.knots, x, ordinate);
                 unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
+            },
+
+            Instruction::ExprInterp1DLinear {
+                interp_idx,
+                values,
+                src,
+                dst,
+                len,
+            }
+            | Instruction::ExprInterp1DLinearDeriv {
+                interp_idx,
+                values,
+                src,
+                dst,
+                len,
+            } => {
+                let slope = matches!(
+                    instructions[pc],
+                    Instruction::ExprInterp1DLinearDeriv { .. }
+                );
+                let knots = &consts.expr_interpolants[interp_idx.index()].knots;
+                let slots = [values, src, dst].map(|slot| slot.index() * k);
+                expr_interp_lanes(buf, k, knots, slots, len.index(), slope);
             },
 
             Instruction::Interp1DCubic {
