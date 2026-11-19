@@ -293,6 +293,24 @@ class Interpolant(pybamm.Function):
             _num_derivatives=self._num_derivatives,
         )
 
+    def evaluate(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        y_dot: npt.NDArray[np.float64] | None = None,
+        inputs: dict | str | None = None,
+    ):
+        """See :meth:`pybamm.Symbol.evaluate()`."""
+        if self.y is not None:
+            return super().evaluate(t, y, y_dot, inputs)
+        # Each point reads only the values beside it, so only those are evaluated
+        x_child, *value_children = self.children
+        x = x_child.evaluate(t, y, y_dot, inputs)
+        values: list = [np.nan] * len(value_children)
+        for knot in cast(_LinearOverValues, self.function).knots_read(x):
+            values[knot] = value_children[knot].evaluate(t, y, y_dot, inputs)
+        return self._function_evaluate([x, *values])
+
     def _function_evaluate(self, evaluated_children):
         children_eval_flat = []
         for child in evaluated_children:
@@ -678,6 +696,16 @@ class _LinearOverValues:
     def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool):
         self.knots = knots
         self.fill_value: float | str = "extrapolate" if extrapolate else np.nan
+
+    def knots_read(self, x) -> npt.NDArray[np.intp]:
+        """The knots whose values interpolating at ``x`` reads, by either linear path."""
+        x = np.ravel(x)
+        last = len(self.knots) - 1
+        # With extrapolation, interp1d reads the segment a left `searchsorted` ends
+        hi = np.clip(np.searchsorted(self.knots, x), 1, last)
+        # Without, np.interp reads from the last knot at or below x
+        lo = np.clip(np.searchsorted(self.knots, x, side="right") - 1, 0, last - 1)
+        return np.unique(np.concatenate([hi - 1, hi, lo, lo + 1]))
 
     def __call__(self, x, *values):
         from scipy import interpolate

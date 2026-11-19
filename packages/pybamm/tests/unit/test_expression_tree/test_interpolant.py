@@ -556,6 +556,39 @@ class TestInterpolantSymbolicY:
         )
         assert fitted.evaluate_for_shape().shape == (5, 1)
 
+    @pytest.mark.parametrize("extrapolate", [True, False])
+    def test_evaluate_reads_only_the_values_beside_x(self, extrapolate):
+        # A repeated interior knot, and points on, beside, between and past each knot
+        knots = np.array([0.0, 0.1, 0.3, 0.3, 0.7, 1.0])
+        names = [f"v{i}" for i in range(len(knots))]
+        inputs = {name: float(np.cos(3 * i)) for i, name in enumerate(names)}
+        xs = np.concatenate(
+            [
+                knots,
+                np.nextafter(knots, -np.inf),
+                np.nextafter(knots, np.inf),
+                [-0.5, 0.2, 0.5, 1.5, np.nan],
+            ]
+        )
+        values = [pybamm.InputParameter(name) for name in names]
+        point = pybamm.Interpolant(
+            knots, values, pybamm.StateVector(slice(0, 1)), extrapolate=extrapolate
+        )
+        # One point at a time, so a value it needs but skips shows as NaN
+        for x in xs:
+            np.testing.assert_array_equal(
+                point.evaluate(y=np.array([x]), inputs=inputs).ravel(),
+                point.function(np.array([x]), *inputs.values()).ravel(),
+                err_msg=f"x={x!r}",
+            )
+
+        # Between knots 1 and 2, only their two values are read
+        beside = {name: inputs[name] for name in ("v1", "v2")}
+        np.testing.assert_array_equal(
+            point.evaluate(y=np.array([0.2]), inputs=beside).ravel(),
+            point.function(np.array([0.2]), *inputs.values()).ravel(),
+        )
+
     def test_constant_values_make_a_fixed_table(self):
         child = pybamm.StateVector(slice(0, 1))
         values = [pybamm.Scalar(self.VALUES[0]), *self.VALUES[1:]]
