@@ -439,7 +439,7 @@ impl InputInterpolantData {
     }
 
     /// The `(index, offset)` of every ordinate read from the inputs.
-    fn input_slots(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub(crate) fn input_slots(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.ordinates
             .iter()
             .filter_map(|ordinate| match *ordinate {

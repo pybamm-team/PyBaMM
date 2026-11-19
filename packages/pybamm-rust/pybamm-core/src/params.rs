@@ -138,15 +138,57 @@ impl ParamRegistry {
                 Node::InputInterpolant1DLinear { data, .. }
                 | Node::InputInterpolant1DLinearDeriv { data, .. }
                 | Node::InputInterpolant1DLinearTangent { data, .. } => {
-                    registry.reserve(param_index(data.index_extent() - 1)?);
+                    // A table of constants reads neither space.
+                    if let Some(last) = data.index_extent().checked_sub(1) {
+                        registry.reserve(param_index(last)?);
+                    }
                     ordinate_extent = ordinate_extent.max(data.input_extent());
                 },
                 _ => {},
             }
         }
+        registry.check_ordinates(arena)?;
         let named_extent = registry.checked_packed_extent()?.get();
         registry.packed_width = PackedWidth::new(named_extent.max(ordinate_extent));
         Ok(registry)
+    }
+
+    /// Refuse an input interpolant's ordinate that reads a slot other than its parameter's.
+    ///
+    /// A registered parameter fixes the slot; an index none is registered at, its first reader.
+    fn check_ordinates(&self, arena: &Arena) -> Result<(), CoreError> {
+        const ORDINATE: &str = "input interpolant ordinate";
+        let mut unnamed = HashMap::new();
+        for node in arena.nodes() {
+            let (Node::InputInterpolant1DLinear { data, .. }
+            | Node::InputInterpolant1DLinearDeriv { data, .. }
+            | Node::InputInterpolant1DLinearTangent { data, .. }) = node
+            else {
+                continue;
+            };
+            for (index, offset) in data.input_slots() {
+                let (other_name, other_offset, other_width) =
+                    self.entry(param_index(index)?).map_or_else(
+                        || (ORDINATE, *unnamed.entry(index).or_insert(offset), 1),
+                        |entry| {
+                            let slot = entry.slot;
+                            (entry.name.as_str(), slot.offset.index(), slot.width.index())
+                        },
+                    );
+                if (other_offset, other_width) != (offset, 1) {
+                    return Err(CoreError::ParamSlotConflict {
+                        index,
+                        name: ORDINATE.to_string(),
+                        offset,
+                        width: 1,
+                        other_name: other_name.to_string(),
+                        other_offset,
+                        other_width,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The registration index `name` holds, or `None` if it holds none.
@@ -760,6 +802,72 @@ mod tests {
         assert_eq!(registry.n_registered(), 1);
         assert_eq!(registry.index_extent(), 7);
         assert_eq!(registry.packed_width(), PackedWidth::new(9));
+    }
+
+    /// An arena holding `parameters`, as `(name, index, offset, width)`, and one table over
+    /// `[0, 1, 2]` per entry of `tables`.
+    fn arena_with_tables(
+        parameters: &[(&str, usize, usize, usize)],
+        tables: &[Vec<crate::node::Ordinate>],
+    ) -> Arena {
+        let mut arena = Arena::new();
+        for &(name, index, offset, width) in parameters {
+            let _ = arena.alloc(Node::InputParameter {
+                name: name.to_string(),
+                index,
+                offset,
+                width,
+            });
+        }
+        let x = arena.alloc(Node::Scalar(0.5));
+        for ordinates in tables {
+            let data =
+                crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates.clone())
+                    .expect("valid table");
+            let _ = arena.alloc(Node::InputInterpolant1DLinear {
+                data: Box::new(data),
+                child: x,
+            });
+        }
+        arena
+    }
+
+    #[test]
+    fn a_table_of_constants_reads_neither_space() {
+        use crate::node::Ordinate::Constant;
+
+        let arena = arena_with_tables(
+            &[("a", 0, 0, 1)],
+            &[vec![Constant(1.0), Constant(2.0), Constant(f64::NAN)]],
+        );
+        let registry = registry_of(&arena);
+        assert_eq!(registry.index_extent(), 1);
+        assert_eq!(registry.packed_width(), PackedWidth::new(1));
+    }
+
+    #[test]
+    fn an_ordinate_must_read_its_parameters_slot() {
+        use crate::node::Ordinate::{Constant, Input};
+
+        let table = |index, offset| vec![Input { index, offset }, Constant(0.0), Constant(1.0)];
+        let refused = [
+            // Registered at offset 0, read at offset 5.
+            arena_with_tables(&[("a", 0, 0, 1)], &[table(0, 5)]),
+            // Registered two wide, read as one scalar.
+            arena_with_tables(&[("wide", 0, 0, 2)], &[table(0, 0)]),
+            // Registered nowhere, read at two offsets.
+            arena_with_tables(&[], &[table(3, 4), table(3, 6)]),
+        ];
+        for arena in refused {
+            let result = ParamRegistry::from_arena(&arena);
+            assert!(
+                matches!(result, Err(CoreError::ParamSlotConflict { .. })),
+                "{result:?}"
+            );
+        }
+        let agreeing =
+            arena_with_tables(&[("a", 0, 0, 1)], &[table(0, 0), table(3, 4), table(3, 4)]);
+        assert_eq!(registry_of(&agreeing).packed_width(), PackedWidth::new(5));
     }
 
     #[test]
