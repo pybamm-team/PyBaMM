@@ -656,6 +656,13 @@ class TestDiffSLExport:
         assert "interpolant" not in export.lower()
         assert "interp1d(" in export
 
+    def test_interpolant_symbolic_y_not_supported(self):
+        x = np.linspace(0.0, 1.0, 4)
+        values = [pybamm.InputParameter(f"v{i}") for i in range(4)]
+        model = self._interpolant_ode(x, values, "fitted")
+        with pytest.raises(NotImplementedError, match=r"'fitted', whose y values"):
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
     def test_interpolant_2d_exports_interp1d(self):
         # 2D Interpolant exports via successive 1D interpolation (interp1d along
         # the inner axis, linear blend along the outer).

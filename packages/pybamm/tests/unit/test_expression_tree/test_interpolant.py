@@ -526,3 +526,121 @@ class TestInterpolant:
         interp2d_json["children"] = (var1, var2)
 
         assert pybamm.Interpolant._from_json(interp2d_json) == interp
+
+
+class TestInterpolantSymbolicY:
+    KNOTS = np.array([0.0, 0.1, 0.3, 0.7])
+    VALUES = (0.2, -1.3, 2.9, 0.05)
+    # Named by breakpoint, so they sort out of knot order as solvers register them.
+    NAMES = ("R at T 1000", "R at T 25", "R at T 300", "R at T -10")
+
+    def _inputs(self):
+        return dict(zip(self.NAMES, self.VALUES, strict=True))
+
+    def _fitted(self, child):
+        values = [pybamm.InputParameter(name) for name in self.NAMES]
+        return pybamm.Interpolant(self.KNOTS, values, child, name="R")
+
+    def test_evaluates_as_the_fixed_table_of_its_values(self):
+        child = pybamm.StateVector(slice(0, 5))
+        fitted = self._fitted(child)
+        fixed = pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child, name="R")
+        assert fitted.y is None
+        assert fitted.children[0] == child
+        assert [c.name for c in fitted.children[1:]] == list(self.NAMES)
+        assert fitted != fixed
+        # Below, on, between and past the knots.
+        y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        np.testing.assert_allclose(
+            fitted.evaluate(y=y, inputs=self._inputs()), fixed.evaluate(y=y), rtol=1e-15
+        )
+        assert fitted.evaluate_for_shape().shape == (5, 1)
+
+    def test_constant_values_make_a_fixed_table(self):
+        child = pybamm.StateVector(slice(0, 1))
+        values = [pybamm.Scalar(self.VALUES[0]), *self.VALUES[1:]]
+        interp = pybamm.Interpolant(self.KNOTS, values, child)
+        assert interp == pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child)
+        assert interp.children == [child]
+
+    def test_parameter_values_set_symbolic_or_fixed_values(self):
+        child = pybamm.StateVector(slice(0, 1))
+        parameters = [pybamm.Parameter(name) for name in self.NAMES]
+        interp = pybamm.Interpolant(self.KNOTS, parameters, child, name="R")
+        fitted = pybamm.ParameterValues(dict.fromkeys(self.NAMES, "[input]"))
+        processed = fitted.process_symbol(interp)
+        assert processed == self._fitted(child)
+        assert processed.create_copy() == processed
+        fixed = pybamm.ParameterValues(self._inputs()).process_symbol(interp)
+        assert fixed == pybamm.Interpolant(
+            self.KNOTS, np.array(self.VALUES), child, name="R"
+        )
+
+    def test_errors(self):
+        child = pybamm.StateVector(slice(0, 1))
+        values = [pybamm.InputParameter(name) for name in self.NAMES]
+        with pytest.raises(ValueError, match=r"1D linear interpolation"):
+            pybamm.Interpolant(self.KNOTS, values, child, interpolator="cubic")
+        with pytest.raises(ValueError, match=r"1D linear interpolation"):
+            pybamm.Interpolant([self.KNOTS, self.KNOTS], values, [child, child])
+        with pytest.raises(ValueError, match=r"len\(y\)=3"):
+            pybamm.Interpolant(self.KNOTS, values[:3], child)
+        with pytest.raises(ValueError, match=r"monotonically increasing"):
+            pybamm.Interpolant(self.KNOTS[::-1], values, child)
+        wide = pybamm.InputParameter("wide", expected_size=2)
+        with pytest.raises(ValueError, match=r"should be a scalar"):
+            pybamm.Interpolant(self.KNOTS, [*values[:3], wide], child)
+        with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
+            self._fitted(child).diff(child)
+
+    def test_to_casadi_differentiates_by_slope_and_value_weights(self):
+        y = casadi.MX.sym("y")
+        inputs = {name: casadi.MX.sym(name) for name in self.NAMES}
+        expr = self._fitted(pybamm.StateVector(slice(0, 1))).to_casadi(
+            y=y, inputs=inputs
+        )
+        p = casadi.vertcat(*inputs.values())
+        f = casadi.Function(
+            "f", [y, p], [expr, casadi.jacobian(expr, y), casadi.jacobian(expr, p)]
+        )
+        # A quarter of the way along the segment between knots 1 and 2.
+        value, d_y, d_p = (np.array(o) for o in f(0.15, self.VALUES))
+        np.testing.assert_allclose(value, -1.3 + 0.25 * (2.9 + 1.3), rtol=1e-15)
+        np.testing.assert_allclose(d_y, (2.9 + 1.3) / 0.2, rtol=1e-14)
+        np.testing.assert_allclose(d_p, [[0.0, 0.75, 0.25, 0.0]], rtol=1e-15)
+
+    def test_to_from_json(self):
+        child = pybamm.StateVector(slice(0, 2))
+        interp = self._fitted(child)
+        json_dict = interp.to_json()
+        assert json_dict["y"] is None
+        json_dict["children"] = interp.children
+        assert pybamm.Interpolant._from_json(json_dict) == interp
+
+    def test_fitted_values_solve_with_sensitivities_as_on_casadi(self):
+        def solve(convert_to_format):
+            model = pybamm.BaseModel()
+            u = pybamm.Variable("u")
+            # Starts above the knots, then crosses them as it decays
+            model.rhs = {u: -self._fitted(u)}
+            model.initial_conditions = {u: pybamm.Scalar(0.75)}
+            model.variables = {"u": u}
+            model.convert_to_format = convert_to_format
+            pybamm.Discretisation().process_model(model)
+            return pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+                model,
+                np.linspace(0, 1, 11),
+                inputs=self._inputs(),
+                calculate_sensitivities=True,
+            )
+
+        rust, reference = solve("rust"), solve("casadi")
+        t = np.linspace(0, 1, 21)
+        np.testing.assert_allclose(rust["u"](t), reference["u"](t), rtol=1e-8)
+        for name in self.NAMES:
+            np.testing.assert_allclose(
+                rust["u"].sensitivities[name],
+                reference["u"].sensitivities[name],
+                rtol=1e-6,
+                atol=1e-10,
+            )
