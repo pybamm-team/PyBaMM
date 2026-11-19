@@ -1828,7 +1828,7 @@ class BaseModel:
     def check_for_time_derivatives(self):
         # Check that no variable time derivatives exist in the rhs equations
         for key, eq in self.rhs.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         "time derivative of variable found "
@@ -1842,7 +1842,7 @@ class BaseModel:
 
         # Check that no variable time derivatives exist in the algebraic equations
         for key, eq in self.algebraic.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         f"time derivative of variable found ({node}) in algebraic"

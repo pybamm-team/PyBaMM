@@ -655,7 +655,7 @@ class Discretisation:
         """
         div_children = []
         for equation in itertools.chain(model.rhs.values(), model.algebraic.values()):
-            for symbol in equation.pre_order():
+            for symbol in equation.pre_order(unique=True):
                 if isinstance(symbol, pybamm.Divergence):
                     div_children.append(symbol.child)
 
