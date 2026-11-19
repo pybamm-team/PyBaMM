@@ -8,12 +8,14 @@ import re
 import numpy as np
 import pytest
 import sympy
+from hypothesis import given
 from scipy.sparse import coo_matrix, csr_matrix
 
 import pybamm
 from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise_kernel import decode, encode
 from pybamm.expression_tree.symbol import domain_size
+from tests.strategies.symbols import symbols
 
 
 class TestDomainSize:
@@ -281,6 +283,38 @@ class TestSymbol:
             assert node.name == expect
         for node, expect in zip(exp.post_order(), expected_postorder, strict=False):
             assert node.name == expect
+
+    def test_pre_order_unique_yields_each_node_once_in_first_order(self):
+        a = pybamm.Symbol("a")
+        b = pybamm.Symbol("b")
+        shared = pybamm.Addition(a, b)
+        difference = pybamm.Subtraction(a, shared)
+        expr = pybamm.Multiplication(shared, difference)
+        assert [node.name for node in expr.pre_order()] == [
+            "*",
+            "+",
+            "a",
+            "b",
+            "-",
+            "a",
+            "+",
+            "a",
+            "b",
+        ]
+        unique = list(expr.pre_order(unique=True))
+        assert [id(node) for node in unique] == [
+            id(node) for node in (expr, shared, a, b, difference)
+        ]
+
+    @given(symbols(max_leaves=4), symbols(max_leaves=4))
+    def test_pre_order_unique_is_the_full_pre_order_without_repeats(self, left, right):
+        # Repeating a whole subtree repeats every node in it
+        root = pybamm.Symbol("root", children=[left, right, left])
+        first_occurrences = {}
+        for node in root.pre_order():
+            first_occurrences.setdefault(id(node), node)
+        unique = [id(node) for node in root.pre_order(unique=True)]
+        assert unique == list(first_occurrences)
 
     def test_symbol_diff(self):
         a = pybamm.Symbol("a")

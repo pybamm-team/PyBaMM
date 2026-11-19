@@ -853,6 +853,49 @@ class TestBaseSolver:
         np.testing.assert_array_equal(stacked.full(), expected.full())
         assert pybamm.solvers.base_solver.stack_inputs({}).shape == (0, 1)
 
+    @pytest.mark.parametrize("convert_to_format", ["rust", "casadi"])
+    def test_shared_time_switches_set_up_as_a_full_traversal_does(
+        self, monkeypatch, convert_to_format
+    ):
+        full_pre_order = pybamm.Symbol.pre_order
+
+        def solve(every_occurrence):
+            model = pybamm.BaseModel()
+            u = pybamm.Variable("u")
+            # Each switch recurs: an input-set step, a fixed step and a period
+            step = pybamm.t > pybamm.InputParameter("t_switch")
+            fixed = pybamm.t > 0.5
+            wave = pybamm.t % pybamm.InputParameter("period")
+            model.rhs = {u: -u * (1 + step + fixed + wave) + step * fixed + wave}
+            model.initial_conditions = {u: 1}
+            model.variables = {"u": u}
+            model.convert_to_format = convert_to_format
+            pybamm.Discretisation().process_model(model)
+            with monkeypatch.context() as patch:
+                if every_occurrence:
+                    patch.setattr(
+                        pybamm.Symbol,
+                        "pre_order",
+                        lambda self, unique=False: full_pre_order(self),
+                    )
+                solution = pybamm.IDAKLUSolver().solve(
+                    model, [0, 3], inputs={"t_switch": 1.0, "period": 0.7}
+                )
+            return model, solution
+
+        (model, solution), (full, full_solution) = solve(False), solve(True)
+        # The full traversal meets the period more than once, to the same effect
+        assert len(model.discontinuity_periods_eval) == 1
+        assert len(full.discontinuity_periods_eval) > 1
+        assert len(model.t_discon_constant_symbols) == 1
+        assert len(full.t_discon_constant_symbols) > 1
+        assert [(e.name, e.expression) for e in model.events] == [
+            (e.name, e.expression) for e in full.events
+        ]
+        assert len(solution.sub_solutions) == len(full_solution.sub_solutions)
+        np.testing.assert_array_equal(solution.t, full_solution.t)
+        np.testing.assert_array_equal(solution.y, full_solution.y)
+
     @pytest.mark.parametrize(
         ("inputs", "expected"),
         [

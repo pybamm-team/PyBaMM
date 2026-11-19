@@ -967,9 +967,16 @@ class Symbol:
 
         return new_node, counter
 
-    def pre_order(self):
+    def pre_order(self, unique: bool = False):
         """
         returns an iterable that steps through the tree in pre-order fashion.
+
+        Parameters
+        ----------
+        unique : bool, optional
+            Whether to yield each node object once, skipping its later occurrences
+            under other parents, and so their subtrees (default False). The nodes
+            come in the order of their first occurrence.
 
         Examples
         --------
@@ -983,8 +990,14 @@ class Symbol:
         b
         """
         stack = [self]
+        seen: set[int] = set()
         while stack:
             node = stack.pop()
+            if unique:
+                # By identity: a repeated object's subtree has already been yielded
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
             yield node
             stack.extend(reversed(node._children))
 

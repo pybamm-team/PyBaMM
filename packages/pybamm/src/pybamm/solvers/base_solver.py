@@ -853,9 +853,10 @@ class BaseSolver:
         # with their evaluators
         discontinuity_periods = []
 
+        # Each node once: what a repeat adds, events and stops, is already deduplicated
         for symbol in itertools.chain(
-            model.concatenated_rhs.pre_order(),
-            model.concatenated_algebraic.pre_order(),
+            model.concatenated_rhs.pre_order(unique=True),
+            model.concatenated_algebraic.pre_order(unique=True),
         ):
             if isinstance(symbol, _Heaviside):
                 if symbol.right == pybamm.t:
