@@ -853,6 +853,27 @@ class TestBaseSolver:
         np.testing.assert_array_equal(stacked.full(), expected.full())
         assert pybamm.solvers.base_solver.stack_inputs({}).shape == (0, 1)
 
+    @pytest.mark.parametrize(
+        ("inputs", "expected"),
+        [
+            ({"a": 2.0, "b": np.float64(-1.0), "c": 4}, [2.0, -1.0, 4.0]),
+            (
+                {"a": np.array([[1.0, 2.0], [3.0, 4.0]]), "b": np.eye(2)},
+                [1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 1.0],
+            ),
+            (
+                {"a": 2.0, "b": np.array([4.0, 5.0]), "c": casadi.DM([6.0, 7.0])},
+                [2.0, 4.0, 5.0, 6.0, 7.0],
+            ),
+            ({}, []),
+        ],
+        ids=["scalars", "one-shape", "mixed-shapes", "empty"],
+    )
+    def test_flatten_inputs_concatenates_in_key_order(self, inputs, expected):
+        flat = pybamm.solvers.base_solver.flatten_inputs(inputs)
+        assert flat.dtype == np.float64
+        np.testing.assert_array_equal(flat, expected)
+
     def test_rhs_jacobian_only_for_solvers_that_use_it(self):
         model = pybamm.lithium_ion.SPM()
         sim = pybamm.Simulation(model)
