@@ -138,9 +138,8 @@ impl ParamRegistry {
                 Node::InputInterpolant1DLinear { data, .. }
                 | Node::InputInterpolant1DLinearDeriv { data, .. }
                 | Node::InputInterpolant1DLinearTangent { data, .. } => {
-                    let ordinates = data.knots.len();
-                    registry.reserve(param_index(data.index + ordinates - 1)?);
-                    ordinate_extent = ordinate_extent.max(data.offset + ordinates);
+                    registry.reserve(param_index(data.index_extent() - 1)?);
+                    ordinate_extent = ordinate_extent.max(data.input_extent());
                 },
                 _ => {},
             }
@@ -736,8 +735,12 @@ mod tests {
             width: 1,
         });
         let x = arena.alloc(Node::Scalar(0.5));
-        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], 4, 6)
-            .expect("valid table");
+        let data = crate::node::InputInterpolantData::try_new(
+            vec![0.0, 1.0, 2.0],
+            vec![4, 6, 5],
+            vec![8, 6, 7],
+        )
+        .expect("valid table");
         let _ = arena.alloc(Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: x,

@@ -208,30 +208,23 @@ impl ExprGraph {
         Ok(CompiledExpr::new(dag))
     }
 
-    /// The registration index and packed offset the run of `values` starts at: scalar input
-    /// parameters, each registered and packed straight after the one before.
-    fn scalar_input_run(&self, values: &[NodeId]) -> PyResult<(usize, usize)> {
-        let slot_of = |id: NodeId| match self.arena[id] {
-            Node::InputParameter {
-                index,
-                offset,
-                width: 1,
-                ..
-            } => Some((index, offset)),
-            _ => None,
-        };
-        let first = values.first().and_then(|&id| slot_of(id));
-        for (knot, &id) in values.iter().enumerate() {
-            let (slot, expected) = (slot_of(id), first.map(|(i, o)| (i + knot, o + knot)));
-            if slot.is_none() || slot != expected {
-                return Err(PyValueError::new_err(format!(
-                    "interpolant_1d_linear_inputs: value {knot} is not a scalar input parameter \
-                     registered straight after the one before it"
-                )));
-            }
-        }
-        // An empty run reaches the knot check, which refuses fewer than two.
-        Ok(first.unwrap_or_default())
+    /// The registration indices and packed offsets of `values`, each a scalar input parameter.
+    fn scalar_input_slots(&self, values: &[NodeId]) -> PyResult<(Vec<usize>, Vec<usize>)> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(knot, &id)| match self.arena[id] {
+                Node::InputParameter {
+                    index,
+                    offset,
+                    width: 1,
+                    ..
+                } => Ok((index, offset)),
+                _ => Err(PyValueError::new_err(format!(
+                    "interpolant_1d_linear_inputs: value {knot} is not a scalar input parameter"
+                ))),
+            })
+            .collect()
     }
 }
 
@@ -461,7 +454,8 @@ impl ExprGraph {
 
     /// Build a 1D linear interpolant whose ordinates are scalar input parameters.
     ///
-    /// `values` holds one per knot, registered one after another, so each can be fitted.
+    /// `values` holds one scalar input parameter per knot, in any registration order, so each
+    /// can be fitted.
     fn interpolant_1d_linear_inputs(
         slf: Py<Self>,
         py: Python<'_>,
@@ -478,8 +472,9 @@ impl ExprGraph {
                 x_data.len()
             )));
         }
-        let (index, offset) = Self::borrow_graph(&slf, py)?.scalar_input_run(&value_ids)?;
-        let data = InputInterpolantData::try_new(x_data, index, offset).map_err(core_err_to_py)?;
+        let (indices, offsets) = Self::borrow_graph(&slf, py)?.scalar_input_slots(&value_ids)?;
+        let data =
+            InputInterpolantData::try_new(x_data, indices, offsets).map_err(core_err_to_py)?;
         let node = Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: child_id,

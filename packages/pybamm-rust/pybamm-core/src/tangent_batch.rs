@@ -501,7 +501,8 @@ fn exec<const K: usize>(
             for (lanes, &x) in out.iter_mut().zip(&primal[src.index()..]) {
                 // One knot search per element serves the seeds of every lane.
                 let (lo, t) = locate_fraction(&interp.knots, x);
-                let (below, above) = seeds[(interp.index + lo) * K..][..2 * K].split_at(K);
+                let [below, above] =
+                    [lo, lo + 1].map(|knot| &seeds[interp.indices[knot] * K..][..K]);
                 for ((o, &y0), &y1) in lanes.iter_mut().zip(below).zip(above) {
                     *o = lerp(y0, y1, t);
                 }
@@ -869,7 +870,7 @@ mod tests {
 
     #[test]
     fn an_input_interpolants_ordinate_columns_batch_bit_for_bit() {
-        // `[q * table(y0), table(y)]`, eleven ordinates registered after `q`.
+        // `[q * table(y0), table(y)]`, eleven ordinates registered after `q` in reverse.
         let n_knots = 11_usize;
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
@@ -881,8 +882,9 @@ mod tests {
             width: 1,
         });
         let knots: Vec<f64> = (0..n_knots).map(|i| 0.1 * i as f64).collect();
-        let data =
-            Box::new(crate::node::InputInterpolantData::try_new(knots, 1, 1).expect("valid table"));
+        let slots: Vec<usize> = (1..=n_knots).rev().collect();
+        let data = crate::node::InputInterpolantData::try_new(knots, slots.clone(), slots);
+        let data = Box::new(data.expect("valid table"));
         let of_y0 = arena.alloc(Node::InputInterpolant1DLinear {
             data: data.clone(),
             child: y0,

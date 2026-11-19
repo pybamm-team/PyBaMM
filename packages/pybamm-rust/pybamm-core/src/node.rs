@@ -34,7 +34,7 @@ pub struct InterpolantData {
 
 /// Knots of a 1-D linear interpolant whose ordinates are scalar input parameters.
 ///
-/// Knot `i` reads packed input `offset + i`, the parameter registered at `index + i`.
+/// Knot `i` reads packed input `offsets[i]`, the parameter registered at `indices[i]`.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serialize",
@@ -43,8 +43,8 @@ pub struct InterpolantData {
 )]
 pub struct InputInterpolantData {
     pub(crate) knots: Vec<f64>,
-    pub(crate) index: usize,
-    pub(crate) offset: usize,
+    pub(crate) indices: Vec<usize>,
+    pub(crate) offsets: Vec<usize>,
 }
 
 /// Breakpoints and per-interval coefficients of a 1-D cubic interpolant.
@@ -152,8 +152,8 @@ persisted_via_constructor!(PersistedInterpolant => InterpolantData::try_new(
 #[cfg(feature = "serialize")]
 persisted_via_constructor!(PersistedInputInterpolant => InputInterpolantData::try_new(
     knots: Vec<f64>,
-    index: usize,
-    offset: usize,
+    indices: Vec<usize>,
+    offsets: Vec<usize>,
 ));
 #[cfg(feature = "serialize")]
 persisted_via_constructor!(PersistedCubicInterpolant => CubicInterpolantData::try_new(
@@ -348,11 +348,15 @@ fn check_linear_knots(x_data: &[f64]) -> Result<(), CoreError> {
 }
 
 impl InputInterpolantData {
-    /// Build the table of `knots.len()` scalar parameters registered from `index`, packed
-    /// from `offset`.
+    /// Build the table whose knot `i` reads the scalar parameter registered at `indices[i]`
+    /// and packed at `offsets[i]`, in any order.
     ///
     /// Knots follow [`InterpolantData::try_new`], and there are at least two of them.
-    pub fn try_new(knots: Vec<f64>, index: usize, offset: usize) -> Result<Self, CoreError> {
+    pub fn try_new(
+        knots: Vec<f64>,
+        indices: Vec<usize>,
+        offsets: Vec<usize>,
+    ) -> Result<Self, CoreError> {
         if knots.len() < 2 {
             return Err(CoreError::Interpolant(format!(
                 "an input interpolant needs at least 2 knots, got {}",
@@ -360,30 +364,52 @@ impl InputInterpolantData {
             )));
         }
         check_linear_knots(&knots)?;
-        // The tape addresses inputs and parameters by `u32`.
-        let fits = |first: usize| {
-            first
-                .checked_add(knots.len())
-                .is_some_and(|end| u32::try_from(end).is_ok())
-        };
-        if !fits(index) || !fits(offset) {
+        if indices.len() != knots.len() || offsets.len() != knots.len() {
             return Err(CoreError::Interpolant(format!(
-                "an input interpolant's {} ordinates from index {index} and offset {offset} \
-                 pass the tape's u32 index range",
+                "an input interpolant needs an index and an offset per knot, got {} and {} \
+                 for {} knots",
+                indices.len(),
+                offsets.len(),
                 knots.len()
+            )));
+        }
+        // The tape addresses inputs and parameters by `u32`, and sizes each space past its last.
+        let past_tape = |slot: &&usize| {
+            slot.checked_add(1)
+                .is_none_or(|end| u32::try_from(end).is_err())
+        };
+        if let Some(slot) = indices.iter().chain(&offsets).find(past_tape) {
+            return Err(CoreError::Interpolant(format!(
+                "an input interpolant's ordinate slot {slot} passes the tape's u32 index range"
             )));
         }
         Ok(Self {
             knots,
-            index,
-            offset,
+            indices,
+            offsets,
         })
     }
 
-    /// The window of `values` holding this table's ordinates, `first` being `index` or `offset`.
+    /// Knot `knot`'s ordinate, from the packed `inputs`.
     #[inline]
-    pub(crate) fn ordinates<'a>(&self, values: &'a [f64], first: usize) -> &'a [f64] {
-        &values[first..first + self.knots.len()]
+    pub(crate) fn ordinate(&self, inputs: &[f64], knot: usize) -> f64 {
+        inputs[self.offsets[knot]]
+    }
+
+    /// Knot `knot`'s parameter seed, from `dp`, which is indexed by registration.
+    #[inline]
+    pub(crate) fn seed(&self, dp: &[f64], knot: usize) -> f64 {
+        dp[self.indices[knot]]
+    }
+
+    /// One past the highest packed offset an ordinate is read from.
+    pub(crate) fn input_extent(&self) -> usize {
+        self.offsets.iter().max().map_or(0, |offset| offset + 1)
+    }
+
+    /// One past the highest registration index an ordinate holds.
+    pub(crate) fn index_extent(&self) -> usize {
+        self.indices.iter().max().map_or(0, |index| index + 1)
     }
 }
 
@@ -900,8 +926,8 @@ pub(crate) fn structural_hash<H: Hasher>(node: &Node, hasher: &mut H) {
             for v in &data.knots {
                 v.to_bits().hash(hasher);
             }
-            data.index.hash(hasher);
-            data.offset.hash(hasher);
+            data.indices.hash(hasher);
+            data.offsets.hash(hasher);
         },
         Node::Interpolant1DCubic { data, .. } | Node::Interpolant1DCubicDeriv { data, .. } => {
             for v in &data.breakpoints {
@@ -1117,24 +1143,30 @@ mod tests {
 
     #[test]
     fn input_interpolant_try_new_takes_two_or_more_knots_in_the_tapes_range() {
-        /// Knots, registration index, packed offset, and whether the table is valid.
-        type Case = (&'static [f64], usize, usize, bool);
-        let past_u32 = u32::MAX as usize - 1;
-        let cases: [Case; 9] = [
-            (&[0.0, 1.0, 3.0], 0, 0, true),
-            (&[0.0, 1.0, 1.0, 2.0], 4, 7, true),
+        /// Knots, registration indices, packed offsets, and whether the table is valid.
+        type Case = (&'static [f64], &'static [usize], &'static [usize], bool);
+        const LAST: usize = u32::MAX as usize - 1;
+        const PAST: usize = u32::MAX as usize;
+        let cases: [Case; 12] = [
+            (&[0.0, 1.0, 3.0], &[0, 1, 2], &[0, 1, 2], true),
+            // Out of order, and one parameter the ordinate of two knots.
+            (&[0.0, 1.0, 1.0, 2.0], &[6, 4, 9, 4], &[7, 2, 3, 7], true),
+            (&[0.0, 1.0], &[LAST, 0], &[0, LAST], true),
             // One ordinate has no segment to interpolate along.
-            (&[1.0], 0, 0, false),
-            (&[], 0, 0, false),
-            (&[0.0, 2.0, 1.0], 0, 0, false),
-            (&[0.0, f64::INFINITY], 0, 0, false),
-            (&[0.0, 0.0, 1.0], 0, 0, false),
-            (&[0.0, 1.0], past_u32, 0, false),
-            (&[0.0, 1.0], 0, past_u32, false),
+            (&[1.0], &[0], &[0], false),
+            (&[], &[], &[], false),
+            (&[0.0, 2.0, 1.0], &[0, 1, 2], &[0, 1, 2], false),
+            (&[0.0, f64::INFINITY], &[0, 1], &[0, 1], false),
+            (&[0.0, 0.0, 1.0], &[0, 1, 2], &[0, 1, 2], false),
+            (&[0.0, 1.0], &[0], &[0, 1], false),
+            (&[0.0, 1.0], &[0, 1], &[0, 1, 2], false),
+            (&[0.0, 1.0], &[0, PAST], &[0, 1], false),
+            (&[0.0, 1.0], &[0, 1], &[PAST, 1], false),
         ];
-        for (knots, index, offset, valid) in cases {
-            let label = format!("{knots:?} from index {index}, offset {offset}");
-            let result = InputInterpolantData::try_new(knots.to_vec(), index, offset);
+        for (knots, indices, offsets, valid) in cases {
+            let label = format!("{knots:?} at indices {indices:?}, offsets {offsets:?}");
+            let result =
+                InputInterpolantData::try_new(knots.to_vec(), indices.to_vec(), offsets.to_vec());
             assert_validated(result, valid, is_interpolant, &label);
         }
     }
@@ -1437,7 +1469,12 @@ mod persisted_tests {
                 .expect("valid step"),
         );
         round_trip(
-            &InputInterpolantData::try_new(vec![0.0, 1.0, 1.0, 2.0], 3, 5).expect("valid table"),
+            &InputInterpolantData::try_new(
+                vec![0.0, 1.0, 1.0, 2.0],
+                vec![3, 5, 4, 3],
+                vec![5, 9, 6, 5],
+            )
+            .expect("valid table"),
         );
         round_trip(
             &CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[1.0, 2.0, 3.0, 4.0]])
@@ -1464,8 +1501,11 @@ mod persisted_tests {
         let bytes = bincode::serialize(&array_short).expect("serialise");
         assert!(bincode::deserialize::<ArrayData>(&bytes).is_err());
 
-        let input_one_knot = (vec![0.0], 0usize, 0usize);
+        let input_one_knot = (vec![0.0], vec![0usize], vec![0usize]);
         let bytes = bincode::serialize(&input_one_knot).expect("serialise");
+        assert!(bincode::deserialize::<InputInterpolantData>(&bytes).is_err());
+        let input_short_indices = (vec![0.0, 1.0], vec![0usize], vec![0usize, 1]);
+        let bytes = bincode::serialize(&input_short_indices).expect("serialise");
         assert!(bincode::deserialize::<InputInterpolantData>(&bytes).is_err());
 
         let cubic_short = (vec![0.0, 1.0, 2.0], vec![[0.0; 4]]);

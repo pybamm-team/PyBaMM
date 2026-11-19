@@ -148,19 +148,23 @@ pub(crate) fn lerp(y0: f64, y1: f64, t: f64) -> f64 {
     y0 + t * (y1 - y0)
 }
 
-/// Linear interpolation of `values`, one per knot of at least two, extending the boundary
-/// segment outside the domain (no flat clamp).
+/// Linear interpolation over knots (at least two) whose ordinates `ordinate` reads by knot,
+/// extending the boundary segment outside the domain (no flat clamp).
 #[inline(always)]
-pub(crate) fn interp_linear_1d_over(knots: &[f64], values: &[f64], x: f64) -> f64 {
+pub(crate) fn interp_linear_1d_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64) -> f64 {
     let (lo, t) = locate_fraction(knots, x);
-    lerp(values[lo], values[lo + 1], t)
+    lerp(ordinate(lo), ordinate(lo + 1), t)
 }
 
-/// Slope of [`interp_linear_1d_over`] at `x`, as [`InterpolantData`] pre-computes its slopes.
+/// Slope of [`interp_linear_1d_by`] at `x`, as [`InterpolantData`] pre-computes its slopes.
 #[inline(always)]
-pub(crate) fn interp_linear_1d_slope_over(knots: &[f64], values: &[f64], x: f64) -> f64 {
+pub(crate) fn interp_linear_1d_slope_by(
+    knots: &[f64],
+    x: f64,
+    ordinate: impl Fn(usize) -> f64,
+) -> f64 {
     let lo = locate_segment(knots, x);
-    (values[lo + 1] - values[lo]) / (knots[lo + 1] - knots[lo])
+    (ordinate(lo + 1) - ordinate(lo)) / (knots[lo + 1] - knots[lo])
 }
 
 /// Linear interpolation of a table's own ordinates; a single knot is a constant.
@@ -170,7 +174,7 @@ pub(crate) fn interp_linear_1d(table: &InterpolantData, x: f64) -> f64 {
     if x_data.len() == 1 {
         return y_data[0];
     }
-    interp_linear_1d_over(x_data, y_data, x)
+    interp_linear_1d_by(x_data, x, |knot| y_data[knot])
 }
 
 /// Slope of the linear interpolant at `x`, from the table's pre-computed slopes.
@@ -844,8 +848,8 @@ fn eval_instructions(
                 len,
             } => {
                 let interp = &consts.input_interpolants[interp_idx.index()];
-                let values = interp.ordinates(ctx.primal().inputs, interp.offset);
-                let f = |x| interp_linear_1d_over(&interp.knots, values, x);
+                let inputs = ctx.primal().inputs;
+                let f = |x| interp_linear_1d_by(&interp.knots, x, |k| interp.ordinate(inputs, k));
                 unary_apply(buf, f, src.index(), dst.index(), len.index());
             },
 
@@ -856,8 +860,9 @@ fn eval_instructions(
                 len,
             } => {
                 let interp = &consts.input_interpolants[interp_idx.index()];
-                let values = interp.ordinates(ctx.primal().inputs, interp.offset);
-                let f = |x| interp_linear_1d_slope_over(&interp.knots, values, x);
+                let inputs = ctx.primal().inputs;
+                let ordinate = |k| interp.ordinate(inputs, k);
+                let f = |x| interp_linear_1d_slope_by(&interp.knots, x, ordinate);
                 unary_apply(buf, f, src.index(), dst.index(), len.index());
             },
 
@@ -870,8 +875,7 @@ fn eval_instructions(
                 let interp = &consts.input_interpolants[interp_idx.index()];
                 // No parameter seeds is a zero seed, as for `LoadTangentParameter`.
                 if let Some(dp) = ctx.tangent.and_then(|tangent| tangent.dp) {
-                    let seeds = interp.ordinates(dp, interp.index);
-                    let f = |x| interp_linear_1d_over(&interp.knots, seeds, x);
+                    let f = |x| interp_linear_1d_by(&interp.knots, x, |k| interp.seed(dp, k));
                     unary_apply(buf, f, src.index(), dst.index(), len.index());
                 } else {
                     buf[dst.index()..dst.index() + len.index()].fill(0.0);
@@ -1622,13 +1626,19 @@ mod tests {
             0.7,
             1.9,
         ];
-        // The ordinates sit after two inputs the table does not read.
-        let inputs: Vec<f64> = [9.0, -9.0].into_iter().chain(ordinates).collect();
+        // The ordinates sit out of knot order, among two inputs the table does not read.
+        let offsets = vec![3, 5, 6, 1, 4];
+        let mut inputs = vec![9.0, 0.0, -9.0, 0.0, 0.0, 0.0, 0.0];
+        for (&offset, &ordinate) in offsets.iter().zip(&ordinates) {
+            inputs[offset] = ordinate;
+        }
         let fixed = Box::new(
             InterpolantData::try_new(knots.to_vec(), ordinates.to_vec()).expect("valid table"),
         );
-        let input =
-            Box::new(InputInterpolantData::try_new(knots.to_vec(), 2, 2).expect("valid table"));
+        let input = Box::new(
+            InputInterpolantData::try_new(knots.to_vec(), offsets.clone(), offsets)
+                .expect("valid table"),
+        );
 
         let n = xs.len();
         let mut arena = Arena::new();

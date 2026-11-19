@@ -990,8 +990,10 @@ mod tests {
                     1,
                 );
             }
-            let data = crate::node::InputInterpolantData::try_new(knots.clone(), first, first)
-                .expect("valid table");
+            let slots: Vec<usize> = (first..first + n_knots).collect();
+            let data =
+                crate::node::InputInterpolantData::try_new(knots.clone(), slots.clone(), slots)
+                    .expect("valid table");
             arena.alloc(Node::InputInterpolant1DLinear {
                 data: Box::new(data),
                 child,

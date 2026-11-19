@@ -2179,7 +2179,8 @@ mod tests {
         let cubic = CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[0.0; 4]]).expect("valid");
         let nd =
             NdInterpolantData::try_new(vec![vec![0.0, 1.0]; 2], vec![0.0; 4], 2).expect("valid");
-        let input = Box::new(InputInterpolantData::try_new(vec![0.0, 1.0], 0, 0).expect("valid"));
+        let input = InputInterpolantData::try_new(vec![0.0, 1.0], vec![0, 1], vec![0, 1]);
+        let input = Box::new(input.expect("valid"));
         for (kind, node) in [
             (
                 "InputInterpolant1DLinearDeriv",

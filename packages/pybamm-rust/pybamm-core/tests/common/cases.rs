@@ -61,8 +61,9 @@ pub const ALL_EXTRAS: &[Extra] = &[
 /// Widths of the [`Extra::Inputs`] leaves, packed in order.
 const INPUT_WIDTHS: [usize; 3] = [1, 2, 3];
 const N_INPUTS: usize = 6;
-/// Packed offset of the width-2 input, whose two values an input interpolant reads as ordinates.
-const INPUT_TABLE_OFFSET: usize = 1;
+/// Packed offsets of the width-2 input's two values, which an input interpolant reads as its
+/// ordinates, last first.
+const INPUT_TABLE_OFFSETS: [usize; 2] = [2, 1];
 /// Literal exponents for [`Extra::Pow`]: some `simplify` lowers, some it leaves as `pow`.
 const POW_EXPONENTS: [f64; 6] = [2.0, 3.0, 4.0, -1.0, -2.0, 0.5];
 
@@ -158,7 +159,7 @@ enum ExprSpec {
     },
     InputInterpolant1DLinear {
         knots: Vec<f64>,
-        offset: usize,
+        offsets: Vec<usize>,
         child: Box<Self>,
     },
     SparseMatMul {
@@ -282,14 +283,19 @@ fn lower_expr(arena: &mut Arena, spec: &ExprSpec) -> NodeId {
         // No case seeds parameters, so the ordinates' registration index is never read.
         ExprSpec::InputInterpolant1DLinear {
             knots,
-            offset,
+            offsets,
             child,
         } => {
             let child = lower_expr(arena, child);
+            let indices = vec![0; offsets.len()];
             arena.alloc(Node::InputInterpolant1DLinear {
                 data: Box::new(
-                    pybamm_core::InputInterpolantData::try_new(knots.clone(), 0, *offset)
-                        .expect("valid interpolant"),
+                    pybamm_core::InputInterpolantData::try_new(
+                        knots.clone(),
+                        indices,
+                        offsets.clone(),
+                    )
+                    .expect("valid interpolant"),
                 ),
                 child,
             })
@@ -807,7 +813,7 @@ fn structural_entry(
             let spec = if extras.contains(&Extra::Inputs) && next_byte().is_multiple_of(2) {
                 ExprSpec::InputInterpolant1DLinear {
                     knots,
-                    offset: INPUT_TABLE_OFFSET,
+                    offsets: INPUT_TABLE_OFFSETS.to_vec(),
                     child,
                 }
             } else {
