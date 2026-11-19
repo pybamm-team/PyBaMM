@@ -305,6 +305,7 @@ impl Differentiator<'_> {
             | Node::Interpolant1DLinearDeriv { .. }
             | Node::InputInterpolant1DLinearDeriv { .. }
             | Node::InputInterpolant1DLinearTangent { .. }
+            | Node::ExprInterpolant1DLinearDeriv { .. }
             | Node::Interpolant1DCubicDeriv { .. }
             | Node::InterpolantNdPartial { .. }
             | Node::ReduceArgSelect { .. } => arena.alloc(Node::zero(width)),
@@ -550,6 +551,29 @@ impl Differentiator<'_> {
                 }
             },
 
+            // Linear in its ordinates, so their share of the tangent is the same table read
+            // over their tangents.
+            Node::ExprInterpolant1DLinear {
+                ref data,
+                values,
+                child,
+            } => {
+                let [d_values, d_child] = self.ready([values, child])?;
+                let data = data.clone();
+                let slope = arena.alloc(Node::ExprInterpolant1DLinearDeriv {
+                    data: data.clone(),
+                    values,
+                    child,
+                });
+                let by_argument = arena.alloc(Node::Mul(slope, d_child));
+                let by_ordinates = arena.alloc(Node::ExprInterpolant1DLinear {
+                    data,
+                    values: d_values,
+                    child,
+                });
+                arena.alloc(Node::Add(by_argument, by_ordinates))
+            },
+
             Node::Interpolant1DCubic { ref data, child } => {
                 let [d_child] = self.ready([child])?;
                 let data = data.clone();
@@ -627,8 +651,8 @@ mod tests {
     use crate::arena::{Dag, DagRef};
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{
-        ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
-        NdInterpolantData, Ordinate, Shape,
+        ArrayData, CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData,
+        InterpolantData, NdInterpolantData, Ordinate, Shape,
     };
     use crate::simplify::{cse, dce, simplify, simplify_pipeline};
     use crate::zero_propagate::zero_propagate;
@@ -733,6 +757,57 @@ mod tests {
         let unseeded = TangentInputs::default();
         let out = by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &unseeded);
         assert_eq!(out, [0.0]);
+    }
+
+    #[test]
+    fn an_expr_interpolant_differentiates_by_its_slope_and_its_values_weights() {
+        // f = table(y0) over knots [0, 1, 3], its values [p0, p0 + p1, p2 * y1].
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
+        let p: Vec<NodeId> = (0..3)
+            .map(|i| {
+                arena.alloc(Node::InputParameter {
+                    name: format!("p{i}"),
+                    index: i,
+                    offset: i,
+                    width: 1,
+                })
+            })
+            .collect();
+        let sum = arena.alloc(Node::Add(p[0], p[1]));
+        let scaled = arena.alloc(Node::Mul(p[2], y1));
+        let values = arena.alloc(Node::Concat(vec![p[0], sum, scaled]));
+        let data = ExprInterpolantData::try_new(vec![0.0, 1.0, 3.0]).expect("valid knots");
+        let root = arena.alloc(Node::ExprInterpolant1DLinear {
+            data: Box::new(data),
+            values,
+            child: y0,
+        });
+        let (y, inputs) = ([1.5, 2.0], [2.0, 3.0, 0.5]);
+
+        // Values [2, 5, 1]: a quarter of the way along the second segment, of slope -2, whose
+        // upper value moves with y1 by p2.
+        let t = 0.25;
+        let by_state = [-2.0, t * 0.5];
+        assert_eq!(forward_gradient(&arena, root, &y, &inputs), by_state);
+        assert_eq!(reverse_gradient(&arena, root, &y, &inputs), by_state);
+
+        let by_params = compile_tangent_pipeline(&arena, root, true);
+        let mut scratch = vec![0.0; by_params.scratch_len()];
+        let columns: Vec<f64> = (0..inputs.len())
+            .map(|param| {
+                let mut dp = [0.0; 3];
+                dp[param] = 1.0;
+                let seed = TangentInputs {
+                    dy: None,
+                    dp: Some(&dp),
+                };
+                by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &seed)[0]
+            })
+            .collect();
+        // p0 and p1 move the lower value, and p2 the upper one by y1.
+        assert_eq!(columns, [1.0 - t, 1.0 - t, t * 2.0]);
     }
 
     #[test]

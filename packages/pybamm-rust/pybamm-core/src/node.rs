@@ -44,6 +44,17 @@ pub struct InputInterpolantData {
     pub(crate) ordinates: Vec<Ordinate>,
 }
 
+/// Knots of a 1-D linear interpolant whose ordinates are another node's values, one per knot.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "PersistedExprInterpolant")
+)]
+pub struct ExprInterpolantData {
+    pub(crate) knots: Vec<f64>,
+}
+
 /// Where one knot of an [`InputInterpolantData`] reads its ordinate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
@@ -160,6 +171,10 @@ persisted_via_constructor!(PersistedInterpolant => InterpolantData::try_new(
 persisted_via_constructor!(PersistedInputInterpolant => InputInterpolantData::try_new(
     knots: Vec<f64>,
     ordinates: Vec<Ordinate>,
+));
+#[cfg(feature = "serialize")]
+persisted_via_constructor!(PersistedExprInterpolant => ExprInterpolantData::try_new(
+    knots: Vec<f64>,
 ));
 #[cfg(feature = "serialize")]
 persisted_via_constructor!(PersistedCubicInterpolant => CubicInterpolantData::try_new(
@@ -450,6 +465,15 @@ impl InputInterpolantData {
     }
 }
 
+impl ExprInterpolantData {
+    /// Build the table over `knots`, which follow [`InterpolantData::try_new`] and are at
+    /// least two.
+    pub fn try_new(knots: Vec<f64>) -> Result<Self, CoreError> {
+        check_two_or_more_knots(&knots, "an expression interpolant")?;
+        Ok(Self { knots })
+    }
+}
+
 impl CubicInterpolantData {
     /// Build a 1D cubic table from flat row-major coefficients `[c0,c1,c2,c3, c0,...]`.
     pub fn try_from_flat(breakpoints: Vec<f64>, coeffs: &[f64]) -> Result<Self, CoreError> {
@@ -710,6 +734,20 @@ pub enum Node {
         data: Box<InputInterpolantData>,
         child: NodeId,
     },
+
+    /// 1-D linear interpolation over fixed knots, its ordinates the elements of `values`.
+    ExprInterpolant1DLinear {
+        data: Box<ExprInterpolantData>,
+        values: NodeId,
+        child: NodeId,
+    },
+    /// Derivative of [`ExprInterpolant1DLinear`](Self::ExprInterpolant1DLinear) with respect
+    /// to its child.
+    ExprInterpolant1DLinearDeriv {
+        data: Box<ExprInterpolantData>,
+        values: NodeId,
+        child: NodeId,
+    },
 }
 
 /// Hand each child of `$node` to `$visit`, in declaration order.
@@ -793,6 +831,12 @@ macro_rules! visit_children {
             Node::ReduceArgSelect { basis, picker, .. } => {
                 $visit(basis);
                 $visit(picker);
+            },
+
+            Node::ExprInterpolant1DLinear { values, child, .. }
+            | Node::ExprInterpolant1DLinearDeriv { values, child, .. } => {
+                $visit(values);
+                $visit(child);
             },
         }
     };
@@ -1019,6 +1063,12 @@ pub(crate) fn structural_hash<H: Hasher>(node: &Node, hasher: &mut H) {
         | Node::MaxReduce(_)
         | Node::MinReduce(_) => {},
         Node::ReduceArgSelect { is_max, .. } => is_max.hash(hasher),
+        Node::ExprInterpolant1DLinear { data, .. }
+        | Node::ExprInterpolant1DLinearDeriv { data, .. } => {
+            for v in &data.knots {
+                v.to_bits().hash(hasher);
+            }
+        },
     }
     node.for_each_child(|c| c.hash(hasher));
 }
@@ -1063,6 +1113,12 @@ pub(crate) fn structurally_identical(a: &Node, b: &Node) -> bool {
                         .zip(&y.ordinates)
                         .all(|(a, b)| constant(a).to_bits() == constant(b).to_bits())
             },
+            (
+                Node::ExprInterpolant1DLinear { data: x, .. }
+                | Node::ExprInterpolant1DLinearDeriv { data: x, .. },
+                Node::ExprInterpolant1DLinear { data: y, .. }
+                | Node::ExprInterpolant1DLinearDeriv { data: y, .. },
+            ) => same_bits(&x.knots, &y.knots),
             (
                 Node::Interpolant1DCubic { data: x, .. }
                 | Node::Interpolant1DCubicDeriv { data: x, .. },
@@ -1256,6 +1312,22 @@ mod tests {
             let label = format!("{knots:?} reading {ordinates:?}");
             let result = InputInterpolantData::try_new(knots.to_vec(), ordinates);
             assert_validated(result, valid, is_interpolant, &label);
+        }
+    }
+
+    #[test]
+    fn expr_interpolant_try_new_takes_two_or_more_valid_knots() {
+        let cases: [(&[f64], bool); 6] = [
+            (&[0.0, 1.0], true),
+            (&[0.0, 1.0, 1.0, 2.0], true),
+            (&[1.0], false),
+            (&[], false),
+            (&[0.0, f64::NAN], false),
+            (&[0.0, 0.0, 1.0], false),
+        ];
+        for (knots, valid) in cases {
+            let result = ExprInterpolantData::try_new(knots.to_vec());
+            assert_validated(result, valid, is_interpolant, &format!("{knots:?}"));
         }
     }
 
@@ -1577,6 +1649,7 @@ mod persisted_tests {
             )
             .expect("valid table"),
         );
+        round_trip(&ExprInterpolantData::try_new(vec![0.0, 1.0, 1.0, 2.0]).expect("valid knots"));
         round_trip(
             &CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[1.0, 2.0, 3.0, 4.0]])
                 .expect("valid cubic"),
@@ -1608,6 +1681,10 @@ mod persisted_tests {
         let input_short = (vec![0.0, 1.0], vec![Ordinate::Constant(1.0)]);
         let bytes = bincode::serialize(&input_short).expect("serialise");
         assert!(bincode::deserialize::<InputInterpolantData>(&bytes).is_err());
+
+        let expr_one_knot = (vec![0.0],);
+        let bytes = bincode::serialize(&expr_one_knot).expect("serialise");
+        assert!(bincode::deserialize::<ExprInterpolantData>(&bytes).is_err());
 
         let cubic_short = (vec![0.0, 1.0, 2.0], vec![[0.0; 4]]);
         let bytes = bincode::serialize(&cubic_short).expect("serialise");

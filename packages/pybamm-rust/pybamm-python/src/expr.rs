@@ -12,9 +12,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use pybamm_core::{
-    Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, InputInterpolantData,
-    InterpolantData, NdInterpolantData, Node, NodeId, Ordinate, ParamIdx, ParamRegistry,
-    ReadExtents, Shape, validate,
+    Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, ExprInterpolantData,
+    InputInterpolantData, InterpolantData, NdInterpolantData, Node, NodeId, Ordinate, ParamIdx,
+    ParamRegistry, ReadExtents, Shape, infer_sizes, validate,
 };
 
 use crate::arrays;
@@ -208,26 +208,48 @@ impl ExprGraph {
         Ok(CompiledExpr::new(dag))
     }
 
-    /// Where each of `values` reads from, each a scalar input parameter or a constant.
-    fn ordinates(&self, values: &[NodeId]) -> PyResult<Vec<Ordinate>> {
+    /// Where each of `values` reads from, if every one is a scalar input parameter or a
+    /// constant.
+    fn ordinates(&self, values: &[NodeId]) -> Option<Vec<Ordinate>> {
         values
             .iter()
-            .enumerate()
-            .map(|(knot, &id)| match self.arena[id] {
+            .map(|&id| match self.arena[id] {
                 Node::InputParameter {
                     index,
                     offset,
                     width: 1,
                     ..
-                } => Ok(Ordinate::Input { index, offset }),
-                Node::Scalar(value) => Ok(Ordinate::Constant(value)),
-                _ => Err(PyValueError::new_err(format!(
-                    "interpolant_1d_linear_inputs: value {knot} is neither a scalar input \
-                     parameter nor a constant"
-                ))),
+                } => Some(Ordinate::Input { index, offset }),
+                Node::Scalar(value) => Some(Ordinate::Constant(value)),
+                _ => None,
             })
             .collect()
     }
+
+    /// `values` as one vector, refusing any that is not a single element.
+    fn scalar_concat(&mut self, values: Vec<NodeId>) -> PyResult<NodeId> {
+        let concat = self.arena.alloc(Node::Concat(values.clone()));
+        validate(&self.arena, [concat]).map_err(graph_err_to_py)?;
+        let widths = infer_sizes(&self.arena, &self.arena.topological_order(concat));
+        if let Some((knot, id)) = values
+            .iter()
+            .enumerate()
+            .find(|(_, id)| widths[id.index()] != 1)
+        {
+            return Err(PyValueError::new_err(format!(
+                "interpolant_1d_linear: value {knot} has width {}, not 1",
+                widths[id.index()]
+            )));
+        }
+        Ok(concat)
+    }
+}
+
+/// A linear interpolant's ordinates: numbers, or one expression per knot.
+#[derive(FromPyObject)]
+enum LinearOrdinates<'py> {
+    Fixed(Vec<f64>),
+    Exprs(Vec<Bound<'py, Expr>>),
 }
 
 /// Every node id of `arena`, in allocation order.
@@ -438,48 +460,53 @@ impl ExprGraph {
         Self::alloc_unary(slf, py, a, Node::MinReduce)
     }
 
+    /// Build a 1D linear interpolant over `x_data`.
+    ///
+    /// `y_data` holds its ordinates: numbers, or one scalar expression per knot. Scalar input
+    /// parameters and constants are read in place, the parameters in any registration order;
+    /// any other expression is evaluated as the table's values.
     fn interpolant_1d_linear(
         slf: Py<Self>,
         py: Python<'_>,
         x_data: Vec<f64>,
-        y_data: Vec<f64>,
+        y_data: LinearOrdinates<'_>,
         child: &Expr,
     ) -> PyResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
-        let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
-        let node = Node::Interpolant1DLinear {
-            data: Box::new(data),
-            child: child_id,
+        let values = match y_data {
+            LinearOrdinates::Fixed(y_data) => {
+                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                let node = Node::Interpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                };
+                return Self::alloc(slf, py, node);
+            },
+            LinearOrdinates::Exprs(values) => Self::node_ids_in(&slf, &values)?,
         };
-        Self::alloc(slf, py, node)
-    }
-
-    /// Build a 1D linear interpolant whose ordinates are scalar input parameters.
-    ///
-    /// `values` holds one scalar input parameter or constant per knot, the parameters in any
-    /// registration order, so each can be fitted.
-    fn interpolant_1d_linear_inputs(
-        slf: Py<Self>,
-        py: Python<'_>,
-        x_data: Vec<f64>,
-        values: Vec<Bound<'_, Expr>>,
-        child: &Expr,
-    ) -> PyResult<Expr> {
-        let child_id = child.node_id_in(&slf)?;
-        let value_ids = Self::node_ids_in(&slf, &values)?;
-        if value_ids.len() != x_data.len() {
+        if values.len() != x_data.len() {
             return Err(PyValueError::new_err(format!(
-                "interpolant_1d_linear_inputs: {} values for {} knots",
-                value_ids.len(),
+                "interpolant_1d_linear: {} values for {} knots",
+                values.len(),
                 x_data.len()
             )));
         }
-        let ordinates = Self::borrow_graph(&slf, py)?.ordinates(&value_ids)?;
-        let data = InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
-        let node = Node::InputInterpolant1DLinear {
-            data: Box::new(data),
-            child: child_id,
+        let mut graph = Self::borrow_graph_mut(&slf, py)?;
+        let node = if let Some(ordinates) = graph.ordinates(&values) {
+            let data = InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
+            Node::InputInterpolant1DLinear {
+                data: Box::new(data),
+                child: child_id,
+            }
+        } else {
+            let data = ExprInterpolantData::try_new(x_data).map_err(core_err_to_py)?;
+            Node::ExprInterpolant1DLinear {
+                data: Box::new(data),
+                values: graph.scalar_concat(values)?,
+                child: child_id,
+            }
         };
+        drop(graph);
         Self::alloc(slf, py, node)
     }
 

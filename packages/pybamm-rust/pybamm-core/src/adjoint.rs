@@ -10,8 +10,8 @@ use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
 use crate::eval::{
     CompiledExpr, NdCell, arg_reduce, check_scratch, equality, interp_cubic_1d_deriv,
-    interp_linear_1d_deriv, interp_linear_1d_slope_by, nd_coords, nd_source_offset, sign,
-    split_read_write,
+    interp_linear_1d_deriv, interp_linear_1d_slope_by, locate_fraction, nd_coords,
+    nd_source_offset, sign, split_read_write,
 };
 use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, TypedIr, UnaryOp};
 use crate::products::{CsrTransposedProduct, DenseTransposedProduct};
@@ -562,6 +562,32 @@ fn backward(
     walked
 }
 
+/// The argument takes the slope, and the two ordinates beside it their blend weights.
+///
+/// `slots` are `[values, src, dst]`. Out of line, so the backward sweep is compiled as it is
+/// without one.
+#[inline(never)]
+fn backward_expr_interp(
+    knots: &[f64],
+    [values, src, dst]: [usize; 3],
+    len: usize,
+    scratch: &[f64],
+    bar: &mut [f64],
+) {
+    for i in 0..len {
+        let bd = bar[dst + i];
+        if bd == 0.0 {
+            continue;
+        }
+        let x = scratch[src + i];
+        let (lo, t) = locate_fraction(knots, x);
+        let slope = interp_linear_1d_slope_by(knots, x, |k| scratch[values + k]);
+        bar[src + i] += slope * bd;
+        bar[values + lo] += (1.0 - t) * bd;
+        bar[values + lo + 1] += t * bd;
+    }
+}
+
 /// Accumulate one instruction's adjoint into `bar` (and `grad` for a state load).
 ///
 /// `inputs` are those of the forward pass: an ordinate read in place is not in `scratch`.
@@ -584,6 +610,7 @@ fn backward_instruction(
         | Instruction::LoadInputParameter { .. }
         | Instruction::Interp1DLinearDeriv { .. }
         | Instruction::InputInterp1DLinearDeriv { .. }
+        | Instruction::ExprInterp1DLinearDeriv { .. }
         | Instruction::Interp1DCubicDeriv { .. }
         | Instruction::InterpNdPartial { .. } => {},
 
@@ -747,6 +774,17 @@ fn backward_instruction(
                 let slope = interp_linear_1d_slope_by(&interp.knots, scratch[src + i], ordinate);
                 bar[src + i] += slope * bd;
             }
+        },
+        Instruction::ExprInterp1DLinear {
+            interp_idx,
+            values,
+            src,
+            dst,
+            len,
+        } => {
+            let knots = &consts.expr_interpolants[interp_idx.index()].knots;
+            let slots = [values, src, dst].map(crate::ir::ids::BufSlot::index);
+            backward_expr_interp(knots, slots, len.index(), scratch, bar);
         },
         Instruction::Interp1DCubic {
             interp_idx,

@@ -401,13 +401,17 @@ class TestInterpolantToRust:
         expected = interp.evaluate(y=y_test, inputs=inputs).ravel()
         np.testing.assert_allclose(result, expected, rtol=1e-15)
 
-    def test_1d_linear_symbolic_y_must_be_input_parameters(self):
+    def test_1d_linear_symbolic_y_of_expressions_matches_evaluate(self):
         a = pybamm.InputParameter("a")
-        interp = pybamm.Interpolant(np.array([0.0, 1.0]), [a, 2 * a], pybamm.t)
-        with pytest.raises(
-            pybamm.ModelError, match=r"value 1 is neither a scalar input"
-        ):
-            interp.to_rust(ExprGraph(), {})
+        sv = pybamm.StateVector(slice(0, 3))
+        interp = pybamm.Interpolant(np.array([0.0, 1.0, 2.0]), [a, 2 * a, a**2], sv)
+        y_test = np.array([0.5, 1.5, 2.5])
+        g = ExprGraph()
+        result = g.eval_to_array(
+            interp.to_rust(g, {}), 0.0, y_test, np.array([]), [3.0]
+        )
+        expected = interp.evaluate(y=y_test, inputs={"a": 3.0}).ravel()
+        np.testing.assert_allclose(result, expected, rtol=1e-15)
 
     def test_spline_above_cubic_raises_model_error(self, monkeypatch):
         from scipy import interpolate
@@ -860,6 +864,14 @@ def _parity_cases():
         pybamm.Interpolant(
             knots, [pybamm.InputParameter(name) for name in ordinates], y(0, 3)
         ),
+        beside_knots,
+    )
+    # Ordinates as slopes: each the one before plus a slope times the spacing
+    cumulative = [pybamm.InputParameter("v0")]
+    for i, spacing in enumerate(np.diff(knots), start=1):
+        cumulative.append(cumulative[-1] + pybamm.InputParameter(f"v{i}") * spacing)
+    cases["interpolant_linear_symbolic_y_of_expressions"] = (
+        pybamm.Interpolant(knots, cumulative, y(0, 3)),
         beside_knots,
     )
     # CasADi's 2D and 3D cubic disagree with evaluate(), so only linear is compared

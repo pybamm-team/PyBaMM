@@ -31,8 +31,8 @@ class Interpolant(pybamm.Function):
         The values of the function to interpolate at the data points. In 2D and 3D, this
         should be a matrix of two and three dimensions respectively. For 1D linear
         interpolation, ``y`` may instead be one scalar symbol per data point, such as
-        input parameters to fit. On the Rust backend each must then be an input
-        parameter or a constant.
+        input parameters to fit. On the Rust backend, input parameters and constants
+        evaluate fastest.
     children : iterable of :class:`pybamm.Symbol`
         Node(s) to use when evaluating the interpolant. Each child corresponds to an
         entry of x
@@ -489,7 +489,7 @@ class Interpolant(pybamm.Function):
         if self.y is None:
             child, *values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear_inputs, self.x[0].tolist(), values, child
+                graph.interpolant_1d_linear, self.x[0].tolist(), values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)

@@ -12,11 +12,13 @@ use crate::branch_regions::{
 };
 use crate::ir::ids::{
     ArrayIdx, Axis, BlockSpan, BlockSpanIdx, BranchOffsetIdx, BufSlot, Cols, ConcatSourceIdx,
-    CsrIdx, CubicInterpolantIdx, EntryCount, InputInterpolantIdx, InputOffset, InstructionCount,
-    InterpSourceIdx, InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset, StateIdx, Width,
+    CsrIdx, CubicInterpolantIdx, EntryCount, ExprInterpolantIdx, InputInterpolantIdx, InputOffset,
+    InstructionCount, InterpSourceIdx, InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset,
+    StateIdx, Width,
 };
 use crate::node::{
-    CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData, NdInterpolantData, Node,
+    CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData, InterpolantData,
+    NdInterpolantData, Node,
 };
 use crate::params::ParamIdx;
 
@@ -303,6 +305,22 @@ pub enum Instruction {
         dst: BufSlot,
         len: Width,
     },
+    /// 1-D linear interpolation with ordinates read from the slot at `values`, one per knot.
+    ExprInterp1DLinear {
+        interp_idx: ExprInterpolantIdx,
+        values: BufSlot,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// Derivative of [`ExprInterp1DLinear`](Self::ExprInterp1DLinear) with respect to `src`.
+    ExprInterp1DLinearDeriv {
+        interp_idx: ExprInterpolantIdx,
+        values: BufSlot,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
     /// 1-D cubic (pchip) interpolation.
     Interp1DCubic {
         interp_idx: CubicInterpolantIdx,
@@ -364,6 +382,7 @@ pub struct ConstPool {
     pub csr_data: Vec<CsrData>,
     pub interpolants: Vec<InterpolantData>,
     pub input_interpolants: Vec<InputInterpolantData>,
+    pub expr_interpolants: Vec<ExprInterpolantData>,
     pub cubic_interpolants: Vec<CubicInterpolantData>,
     pub nd_interpolants: Vec<NdInterpolantData>,
     /// Concat source windows, one per operand.
@@ -411,6 +430,15 @@ impl ConstPool {
     ) -> InputInterpolantIdx {
         let idx = InputInterpolantIdx::of_next(&self.input_interpolants);
         self.input_interpolants.push(data.clone());
+        idx
+    }
+
+    pub(crate) fn add_expr_interpolant(
+        &mut self,
+        data: &ExprInterpolantData,
+    ) -> ExprInterpolantIdx {
+        let idx = ExprInterpolantIdx::of_next(&self.expr_interpolants);
+        self.expr_interpolants.push(data.clone());
         idx
     }
 
@@ -1050,6 +1078,34 @@ impl IRBuilder {
                     len: out_len,
                 }
             },
+            Node::ExprInterpolant1DLinear {
+                data,
+                values,
+                child,
+            } => {
+                let interp_idx = self.consts.add_expr_interpolant(data);
+                Instruction::ExprInterp1DLinear {
+                    interp_idx,
+                    values: self.slot_for(*values).offset,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::ExprInterpolant1DLinearDeriv {
+                data,
+                values,
+                child,
+            } => {
+                let interp_idx = self.consts.add_expr_interpolant(data);
+                Instruction::ExprInterp1DLinearDeriv {
+                    interp_idx,
+                    values: self.slot_for(*values).offset,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
             Node::Interpolant1DCubic { data, child } => {
                 let interp_idx = self.consts.add_cubic_interpolant(data);
                 Instruction::Interp1DCubic {
@@ -1269,6 +1325,7 @@ fn caller_buildable(node_id: NodeId, node: &Node) -> Result<(), String> {
         Node::Interpolant1DLinearDeriv { .. } => "Interpolant1DLinearDeriv",
         Node::InputInterpolant1DLinearDeriv { .. } => "InputInterpolant1DLinearDeriv",
         Node::InputInterpolant1DLinearTangent { .. } => "InputInterpolant1DLinearTangent",
+        Node::ExprInterpolant1DLinearDeriv { .. } => "ExprInterpolant1DLinearDeriv",
         Node::Interpolant1DCubicDeriv { .. } => "Interpolant1DCubicDeriv",
         Node::InterpolantNdPartial { .. } => "InterpolantNdPartial",
         Node::MaskedMul(..) => "MaskedMul",
@@ -1429,6 +1486,18 @@ fn check_widths(
                     ))
                 })
         },
+        Node::ExprInterpolant1DLinear { data, values, .. }
+        | Node::ExprInterpolant1DLinearDeriv { data, values, .. } => {
+            if width(values) == data.knots.len() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Expression interpolant node {node_id:?} has {} knots but values of width {}",
+                    data.knots.len(),
+                    width(values)
+                ))
+            }
+        },
         Node::ReduceArgSelect { basis, picker, .. } => {
             if width(basis) == 0 {
                 Err(format!(
@@ -1507,6 +1576,8 @@ fn node_width(arena: &Arena, node: &Node, mut width_of: impl FnMut(NodeId) -> us
         | Node::InputInterpolant1DLinear { child: a, .. }
         | Node::InputInterpolant1DLinearDeriv { child: a, .. }
         | Node::InputInterpolant1DLinearTangent { child: a, .. }
+        | Node::ExprInterpolant1DLinear { child: a, .. }
+        | Node::ExprInterpolant1DLinearDeriv { child: a, .. }
         | Node::Interpolant1DCubic { child: a, .. }
         | Node::Interpolant1DCubicDeriv { child: a, .. } => width_of(*a),
         Node::InterpolantNd { children, .. }
@@ -1638,6 +1709,8 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
         | Instruction::InputInterp1DLinear { dst, len, .. }
         | Instruction::InputInterp1DLinearDeriv { dst, len, .. }
         | Instruction::InputInterp1DLinearTangent { dst, len, .. }
+        | Instruction::ExprInterp1DLinear { dst, len, .. }
+        | Instruction::ExprInterp1DLinearDeriv { dst, len, .. }
         | Instruction::Interp1DCubic { dst, len, .. }
         | Instruction::Interp1DCubicDeriv { dst, len, .. }
         | Instruction::InterpNd { dst, len, .. }
@@ -1701,6 +1774,24 @@ fn for_each_src_extent(instr: &Instruction, consts: &ConstPool, mut visit: impl 
         | Instruction::InputInterp1DLinearTangent { src, len, .. }
         | Instruction::Interp1DCubic { src, len, .. }
         | Instruction::Interp1DCubicDeriv { src, len, .. } => visit(SrcExtent::read(src, len)),
+        Instruction::ExprInterp1DLinear {
+            interp_idx,
+            values,
+            src,
+            len,
+            ..
+        }
+        | Instruction::ExprInterp1DLinearDeriv {
+            interp_idx,
+            values,
+            src,
+            len,
+            ..
+        } => {
+            let knots = consts.expr_interpolants[interp_idx.index()].knots.len();
+            visit(SrcExtent::read(values, Width::from_usize(knots)));
+            visit(SrcExtent::read(src, len));
+        },
         Instruction::MaxReduce { src, src_len, .. }
         | Instruction::MinReduce { src, src_len, .. } => visit(SrcExtent::read(src, src_len)),
         Instruction::ReduceArgSelect {
@@ -2101,6 +2192,19 @@ mod tests {
             invalid_message(&interpolant_arena, interpolant).contains("cannot broadcast: 2 and 3")
         );
 
+        let mut expr_arena = Arena::new();
+        let x = expr_arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let values = expr_arena.alloc(Node::StateVector { start: 1, end: 3 });
+        let table = expr_arena.alloc(Node::ExprInterpolant1DLinear {
+            data: Box::new(ExprInterpolantData::try_new(vec![0.0, 1.0, 2.0]).expect("valid")),
+            values,
+            child: x,
+        });
+        assert!(
+            invalid_message(&expr_arena, table).contains("3 knots but values of width 2"),
+            "an expression interpolant needs one value per knot"
+        );
+
         // Only the rewrite passes build these, so lowering's own width check is what guards them.
         let lowering_message = |arena: &Arena, root| {
             infer_sizes_checked(arena, &arena.topological_order(root))
@@ -2182,7 +2286,17 @@ mod tests {
         let ordinates = crate::node::input_ordinates(&[0, 1], &[0, 1]);
         let input = InputInterpolantData::try_new(vec![0.0, 1.0], ordinates);
         let input = Box::new(input.expect("valid"));
+        let expr = Box::new(ExprInterpolantData::try_new(vec![0.0, 1.0]).expect("valid"));
+        let pair = arena.alloc(Node::StateVector { start: 0, end: 2 });
         for (kind, node) in [
+            (
+                "ExprInterpolant1DLinearDeriv",
+                Node::ExprInterpolant1DLinearDeriv {
+                    data: expr,
+                    values: pair,
+                    child: x,
+                },
+            ),
             (
                 "InputInterpolant1DLinearDeriv",
                 Node::InputInterpolant1DLinearDeriv {

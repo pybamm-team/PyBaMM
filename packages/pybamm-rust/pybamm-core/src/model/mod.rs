@@ -1003,18 +1003,67 @@ mod tests {
         };
         let r = table(&mut arena, 0, y1);
         let c = table(&mut arena, n_knots, y0);
+        let rhs = decay_and_relax(&mut arena, r, c);
+        assert_rhs_derivatives_match_central_differences(&arena, rhs, 2 * n_knots);
+    }
+
+    #[test]
+    fn a_model_of_expr_interpolants_matches_finite_differences() {
+        // As above, each table's values in the slopes formulation: the first value, then each
+        // value the one before plus a slope times the knot spacing.
+        let knots = [0.0, 0.25, 0.5, 1.0];
+        let n_knots = knots.len();
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
+        let table = |arena: &mut Arena, first: usize, child| {
+            let mut value = input(arena, &format!("p{first}"), first, first, 1);
+            let mut values = vec![value];
+            for knot in 1..n_knots {
+                let index = first + knot;
+                let slope = input(arena, &format!("p{index}"), index, index, 1);
+                let spacing = arena.alloc(Node::Scalar(knots[knot] - knots[knot - 1]));
+                let rise = arena.alloc(Node::Mul(slope, spacing));
+                value = arena.alloc(Node::Add(value, rise));
+                values.push(value);
+            }
+            let values = arena.alloc(Node::Concat(values));
+            let data = crate::node::ExprInterpolantData::try_new(knots.to_vec());
+            arena.alloc(Node::ExprInterpolant1DLinear {
+                data: Box::new(data.expect("valid knots")),
+                values,
+                child,
+            })
+        };
+        let r = table(&mut arena, 0, y1);
+        let c = table(&mut arena, n_knots, y0);
+        let rhs = decay_and_relax(&mut arena, r, c);
+        assert_rhs_derivatives_match_central_differences(&arena, rhs, 2 * n_knots);
+    }
+
+    /// `[-r * y0, c - y1]`.
+    fn decay_and_relax(arena: &mut Arena, r: NodeId, c: NodeId) -> NodeId {
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
         let decay = arena.alloc(Node::Mul(r, y0));
         let d_y0 = arena.alloc(Node::Neg(decay));
         let d_y1 = arena.alloc(Node::Sub(c, y1));
-        let rhs = arena.alloc(Node::Concat(vec![d_y0, d_y1]));
+        arena.alloc(Node::Concat(vec![d_y0, d_y1]))
+    }
 
-        let n_params = 2 * n_knots;
+    /// Assert the Jacobian and `df/dp` of a two-state `rhs`, every parameter seeded, match
+    /// central differences at a point inside each table's segment.
+    fn assert_rhs_derivatives_match_central_differences(
+        arena: &Arena,
+        rhs: NodeId,
+        n_params: usize,
+    ) {
         let sens: Vec<ParamIdx> = (0..n_params).map(ParamIdx::from_usize).collect();
         let options = CompiledModelOptions {
             sensitivities: &sens,
             ..CompiledModelOptions::default()
         };
-        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, n_params, options);
+        let model = compile_with(arena, rhs, identity_mass_matrix(2), 2, n_params, options);
         let mut ws = model.create_workspace();
         let inputs: Vec<f64> = (0..n_params).map(|i| 1.0 + (i as f64).cos()).collect();
         // Both states sit inside a segment, so a difference stencil stays on one slope.
@@ -1028,7 +1077,7 @@ mod tests {
         let jacobian = assemble_dense(&model, 0.0, &y, &inputs);
         let mut dfdp = vec![0.0; n_params * 2];
         model.eval_sens_all(&mut ws, 0.0, &y, &inputs, &mut dfdp);
-        // The rhs is piecewise linear in each state and linear in each ordinate.
+        // The rhs is piecewise linear in each state and linear in each parameter.
         let eps = 1e-3;
         let central = |ws: &mut Workspace, state: Option<usize>, param: Option<usize>| {
             let mut step = |sign: f64| {

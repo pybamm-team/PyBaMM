@@ -50,8 +50,8 @@ pub use ir::{GraphError, TypedIr, infer_sizes, validate};
 pub use jacobian::{JacobianData, JacobianScratch};
 pub use model::{CompiledModel, CompiledModelOptions};
 pub use node::{
-    ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
-    NdInterpolantData, Node, Ordinate, Shape,
+    ArrayData, CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData,
+    InterpolantData, NdInterpolantData, Node, Ordinate, Shape,
 };
 pub use observable::ObservableKind;
 pub use params::{PackedWidth, ParamIdx, ParamRegistry, ParamSlot, resolve_input_width};
