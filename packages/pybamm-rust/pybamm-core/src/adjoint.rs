@@ -10,7 +10,7 @@ use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
 use crate::eval::{
     CompiledExpr, NdCell, arg_reduce, check_scratch, equality, interp_cubic_1d_deriv,
-    interp_linear_1d_deriv, interp_linear_1d_slope_over, nd_coords, nd_source_offset, sign,
+    interp_linear_1d_deriv, interp_linear_1d_slope_by, nd_coords, nd_source_offset, sign,
     split_read_write,
 };
 use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, TypedIr, UnaryOp};
@@ -736,7 +736,7 @@ fn backward_instruction(
             len,
         } => {
             let interp = &consts.input_interpolants[interp_idx.index()];
-            let values = interp.ordinates(inputs, interp.offset);
+            let ordinate = |knot| interp.ordinate(inputs, knot);
             let src = src.index();
             let dst = dst.index();
             for i in 0..len.index() {
@@ -744,7 +744,7 @@ fn backward_instruction(
                 if bd == 0.0 {
                     continue;
                 }
-                let slope = interp_linear_1d_slope_over(&interp.knots, values, scratch[src + i]);
+                let slope = interp_linear_1d_slope_by(&interp.knots, scratch[src + i], ordinate);
                 bar[src + i] += slope * bd;
             }
         },

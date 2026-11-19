@@ -351,7 +351,7 @@ impl ReadExtents {
                 },
                 Node::InputInterpolant1DLinear { data, .. }
                 | Node::InputInterpolant1DLinearDeriv { data, .. } => {
-                    extents.inputs = extents.inputs.max(data.offset + data.knots.len());
+                    extents.inputs = extents.inputs.max(data.input_extent());
                 },
                 _ => {},
             }
@@ -577,8 +577,12 @@ mod tests {
         );
         assert_eq!(extents.n_states(), 5);
 
-        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], 0, 4)
-            .expect("valid table");
+        let data = crate::node::InputInterpolantData::try_new(
+            vec![0.0, 1.0, 2.0],
+            vec![0, 1, 2],
+            vec![6, 4, 5],
+        )
+        .expect("valid table");
         let table = arena.alloc(Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: sv,

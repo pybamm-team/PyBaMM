@@ -394,16 +394,18 @@ class TestJvp:
 class TestInputInterpolant:
     KNOTS = (0.0, 0.1, 0.3, 0.7)
     ORDINATES = (0.2, -1.3, 2.9, 0.05)
+    # The ordinates are registered out of knot order, with another input among them.
+    REGISTRATION_ORDER = ("v2", "scale", "v0", "v3", "v1")
 
     def _fitted(self, n_states=1):
         """scale * table(y), the table's ordinates the scalar inputs v0..v3."""
         g = ExprGraph()
-        scale = g.input_parameter("scale")
-        values = [g.input_parameter(f"v{i}") for i in range(len(self.KNOTS))]
+        inputs = {name: g.input_parameter(name) for name in self.REGISTRATION_ORDER}
+        values = [inputs[f"v{i}"] for i in range(len(self.KNOTS))]
         table = g.interpolant_1d_linear_inputs(
             self.KNOTS, values, g.state_vector(0, n_states)
         )
-        return g.compile(g.mul(scale, table))
+        return g.compile(g.mul(inputs["scale"], table))
 
     def _inputs(self, scale=1.0):
         return {"scale": scale, **{f"v{i}": v for i, v in enumerate(self.ORDINATES)}}
@@ -422,11 +424,19 @@ class TestInputInterpolant:
 
     def test_each_ordinate_carries_its_own_sensitivity(self):
         fitted = self._fitted()
+        assert fitted.input_names == self.REGISTRATION_ORDER
         # A quarter of the way along the segment between knots 1 and 2.
         y, weight = np.array([0.15]), 0.25
         p = fitted.pack(self._inputs(scale=2.0))
         value = float(fitted(0.0, y, p)[0])
-        expected = [value / 2.0, 0.0, 2.0 * (1 - weight), 2.0 * weight, 0.0]
+        by_name = {
+            "scale": value / 2.0,
+            "v0": 0.0,
+            "v1": 2.0 * (1 - weight),
+            "v2": 2.0 * weight,
+            "v3": 0.0,
+        }
+        expected = [by_name[name] for name in fitted.input_names]
         np.testing.assert_allclose(
             fitted.jacobian("p")(0.0, y, p).toarray(), [expected], rtol=1e-13
         )
@@ -437,19 +447,19 @@ class TestInputInterpolant:
             fitted.jacobian("y")(0.0, y, p).toarray(), [[2.0 * slope]], rtol=1e-13
         )
 
-    def test_values_must_be_consecutive_scalar_inputs(self):
+    def test_values_must_be_scalar_inputs_one_per_knot(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
-        a, b, c = (g.input_parameter(name) for name in "abc")
+        a, b = (g.input_parameter(name) for name in "ab")
         wide = g.input_parameter("wide", 2)
         with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, c], y)
-        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [c, wide], y)
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, wide], y)
         with pytest.raises(ValueError, match=r"value 0 is not a scalar input"):
             g.interpolant_1d_linear_inputs([0.0, 1.0], [y, b], y)
+        with pytest.raises(ValueError, match=r"value 1 is not a scalar input"):
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, g.add(a, b)], y)
         with pytest.raises(ValueError, match=r"3 values for 2 knots"):
-            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, b, c], y)
+            g.interpolant_1d_linear_inputs([0.0, 1.0], [a, b, a], y)
         with pytest.raises(ValueError, match=r"at least 2 knots"):
             g.interpolant_1d_linear_inputs([0.0], [a], y)
 
