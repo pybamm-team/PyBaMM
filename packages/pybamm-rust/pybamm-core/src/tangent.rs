@@ -628,7 +628,7 @@ mod tests {
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{
         ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
-        NdInterpolantData, Shape,
+        NdInterpolantData, Ordinate, Shape,
     };
     use crate::simplify::{cse, dce, simplify, simplify_pipeline};
     use crate::zero_propagate::zero_propagate;
@@ -687,7 +687,8 @@ mod tests {
 
     #[test]
     fn an_input_interpolant_differentiates_to_its_slope_and_its_ordinates_weights() {
-        // f = q * table(y0), the table's ordinates `[2, 5, 4]` registered after `q`, last first.
+        // f = q * table(y0), the table's ordinates `[2, 5, 4]`: two parameters registered after
+        // `q`, last first, then a constant, so the slot it would have read holds a NaN.
         let mut arena = Arena::new();
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let q = arena.alloc(Node::InputParameter {
@@ -696,14 +697,16 @@ mod tests {
             offset: 0,
             width: 1,
         });
-        let data = InputInterpolantData::try_new(vec![0.0, 1.0, 3.0], vec![3, 1, 2], vec![3, 1, 2])
-            .expect("valid table");
+        let mut ordinates = crate::node::input_ordinates(&[3, 1], &[3, 1]);
+        ordinates.push(Ordinate::Constant(4.0));
+        let data =
+            InputInterpolantData::try_new(vec![0.0, 1.0, 3.0], ordinates).expect("valid table");
         let table = arena.alloc(Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: y0,
         });
         let root = arena.alloc(Node::Mul(q, table));
-        let (y, inputs) = ([1.5], [3.0, 5.0, 4.0, 2.0]);
+        let (y, inputs) = ([1.5], [3.0, 5.0, f64::NAN, 2.0]);
 
         // A quarter of the way along the second segment, whose slope is (4 - 5) / 2.
         let (value, slope, t) = (4.75, -0.5, 0.25);
@@ -723,8 +726,8 @@ mod tests {
                 by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &seed)[0]
             })
             .collect();
-        // Only the two ordinates bracketing `y0` carry weight, and their weights sum to one.
-        assert_eq!(columns, [value, 3.0 * (1.0 - t), 3.0 * t, 0.0]);
+        // Only the parameter ordinates bracketing `y0` carry weight; the constant carries none.
+        assert_eq!(columns, [value, 3.0 * (1.0 - t), 0.0, 0.0]);
 
         // No parameter seeds is a zero seed.
         let unseeded = TangentInputs::default();

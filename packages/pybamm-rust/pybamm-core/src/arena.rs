@@ -577,12 +577,19 @@ mod tests {
         );
         assert_eq!(extents.n_states(), 5);
 
-        let data = crate::node::InputInterpolantData::try_new(
-            vec![0.0, 1.0, 2.0],
-            vec![0, 1, 2],
-            vec![6, 4, 5],
-        )
-        .expect("valid table");
+        let ordinates = vec![
+            crate::node::Ordinate::Input {
+                index: 0,
+                offset: 6,
+            },
+            crate::node::Ordinate::Constant(1.0),
+            crate::node::Ordinate::Input {
+                index: 2,
+                offset: 5,
+            },
+        ];
+        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates)
+            .expect("valid table");
         let table = arena.alloc(Node::InputInterpolant1DLinear {
             data: Box::new(data),
             child: sv,

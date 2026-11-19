@@ -14,6 +14,7 @@ use crate::eval::{
 use crate::eval_batch::broadcast_lanes;
 use crate::ir::ids::BufSlot;
 use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, SplitEvalInfo, TypedIr, UnaryOp};
+use crate::node::Ordinate;
 use crate::params::ParamIdx;
 use crate::products::CsrTangentLanesProduct;
 
@@ -498,11 +499,15 @@ fn exec<const K: usize>(
             let interp = &consts.input_interpolants[interp_idx.index()];
             let dst = tangent_base::<K>(dst.index(), primal_len);
             let (out, _) = tan[dst..dst + len.index() * K].as_chunks_mut::<K>();
+            let zeros = [0.0; K];
             for (lanes, &x) in out.iter_mut().zip(&primal[src.index()..]) {
                 // One knot search per element serves the seeds of every lane.
                 let (lo, t) = locate_fraction(&interp.knots, x);
-                let [below, above] =
-                    [lo, lo + 1].map(|knot| &seeds[interp.indices[knot] * K..][..K]);
+                // A constant ordinate carries no seed.
+                let [below, above] = [lo, lo + 1].map(|knot| match interp.ordinates[knot] {
+                    Ordinate::Input { index, .. } => &seeds[index * K..][..K],
+                    Ordinate::Constant(_) => &zeros[..],
+                });
                 for ((o, &y0), &y1) in lanes.iter_mut().zip(below).zip(above) {
                     *o = lerp(y0, y1, t);
                 }
@@ -870,7 +875,8 @@ mod tests {
 
     #[test]
     fn an_input_interpolants_ordinate_columns_batch_bit_for_bit() {
-        // `[q * table(y0), table(y)]`, eleven ordinates registered after `q` in reverse.
+        // `[q * table(y0), table(y)]`, ten ordinates registered after `q` in reverse and, beside
+        // `y0`, a constant.
         let n_knots = 11_usize;
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
@@ -883,7 +889,9 @@ mod tests {
         });
         let knots: Vec<f64> = (0..n_knots).map(|i| 0.1 * i as f64).collect();
         let slots: Vec<usize> = (1..=n_knots).rev().collect();
-        let data = crate::node::InputInterpolantData::try_new(knots, slots.clone(), slots);
+        let mut ordinates = crate::node::input_ordinates(&slots, &slots);
+        ordinates[4] = Ordinate::Constant(2.5);
+        let data = crate::node::InputInterpolantData::try_new(knots, ordinates);
         let data = Box::new(data.expect("valid table"));
         let of_y0 = arena.alloc(Node::InputInterpolant1DLinear {
             data: data.clone(),

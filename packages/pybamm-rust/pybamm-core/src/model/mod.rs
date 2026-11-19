@@ -991,9 +991,11 @@ mod tests {
                 );
             }
             let slots: Vec<usize> = (first..first + n_knots).collect();
-            let data =
-                crate::node::InputInterpolantData::try_new(knots.clone(), slots.clone(), slots)
-                    .expect("valid table");
+            let data = crate::node::InputInterpolantData::try_new(
+                knots.clone(),
+                crate::node::input_ordinates(&slots, &slots),
+            )
+            .expect("valid table");
             arena.alloc(Node::InputInterpolant1DLinear {
                 data: Box::new(data),
                 child,

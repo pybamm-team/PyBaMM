@@ -1229,7 +1229,7 @@ mod tests {
     use crate::ir::ids::{BufSlot, Width};
     use crate::node::{
         ArrayData, CsrData, CubicInterpolantData, InputInterpolantData, InterpolantData,
-        NdInterpolantData, Node, Shape,
+        NdInterpolantData, Node, Ordinate, Shape,
     };
     use crate::params::ParamIdx;
 
@@ -1626,18 +1626,21 @@ mod tests {
             0.7,
             1.9,
         ];
-        // The ordinates sit out of knot order, among two inputs the table does not read.
-        let offsets = vec![3, 5, 6, 1, 4];
+        // The ordinates sit out of knot order, among two inputs the table does not read; knot
+        // 2's is a constant, so the slot it would have read holds a NaN.
+        let offsets = [3, 5, 6, 1, 4];
         let mut inputs = vec![9.0, 0.0, -9.0, 0.0, 0.0, 0.0, 0.0];
         for (&offset, &ordinate) in offsets.iter().zip(&ordinates) {
             inputs[offset] = ordinate;
         }
+        inputs[offsets[2]] = f64::NAN;
+        let mut table_ordinates = crate::node::input_ordinates(&offsets, &offsets);
+        table_ordinates[2] = Ordinate::Constant(ordinates[2]);
         let fixed = Box::new(
             InterpolantData::try_new(knots.to_vec(), ordinates.to_vec()).expect("valid table"),
         );
         let input = Box::new(
-            InputInterpolantData::try_new(knots.to_vec(), offsets.clone(), offsets)
-                .expect("valid table"),
+            InputInterpolantData::try_new(knots.to_vec(), table_ordinates).expect("valid table"),
         );
 
         let n = xs.len();

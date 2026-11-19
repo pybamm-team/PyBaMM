@@ -32,7 +32,7 @@ class Interpolant(pybamm.Function):
         should be a matrix of two and three dimensions respectively. For 1D linear
         interpolation, ``y`` may instead be one scalar symbol per data point, such as
         input parameters to fit. On the Rust backend each must then be an input
-        parameter, or all of them constant.
+        parameter or a constant.
     children : iterable of :class:`pybamm.Symbol`
         Node(s) to use when evaluating the interpolant. Each child corresponds to an
         entry of x
