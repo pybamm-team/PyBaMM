@@ -612,16 +612,16 @@ class TestInterpolantSymbolicY:
     def test_errors(self):
         child = pybamm.StateVector(slice(0, 1))
         values = [pybamm.InputParameter(name) for name in self.NAMES]
-        with pytest.raises(ValueError, match=r"1D linear interpolation"):
+        with pytest.raises(NotImplementedError, match=r"1D linear interpolation"):
             pybamm.Interpolant(self.KNOTS, values, child, interpolator="cubic")
-        with pytest.raises(ValueError, match=r"1D linear interpolation"):
+        with pytest.raises(NotImplementedError, match=r"1D linear interpolation"):
             pybamm.Interpolant([self.KNOTS, self.KNOTS], values, [child, child])
-        with pytest.raises(ValueError, match=r"len\(y\)=3"):
+        with pytest.raises(pybamm.ShapeError, match=r"len\(y\)=3"):
             pybamm.Interpolant(self.KNOTS, values[:3], child)
         with pytest.raises(ValueError, match=r"monotonically increasing"):
             pybamm.Interpolant(self.KNOTS[::-1], values, child)
         wide = pybamm.InputParameter("wide", expected_size=2)
-        with pytest.raises(ValueError, match=r"should be a scalar"):
+        with pytest.raises(pybamm.ShapeError, match=r"should be a scalar"):
             pybamm.Interpolant(self.KNOTS, [*values[:3], wide], child)
         with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
             self._fitted(child).diff(child)

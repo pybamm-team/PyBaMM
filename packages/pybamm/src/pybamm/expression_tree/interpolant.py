@@ -32,7 +32,9 @@ class Interpolant(pybamm.Function):
         should be a matrix of two and three dimensions respectively. For 1D linear
         interpolation, ``y`` may instead be one scalar symbol per data point, such as
         input parameters to fit. On the Rust backend, input parameters and constants
-        evaluate fastest.
+        evaluate fastest. Like a linear table of fixed values, it cannot be
+        differentiated symbolically; the CasADi and Rust backends differentiate it
+        themselves.
     children : iterable of :class:`pybamm.Symbol`
         Node(s) to use when evaluating the interpolant. Each child corresponds to an
         entry of x
@@ -103,16 +105,18 @@ class Interpolant(pybamm.Function):
         if values is not None:
             data = None
             if ndim != 1 or interpolator != "linear":
-                raise ValueError("y can be symbolic only for 1D linear interpolation")
+                raise NotImplementedError(
+                    "y can be symbolic only for 1D linear interpolation"
+                )
             if len(values) != x[0].shape[0]:
-                raise ValueError(
+                raise pybamm.ShapeError(
                     "len(x1) should equal len(y), "
                     f"but x1.shape={x[0].shape} and len(y)={len(values)}"
                 )
             if np.any(x[0][:-1] > x[0][1:]):
                 raise ValueError("x should be monotonically increasing")
             if any(value.size_for_testing != 1 for value in values):
-                raise ValueError("Each symbolic value of y should be a scalar")
+                raise pybamm.ShapeError("Each symbolic value of y should be a scalar")
         else:
             data = np.asarray(y)
             if ndim == 1:

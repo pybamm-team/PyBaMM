@@ -108,10 +108,7 @@ impl Arena {
     /// Nodes reachable from any of `roots`, children before parents and each visited once.
     ///
     /// Each root's unvisited nodes follow the earlier roots'.
-    pub(crate) fn topological_order_of(
-        &self,
-        roots: impl IntoIterator<Item = NodeId>,
-    ) -> Vec<NodeId> {
+    pub fn topological_order_of(&self, roots: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
         let n = self.len();
         let mut visited = vec![false; n];
         let mut order = Vec::with_capacity(n);

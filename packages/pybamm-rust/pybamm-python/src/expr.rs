@@ -226,11 +226,11 @@ impl ExprGraph {
             .collect()
     }
 
-    /// `values` as one vector, refusing any that is not a single element.
+    /// `values` as one vector, refusing any that is not a single element before allocating it.
     fn scalar_concat(&mut self, values: Vec<NodeId>) -> PyResult<NodeId> {
-        let concat = self.arena.alloc(Node::Concat(values.clone()));
-        validate(&self.arena, [concat]).map_err(graph_err_to_py)?;
-        let widths = infer_sizes(&self.arena, &self.arena.topological_order(concat));
+        self.check_supported(values.iter().copied())?;
+        let order = self.arena.topological_order_of(values.iter().copied());
+        let widths = infer_sizes(&self.arena, &order);
         if let Some((knot, id)) = values
             .iter()
             .enumerate()
@@ -241,7 +241,7 @@ impl ExprGraph {
                 widths[id.index()]
             )));
         }
-        Ok(concat)
+        Ok(self.arena.alloc(Node::Concat(values)))
     }
 }
 
@@ -493,10 +493,27 @@ impl ExprGraph {
         }
         let mut graph = Self::borrow_graph_mut(&slf, py)?;
         let node = if let Some(ordinates) = graph.ordinates(&values) {
-            let data = InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
-            Node::InputInterpolant1DLinear {
-                data: Box::new(data),
-                child: child_id,
+            let constants: Option<Vec<f64>> = ordinates
+                .iter()
+                .map(|ordinate| match *ordinate {
+                    Ordinate::Constant(value) => Some(value),
+                    Ordinate::Input { .. } => None,
+                })
+                .collect();
+            if let Some(y_data) = constants {
+                // Nothing to fit: the fixed table of the same values.
+                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                Node::Interpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                }
+            } else {
+                let data =
+                    InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
+                Node::InputInterpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                }
             }
         } else {
             let data = ExprInterpolantData::try_new(x_data).map_err(core_err_to_py)?;

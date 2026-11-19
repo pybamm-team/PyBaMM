@@ -480,6 +480,40 @@ class TestInterpolantOfExprs:
             table.jacobian("p")(0.0, point, p).toarray(), [expected], rtol=1e-13
         )
 
+    def test_tables_of_each_kind_pickle_with_their_values(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        a, b = (g.input_parameter(name) for name in "ab")
+        some_fixed = [a, g.scalar(-1.3), b, g.scalar(0.05)]
+        expressions = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        constants = [g.scalar(value) for value in self.ORDINATES]
+        tables = [
+            g.interpolant_1d_linear(self.KNOTS, values, y)
+            for values in (some_fixed, expressions, constants)
+        ]
+        fn = g.compile(g.concat(tables))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        p = fn.pack({"a": 0.2, "b": 2.9})
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+
+        out = fn(0.0, points, p)
+        # Constants alone make the fixed table of the same values.
+        np.testing.assert_array_equal(out[8:], fixed(0.0, points, p))
+        np.testing.assert_array_equal(
+            pickle.loads(pickle.dumps(fn))(0.0, points, p), out
+        )
+        restored = pickle.loads(pickle.dumps(g))
+        assert restored.n_nodes == g.n_nodes
+
+    def test_a_refused_value_leaves_the_graph_unchanged(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        wide, one = g.state_vector(0, 2), g.scalar(1.0)
+        before = g.n_nodes
+        with pytest.raises(ValueError, match=r"value 0 has width 2, not 1"):
+            g.interpolant_1d_linear([0.0, 1.0], [wide, one], y)
+        assert g.n_nodes == before
+
     def test_values_must_be_scalars_one_per_knot(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
