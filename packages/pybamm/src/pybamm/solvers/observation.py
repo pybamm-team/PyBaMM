@@ -143,14 +143,14 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         return _build_native_variable(solution, name, vars_pybamm, segments)
     vars_casadi = [None] * len(solution.all_models)
     integrals = [None] * len(solution.all_models)
-    chain_rules = [None] * len(solution.all_models)
+    chain_rules: list[dict] = []
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
     ):
         var_pybamm = vars_pybamm[i]
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
-        chain_rules[i] = cache.chain_rules
+        chain_rules.append(cache.chain_rules)
         if isinstance(var_pybamm, pybamm.VectorField):
             _check_vector_field(name, var_pybamm)
             vars_casadi[i] = [
