@@ -521,7 +521,8 @@ class Interpolant(pybamm.Function):
     ) -> list[pybamm.rust.Expr]:
         """Allocate one 1D linear table per column of ``y``."""
         breakpoints = self.x[0].tolist()
-        values = self.y.reshape(self.y.shape[0], -1)
+        values = np.asarray(self.y, dtype=float)
+        values = values.reshape(values.shape[0], -1)
         return [
             self._rust_table(
                 graph.interpolant_1d_linear,
