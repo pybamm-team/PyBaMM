@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use diffsol::matrix::sparse_faer::FaerSparseMat;
@@ -141,6 +142,20 @@ fn sens_blocks(s: &FaerVec<f64>) -> Vec<Vec<f64>> {
     lanes(s).map(<[f64]>::to_vec).collect()
 }
 
+/// Asks a running solve to stop; a solve polls it before every integration step.
+///
+/// A solve that sees it set returns [`CoreError::Interrupted`], so in a batch every set
+/// still running stops too.
+pub trait Interrupt: Sync + std::fmt::Debug {
+    fn interrupted(&self) -> bool;
+}
+
+impl Interrupt for AtomicBool {
+    fn interrupted(&self) -> bool {
+        self.load(Ordering::Relaxed)
+    }
+}
+
 /// What to integrate over and which payloads to report.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
@@ -153,6 +168,8 @@ pub struct SolveRequest<'a> {
     pub outputs: bool,
     /// Solve the forward-sensitivity system, seeded per set by [`InputSet::y0_sens`].
     pub sensitivities: bool,
+    /// Polled before every step; the solve stops once it reads as interrupted.
+    pub interrupt: Option<&'a dyn Interrupt>,
 }
 
 impl<'a> SolveRequest<'a> {
@@ -163,6 +180,7 @@ impl<'a> SolveRequest<'a> {
             t_stop: &[],
             outputs: false,
             sensitivities: false,
+            interrupt: None,
         }
     }
 
@@ -181,6 +199,12 @@ impl<'a> SolveRequest<'a> {
     /// Solve the forward-sensitivity system alongside the trajectory.
     pub const fn with_sensitivities(mut self) -> Self {
         self.sensitivities = true;
+        self
+    }
+
+    /// Stop with [`CoreError::Interrupted`] once `interrupt` reads as interrupted.
+    pub const fn with_interrupt(mut self, interrupt: &'a dyn Interrupt) -> Self {
+        self.interrupt = Some(interrupt);
         self
     }
 }
@@ -505,6 +529,9 @@ impl PreparedSolver {
         request: SolveRequest<'_>,
         set: InputSet<'_>,
     ) -> Result<SolveOutcome, CoreError> {
+        if interrupted(request.interrupt) {
+            return Err(CoreError::Interrupted);
+        }
         let times = TimePlan::new(request.t_eval, request.t_stop)?;
         self.validate_args(set.y0, set.inputs)?;
         if request.sensitivities {
@@ -1269,7 +1296,13 @@ fn integrate<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         request.sensitivities,
         &solver.state(),
     );
-    let termination = drive_segments(&mut solver, times, &mut recorder, restart)?;
+    let termination = drive_segments(
+        &mut solver,
+        times,
+        &mut recorder,
+        request.interrupt,
+        restart,
+    )?;
     statistics.solver = solver.get_statistics().clone();
     Ok(recorder.finish(termination, &solver.state(), statistics))
 }
@@ -1281,6 +1314,7 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
     solver: &mut S,
     times: TimePlan<'_>,
     recorder: &mut Recorder<'_>,
+    interrupt: Option<&dyn Interrupt>,
     mut restart: impl FnMut(&mut S, f64) -> Result<(), CoreError>,
 ) -> Result<Termination, CoreError> {
     let t_eval = times.eval;
@@ -1310,6 +1344,9 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
             grant_step_budget(solver);
             solver.set_stop_time(t_eval[last])?;
             loop {
+                if interrupted(interrupt) {
+                    return Err(CoreError::Interrupted);
+                }
                 let reason = solver.step()?;
                 let drain_until = match reason {
                     OdeSolverStopReason::InternalTimestep | OdeSolverStopReason::TstopReached => {
@@ -1342,6 +1379,11 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         col = last + 1;
     }
     Ok(Termination::Completed)
+}
+
+/// Whether `interrupt` asks the solve to stop.
+fn interrupted(interrupt: Option<&dyn Interrupt>) -> bool {
+    interrupt.is_some_and(Interrupt::interrupted)
 }
 
 /// Give `solver` its whole step budget again, from the steps it has taken so far.
