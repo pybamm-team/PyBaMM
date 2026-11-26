@@ -1004,7 +1004,7 @@ class TestCompiledModelBundle:
         restored = pickle.loads(pickle.dumps(model))
         assert restored.n_inputs == 1
         assert restored.n_sens_params == 1
-        assert restored.__reduce__()[1][1:] == model.__reduce__()[1][1:]
+        np.testing.assert_equal(restored.__reduce__()[1][1:], model.__reduce__()[1][1:])
         self._check_views(restored, np.array([3.0]))
 
     def test_rebuild_refuses_a_node_count_that_misses_a_root_or_the_graph(self):

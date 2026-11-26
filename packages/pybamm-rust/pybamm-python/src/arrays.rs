@@ -318,6 +318,27 @@ pub fn column_major(
     Ok(PyArray2::from_owned_array(py, array))
 }
 
+/// `values` in the narrowest unsigned array that holds them, so a pickle stays as small as
+/// the list it replaces.
+pub fn compact_indices<'py>(py: Python<'py>, values: &[usize]) -> PyResult<Bound<'py, PyAny>> {
+    narrowed::<u16>(py, values)
+        .or_else(|| narrowed::<u32>(py, values))
+        .or_else(|| narrowed::<u64>(py, values))
+        .ok_or_else(|| PyRuntimeError::new_err("an index exceeds the uint64 range"))
+}
+
+/// `values` as a `T` array, or `None` if one does not fit.
+fn narrowed<'py, T: Element + TryFrom<usize>>(
+    py: Python<'py>,
+    values: &[usize],
+) -> Option<Bound<'py, PyAny>> {
+    let narrow = values
+        .iter()
+        .map(|&value| T::try_from(value).ok())
+        .collect::<Option<Vec<T>>>()?;
+    Some(PyArray1::from_vec(py, narrow).into_any())
+}
+
 /// `values` as a new int64 index array, the dtype `SciPy` and IDAKLU take without converting.
 pub fn indices<'py>(py: Python<'py>, values: &[usize]) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let values = values

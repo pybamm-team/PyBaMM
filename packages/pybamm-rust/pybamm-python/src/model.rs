@@ -26,15 +26,21 @@ use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// The `_rebuild` argument tuple, in its parameter order.
-type RebuildArgs = (
+///
+/// Arrays rather than lists, so a large model pickles as bytes; lists still load.
+type RebuildArgs<'py> = (
     Py<ExprGraph>,
     u32,
     Vec<u32>,
     Vec<u32>,
     Option<u32>,
     Option<u32>,
-    Vec<usize>,
-    (Vec<f64>, Vec<usize>, Vec<usize>),
+    Bound<'py, PyAny>,
+    (
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyAny>,
+        Bound<'py, PyAny>,
+    ),
     usize,
     Vec<usize>,
 );
@@ -419,15 +425,15 @@ impl CompiledModel {
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
         py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyAny>, RebuildArgs)> {
+    ) -> PyResult<(Bound<'py, PyAny>, RebuildArgs<'py>)> {
         let this = slf.get();
         let rebuild = slf.get_type().getattr("_rebuild")?;
         let mass = this.compiled.mass_matrix();
         let (algebraic_root, algebraic_variable_indices) = this
             .algebraic
             .as_ref()
-            .map_or((None, Vec::new()), |(root, indices)| {
-                (Some(root.raw()), indices.clone())
+            .map_or((None, &[][..]), |(root, indices)| {
+                (Some(root.raw()), indices.as_slice())
             });
         Ok((
             rebuild,
@@ -438,11 +444,11 @@ impl CompiledModel {
                 this.event_roots.iter().map(|r| r.raw()).collect(),
                 this.upsampling_root.map(NodeId::raw),
                 algebraic_root,
-                algebraic_variable_indices,
+                arrays::compact_indices(py, algebraic_variable_indices)?,
                 (
-                    mass.data().to_vec(),
-                    mass.indptr().to_vec(),
-                    mass.indices().to_vec(),
+                    PyArray1::from_slice(py, mass.data()),
+                    arrays::compact_indices(py, mass.indptr())?,
+                    arrays::compact_indices(py, mass.indices())?,
                 ),
                 this.n_nodes,
                 this.compiled
