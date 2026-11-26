@@ -11,7 +11,8 @@ use pyo3::types::{PyCapsule, PyDict, PyTuple};
 use pybamm_core::ffi::FfiEvaluator;
 use pybamm_core::model as core_model;
 use pybamm_core::{
-    CompiledExpr, CsrData, DagRef, NodeId, ObservableKind, ParamIdx, ParamRegistry, Shape,
+    CompiledExpr, CoreError, CsrData, DagRef, NodeId, ObservableKind, ParamIdx, ParamRegistry,
+    Shape,
 };
 
 use crate::arrays::{self, IndexVector, RealOutput, RealVector};
@@ -20,7 +21,8 @@ use crate::errors::{BindingResult, InvalidInputError};
 use crate::evaluator_capsule::evaluator_capsule;
 use crate::expr::{Expr, ExprGraph};
 use crate::function_metadata::FunctionMetadata;
-use crate::jacobian::CompiledJacobian;
+use crate::jacobian::{CompiledJacobian, assembly_slots};
+use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// The `_rebuild` argument tuple, in its parameter order.
@@ -60,6 +62,10 @@ pub struct CompiledModel {
     pub(crate) compiled: Arc<core_model::CompiledModel>,
     /// Workspaces for the direct `eval_*`/`assemble_*` helpers.
     scratch_pool: ScratchPool<core_model::Workspace>,
+    /// Tape slots one residual and one Jacobian assembly write, which decide whether each
+    /// releases the GIL.
+    residual_slots: usize,
+    jacobian_slots: usize,
     /// Retained derivation source for the bundle views.
     graph: Py<ExprGraph>,
     /// How many nodes the graph held when compiled; nodes are only appended, so the graph as
@@ -240,34 +246,39 @@ impl CompiledModel {
         // A model takes every input the graph had registered when it compiled
         let input_width = ParamRegistry::from_arena(&arena)?.packed_width();
 
-        let options = core_model::CompiledModelOptions {
-            sensitivities: &sens_param_indices,
-            algebraic: algebraic.as_ref().map(|(residual, variable_indices)| {
-                core_model::AlgebraicBlockSpec {
-                    residual: *residual,
-                    variable_indices,
-                }
-            }),
-        };
-        let mut compiled = core_model::CompiledModel::new(
-            DagRef::new(&arena, rhs_root),
-            mass,
-            n,
-            input_width,
-            options,
-        )?;
-        let families = [
-            (ObservableKind::Outputs, output_roots.as_slice()),
-            (ObservableKind::Events, event_roots.as_slice()),
-            (ObservableKind::Upsampling, upsampling_root.as_slice()),
-        ];
-        for (kind, roots) in families {
-            compiled.set_observables(kind, &arena, roots)?;
-        }
+        let compiled = py.detach(|| -> Result<_, CoreError> {
+            let options = core_model::CompiledModelOptions {
+                sensitivities: &sens_param_indices,
+                algebraic: algebraic.as_ref().map(|(residual, variable_indices)| {
+                    core_model::AlgebraicBlockSpec {
+                        residual: *residual,
+                        variable_indices,
+                    }
+                }),
+            };
+            let mut compiled = core_model::CompiledModel::new(
+                DagRef::new(&arena, rhs_root),
+                mass,
+                n,
+                input_width,
+                options,
+            )?;
+            let families = [
+                (ObservableKind::Outputs, output_roots.as_slice()),
+                (ObservableKind::Events, event_roots.as_slice()),
+                (ObservableKind::Upsampling, upsampling_root.as_slice()),
+            ];
+            for (kind, roots) in families {
+                compiled.set_observables(kind, &arena, roots)?;
+            }
+            Ok(compiled)
+        })?;
         drop(arena);
         drop(g);
 
         Ok(Self {
+            residual_slots: compiled.primal_expr_arc().scratch_len(),
+            jacobian_slots: assembly_slots(&compiled.jacobian_data()),
             compiled: Arc::new(compiled),
             scratch_pool: ScratchPool::default(),
             graph,
@@ -556,8 +567,10 @@ impl CompiledModel {
         self.check_eval_args("eval_residual", y.len(), Some(yp.len()), inputs.len())?;
         let mut output = vec![0.0; self.compiled.output_len()];
 
-        self.with_scratch(|compiled, ws| {
-            compiled.eval_residual(ws, t, &y, &yp, &inputs, &mut output);
+        release::detach_if_long(py, self.residual_slots, || {
+            self.with_scratch(|compiled, ws| {
+                compiled.eval_residual(ws, t, &y, &yp, &inputs, &mut output);
+            });
         });
 
         Ok(PyArray1::from_vec(py, output))
@@ -566,6 +579,7 @@ impl CompiledModel {
     /// Compute residual r = M*y' - f(t,y) into a pre-allocated output array.
     fn eval_residual_into(
         &self,
+        py: Python<'_>,
         t: f64,
         y: RealVector<'_>,
         yp: RealVector<'_>,
@@ -587,8 +601,10 @@ impl CompiledModel {
 
         // A longer buffer is allowed; the model writes its first n_states entries.
         let output = &mut output[..self.compiled.n_states()];
-        self.with_scratch(|compiled, ws| {
-            compiled.eval_residual(ws, t, &y, &yp, &inputs, output);
+        release::detach_if_long(py, self.residual_slots, || {
+            self.with_scratch(|compiled, ws| {
+                compiled.eval_residual(ws, t, &y, &yp, &inputs, output);
+            });
         });
         Ok(())
     }
@@ -675,6 +691,7 @@ impl CompiledModel {
     /// Assemble J = df/dy - cj*M into a pre-allocated CSC data buffer of length `nnz`.
     fn assemble_jacobian_csc_into(
         &self,
+        py: Python<'_>,
         t: f64,
         y: RealVector<'_>,
         cj: f64,
@@ -695,8 +712,10 @@ impl CompiledModel {
         }
 
         let jac_data = &mut jac_data[..nnz];
-        self.with_scratch(|compiled, ws| {
-            compiled.assemble_jacobian_csc_into(ws, t, &y, &inputs, cj, jac_data);
+        release::detach_if_long(py, self.jacobian_slots, || {
+            self.with_scratch(|compiled, ws| {
+                compiled.assemble_jacobian_csc_into(ws, t, &y, &inputs, cj, jac_data);
+            });
         });
         Ok(())
     }

@@ -48,6 +48,10 @@ not against Python code, so a thread that writes to an array while a call reads 
 races that read, as it would with any NumPy function. Pass a copy of an array that
 another thread may write to.
 
+Short evaluations keep the GIL, which costs less than releasing and re-acquiring it.
+Evaluations large enough to repay that release it, whether of one point or of a
+trajectory, as do solves and compilation.
+
 Exceptions
 ----------
 

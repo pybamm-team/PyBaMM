@@ -18,6 +18,7 @@ mod jacobian;
 mod model;
 #[cfg(feature = "diffsol")]
 mod rayon_pool;
+mod release;
 mod scratch_pool;
 #[cfg(feature = "diffsol")]
 mod solver;
