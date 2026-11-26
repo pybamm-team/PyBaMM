@@ -22,6 +22,7 @@ use crate::errors::{BindingResult, InvalidInputError};
 use crate::expr::ExprGraph;
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
+use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// Target working-set size (~1 MiB) for a lane-batched trajectory tile.
@@ -219,6 +220,7 @@ impl CompiledFunction {
     /// Evaluate at one point into `out`, after checking every argument's length.
     fn eval_inner(
         &self,
+        py: Python<'_>,
         t: f64,
         y: &[f64],
         p: &[f64],
@@ -240,10 +242,13 @@ impl CompiledFunction {
                 },
             }
         }
-        let mut scratch = self.pool.acquire_buffer(self.expr.scratch_len());
-        self.expr
-            .eval_into(&mut scratch, t, y, y_dot.unwrap_or(&[]), p, out);
-        self.pool.release(scratch);
+        let slots = self.expr.scratch_len();
+        release::detach_if_long(py, slots, || {
+            let mut scratch = self.pool.acquire_buffer(slots);
+            self.expr
+                .eval_into(&mut scratch, t, y, y_dot.unwrap_or(&[]), p, out);
+            self.pool.release(scratch);
+        });
         Ok(())
     }
 
@@ -309,7 +314,7 @@ impl CompiledFunction {
         let packed = p.values();
         let mut out = vec![0.0; self.metadata.output_len];
         let y_dot = y_dot.as_ref().map(RealVector::values);
-        self.eval_inner(t, &y.values(), &packed, y_dot.as_deref(), &mut out)?;
+        self.eval_inner(py, t, &y.values(), &packed, y_dot.as_deref(), &mut out)?;
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -330,6 +335,7 @@ impl CompiledFunction {
     #[pyo3(signature = (t, y, p, out, y_dot = None))]
     fn eval_into(
         &self,
+        py: Python<'_>,
         t: f64,
         y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
@@ -342,7 +348,7 @@ impl CompiledFunction {
         self.metadata
             .check_len("out", out.len(), self.metadata.output_len)?;
         let y_dot = y_dot.as_ref().map(RealVector::values);
-        self.eval_inner(t, &y.values(), &packed, y_dot.as_deref(), out)
+        self.eval_inner(py, t, &y.values(), &packed, y_dot.as_deref(), out)
     }
 
     /// Pack a {name: value} mapping into the stacked input layout.
@@ -485,32 +491,38 @@ impl CompiledFunction {
         }
 
         let ty = self.tangent_entry(py, DiffTarget::States)?;
-        let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
-        let tangent = TangentInputs {
-            dy: Some(&*vy),
-            dp: None,
-        };
-        let mut out: Vec<f64> = ty
-            .expr
-            .eval_with_tangent(&mut scratch, t, &y, &[], &packed, &tangent)
-            .to_vec();
-        ty.pool.release(scratch);
-
-        if let Some(vp) = vp {
-            let tp = self.tangent_entry(py, DiffTarget::Params)?;
-            let mut scratch_p = tp.pool.acquire_buffer(tp.expr.scratch_len());
-            let tangent_p = TangentInputs {
-                dy: None,
-                dp: Some(vp),
+        let tp = vp
+            .map(|_| self.tangent_entry(py, DiffTarget::Params))
+            .transpose()?;
+        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
+        let out = release::detach_if_long(py, slots, || {
+            let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
+            let tangent = TangentInputs {
+                dy: Some(&*vy),
+                dp: None,
             };
-            let contrib =
-                tp.expr
-                    .eval_with_tangent(&mut scratch_p, t, &y, &[], &packed, &tangent_p);
-            for (o, c) in out.iter_mut().zip(contrib) {
-                *o += *c;
+            let mut out: Vec<f64> = ty
+                .expr
+                .eval_with_tangent(&mut scratch, t, &y, &[], &packed, &tangent)
+                .to_vec();
+            ty.pool.release(scratch);
+
+            if let (Some(tp), Some(vp)) = (tp, vp) {
+                let mut scratch_p = tp.pool.acquire_buffer(tp.expr.scratch_len());
+                let tangent_p = TangentInputs {
+                    dy: None,
+                    dp: Some(vp),
+                };
+                let contrib =
+                    tp.expr
+                        .eval_with_tangent(&mut scratch_p, t, &y, &[], &packed, &tangent_p);
+                for (o, c) in out.iter_mut().zip(contrib) {
+                    *o += *c;
+                }
+                tp.pool.release(scratch_p);
             }
-            tp.pool.release(scratch_p);
-        }
+            out
+        });
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -568,14 +580,13 @@ impl CompiledFunction {
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
-        let out = py
-            .detach(|| {
-                eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
-                    let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
-                    expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
-                })
+        let out = release::detach_if_long(py, expr.scratch_len().saturating_mul(n_t), || {
+            eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
+                let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
+                expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
             })
-            .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
+        })
+        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_t))
     }
 
@@ -623,7 +634,8 @@ impl CompiledFunction {
         let mut out = vec![0.0_f64; out_len * n_t];
         let mut scratch_y = ty.pool.acquire_buffer(ty.expr.scratch_len());
         let mut scratch_p = tp.map(|t| t.pool.acquire_buffer(t.expr.scratch_len()));
-        py.detach(|| {
+        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
+        release::detach_if_long(py, slots.saturating_mul(n_t), || {
             for (j, &t) in ts.iter().enumerate() {
                 let y = column(&y_cols, n_rows, j);
                 let dst = &mut out[j * out_len..(j + 1) * out_len];
@@ -694,32 +706,34 @@ impl CompiledFunction {
         let n_query = t_query.len();
         // Reconstructed state columns for one tile, (n_states, k) F-contiguous.
         let mut states = Vec::with_capacity(n_rows * lane_tile(expr.scratch_len()).min(n_query));
-        let out = py
-            .detach(|| {
-                eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
-                    states.clear();
-                    for &t in &t_query[lanes.clone()] {
-                        let i = locate_interval(&ts, t);
-                        let h = ts[i + 1] - ts[i];
-                        let s = (t - ts[i]) / h;
-                        let (s2, s3) = (s * s, s * s * s);
-                        // cubic-Hermite basis; derivative terms scaled by the step h
-                        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
-                        let h10 = s3 - 2.0 * s2 + s;
-                        let h01 = -2.0 * s3 + 3.0 * s2;
-                        let h11 = s3 - s2;
-                        let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
-                        let (yp0, yp1) =
-                            (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
-                        states.extend((0..n_rows).map(|m| {
+        // Each query also rebuilds a state column, work the tape's slots do not count.
+        let slots = expr.scratch_len().saturating_add(n_rows);
+        let out = release::detach_if_long(py, slots.saturating_mul(n_query), || {
+            eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
+                states.clear();
+                for &t in &t_query[lanes.clone()] {
+                    let i = locate_interval(&ts, t);
+                    let h = ts[i + 1] - ts[i];
+                    let s = (t - ts[i]) / h;
+                    let (s2, s3) = (s * s, s * s * s);
+                    // cubic-Hermite basis; derivative terms scaled by the step h
+                    let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+                    let h10 = s3 - 2.0 * s2 + s;
+                    let h01 = -2.0 * s3 + 3.0 * s2;
+                    let h11 = s3 - s2;
+                    let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
+                    let (yp0, yp1) = (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
+                    states.extend(
+                        (0..n_rows).map(|m| {
                             h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m]
-                        }));
-                    }
-                    let k = lanes.len();
-                    expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
-                })
+                        }),
+                    );
+                }
+                let k = lanes.len();
+                expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
             })
-            .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
+        })
+        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_query))
     }
 
