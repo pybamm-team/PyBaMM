@@ -13,9 +13,10 @@ use pybamm_core::solver::SolverOptions;
 use pybamm_core::solver::solve as core_solve;
 
 use crate::arrays::{self, RealMatrix, RealVector};
-use crate::errors::{BindingError, BindingResult, InvalidInputError};
+use crate::errors::{BindingError, BindingResult, IntegrationError, InvalidInputError};
 use crate::model::CompiledModel;
 use crate::rayon_pool::pool_for;
+use crate::signal_watch::{Polling, SignalWatch};
 
 /// Declare `PySolverOptions` and both conversions from core's option list, so the
 /// defaults dict carries exactly the keys an `options` dict must supply.
@@ -298,11 +299,15 @@ impl PreparedSolver {
             return Err(seed_without_sensitivities());
         }
         let seed = y0_sens.as_ref().map(RealVector::values).unwrap_or_default();
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities);
+        // The solve runs on this thread, polling between steps.
+        let watch = SignalWatch::new(py, Polling::BetweenSteps)?;
+        let request =
+            solve_request(&t_eval, &t_stop, outputs, sensitivities).with_interrupt(&watch);
         let set = core_solve::InputSet::new(&y0, &inputs).with_sens_seed(&seed);
 
         let inner = &self.inner;
         let outcome = py.detach(|| inner.solve(request, set));
+        watch.finish()?;
         Ok(SolveOutcome::new(py, outcome?)?)
     }
 
@@ -329,7 +334,9 @@ impl PreparedSolver {
             return Err(seed_without_sensitivities());
         }
         let (t_eval, t_stop) = (t_eval.values(), t_stop.values());
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities);
+        let watch = SignalWatch::new(py, Polling::BetweenWaits)?;
+        let request =
+            solve_request(&t_eval, &t_stop, outputs, sensitivities).with_interrupt(&watch);
         let (y0_values, inputs_values) = (y0.rows(), inputs.rows());
         let y0_rows = rows(&y0_values, y0.shape());
         let inputs_rows = rows(&inputs_values, inputs.shape());
@@ -350,8 +357,11 @@ impl PreparedSolver {
         let inner = &self.inner;
         let outcomes = py.detach(|| {
             let pool = pool_for(num_threads)?;
-            Ok::<_, PyErr>(pool.install(|| inner.solve_batch(request, &sets)))
+            watch
+                .run_on(&pool, || inner.solve_batch(request, &sets))
+                .ok_or_else(worker_lost)
         })?;
+        watch.finish()?;
         Ok(batch_entries(py, outcomes)?)
     }
 }
@@ -402,6 +412,11 @@ const fn solve_request<'a>(
         sensitivities,
         interrupt: None,
     }
+}
+
+/// The error for a pool job that ended without a result, which only a panic can cause.
+fn worker_lost() -> PyErr {
+    IntegrationError::new_err("the solve's worker stopped without a result")
 }
 
 /// One slice per input set of `values`, a `(n_sets, width)` matrix's rows end to end.

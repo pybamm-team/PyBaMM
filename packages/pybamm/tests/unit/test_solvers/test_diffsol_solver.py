@@ -1,12 +1,17 @@
 """General ``DiffsolSolver`` behaviour on small models."""
 
+import _thread
 import concurrent.futures
+import contextlib
 import multiprocessing
 import pickle
 import re
+import signal
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -1495,6 +1500,137 @@ def _structurally_singular_prepared_solver():
         event_exprs=[],
     )
     return PreparedSolver(model, 1e-6, 1e-6)
+
+
+def _oscillator_prepared_solver():
+    """``y'' = -w2 * y``, which a long span makes take seconds of tiny steps."""
+    from pybamm.rust import (
+        CompiledModel,
+        ExprGraph,
+        PreparedSolver,
+        default_solver_options,
+    )
+
+    g = ExprGraph()
+    y, dy = g.state_vector(0, 1), g.state_vector(1, 2)
+    w2 = g.input_parameter("w2")
+    model = CompiledModel.from_expr(
+        g,
+        g.concat([dy, g.mul(g.mul(g.scalar(-1.0), w2), y)]),
+        np.ones(2),
+        np.arange(3),
+        np.arange(2),
+    )
+    options = default_solver_options() | {"max_number_timesteps": 10**9}
+    return PreparedSolver(model, 1e-10, 1e-10, options=options)
+
+
+class _CtrlC(BaseException):
+    """Ctrl-C in these tests: like KeyboardInterrupt, no ``except Exception`` catches it,
+    but one arriving late fails the test rather than stopping the whole session."""
+
+
+def _raise_ctrl_c(signum, frame):
+    raise _CtrlC
+
+
+@contextlib.contextmanager
+def _ctrl_c_after(seconds):
+    """Deliver Ctrl-C to the main thread after ``seconds``, as a terminal does."""
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("Python runs signal handlers on the main thread only")
+    previous = signal.signal(signal.SIGINT, _raise_ctrl_c)
+    timer = threading.Timer(seconds, _thread.interrupt_main)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        signal.signal(signal.SIGINT, previous)
+
+
+class TestNativeSolveInterrupt:
+    # About ten seconds of integration when nothing stops it
+    _SPAN = np.array([0.0, 1500.0])
+    _Y0 = np.array([1.0, 0.0])
+    _W2 = np.array([(2 * np.pi * 100) ** 2])
+
+    def test_ctrl_c_stops_a_solve(self):
+        solver = _oscillator_prepared_solver()
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve(self._SPAN, _NO_STOPS, self._Y0, self._W2)
+        assert time.perf_counter() - start < 3.0
+        # The solver is left fit for the next solve
+        short = solver.solve(np.array([0.0, 0.01]), _NO_STOPS, self._Y0, self._W2)
+        assert short.flag == 0
+
+    def test_ctrl_c_stops_a_solve_beside_a_thread_holding_the_gil(self):
+        solver = _oscillator_prepared_solver()
+        stop = threading.Event()
+
+        def spin():
+            # Pure Python, so it holds the GIL until the interpreter switches it out
+            while not stop.is_set():
+                pass
+
+        spinner = threading.Thread(target=spin)
+        spinner.start()
+        try:
+            start = time.perf_counter()
+            with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+                solver.solve(self._SPAN, _NO_STOPS, self._Y0, self._W2)
+            # Polls slowed by the busy thread are deferred, but never past a second
+            assert time.perf_counter() - start < 3.0
+        finally:
+            stop.set()
+            spinner.join()
+
+    def test_ctrl_c_stops_every_set_of_a_batch(self):
+        solver = _oscillator_prepared_solver()
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve_batch(
+                self._SPAN,
+                _NO_STOPS,
+                np.tile(self._Y0, (4, 1)),
+                np.tile(self._W2, (4, 1)),
+                2,
+            )
+        assert time.perf_counter() - start < 3.0
+
+    def test_ctrl_c_reaches_the_diffsol_solver_caller(self):
+        model = pybamm.BaseModel()
+        y, dy = pybamm.Variable("y"), pybamm.Variable("dy")
+        model.rhs = {y: dy, dy: -((2 * np.pi * 100) ** 2) * y}
+        model.initial_conditions = {y: 1, dy: 0}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.DiffsolSolver(
+            rtol=1e-10, atol=1e-10, options={"max_number_timesteps": 10**9}
+        )
+        solver.solve(model, [0, 0.01])
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve(model, [0, 1500])
+        assert time.perf_counter() - start < 3.0
+        # The solver is left fit for the next solve
+        np.testing.assert_allclose(solver.solve(model, [0, 0.01]).t[-1], 0.01)
+
+    def test_a_solve_on_another_thread_is_left_to_finish(self):
+        solver = _oscillator_prepared_solver()
+        # A few tenths of a second, far longer than Ctrl-C takes to arrive
+        span = np.array([0.0, 60.0])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(solver.solve, span, _NO_STOPS, self._Y0, self._W2)
+            # Python hands Ctrl-C to the main thread alone, here as it waits on the solve
+            with _ctrl_c_after(0.05), pytest.raises(_CtrlC):
+                running.result()
+            finished = running.result()
+        assert finished.flag == 0
+        assert finished.t[-1] == span[-1]
 
 
 class TestNativeSolverPanics:

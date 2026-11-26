@@ -21,6 +21,8 @@ mod rayon_pool;
 mod release;
 mod scratch_pool;
 #[cfg(feature = "diffsol")]
+mod signal_watch;
+#[cfg(feature = "diffsol")]
 mod solver;
 
 /// The `pybamm.rust._core` extension module.
