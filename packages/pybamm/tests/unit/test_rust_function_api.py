@@ -255,15 +255,32 @@ class TestValidation:
     @pytest.mark.parametrize(
         ("p", "received"),
         [
-            ([3.0, 4.0], r"got list"),
-            (np.array([3, 4]), r"got a 1-D array of dtype int64"),
+            ("ab", r"got str"),
+            (np.array([3 + 1j, 4]), r"got a 1-D array of dtype complex128"),
             (np.zeros((2, 1)), r"got a 2-D array of dtype float64"),
         ],
     )
     def test_p_of_another_type_is_named(self, p, received):
         _, f = _make_fn()
-        with pytest.raises(ValueError, match=rf"p must be .* mapping, {received}"):
+        with pytest.raises(
+            pybamm.rust.InvalidInputError, match=rf"p must be .* mapping, {received}"
+        ):
             f(0.0, np.zeros(2), p)
+
+    @pytest.mark.parametrize(
+        "p", [[3.0, 4.0], (3, 4), np.array([3, 4], dtype=np.int32)]
+    )
+    def test_p_takes_any_real_array_like(self, p):
+        _, f = _make_fn()
+        np.testing.assert_array_equal(
+            f(0.0, np.zeros(2), p), f(0.0, np.zeros(2), np.array([3.0, 4.0]))
+        )
+
+    def test_a_refused_p_sequence_says_how_numpy_read_it(self):
+        _, f = _make_fn()
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"got list") as info:
+            f(0.0, np.zeros(2), [[3.0], [4.0]])
+        assert "NumPy reads as a 2-D array" in str(info.value.__cause__)
 
     def test_eval_into_rejects_aliased_out(self):
         _, f = _make_fn()
@@ -278,7 +295,7 @@ class TestValidation:
 
     def test_eval_into_rejects_a_strided_out(self):
         _, f = _make_fn(name="RHS")
-        with pytest.raises(ValueError, match=r"RHS: out must be contiguous"):
+        with pytest.raises(ValueError, match=r"must be contiguous and aligned"):
             f.eval_into(0.0, np.zeros(2), np.zeros(2), np.zeros(4)[::2])
 
 
@@ -1298,6 +1315,177 @@ class TestRustExceptions:
         _, f = _make_fn()
         with pytest.raises(pybamm.rust.InvalidInputError, match=r"expected y of"):
             f(0.0, np.zeros(3), np.zeros(2))
+
+
+def _packed(values, dtype="<f8"):
+    """``values`` as a field of a packed record: unaligned, at a stride of nine bytes."""
+    values = np.asarray(values)
+    record = np.zeros(values.shape, dtype=[("pad", "u1"), ("value", dtype)])
+    record["value"] = values
+    return record["value"]
+
+
+class _Stop(BaseException):
+    """Stands in for KeyboardInterrupt, which would stop the session if it escaped."""
+
+
+class TestArrayArguments:
+    _Y = np.array([0.5, 2.0])
+    _P = np.array([3.0, 4.0])
+
+    @pytest.mark.parametrize(
+        "y",
+        [
+            [0.5, 2.0],
+            (0.5, 2.0),
+            np.array([0.5, 2.0], dtype=np.float32),
+            np.array([0.5, 9.0, 2.0, 9.0])[::2],
+            np.array([0.5, 2.0])[::-1][::-1],
+            np.array([0.5, 2.0], dtype=">f8"),
+        ],
+    )
+    def test_any_real_vector_reads_like_a_float64_array(self, y):
+        _, f = _make_fn()
+        np.testing.assert_array_equal(f(0.0, y, self._P), f(0.0, self._Y, self._P))
+
+    def test_a_packed_record_field_reads_like_a_plain_array(self):
+        _, f = _make_fn()
+        expected = f(0.0, self._Y, self._P)
+        y, p = _packed(self._Y), _packed(self._P)
+        # Float64, yet no view can step through it in whole elements
+        assert not y.flags.aligned
+
+        np.testing.assert_array_equal(f(0.0, y, p), expected)
+        np.testing.assert_array_equal(
+            f(0.0, y, {"a": _packed([3.0]), "b": 4.0}), expected
+        )
+        ts = np.linspace(0.0, 1.0, 5)
+        y_traj = np.vstack([np.linspace(0.1, 1.0, 5), np.linspace(1.0, 2.0, 5)])
+        np.testing.assert_array_equal(
+            f.eval_trajectory(_packed(ts), _packed(y_traj), p),
+            f.eval_trajectory(ts, y_traj, self._P),
+        )
+
+    @pytest.mark.parametrize("error", [RuntimeError, _Stop])
+    def test_an_error_raised_while_numpy_reads_an_argument_passes_through(self, error):
+        class Unreadable:
+            def __array__(self, dtype=None, copy=None):
+                raise error("stopped")
+
+        _, f = _make_fn()
+        with pytest.raises(error, match=r"stopped"):
+            f(0.0, Unreadable(), self._P)
+        with pytest.raises(error, match=r"stopped"):
+            f(0.0, self._Y, Unreadable())
+        with pytest.raises(error, match=r"stopped"):
+            f(0.0, self._Y, {"a": Unreadable(), "b": 4.0})
+
+    def test_non_real_interpolant_ordinates_are_invalid_input(self):
+        g = ExprGraph()
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"dtype complex128"):
+            g.interpolant_1d_linear(np.array([0.0, 1.0]), np.array([1j, 2.0]), g.time())
+
+    @pytest.mark.parametrize(
+        ("y", "received"),
+        [
+            (np.zeros((2, 1)), r"got a 2-D array of dtype float64"),
+            (np.array([1 + 1j, 2]), r"got a 1-D array of dtype complex128"),
+            (np.array(["a", "b"]), r"got a 1-D array of dtype <U1"),
+            (1.0, r"got float, which NumPy reads as a 0-D array of dtype float64"),
+            ([[0.5], [2.0]], r"got list, which NumPy reads as a 2-D array"),
+        ],
+    )
+    def test_a_non_real_vector_is_refused_naming_the_argument(self, y, received):
+        _, f = _make_fn()
+        with pytest.raises(pybamm.rust.InvalidInputError, match=received) as info:
+            f(0.0, y, self._P)
+        assert any("'y'" in note for note in info.value.__notes__)
+
+    def test_a_ragged_sequence_is_refused_with_its_cause(self):
+        _, f = _make_fn()
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"got list") as info:
+            f(0.0, [[0.5], [2.0, 1.0]], self._P)
+        assert isinstance(info.value.__cause__, ValueError)
+
+    @pytest.mark.parametrize("order", ["C", "F"])
+    def test_a_trajectory_reads_in_either_memory_order(self, order):
+        _, f = _make_fn()
+        ts = np.linspace(0.0, 1.0, 5)
+        y_traj = np.vstack([np.linspace(0.1, 1.0, 5), np.linspace(1.0, 2.0, 5)])
+        expected = np.column_stack(
+            [f(t, y_traj[:, j], self._P) for j, t in enumerate(ts)]
+        )
+        np.testing.assert_array_equal(
+            f.eval_trajectory(ts, np.asarray(y_traj, order=order), self._P), expected
+        )
+
+    def test_a_trajectory_takes_nested_lists(self):
+        _, f = _make_fn()
+        ts = np.linspace(0.0, 1.0, 5)
+        y_traj = np.vstack([np.linspace(0.1, 1.0, 5), np.linspace(1.0, 2.0, 5)])
+        np.testing.assert_array_equal(
+            f.eval_trajectory(list(ts), y_traj.tolist(), list(self._P)),
+            f.eval_trajectory(ts, y_traj, self._P),
+        )
+
+    @pytest.mark.parametrize(
+        "convert",
+        [
+            lambda a: a.astype(np.int32),
+            lambda a: a.astype(np.int64),
+            lambda a: a.astype(np.uint16),
+            lambda a: a.tolist(),
+            lambda a: _packed(a, "<i8"),
+        ],
+    )
+    def test_index_vectors_take_any_integer_array_like(self, convert):
+        matrix = scipy.sparse.csr_matrix(np.array([[1.0, 0.0], [2.0, 3.0]]))
+        g = ExprGraph()
+        product = g.matmul(
+            g.sparse_matrix(
+                convert(matrix.indptr), convert(matrix.indices), matrix.data, 2, 2
+            ),
+            g.state_vector(0, 2),
+        )
+        y = np.array([1.0, 10.0])
+        np.testing.assert_array_equal(
+            g.compile(product)(0.0, y, np.array([])), matrix @ y
+        )
+
+    @pytest.mark.parametrize(
+        ("indices", "message"),
+        [
+            (np.array([0, -1]), r"fit in an index, got -1"),
+            (
+                np.array([0, 2**63], dtype=np.uint64),
+                r"column index 9223372036854775808 ",
+            ),
+            (np.array([0.0, 1.0]), r"got a 1-D array of dtype float64"),
+            (np.array([True, False]), r"got a 1-D array of dtype bool"),
+        ],
+    )
+    def test_an_index_vector_refuses_non_indices(self, indices, message):
+        with pytest.raises(pybamm.rust.InvalidInputError, match=message):
+            ExprGraph().sparse_matrix(np.array([0, 1, 2]), indices, np.ones(2), 2, 2)
+
+    def test_an_empty_index_list_is_an_empty_index_vector(self):
+        g = ExprGraph()
+        empty = g.sparse_matrix([0, 0, 0], [], [], 2, 2)
+        product = g.compile(g.matmul(empty, g.state_vector(0, 2)))
+        np.testing.assert_array_equal(product(0.0, self._Y, []), np.zeros(2))
+
+    def test_model_index_results_are_int64(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 2)
+        model = pybamm.rust.CompiledModel.from_expr(
+            g,
+            g.mul(g.scalar(-1.0), y),
+            np.ones(2),
+            np.arange(3, dtype=np.int32),
+            np.arange(2, dtype=np.int32),
+        )
+        for pattern in (model.sparsity_pattern(), model.csc_sparsity_pattern()):
+            assert all(array.dtype == np.int64 for array in pattern)
 
 
 class TestExtensionModuleLocation:

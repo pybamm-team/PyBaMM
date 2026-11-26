@@ -7,10 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use numpy::ndarray::{Array2, ShapeBuilder};
-use numpy::{
-    AllowTypeChange, PyArray1, PyArray2, PyArrayLike1, PyArrayMethods, PyReadonlyArray1,
-    PyReadonlyArray2,
-};
+use numpy::{PyArray1, PyArray2};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
@@ -21,7 +18,7 @@ use pybamm_core::{
     tangent_wrt_states,
 };
 
-use crate::arrays;
+use crate::arrays::{RealMatrix, RealOutput, RealVector};
 use crate::errors::{BindingResult, InvalidInputError};
 use crate::expr::ExprGraph;
 use crate::function_metadata::FunctionMetadata;
@@ -189,6 +186,7 @@ impl CompiledFunction {
             let root = g.concat_of(&ids);
             // The concat tape only reports the total length; one size pass covers every output.
             let sizes = infer_sizes(g.arena(), &g.arena().topological_order(root));
+            drop(g);
             (root, ids.iter().map(|id| sizes[id.index()]).collect())
         };
         let mut this = Self::build(py, graph, root, name, n_states_override, None)?;
@@ -323,14 +321,15 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let packed = self.metadata.extract_p(p)?;
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
         let mut out = vec![0.0; self.metadata.output_len];
-        let y_dot = y_dot.as_ref().map(arrays::values);
-        self.eval_inner(t, &arrays::values(&y), &packed, y_dot.as_deref(), &mut out)?;
+        let y_dot = y_dot.as_ref().map(RealVector::values);
+        self.eval_inner(t, &y.values(), &packed, y_dot.as_deref(), &mut out)?;
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -340,9 +339,9 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         self.__call__(py, t, y, p, y_dot)
     }
@@ -352,30 +351,18 @@ impl CompiledFunction {
     fn eval_into(
         &self,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        out: &Bound<'_, PyArray1<f64>>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        mut out: RealOutput<'_>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<()> {
-        // Fails when `out` is read-only or overlaps `y` or `y_dot`, which are already borrowed
-        let mut out = out.try_readwrite().map_err(|err| {
-            InvalidInputError::new_err(format!(
-                "{}: out must be a writeable array that shares no memory with y, p or \
-                 y_dot ({err})",
-                self.metadata.display_name()
-            ))
-        })?;
-        let packed = self.metadata.extract_p(p)?;
-        let out_slice = out.as_slice_mut().map_err(|_| {
-            InvalidInputError::new_err(format!(
-                "{}: out must be contiguous",
-                self.metadata.display_name()
-            ))
-        })?;
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let out = out.values()?;
         self.metadata
-            .check_len("out", out_slice.len(), self.metadata.output_len)?;
-        let y_dot = y_dot.as_ref().map(arrays::values);
-        self.eval_inner(t, &arrays::values(&y), &packed, y_dot.as_deref(), out_slice)
+            .check_len("out", out.len(), self.metadata.output_len)?;
+        let y_dot = y_dot.as_ref().map(RealVector::values);
+        self.eval_inner(t, &y.values(), &packed, y_dot.as_deref(), out)
     }
 
     /// Pack a {name: value} mapping into the stacked input layout.
@@ -498,19 +485,20 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        vy: PyReadonlyArray1<'_, f64>,
-        vp: Option<PyReadonlyArray1<'_, f64>>,
+        vy: RealVector<'_>,
+        vp: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         self.metadata.reject_y_dot("jvp")?;
-        let packed = self.metadata.extract_p(p)?;
-        let (y, vy) = (arrays::values(&y), arrays::values(&vy));
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let (y, vy) = (y.values(), vy.values());
         self.metadata
             .check_len("y", y.len(), self.metadata.n_states)?;
         self.metadata
             .check_len("vy", vy.len(), self.metadata.n_states)?;
-        let vp = vp.as_ref().map(arrays::values);
+        let vp = vp.as_ref().map(RealVector::values);
         let vp = vp.as_deref();
         if let Some(vp) = vp {
             self.metadata.check_vp(vp.len())?;
@@ -585,18 +573,18 @@ impl CompiledFunction {
     fn eval_trajectory<'py>(
         &self,
         py: Python<'py>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        y_traj: PyReadonlyArray2<'_, f64>,
+        ts: RealVector<'_>,
+        y_traj: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("eval_trajectory")?;
-        let packed = self.metadata.extract_p(p)?;
-        let ts = arrays::values(&ts);
-        let y_view = y_traj.as_array();
-        let (n_rows, n_t) = y_view.dim();
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let ts = ts.values();
+        let (n_rows, n_t) = y_traj.shape();
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
-        let y_cols = arrays::columns(&y_view);
+        let y_cols = y_traj.columns();
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
@@ -619,32 +607,32 @@ impl CompiledFunction {
     fn jvp_trajectory<'py>(
         &self,
         py: Python<'py>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        y_traj: PyReadonlyArray2<'_, f64>,
+        ts: RealVector<'_>,
+        y_traj: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
-        vy_traj: PyReadonlyArray2<'_, f64>,
-        vp: Option<PyReadonlyArray1<'_, f64>>,
+        vy_traj: RealMatrix<'_>,
+        vp: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("jvp_trajectory")?;
-        let packed = self.metadata.extract_p(p)?;
-        let vp = vp.as_ref().map(arrays::values);
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let vp = vp.as_ref().map(RealVector::values);
         let vp = vp.as_deref();
         if let Some(vp) = vp {
             self.metadata.check_vp(vp.len())?;
         }
-        let ts = arrays::values(&ts);
-        let (y_view, vy_view) = (y_traj.as_array(), vy_traj.as_array());
-        let (n_rows, n_t) = y_view.dim();
+        let ts = ts.values();
+        let (n_rows, n_t) = y_traj.shape();
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
-        if vy_view.dim() != (n_rows, n_t) {
+        if vy_traj.shape() != (n_rows, n_t) {
             return Err(InvalidInputError::new_err(format!(
                 "{}: vy_traj shape must be (n_states, n_t) = ({n_rows}, {n_t}), got {:?}",
                 self.metadata.display_name(),
-                vy_view.dim()
+                vy_traj.shape()
             )));
         }
-        let (y_cols, vy_cols) = (arrays::columns(&y_view), arrays::columns(&vy_view));
+        let (y_cols, vy_cols) = (y_traj.columns(), vy_traj.columns());
 
         let ty = self.tangent_entry(py, DiffTarget::States)?;
         let tp = vp
@@ -698,28 +686,28 @@ impl CompiledFunction {
     fn eval_trajectory_hermite<'py>(
         &self,
         py: Python<'py>,
-        t_query: PyArrayLike1<'_, f64, AllowTypeChange>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        ys: PyReadonlyArray2<'_, f64>,
-        yps: PyReadonlyArray2<'_, f64>,
+        t_query: RealVector<'_>,
+        ts: RealVector<'_>,
+        ys: RealMatrix<'_>,
+        yps: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("eval_trajectory_hermite")?;
-        let packed = self.metadata.extract_p(p)?;
-        let (t_query, ts) = (arrays::values(&t_query), arrays::values(&ts));
-        let (y_view, yp_view) = (ys.as_array(), yps.as_array());
-        let (n_rows, n_knots) = y_view.dim();
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let (t_query, ts) = (t_query.values(), ts.values());
+        let (n_rows, n_knots) = ys.shape();
         self.metadata
             .check_trajectory("ys", n_rows, n_knots, ts.len())?;
-        if yp_view.dim() != (n_rows, n_knots) {
+        if yps.shape() != (n_rows, n_knots) {
             return Err(InvalidInputError::new_err(format!(
                 "{}: yps shape must equal ys shape ({n_rows}, {n_knots}), got {:?}",
                 self.metadata.display_name(),
-                yp_view.dim()
+                yps.shape()
             )));
         }
         self.metadata.check_knots(&ts)?;
-        let (y_cols, yp_cols) = (arrays::columns(&y_view), arrays::columns(&yp_view));
+        let (y_cols, yp_cols) = (ys.columns(), yps.columns());
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;

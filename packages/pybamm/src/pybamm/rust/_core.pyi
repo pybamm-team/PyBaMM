@@ -34,13 +34,14 @@ _InputValue: TypeAlias = (
     | Sequence[Sequence[_RealScalar]]
     | npt.NDArray[np.bool_ | np.integer | np.floating]
 )
+_RealArray: TypeAlias = npt.NDArray[np.bool_ | np.integer | np.floating]
+# Array arguments take any real array-like, read in place when it is contiguous float64.
+_RealVector: TypeAlias = Sequence[_RealScalar] | _RealArray
+_RealMatrix: TypeAlias = Sequence[Sequence[_RealScalar]] | _RealArray
+_IndexVector: TypeAlias = Sequence[int] | npt.NDArray[np.integer]
+_IndexArray: TypeAlias = npt.NDArray[np.int64]
 # The packed parameter vector, or a {name: value} mapping packed on entry.
-_Params: TypeAlias = Mapping[str, _InputValue] | _FloatArray
-_FloatSequence: TypeAlias = Sequence[float] | _FloatArray
-_IntSequence: TypeAlias = Sequence[int] | npt.NDArray[np.integer]
-_TimeGrid: TypeAlias = (
-    Sequence[float] | npt.NDArray[np.floating] | npt.NDArray[np.integer]
-)
+_Params: TypeAlias = Mapping[str, _InputValue] | _RealVector
 
 class InvalidInputError(ValueError):
     """An argument the Rust backend refuses: a wrong length, shape, dtype or index, an
@@ -113,15 +114,15 @@ class ExprGraph:
     def input_index(self, name: str) -> int | None:
         """Registration index of a registered input, or ``None`` for an unknown name."""
 
-    def array(self, data: _FloatArray) -> Expr: ...
-    def dense_matrix(self, data: _FloatArray, rows: int, cols: int) -> Expr:
+    def array(self, data: _RealVector) -> Expr: ...
+    def dense_matrix(self, data: _RealVector, rows: int, cols: int) -> Expr:
         """Dense matrix constant from flat row-major ``data``."""
 
     def sparse_matrix(
         self,
-        indptr: _IntSequence,
-        indices: _IntSequence,
-        data: _FloatArray,
+        indptr: _IndexVector,
+        indices: _IndexVector,
+        data: _RealVector,
         rows: int,
         cols: int,
     ) -> Expr:
@@ -169,21 +170,21 @@ class ExprGraph:
 
     def interpolant_1d_linear(
         self,
-        x_data: _FloatSequence,
-        y_data: _FloatSequence | Expr,
+        x_data: _RealVector,
+        y_data: Expr | _RealVector,
         child: Expr,
     ) -> Expr:
         """``y_data`` is numbers, or one ``Expr`` with an element per knot."""
 
     def interpolant_1d_cubic(
-        self, breakpoints: _FloatSequence, coeffs: _FloatSequence, child: Expr
+        self, breakpoints: _RealVector, coeffs: _RealVector, child: Expr
     ) -> Expr:
         """``coeffs`` is flat row-major ``[c0..c3]`` groups, one per segment."""
 
     def interpolant_nd(
         self,
-        breakpoints: Sequence[_FloatSequence],
-        coeffs: _FloatSequence,
+        breakpoints: Sequence[_RealVector],
+        coeffs: _RealVector,
         order: int,
         children: Sequence[Expr],
     ) -> Expr:
@@ -193,9 +194,9 @@ class ExprGraph:
         self,
         expr: Expr,
         t: float,
-        y: _FloatSequence,
-        y_dot: _FloatSequence,
-        inputs: _FloatSequence,
+        y: _RealVector,
+        y_dot: _RealVector,
+        inputs: _RealVector,
     ) -> float:
         """Evaluate a one-value ``expr`` as built, without simplifying it first.
 
@@ -206,9 +207,9 @@ class ExprGraph:
         self,
         expr: Expr,
         t: float,
-        y: _FloatArray,
-        y_dot: _FloatArray,
-        inputs: _FloatSequence,
+        y: _RealVector,
+        y_dot: _RealVector,
+        inputs: _RealVector,
     ) -> _FloatArray:
         """Evaluate ``expr`` as built, without simplifying it first.
 
@@ -271,26 +272,26 @@ class CompiledFunction:
     def __call__(
         self,
         t: float,
-        y: _FloatArray,
+        y: _RealVector,
         p: _Params,
-        y_dot: _FloatArray | None = None,
+        y_dot: _RealVector | None = None,
     ) -> _FloatArray: ...
     def eval(
         self,
         t: float,
-        y: _FloatArray,
+        y: _RealVector,
         p: _Params,
-        y_dot: _FloatArray | None = None,
+        y_dot: _RealVector | None = None,
     ) -> _FloatArray:
         """Alias for :meth:`__call__`."""
 
     def eval_into(
         self,
         t: float,
-        y: _FloatArray,
+        y: _RealVector,
         p: _Params,
         out: _FloatArray,
-        y_dot: _FloatArray | None = None,
+        y_dot: _RealVector | None = None,
     ) -> None:
         """Evaluate into ``out``, a contiguous, writeable array of ``output_len`` values."""
 
@@ -300,10 +301,10 @@ class CompiledFunction:
     def jvp(
         self,
         t: float,
-        y: _FloatArray,
+        y: _RealVector,
         p: _Params,
-        vy: _FloatArray,
-        vp: _FloatArray | None = None,
+        vy: _RealVector,
+        vp: _RealVector | None = None,
     ) -> _FloatArray:
         """Forward-mode JVP: ``df/dy @ vy`` (+ ``df/dp @ vp`` when given)."""
 
@@ -311,26 +312,26 @@ class CompiledFunction:
         """Lazy, cached-per-``wrt`` prepared jacobian."""
 
     def eval_trajectory(
-        self, ts: _TimeGrid, y_traj: _FloatArray, p: _Params
+        self, ts: _RealVector, y_traj: _RealMatrix, p: _Params
     ) -> _FloatArray:
         """Evaluate per time column; returns ``(output_len, n_t)`` F-contiguous."""
 
     def jvp_trajectory(
         self,
-        ts: _TimeGrid,
-        y_traj: _FloatArray,
+        ts: _RealVector,
+        y_traj: _RealMatrix,
         p: _Params,
-        vy_traj: _FloatArray,
-        vp: _FloatArray | None = None,
+        vy_traj: _RealMatrix,
+        vp: _RealVector | None = None,
     ) -> _FloatArray:
         """Per-column JVP along a trajectory; returns ``(output_len, n_t)``."""
 
     def eval_trajectory_hermite(
         self,
-        t_query: _TimeGrid,
-        ts: _TimeGrid,
-        ys: _FloatArray,
-        yps: _FloatArray,
+        t_query: _RealVector,
+        ts: _RealVector,
+        ys: _RealMatrix,
+        yps: _RealMatrix,
         p: _Params,
     ) -> _FloatArray:
         """Cubic-Hermite reconstruct the state at ``t_query``, then evaluate.
@@ -404,7 +405,7 @@ class CompiledFunction:
 class CompiledJacobian:
     """Prepared sparse jacobian: colored JVP sweeps assembled into scipy CSC."""
 
-    def __call__(self, t: float, y: _FloatArray, p: _Params) -> csc_matrix:
+    def __call__(self, t: float, y: _RealVector, p: _Params) -> csc_matrix:
         """Assemble a ``scipy.sparse.csc_matrix`` that owns all of its arrays."""
 
     def sparsity(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
@@ -429,13 +430,13 @@ class CompiledModel:
     def from_expr(
         graph: ExprGraph,
         expr: Expr,
-        mass_data: _FloatArray,
-        mass_indptr: npt.NDArray[np.int64],
-        mass_indices: npt.NDArray[np.int64],
-        sens_param_indices: Sequence[int] = ...,
+        mass_data: _RealVector,
+        mass_indptr: _IndexVector,
+        mass_indices: _IndexVector,
+        sens_param_indices: _IndexVector = ...,
         output_exprs: Sequence[Expr] = ...,
         algebraic_expr: Expr | None = None,
-        algebraic_variable_indices: Sequence[int] = ...,
+        algebraic_variable_indices: _IndexVector = ...,
         event_exprs: Sequence[Expr] = ...,
         upsampling_expr: Expr | None = None,
     ) -> CompiledModel:
@@ -449,10 +450,10 @@ class CompiledModel:
         event_roots: Sequence[int],
         upsampling_root: int | None,
         algebraic_root: int | None,
-        algebraic_variable_indices: Sequence[int],
-        mass: tuple[Sequence[float], Sequence[int], Sequence[int]],
+        algebraic_variable_indices: _IndexVector,
+        mass: tuple[_RealVector, _IndexVector, _IndexVector],
         n_nodes: int,
-        sens_param_indices: Sequence[int],
+        sens_param_indices: _IndexVector,
     ) -> CompiledModel:
         """Rebuild from the first ``n_nodes`` nodes of ``graph``, the graph as compiled.
 
@@ -507,18 +508,18 @@ class CompiledModel:
     def eval_residual(
         self,
         t: float,
-        y: _FloatArray,
-        yp: _FloatArray,
-        inputs: _FloatArray,
+        y: _RealVector,
+        yp: _RealVector,
+        inputs: _RealVector,
     ) -> _FloatArray:
         """DAE residual ``r = M @ yp - f(t, y)`` as a new array (packed inputs only)."""
 
     def eval_residual_into(
         self,
         t: float,
-        y: _FloatArray,
-        yp: _FloatArray,
-        inputs: _FloatArray,
+        y: _RealVector,
+        yp: _RealVector,
+        inputs: _RealVector,
         output: _FloatArray,
     ) -> None:
         """DAE residual into pre-allocated ``output`` (length at least ``n_states``)."""
@@ -526,9 +527,9 @@ class CompiledModel:
     def assemble_jacobian_csc_into(
         self,
         t: float,
-        y: _FloatArray,
+        y: _RealVector,
         cj: float,
-        inputs: _FloatArray,
+        inputs: _RealVector,
         jac_data: _FloatArray,
     ) -> None:
         """Assemble ``df/dy - cj * M`` into pre-allocated ``jac_data`` (length at least ``nnz``)."""
@@ -538,12 +539,12 @@ class CompiledModel:
 
     def sparsity_pattern(
         self,
-    ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp]]:
+    ) -> tuple[_IndexArray, _IndexArray]:
         """CSR ``(indptr, indices)`` of ``df/dy`` merged with the mass pattern."""
 
     def csc_sparsity_pattern(
         self,
-    ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp]]:
+    ) -> tuple[_IndexArray, _IndexArray]:
         """CSC ``(colptr, rowind)`` for KLU compatibility."""
 
     def jacobian_stats(self) -> _JacobianStats: ...
@@ -664,7 +665,7 @@ class PreparedSolver:
         cls,
         model: CompiledModel,
         rtol: float = 1e-4,
-        atol: float | _FloatArray = ...,
+        atol: float | _RealVector = ...,
         sens_atol_factor: float = 1.0,
         options: _SolverOptions | None = None,
         store_yp: bool = False,
@@ -673,28 +674,28 @@ class PreparedSolver:
     ) -> PreparedSolver: ...
     def solve(
         self,
-        t_eval: _FloatArray,
-        t_stop: _FloatArray,
-        y0: _FloatArray,
-        inputs: _FloatArray,
+        t_eval: _RealVector,
+        t_stop: _RealVector,
+        y0: _RealVector,
+        inputs: _RealVector,
         *,
         outputs: bool = False,
         sensitivities: bool = False,
-        y0_sens: _FloatArray | None = None,
+        y0_sens: _RealVector | None = None,
     ) -> SolveOutcome:
         """Integrate over ``t_eval``, restarting at each ``t_stop`` also in it."""
 
     def solve_batch(
         self,
-        t_eval: _FloatArray,
-        t_stop: _FloatArray,
-        y0: _FloatArray,
-        inputs: _FloatArray,
+        t_eval: _RealVector,
+        t_stop: _RealVector,
+        y0: _RealMatrix,
+        inputs: _RealMatrix,
         num_threads: int,
         *,
         outputs: bool = False,
         sensitivities: bool = False,
-        y0_sens: _FloatArray | None = None,
+        y0_sens: _RealMatrix | None = None,
     ) -> list[SolveOutcome | Exception]:
         """Solve one row per set; a failed set yields its exception, unraised."""
 
