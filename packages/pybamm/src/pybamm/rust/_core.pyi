@@ -15,9 +15,12 @@ __all__ = [
     "CompiledModel",
     "Expr",
     "ExprGraph",
+    "IntegrationError",
+    "InvalidInputError",
     "PreparedSolver",
     "SolveOutcome",
     "SolverStatistics",
+    "UnsupportedExpressionError",
     "_pool_ids",
     "default_solver_options",
 ]
@@ -38,6 +41,17 @@ _IntSequence: TypeAlias = Sequence[int] | npt.NDArray[np.integer]
 _TimeGrid: TypeAlias = (
     Sequence[float] | npt.NDArray[np.floating] | npt.NDArray[np.integer]
 )
+
+class InvalidInputError(ValueError):
+    """An argument the Rust backend refuses: a wrong length, shape, dtype or index, an
+    invalid tolerance or option, or a malformed expression graph."""
+
+class UnsupportedExpressionError(NotImplementedError):
+    """An expression the Rust backend cannot lower; a CasADi-backed model can still run it."""
+
+class IntegrationError(RuntimeError):
+    """A solve that could not finish: an integration failure, an integrator that panicked, or
+    a worker pool that could not start."""
 
 class _SolverOptions(TypedDict):
     """Integrator tuning dict; every key is required (see ``default_solver_options``)."""

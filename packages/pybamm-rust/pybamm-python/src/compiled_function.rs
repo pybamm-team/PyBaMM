@@ -11,7 +11,6 @@ use numpy::{
     AllowTypeChange, PyArray1, PyArray2, PyArrayLike1, PyArrayMethods, PyReadonlyArray1,
     PyReadonlyArray2,
 };
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
@@ -23,6 +22,7 @@ use pybamm_core::{
 };
 
 use crate::arrays;
+use crate::errors::{BindingResult, InvalidInputError};
 use crate::expr::ExprGraph;
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
@@ -59,7 +59,7 @@ impl OutputLayout {
     /// Pair each output name with its length, refusing lengths that don't sum to `output_len`.
     fn new(names: Vec<String>, lens: Vec<usize>, output_len: usize) -> PyResult<Self> {
         if names.len() != lens.len() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "output layout: {} name(s) but {} length(s)",
                 names.len(),
                 lens.len()
@@ -70,12 +70,12 @@ impl OutputLayout {
             .iter()
             .try_fold(0_usize, |sum, &len| sum.checked_add(len))
         else {
-            return Err(PyValueError::new_err(
+            return Err(InvalidInputError::new_err(
                 "output layout: the declared lengths overflow",
             ));
         };
         if total != output_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "output layout: the declared lengths tile {total} value(s) but the \
                  compiled tape produces {output_len}"
             )));
@@ -135,7 +135,7 @@ impl CompiledFunction {
         vp_len: Option<usize>,
     ) -> PyResult<Self> {
         let g = graph.try_borrow(py).map_err(|_| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: graph borrow conflict while compiling",
                 name.as_deref().unwrap_or("<anonymous>")
             ))
@@ -179,9 +179,9 @@ impl CompiledFunction {
         n_states_override: Option<usize>,
     ) -> PyResult<Self> {
         let (root, lens) = {
-            let mut g = graph
-                .try_borrow_mut(py)
-                .map_err(|_| PyValueError::new_err("compile_outputs: graph borrow conflict"))?;
+            let mut g = graph.try_borrow_mut(py).map_err(|_| {
+                InvalidInputError::new_err("compile_outputs: graph borrow conflict")
+            })?;
             // Checked before the concat exists, so a refused call leaves the graph as it was.
             let reads = ReadExtents::scan_all(g.arena(), ids.iter().copied());
             resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
@@ -209,7 +209,7 @@ impl CompiledFunction {
             .try_borrow(py)
             .map(|g| ReadExtents::scan(g.arena(), root))
             .map_err(|_| {
-                PyValueError::new_err(
+                InvalidInputError::new_err(
                     "from_shared: graph borrow conflict while preparing bundle view",
                 )
             })?;
@@ -250,7 +250,7 @@ impl CompiledFunction {
                     .metadata
                     .check_len("y_dot", yd.len(), self.metadata.n_states)?,
                 None => {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(InvalidInputError::new_err(format!(
                         "{}: expression uses y_dot; pass y_dot=",
                         self.metadata.display_name()
                     )));
@@ -295,7 +295,7 @@ impl CompiledFunction {
     /// graph for the function's lifetime.
     fn source(&self, py: Python<'_>, during: &str) -> PyResult<Dag> {
         let g = self.graph.try_borrow(py).map_err(|_| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: graph borrow conflict during {during}",
                 self.metadata.display_name()
             ))
@@ -308,7 +308,7 @@ impl CompiledFunction {
         match wrt {
             "y" => Ok(DiffTarget::States),
             "p" => Ok(DiffTarget::Params),
-            other => Err(PyValueError::new_err(format!(
+            other => Err(InvalidInputError::new_err(format!(
                 "{}: wrt must be 'y' or 'p', got {other:?}",
                 self.metadata.display_name()
             ))),
@@ -359,7 +359,7 @@ impl CompiledFunction {
     ) -> PyResult<()> {
         // Fails when `out` is read-only or overlaps `y` or `y_dot`, which are already borrowed
         let mut out = out.try_readwrite().map_err(|err| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: out must be a writeable array that shares no memory with y, p or \
                  y_dot ({err})",
                 self.metadata.display_name()
@@ -367,7 +367,7 @@ impl CompiledFunction {
         })?;
         let packed = self.metadata.extract_p(p)?;
         let out_slice = out.as_slice_mut().map_err(|_| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: out must be contiguous",
                 self.metadata.display_name()
             ))
@@ -424,7 +424,7 @@ impl CompiledFunction {
     /// One view (not a copy) per declared output, sliced along the leading axis.
     fn split<'py>(&self, values: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let Some(layout) = self.layout.as_ref() else {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: split needs named outputs; this function was compiled from a \
                  single expression",
                 self.metadata.display_name()
@@ -435,14 +435,14 @@ impl CompiledFunction {
             .and_then(|shape| shape.get_item(0))
             .and_then(|rows| rows.extract())
             .map_err(|_| {
-                PyValueError::new_err(format!(
+                InvalidInputError::new_err(format!(
                     "{}: split expects an array with a leading axis of {} row(s)",
                     self.metadata.display_name(),
                     self.metadata.output_len
                 ))
             })?;
         if n_rows != self.metadata.output_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: split expects {} row(s), got {}",
                 self.metadata.display_name(),
                 self.metadata.output_len,
@@ -607,7 +607,7 @@ impl CompiledFunction {
                     expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
                 })
             })
-            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+            .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_t))
     }
 
@@ -638,7 +638,7 @@ impl CompiledFunction {
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
         if vy_view.dim() != (n_rows, n_t) {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: vy_traj shape must be (n_states, n_t) = ({n_rows}, {n_t}), got {:?}",
                 self.metadata.display_name(),
                 vy_view.dim()
@@ -712,7 +712,7 @@ impl CompiledFunction {
         self.metadata
             .check_trajectory("ys", n_rows, n_knots, ts.len())?;
         if yp_view.dim() != (n_rows, n_knots) {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: yps shape must equal ys shape ({n_rows}, {n_knots}), got {:?}",
                 self.metadata.display_name(),
                 yp_view.dim()
@@ -751,7 +751,7 @@ impl CompiledFunction {
                     expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
                 })
             })
-            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+            .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_query))
     }
 
@@ -798,11 +798,11 @@ impl CompiledFunction {
         vp_len: usize,
         output_names: Option<Vec<String>>,
         output_lens: Option<Vec<usize>>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let root = {
             let g = graph
                 .try_borrow(py)
-                .map_err(|_| PyValueError::new_err("_rebuild: graph borrow conflict"))?;
+                .map_err(|_| InvalidInputError::new_err("_rebuild: graph borrow conflict"))?;
             let root = g.checked_root(root)?;
             g.check_supported([root])?;
             root
@@ -814,9 +814,10 @@ impl CompiledFunction {
             },
             (None, None) => None,
             _ => {
-                return Err(PyValueError::new_err(
+                return Err(InvalidInputError::new_err(
                     "_rebuild: output_names and output_lens must be given together",
-                ));
+                )
+                .into());
             },
         };
         Ok(this)
@@ -892,7 +893,7 @@ fn column_major(
     (n_rows, n_cols): (usize, usize),
 ) -> PyResult<Bound<'_, PyArray2<f64>>> {
     let array = Array2::from_shape_vec((n_rows, n_cols).f(), values)
-        .map_err(|err| PyValueError::new_err(format!("trajectory shape error: {err}")))?;
+        .map_err(|err| InvalidInputError::new_err(format!("trajectory shape error: {err}")))?;
     Ok(PyArray2::from_owned_array(py, array))
 }
 
@@ -916,8 +917,9 @@ fn resolve_n_states(
     requested: Option<usize>,
     name: Option<&str>,
 ) -> PyResult<usize> {
-    pybamm_core::resolve_state_count(requested, scanned)
-        .map_err(|err| PyValueError::new_err(format!("{}: {err}", name.unwrap_or("<anonymous>"))))
+    pybamm_core::resolve_state_count(requested, scanned).map_err(|err| {
+        InvalidInputError::new_err(format!("{}: {err}", name.unwrap_or("<anonymous>")))
+    })
 }
 
 #[cfg(test)]

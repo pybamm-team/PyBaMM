@@ -19,23 +19,23 @@ mod scratch_pool;
 #[cfg(feature = "diffsol")]
 mod solver;
 
+/// The `pybamm.rust._core` extension module.
 #[pymodule]
-#[pyo3(name = "_core")]
-fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<expr::ExprGraph>()?;
-    m.add_class::<expr::Expr>()?;
-    m.add_class::<compiled_function::CompiledFunction>()?;
-    m.add_class::<jacobian::CompiledJacobian>()?;
-    m.add_class::<model::CompiledModel>()?;
-
+mod _core {
+    #[pymodule_export]
+    use crate::compiled_function::CompiledFunction;
+    #[pymodule_export]
+    use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
+    #[pymodule_export]
+    use crate::expr::{Expr, ExprGraph};
+    #[pymodule_export]
+    use crate::jacobian::CompiledJacobian;
+    #[pymodule_export]
+    use crate::model::CompiledModel;
     #[cfg(feature = "diffsol")]
-    {
-        m.add_class::<solver::PreparedSolver>()?;
-        m.add_class::<solver::SolverStatistics>()?;
-        m.add_class::<solver::SolveOutcome>()?;
-        m.add_function(wrap_pyfunction!(solver::default_solver_options, m)?)?;
-        m.add_function(wrap_pyfunction!(rayon_pool::pool_ids, m)?)?;
-    }
-
-    Ok(())
+    #[pymodule_export]
+    use crate::rayon_pool::pool_ids;
+    #[cfg(feature = "diffsol")]
+    #[pymodule_export]
+    use crate::solver::{PreparedSolver, SolveOutcome, SolverStatistics, default_solver_options};
 }

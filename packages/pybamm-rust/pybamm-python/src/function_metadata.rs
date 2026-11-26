@@ -3,12 +3,14 @@ use numpy::{
     PyArray, PyArray1, PyArrayDescrMethods, PyArrayDyn, PyArrayMethods, PyReadonlyArray,
     PyUntypedArray, PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyMapping};
 
 use pybamm_core::ParamRegistry;
+
+use crate::errors::InvalidInputError;
 
 /// What a compiled function takes and returns, used to check and pack each call's arguments.
 #[derive(Debug, Clone)]
@@ -41,7 +43,7 @@ impl FunctionMetadata {
     /// of exactly `slot.len()` real values.
     fn write_input(&self, value: &Bound<'_, PyAny>, name: &str, slot: &mut [f64]) -> PyResult<()> {
         let refuse = || {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: input '{name}' must be a real number or an array of real numbers, got {}",
                 self.display_name(),
                 describe(value)
@@ -65,7 +67,7 @@ impl FunctionMetadata {
             self.write_array(&array, name, slot)?
         };
         if got != slot.len() {
-            return Err(PyValueError::new_err(if slot.len() == 1 {
+            return Err(InvalidInputError::new_err(if slot.len() == 1 {
                 format!(
                     "{}: input '{name}' must be a real scalar or length-1 array, got {got} values",
                     self.display_name()
@@ -121,7 +123,7 @@ impl FunctionMetadata {
                 },
             };
             let value = value.ok_or_else(|| {
-                PyValueError::new_err(format!(
+                InvalidInputError::new_err(format!(
                     "{}: missing input '{name}'; expected inputs {:?}",
                     self.display_name(),
                     self.params.names()
@@ -136,7 +138,7 @@ impl FunctionMetadata {
                     .extract::<String>()
                     .is_ok_and(|key| self.params.index_of(&key).is_some());
                 if !known {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(InvalidInputError::new_err(format!(
                         "{}: unknown input '{key}'; expected inputs {:?}",
                         self.display_name(),
                         self.params.names()
@@ -158,7 +160,7 @@ impl FunctionMetadata {
         if let Ok(inputs) = p.cast::<PyMapping>() {
             return self.pack(inputs);
         }
-        Err(PyValueError::new_err(format!(
+        Err(InvalidInputError::new_err(format!(
             "{}: p must be a 1-D float64 array or a {{name: value}} mapping, got {}",
             self.display_name(),
             describe(p)
@@ -172,7 +174,7 @@ impl FunctionMetadata {
         what: &str,
     ) -> PyResult<PyReadonlyArray<'py, f64, D>> {
         array.try_readonly().map_err(|err| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: {what} shares memory with out ({err})",
                 self.display_name()
             ))
@@ -182,7 +184,7 @@ impl FunctionMetadata {
     /// Reject a `what` buffer whose length is not `expected`.
     pub(crate) fn check_len(&self, what: &str, got: usize, expected: usize) -> PyResult<()> {
         if got != expected {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected {what} of length {expected}, got {got}",
                 self.display_name()
             )));
@@ -192,7 +194,7 @@ impl FunctionMetadata {
 
     pub(crate) fn check_p(&self, len: usize) -> PyResult<()> {
         if len != self.input_width() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected {} input values ({} parameters), got {}",
                 self.display_name(),
                 self.input_width(),
@@ -207,7 +209,7 @@ impl FunctionMetadata {
     pub(crate) fn check_vp(&self, len: usize) -> PyResult<()> {
         let vp_len = self.vp_len();
         if len != vp_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected vp of length {vp_len} (one direction per input index), got {len}",
                 self.display_name()
             )));
@@ -225,14 +227,14 @@ impl FunctionMetadata {
         n_ts: usize,
     ) -> PyResult<()> {
         if n_rows != self.n_states {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: {what}.shape[0] must equal n_states ({}), got {n_rows}",
                 self.display_name(),
                 self.n_states
             )));
         }
         if n_ts != n_cols {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: len(ts) ({n_ts}) must equal {what}.shape[1] ({n_cols})",
                 self.display_name()
             )));
@@ -244,14 +246,14 @@ impl FunctionMetadata {
     /// Hermite-interpolate within.
     pub(crate) fn check_knots(&self, ts: &[f64]) -> PyResult<()> {
         if ts.len() < 2 {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: need >= 2 knots for Hermite interpolation, got {}",
                 self.display_name(),
                 ts.len()
             )));
         }
         if !ts.iter().all(|t| t.is_finite()) || !ts.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: knot times must be finite and strictly increasing",
                 self.display_name()
             )));
@@ -262,7 +264,7 @@ impl FunctionMetadata {
     /// Reject `y_dot`-using expressions where `y_dot` is empty, which would panic.
     pub(crate) fn reject_y_dot(&self, op: &str) -> PyResult<()> {
         if self.uses_y_dot {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: {} is not defined for expressions that use y_dot",
                 self.display_name(),
                 op

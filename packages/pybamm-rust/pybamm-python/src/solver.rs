@@ -7,7 +7,7 @@ use numpy::ndarray::{Array2, ShapeBuilder};
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -15,7 +15,7 @@ use pybamm_core::CoreError;
 use pybamm_core::solver::SolverOptions;
 use pybamm_core::solver::solve as core_solve;
 
-use crate::errors::core_err_to_py;
+use crate::errors::{BindingError, BindingResult, InvalidInputError};
 use crate::model::CompiledModel;
 use crate::rayon_pool::pool_for;
 
@@ -302,7 +302,7 @@ fn y0_sens_slice<'a>(
 }
 
 fn seed_without_sensitivities() -> PyErr {
-    PyValueError::new_err("y0_sens was given but sensitivities=False")
+    InvalidInputError::new_err("y0_sens was given but sensitivities=False")
 }
 
 /// Per-parameter flat sensitivity blocks as a list of 1-D numpy arrays.
@@ -357,7 +357,7 @@ impl PreparedSolver {
         options: Option<PySolverOptions>,
         store_yp: bool,
         sensitivity_error_control: bool,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let compiled = Arc::clone(&model.compiled);
         let atol_vec = atol.into_vec(compiled.n_states());
         let options = options.map_or_else(SolverOptions::default, SolverOptions::from);
@@ -370,7 +370,7 @@ impl PreparedSolver {
             store_yp,
             options,
         };
-        let prepared = core_solve::PreparedSolver::new(compiled, config).map_err(core_err_to_py)?;
+        let prepared = core_solve::PreparedSolver::new(compiled, config)?;
 
         Ok(Self { inner: prepared })
     }
@@ -391,15 +391,16 @@ impl PreparedSolver {
         outputs: bool,
         sensitivities: bool,
         y0_sens: Option<PyReadonlyArray1<'_, f64>>,
-    ) -> PyResult<SolveOutcome> {
+    ) -> BindingResult<SolveOutcome> {
         let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
-        let set = core_solve::InputSet::new(y0.as_slice()?, inputs.as_slice()?)
-            .with_sens_seed(y0_sens_slice(y0_sens.as_ref(), sensitivities)?);
+        let set = core_solve::InputSet::new(
+            y0.as_slice().map_err(PyErr::from)?,
+            inputs.as_slice().map_err(PyErr::from)?,
+        )
+        .with_sens_seed(y0_sens_slice(y0_sens.as_ref(), sensitivities)?);
 
         let inner = &self.inner;
-        let outcome = py
-            .detach(|| inner.solve(request, set))
-            .map_err(core_err_to_py)?;
+        let outcome = py.detach(|| inner.solve(request, set))?;
 
         Ok(SolveOutcome::from(outcome))
     }
@@ -421,7 +422,7 @@ impl PreparedSolver {
         outputs: bool,
         sensitivities: bool,
         y0_sens: Option<PyReadonlyArray2<'_, f64>>,
-    ) -> PyResult<Vec<Py<PyAny>>> {
+    ) -> BindingResult<Vec<Py<PyAny>>> {
         check_num_threads(num_threads)?;
         let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
         let y0_rows = batch_rows(&y0)?;
@@ -441,14 +442,14 @@ impl PreparedSolver {
             let pool = pool_for(num_threads)?;
             Ok::<_, PyErr>(pool.install(|| inner.solve_batch(request, &sets)))
         })?;
-        batch_entries(py, outcomes)
+        Ok(batch_entries(py, outcomes)?)
     }
 }
 
 /// Refuse batch arguments that disagree on how many input sets there are.
 fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyResult<()> {
     if y0 != inputs {
-        return Err(PyValueError::new_err(format!(
+        return Err(InvalidInputError::new_err(format!(
             "a batch needs one entry per input set, but got {y0} initial state(s) and {inputs} \
              input vector(s)"
         )));
@@ -456,7 +457,7 @@ fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyRes
     if let Some(got) = y0_sens
         && got != y0
     {
-        return Err(PyValueError::new_err(format!(
+        return Err(InvalidInputError::new_err(format!(
             "a batch of {y0} input set(s) needs {y0} dy0/dp seed(s), but got {got}"
         )));
     }
@@ -466,7 +467,7 @@ fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyRes
 /// Refuse `num_threads = 0`, which a rayon pool would read as one worker per CPU.
 fn check_num_threads(num_threads: usize) -> PyResult<()> {
     if num_threads == 0 {
-        return Err(PyValueError::new_err(
+        return Err(InvalidInputError::new_err(
             "num_threads must be at least 1, got 0",
         ));
     }
@@ -522,7 +523,9 @@ fn batch_entries(
         .into_iter()
         .map(|outcome| match outcome {
             Ok(value) => Ok(Py::new(py, SolveOutcome::from(value))?.into_any()),
-            Err(error) => Ok(core_err_to_py(error).into_value(py).into_any()),
+            Err(error) => Ok(PyErr::from(BindingError::from(error))
+                .into_value(py)
+                .into_any()),
         })
         .collect()
 }

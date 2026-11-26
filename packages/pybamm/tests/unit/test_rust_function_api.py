@@ -1259,6 +1259,47 @@ class TestConcurrency:
             )
 
 
+class TestRustExceptions:
+    @pytest.mark.parametrize(
+        ("name", "builtin"),
+        [
+            ("InvalidInputError", ValueError),
+            ("UnsupportedExpressionError", NotImplementedError),
+            ("IntegrationError", RuntimeError),
+        ],
+    )
+    def test_each_class_keeps_the_builtin_it_replaced(self, name, builtin):
+        error_class = getattr(pybamm.rust, name)
+        assert issubclass(error_class, builtin)
+        assert error_class.__doc__
+        restored = pickle.loads(pickle.dumps(error_class("message")))
+        assert type(restored) is error_class
+        assert restored.args == ("message",)
+
+    def test_an_unsupported_expression_raises_its_own_class(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 2)
+        with pytest.raises(
+            pybamm.rust.UnsupportedExpressionError, match=r"does not support"
+        ):
+            g.compile(g.matmul(y, y))
+
+    def test_a_malformed_graph_is_invalid_input(self):
+        g = ExprGraph()
+        mismatched = g.add(g.state_vector(0, 2), g.state_vector(0, 3))
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"Invalid Rust"):
+            g.compile(mismatched)
+
+    def test_a_core_refusal_is_invalid_input(self):
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"must not exceed"):
+            ExprGraph().state_vector(3, 1)
+
+    def test_a_binding_refusal_is_invalid_input(self):
+        _, f = _make_fn()
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"expected y of"):
+            f(0.0, np.zeros(3), np.zeros(2))
+
+
 class TestExtensionModuleLocation:
     def test_extension_ships_inside_pybamm_package(self):
         from pybamm.rust import _core

@@ -18,3 +18,15 @@ the expression and its Jacobian-vector products, and a
 
 .. autoclass:: pybamm.rust.CompiledJacobian
   :members:
+
+Exceptions
+----------
+
+Each exception subclasses the built-in exception the Rust core raised for the same
+failure before it existed, so code catching that built-in still catches it.
+
+.. autoexception:: pybamm.rust.InvalidInputError
+
+.. autoexception:: pybamm.rust.UnsupportedExpressionError
+
+.. autoexception:: pybamm.rust.IntegrationError

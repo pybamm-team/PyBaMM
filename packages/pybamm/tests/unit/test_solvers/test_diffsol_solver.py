@@ -702,6 +702,12 @@ class TestDiffsolSolverOptions:
         now = (solver._prepared_solver, solver._output_assembly)
         assert all(got is want for got, want in zip(now, kept, strict=True))
 
+    @pytest.mark.parametrize("rtol", ["tight", None])
+    def test_a_relative_tolerance_that_is_no_number_is_rejected(self, rtol):
+        solver = pybamm.DiffsolSolver(rtol=rtol)
+        with pytest.raises(pybamm.SolverError, match=r"rtol must be a number"):
+            solver.solve(_decay_model(), np.linspace(0, 1, 5))
+
 
 def _solve_both_ways(inputs_list, num_threads, t_eval, with_event=True):
     """The same sweep solved at ``num_threads`` and serially."""
@@ -734,6 +740,18 @@ class TestDiffsolNumThreads:
     @staticmethod
     def _sweep(n):
         return [{"k": 0.3 * (i + 1)} for i in range(n)]
+
+    def test_a_batch_that_cannot_start_raises_a_solver_error(self):
+        class NoPool:
+            def solve_batch(self, *args, **kwargs):
+                raise pybamm.rust.IntegrationError("could not build a rayon pool")
+
+        model = _decay_model(with_input=True)
+        solver = pybamm.DiffsolSolver(options={"num_threads": 2})
+        solver.solve(model, [0, 1], inputs=self._sweep(2))
+        solver._prepared_solver = NoPool()
+        with pytest.raises(pybamm.SolverError, match=r"could not build a rayon pool"):
+            solver.solve(model, [0, 1], inputs=self._sweep(2))
 
     @pytest.mark.parametrize("num_threads", [1, 2, 8])
     @pytest.mark.parametrize("with_event", [False, True])
@@ -998,6 +1016,20 @@ class TestDiffsolUnsupportedModels:
         np.testing.assert_allclose(
             solution["v"](solution.t), np.exp(-solution.t), rtol=1e-3
         )
+
+    def test_an_expression_the_rust_core_refuses_keeps_its_class(self):
+        model = pybamm.BaseModel()
+        v = pybamm.Variable("v")
+        k = pybamm.InputParameter("k")
+        # Python lowers the product, but the core takes only a constant matrix on the left
+        model.rhs = {v: -((k * pybamm.Matrix([[1.0]])) @ v)}
+        model.initial_conditions = {v: 1.0}
+        pybamm.Discretisation().process_model(model)
+
+        with pytest.raises(
+            pybamm.rust.UnsupportedExpressionError, match=r"use pybamm\.IDAKLUSolver"
+        ):
+            pybamm.DiffsolSolver().solve(model, [0, 1], inputs={"k": 1.0})
 
 
 class TestDiffsolSensitivityConfigErrors:
@@ -1267,6 +1299,10 @@ class TestDiffsolTimeDiscontinuities:
         )
 
 
+# The native solver's ``t_stop`` when a solve has no discontinuity to stop at
+_NO_STOPS = np.array([], dtype=np.float64)
+
+
 def _native_prepared_solver(with_sens=False):
     """``dy/dt = -k*y`` natively, with two outputs against its single state."""
     from pybamm.rust import CompiledModel, ExprGraph, PreparedSolver
@@ -1289,11 +1325,10 @@ def _native_prepared_solver(with_sens=False):
 
 class TestNativeSolveRequest:
     _T_EVAL = np.linspace(0.0, 1.0, 11)
-    _NO_STOPS = np.array([], dtype=np.float64)
 
     def _solve(self, solver, **flags):
         return solver.solve(
-            self._T_EVAL, self._NO_STOPS, np.array([1.0]), np.array([1.0]), **flags
+            self._T_EVAL, _NO_STOPS, np.array([1.0]), np.array([1.0]), **flags
         )
 
     def test_the_row_space_follows_the_outputs_flag(self):
@@ -1328,7 +1363,7 @@ class TestNativeSolveRequest:
 
         results = solver.solve_batch(
             self._T_EVAL,
-            self._NO_STOPS,
+            _NO_STOPS,
             np.ones((len(rates), 1)),
             np.array(rates).reshape(-1, 1),
             1,
@@ -1340,7 +1375,7 @@ class TestNativeSolveRequest:
         for i, (result, rate) in enumerate(zip(results, rates, strict=True)):
             serial = solver.solve(
                 self._T_EVAL,
-                self._NO_STOPS,
+                _NO_STOPS,
                 np.array([1.0]),
                 np.array([rate]),
                 outputs=True,
@@ -1376,24 +1411,23 @@ def _structurally_singular_prepared_solver():
 class TestNativeSolverPanics:
     # z's empty column makes diffsol's sparse LU panic as it factorises
     _T_EVAL = np.linspace(0.0, 1.0, 5)
-    _NO_STOPS = np.array([], dtype=np.float64)
     _Y0 = np.array([1.0, 0.0])
 
-    def test_a_panic_raises_runtime_error(self):
+    def test_a_panic_raises_an_integration_error(self):
         solver = _structurally_singular_prepared_solver()
-        with pytest.raises(RuntimeError, match=r"panicked.*factorise"):
-            solver.solve(self._T_EVAL, self._NO_STOPS, self._Y0, np.array([]))
+        with pytest.raises(pybamm.rust.IntegrationError, match=r"panicked.*factorise"):
+            solver.solve(self._T_EVAL, _NO_STOPS, self._Y0, np.array([]))
 
     def test_panicking_sets_each_return_an_error_in_a_batch(self):
         solver = _structurally_singular_prepared_solver()
         results = solver.solve_batch(
             self._T_EVAL,
-            self._NO_STOPS,
+            _NO_STOPS,
             np.vstack([self._Y0, self._Y0]),
             np.zeros((2, 0)),
             2,
         )
         assert len(results) == 2
         for result in results:
-            assert isinstance(result, RuntimeError)
+            assert isinstance(result, pybamm.rust.IntegrationError)
             assert "factorise" in str(result)
