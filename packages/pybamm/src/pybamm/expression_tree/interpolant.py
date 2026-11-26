@@ -493,7 +493,7 @@ class Interpolant(pybamm.Function):
         if self.y is None:
             child, *values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear, self.x[0].tolist(), values, child
+                graph.interpolant_1d_linear, self.x[0], values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
@@ -520,14 +520,14 @@ class Interpolant(pybamm.Function):
         self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
     ) -> list[pybamm.rust.Expr]:
         """Allocate one 1D linear table per column of ``y``."""
-        breakpoints = self.x[0].tolist()
+        breakpoints = self.x[0]
         values = np.asarray(self.y, dtype=float)
         values = values.reshape(values.shape[0], -1)
         return [
             self._rust_table(
                 graph.interpolant_1d_linear,
                 breakpoints,
-                values[:, column].tolist(),
+                values[:, column],
                 child,
             )
             for column in range(values.shape[1])
@@ -552,7 +552,7 @@ class Interpolant(pybamm.Function):
                 f"its {self.interpolator} spline has degree {degree}, above 3. "
                 f"{self._RUST_FALLBACK_HINT}"
             )
-        breakpoints = polynomial.x.tolist()
+        breakpoints = polynomial.x
         tables = []
         for column in range(coefficients.shape[2]):
             # Ascending powers [c0, c1, c2, c3] per segment, zero-padded to a cubic
@@ -562,7 +562,7 @@ class Interpolant(pybamm.Function):
                 self._rust_table(
                     graph.interpolant_1d_cubic,
                     breakpoints,
-                    powers.ravel().tolist(),
+                    powers.ravel(),
                     child,
                 )
             )
@@ -573,13 +573,13 @@ class Interpolant(pybamm.Function):
     ) -> pybamm.rust.Expr:
         """Allocate one 2D or 3D table over every child."""
         # The constructor rejects ND pchip, so this is linear or cubic
-        breakpoints = [np.asarray(xi, dtype=float).tolist() for xi in self.x]
+        breakpoints = list(self.x)
         if self.interpolator == "linear":
             order, coefficients = self._nd_linear_coeffs()
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients.tolist(), order, children
+            graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
     def _rust_table(self, build, *args):

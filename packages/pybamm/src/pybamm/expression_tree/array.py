@@ -201,9 +201,9 @@ class Array(pybamm.Symbol):
         csr = csr_matrix(entries, copy=True)
         csr.sum_duplicates()
         return graph.sparse_matrix(
-            csr.indptr.tolist(),
-            csr.indices.tolist(),
-            csr.data.astype(float),
+            csr.indptr,
+            csr.indices,
+            csr.data,
             csr.shape[0],
             csr.shape[1],
         )
