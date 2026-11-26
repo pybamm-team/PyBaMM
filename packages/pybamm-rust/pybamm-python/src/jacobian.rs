@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
@@ -14,6 +13,7 @@ use pyo3::types::PyType;
 use pybamm_core::{DiffTarget, JacobianData, JacobianScratch};
 
 use crate::arrays;
+use crate::errors::InvalidInputError;
 use crate::function_metadata::FunctionMetadata;
 use crate::scratch_pool::ScratchPool;
 
@@ -46,7 +46,7 @@ fn to_i32(values: &[usize]) -> PyResult<Box<[i32]>> {
         .iter()
         .map(|&x| {
             i32::try_from(x).map_err(|_| {
-                PyValueError::new_err("jacobian pattern exceeds the int32 index range")
+                InvalidInputError::new_err("jacobian pattern exceeds the int32 index range")
             })
         })
         .collect()

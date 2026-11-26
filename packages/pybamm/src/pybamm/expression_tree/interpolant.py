@@ -584,9 +584,11 @@ class Interpolant(pybamm.Function):
 
     def _rust_table(self, build, *args):
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
+        from pybamm.rust import InvalidInputError
+
         try:
             return build(*args)
-        except ValueError as error:
+        except InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"

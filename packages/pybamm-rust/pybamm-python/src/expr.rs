@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use pybamm_core::{
@@ -18,7 +17,7 @@ use pybamm_core::{
 };
 
 use crate::arrays;
-use crate::errors::{core_err_to_py, graph_err_to_py};
+use crate::errors::{BindingResult, InvalidInputError};
 
 /// Wrapper type for the rust-core [`Arena`] struct
 #[pyclass(module = "pybamm.rust")]
@@ -52,7 +51,7 @@ impl Expr {
         if self.graph.is(graph) {
             Ok(self.node_id)
         } else {
-            Err(PyValueError::new_err(
+            Err(InvalidInputError::new_err(
                 "Expr belongs to a different ExprGraph than the graph being built into",
             ))
         }
@@ -69,7 +68,7 @@ impl ExprGraph {
         let root = NodeId::from(raw);
         let n_nodes = self.arena.len();
         if root.index() >= n_nodes {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "_rebuild: root {raw} is out of range for a graph of {n_nodes} nodes"
             )));
         }
@@ -79,13 +78,13 @@ impl ExprGraph {
     /// Shared access to `slf`, as a `ValueError` instead of a panic while it is borrowed mutably.
     fn borrow_graph<'py>(slf: &'py Py<Self>, py: Python<'py>) -> PyResult<PyRef<'py, Self>> {
         slf.try_borrow(py)
-            .map_err(|_| PyValueError::new_err("ExprGraph: graph borrow conflict"))
+            .map_err(|_| InvalidInputError::new_err("ExprGraph: graph borrow conflict"))
     }
 
     /// Exclusive access to `slf`, as a `ValueError` instead of a panic while it is borrowed.
     fn borrow_graph_mut<'py>(slf: &'py Py<Self>, py: Python<'py>) -> PyResult<PyRefMut<'py, Self>> {
         slf.try_borrow_mut(py)
-            .map_err(|_| PyValueError::new_err("ExprGraph: graph borrow conflict"))
+            .map_err(|_| InvalidInputError::new_err("ExprGraph: graph borrow conflict"))
     }
 
     /// Allocate `node` in `slf` and hand back its `Expr`.
@@ -138,7 +137,7 @@ impl ExprGraph {
                 }
                 Ok(Cow::Owned(prefix))
             },
-            Ordering::Greater => Err(PyValueError::new_err(format!(
+            Ordering::Greater => Err(InvalidInputError::new_err(format!(
                 "n_nodes={n_nodes} exceeds the graph's {} nodes",
                 self.arena.len()
             ))),
@@ -156,7 +155,7 @@ impl ExprGraph {
             return Ok(self.params.clone());
         };
         let registry = self.params.truncated(vp_len).ok_or_else(|| {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "_rebuild: vp_len={vp_len} exceeds the graph's {} input indices",
                 self.params.index_extent()
             ))
@@ -172,7 +171,7 @@ impl ExprGraph {
                         .contains(&last_read)
                 })
                 .map_or("<unregistered>", |(_, name, _)| name);
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "_rebuild: the expression reads input '{name}', which vp_len={vp_len} excludes"
             )));
         }
@@ -188,8 +187,11 @@ impl ExprGraph {
     }
 
     /// Validate that the graphs rooted at `roots` can be lowered safely, in one walk.
-    pub(crate) fn check_supported(&self, roots: impl IntoIterator<Item = NodeId>) -> PyResult<()> {
-        validate(&self.arena, roots).map_err(graph_err_to_py)
+    pub(crate) fn check_supported(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+    ) -> BindingResult<()> {
+        Ok(validate(&self.arena, roots)?)
     }
 
     /// `root` compiled as built, unsimplified, once it is supported and its reads fit buffers
@@ -201,7 +203,7 @@ impl ExprGraph {
         y: usize,
         y_dot: usize,
         inputs: usize,
-    ) -> PyResult<CompiledExpr> {
+    ) -> BindingResult<CompiledExpr> {
         self.check_supported([root])?;
         let dag = DagRef::new(&self.arena, root);
         check_read_extents(dag, method, y, y_dot, inputs)?;
@@ -227,7 +229,7 @@ impl ExprGraph {
     }
 
     /// `values` as one vector, refusing any that is not a single element before allocating it.
-    fn scalar_concat(&mut self, values: Vec<NodeId>) -> PyResult<NodeId> {
+    fn scalar_concat(&mut self, values: Vec<NodeId>) -> BindingResult<NodeId> {
         self.check_supported(values.iter().copied())?;
         let order = self.arena.topological_order_of(values.iter().copied());
         let widths = infer_sizes(&self.arena, &order);
@@ -236,10 +238,11 @@ impl ExprGraph {
             .enumerate()
             .find(|(_, id)| widths[id.index()] != 1)
         {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "interpolant_1d_linear: value {knot} has width {}, not 1",
                 widths[id.index()]
-            )));
+            ))
+            .into());
         }
         Ok(self.arena.alloc(Node::Concat(values)))
     }
@@ -272,7 +275,7 @@ fn check_read_extents(
         ("inputs", inputs, extents.inputs),
     ] {
         if got < needed {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{method}: the expression reads {needed} value(s) of {name}, got {got}"
             )));
         }
@@ -299,14 +302,24 @@ impl ExprGraph {
         Self::alloc(slf, py, Node::Time)
     }
 
-    fn state_vector(slf: Py<Self>, py: Python<'_>, start: usize, end: usize) -> PyResult<Expr> {
-        let node = Node::state_vector(start, end).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, node)
+    fn state_vector(
+        slf: Py<Self>,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+    ) -> BindingResult<Expr> {
+        let node = Node::state_vector(start, end)?;
+        Ok(Self::alloc(slf, py, node)?)
     }
 
-    fn state_vector_dot(slf: Py<Self>, py: Python<'_>, start: usize, end: usize) -> PyResult<Expr> {
-        let node = Node::state_vector_dot(start, end).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, node)
+    fn state_vector_dot(
+        slf: Py<Self>,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+    ) -> BindingResult<Expr> {
+        let node = Node::state_vector_dot(start, end)?;
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     /// Total packed width of the registered inputs (the stacked `p` length).
@@ -327,11 +340,16 @@ impl ExprGraph {
 
     /// Register a named input parameter of `width` packed values, or look up its node.
     #[pyo3(signature = (name, width = 1))]
-    fn input_parameter(slf: Py<Self>, py: Python<'_>, name: &str, width: usize) -> PyResult<Expr> {
+    fn input_parameter(
+        slf: Py<Self>,
+        py: Python<'_>,
+        name: &str,
+        width: usize,
+    ) -> BindingResult<Expr> {
         let id = {
             let mut graph = Self::borrow_graph_mut(&slf, py)?;
             let graph = &mut *graph;
-            let (index, slot) = graph.params.register(name, width).map_err(core_err_to_py)?;
+            let (index, slot) = graph.params.register(name, width)?;
             *graph.input_nodes.entry(index).or_insert_with(|| {
                 graph.arena.alloc(Node::InputParameter {
                     name: name.to_string(),
@@ -347,11 +365,15 @@ impl ExprGraph {
         })
     }
 
-    fn array(slf: Py<Self>, py: Python<'_>, data: PyReadonlyArray1<'_, f64>) -> PyResult<Expr> {
+    fn array(
+        slf: Py<Self>,
+        py: Python<'_>,
+        data: PyReadonlyArray1<'_, f64>,
+    ) -> BindingResult<Expr> {
         let values = arrays::values(&data).into_owned();
         let len = values.len();
-        let array = ArrayData::try_new(values, Shape::vector(len)).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, Node::Array(Box::new(array)))
+        let array = ArrayData::try_new(values, Shape::vector(len))?;
+        Ok(Self::alloc(slf, py, Node::Array(Box::new(array)))?)
     }
 
     /// Dense matrix constant from row-major data (rows × cols).
@@ -361,11 +383,10 @@ impl ExprGraph {
         data: PyReadonlyArray1<'_, f64>,
         rows: usize,
         cols: usize,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let values = arrays::values(&data).into_owned();
-        let array =
-            ArrayData::try_new(values, Shape::matrix(rows, cols)).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, Node::Array(Box::new(array)))
+        let array = ArrayData::try_new(values, Shape::matrix(rows, cols))?;
+        Ok(Self::alloc(slf, py, Node::Array(Box::new(array)))?)
     }
 
     fn add(slf: Py<Self>, py: Python<'_>, a: &Expr, b: &Expr) -> PyResult<Expr> {
@@ -471,25 +492,26 @@ impl ExprGraph {
         x_data: Vec<f64>,
         y_data: LinearOrdinates<'_>,
         child: &Expr,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
         let values = match y_data {
             LinearOrdinates::Fixed(y_data) => {
-                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                let data = InterpolantData::try_new(x_data, y_data)?;
                 let node = Node::Interpolant1DLinear {
                     data: Box::new(data),
                     child: child_id,
                 };
-                return Self::alloc(slf, py, node);
+                return Ok(Self::alloc(slf, py, node)?);
             },
             LinearOrdinates::Exprs(values) => Self::node_ids_in(&slf, &values)?,
         };
         if values.len() != x_data.len() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "interpolant_1d_linear: {} values for {} knots",
                 values.len(),
                 x_data.len()
-            )));
+            ))
+            .into());
         }
         let mut graph = Self::borrow_graph_mut(&slf, py)?;
         let node = if let Some(ordinates) = graph.ordinates(&values) {
@@ -502,21 +524,20 @@ impl ExprGraph {
                 .collect();
             if let Some(y_data) = constants {
                 // Nothing to fit: the fixed table of the same values.
-                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                let data = InterpolantData::try_new(x_data, y_data)?;
                 Node::Interpolant1DLinear {
                     data: Box::new(data),
                     child: child_id,
                 }
             } else {
-                let data =
-                    InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
+                let data = InputInterpolantData::try_new(x_data, ordinates)?;
                 Node::InputInterpolant1DLinear {
                     data: Box::new(data),
                     child: child_id,
                 }
             }
         } else {
-            let data = ExprInterpolantData::try_new(x_data).map_err(core_err_to_py)?;
+            let data = ExprInterpolantData::try_new(x_data)?;
             Node::ExprInterpolant1DLinear {
                 data: Box::new(data),
                 values: graph.scalar_concat(values)?,
@@ -524,7 +545,7 @@ impl ExprGraph {
             }
         };
         drop(graph);
-        Self::alloc(slf, py, node)
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     /// Build a 1D cubic/pchip interpolant.
@@ -536,15 +557,14 @@ impl ExprGraph {
         breakpoints: Vec<f64>,
         coeffs: Vec<f64>,
         child: &Expr,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
-        let data =
-            CubicInterpolantData::try_from_flat(breakpoints, &coeffs).map_err(core_err_to_py)?;
+        let data = CubicInterpolantData::try_from_flat(breakpoints, &coeffs)?;
         let node = Node::Interpolant1DCubic {
             data: Box::new(data),
             child: child_id,
         };
-        Self::alloc(slf, py, node)
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     /// Build an N-D (2 or 3 axis) tensor-product interpolant, one child per axis.
@@ -558,15 +578,14 @@ impl ExprGraph {
         coeffs: Vec<f64>,
         order: usize,
         children: Vec<Bound<'_, Expr>>,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let order_u32 = u32::try_from(order).map_err(|_| {
-            PyValueError::new_err(format!("interpolant_nd: order {order} is too large"))
+            InvalidInputError::new_err(format!("interpolant_nd: order {order} is too large"))
         })?;
-        let data =
-            NdInterpolantData::try_new(breakpoints, coeffs, order_u32).map_err(core_err_to_py)?;
+        let data = NdInterpolantData::try_new(breakpoints, coeffs, order_u32)?;
         let child_ids = Self::node_ids_in(&slf, &children)?;
-        let node = Node::interpolant_nd(data, child_ids).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, node)
+        let node = Node::interpolant_nd(data, child_ids)?;
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     fn index(
@@ -575,10 +594,10 @@ impl ExprGraph {
         child: &Expr,
         start: usize,
         end: usize,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
-        let node = Node::index(child_id, start, end).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, node)
+        let node = Node::index(child_id, start, end)?;
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     fn concat(slf: Py<Self>, py: Python<'_>, children: Vec<Bound<'_, Expr>>) -> PyResult<Expr> {
@@ -627,11 +646,11 @@ impl ExprGraph {
         py: Python<'_>,
         selector: &Expr,
         branches: Vec<Bound<'_, Expr>>,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let selector_id = selector.node_id_in(&slf)?;
         let branch_ids = Self::node_ids_in(&slf, &branches)?;
-        let node = Node::conditional(selector_id, branch_ids).map_err(core_err_to_py)?;
-        Self::alloc(slf, py, node)
+        let node = Node::conditional(selector_id, branch_ids)?;
+        Ok(Self::alloc(slf, py, node)?)
     }
 
     fn sparse_matrix(
@@ -642,11 +661,10 @@ impl ExprGraph {
         data: PyReadonlyArray1<'_, f64>,
         rows: usize,
         cols: usize,
-    ) -> PyResult<Expr> {
+    ) -> BindingResult<Expr> {
         let data = arrays::values(&data).into_owned();
-        let csr = pybamm_core::CsrData::try_new(indptr, indices, data, Shape::matrix(rows, cols))
-            .map_err(core_err_to_py)?;
-        Self::alloc(slf, py, Node::SparseMatrix(Box::new(csr)))
+        let csr = pybamm_core::CsrData::try_new(indptr, indices, data, Shape::matrix(rows, cols))?;
+        Ok(Self::alloc(slf, py, Node::SparseMatrix(Box::new(csr)))?)
     }
 
     /// Evaluate a one-element `expr` at one point, as built: no simplification runs first.
@@ -658,16 +676,17 @@ impl ExprGraph {
         y: Vec<f64>,
         y_dot: Vec<f64>,
         inputs: Vec<f64>,
-    ) -> PyResult<f64> {
+    ) -> BindingResult<f64> {
         let node_id = expr.node_id_in(&slf)?;
         let g = Self::borrow_graph(&slf, py)?;
         let compiled =
             g.compile_as_built(node_id, "eval_to_float", y.len(), y_dot.len(), inputs.len())?;
         if compiled.output_len() != 1 {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "eval_to_float: expression evaluates to {} values, not one; use eval_to_array",
                 compiled.output_len()
-            )));
+            ))
+            .into());
         }
         let mut scratch = vec![0.0; compiled.scratch_len()];
         Ok(compiled.eval(&mut scratch, t, &y, &y_dot, &inputs)[0])
@@ -682,7 +701,7 @@ impl ExprGraph {
         y: PyReadonlyArray1<'_, f64>,
         y_dot: PyReadonlyArray1<'_, f64>,
         inputs: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    ) -> BindingResult<Bound<'py, PyArray1<f64>>> {
         let node_id = expr.node_id_in(&slf)?;
         let g = Self::borrow_graph(&slf, py)?;
         let (y, y_dot) = (arrays::values(&y), arrays::values(&y_dot));
@@ -703,10 +722,12 @@ impl ExprGraph {
         expr: &Expr,
         name: Option<String>,
         n_states: Option<usize>,
-    ) -> PyResult<crate::compiled_function::CompiledFunction> {
+    ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let node_id = expr.node_id_in(&slf)?;
         Self::borrow_graph(&slf, py)?.check_supported([node_id])?;
-        crate::compiled_function::CompiledFunction::build(py, slf, node_id, name, n_states, None)
+        Ok(crate::compiled_function::CompiledFunction::build(
+            py, slf, node_id, name, n_states, None,
+        )?)
     }
 
     /// Compile a named set of outputs into one shared tape as a `CompiledFunction`.
@@ -717,7 +738,7 @@ impl ExprGraph {
         outputs: &Bound<'_, pyo3::types::PyDict>,
         name: Option<String>,
         n_states: Option<usize>,
-    ) -> PyResult<crate::compiled_function::CompiledFunction> {
+    ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let (names, ids): (Vec<String>, Vec<NodeId>) = outputs
             .iter()
             .map(|(key, value)| {
@@ -727,14 +748,14 @@ impl ExprGraph {
             })
             .collect::<PyResult<_>>()?;
         if ids.is_empty() {
-            return Err(PyValueError::new_err(
-                "compile_outputs requires at least one output",
-            ));
+            return Err(
+                InvalidInputError::new_err("compile_outputs requires at least one output").into(),
+            );
         }
         Self::borrow_graph(&slf, py)?.check_supported(ids.iter().copied())?;
-        crate::compiled_function::CompiledFunction::build_outputs(
+        Ok(crate::compiled_function::CompiledFunction::build_outputs(
             py, slf, names, ids, name, n_states,
-        )
+        )?)
     }
 
     /// Write the graph `expr` reaches to `path` as a serialized `DagSnapshot`.
@@ -750,23 +771,23 @@ impl ExprGraph {
         path: PathBuf,
         model_name: &str,
         n_states: Option<usize>,
-    ) -> PyResult<()> {
+    ) -> BindingResult<()> {
         let node_id = expr.node_id_in(&slf)?;
-        let g = Self::borrow_graph(&slf, py)?;
-        g.check_supported([node_id])?;
-        let dag = DagRef::new(&g.arena, node_id);
-        let extent = ReadExtents::scan(dag.arena(), dag.root()).n_states();
-        let n_states =
-            pybamm_core::resolve_state_count(n_states, extent).map_err(core_err_to_py)?;
-        let snapshot = pybamm_core::DagSnapshot {
-            dag: pybamm_core::dce(dag),
-            n_states,
-            packed_input_width: g.params.packed_width(),
-            mass_matrix: None,
-            model_name: model_name.to_string(),
+        let snapshot = {
+            let graph = Self::borrow_graph(&slf, py)?;
+            graph.check_supported([node_id])?;
+            let dag = DagRef::new(&graph.arena, node_id);
+            let extent = ReadExtents::scan(dag.arena(), dag.root()).n_states();
+            pybamm_core::DagSnapshot {
+                dag: pybamm_core::dce(dag),
+                n_states: pybamm_core::resolve_state_count(n_states, extent)?,
+                packed_input_width: graph.params.packed_width(),
+                mass_matrix: None,
+                model_name: model_name.to_string(),
+            }
         };
-        drop(g);
-        Ok(std::fs::write(path, snapshot.to_bytes())?)
+        std::fs::write(path, snapshot.to_bytes()).map_err(PyErr::from)?;
+        Ok(())
     }
 
     /// Serialize the graph to bytes (pickle protocol).
@@ -776,23 +797,25 @@ impl ExprGraph {
     #[cfg(feature = "serialize")]
     fn __getstate__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let bytes = bincode::serialize(&self.arena)
-            .map_err(|e| PyValueError::new_err(format!("ExprGraph serialize failed: {e}")))?;
+            .map_err(|e| InvalidInputError::new_err(format!("ExprGraph serialize failed: {e}")))?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
     /// Restore the graph from bytes (pickle protocol), into a fresh graph only.
     #[cfg(feature = "serialize")]
-    fn __setstate__(&mut self, state: &[u8]) -> PyResult<()> {
+    fn __setstate__(&mut self, state: &[u8]) -> BindingResult<()> {
         // Live `Expr`s and compiled artifacts hold ids into this arena; a swap would repoint them.
         if !self.arena.is_empty() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "ExprGraph.__setstate__ restores into an empty graph only; this one has {} nodes",
                 self.arena.len()
-            )));
+            ))
+            .into());
         }
-        let arena: Arena = bincode::deserialize(state)
-            .map_err(|e| PyValueError::new_err(format!("ExprGraph deserialize failed: {e}")))?;
-        self.params = ParamRegistry::from_arena(&arena).map_err(core_err_to_py)?;
+        let arena: Arena = bincode::deserialize(state).map_err(|e| {
+            InvalidInputError::new_err(format!("ExprGraph deserialize failed: {e}"))
+        })?;
+        self.params = ParamRegistry::from_arena(&arena)?;
         self.input_nodes.clear();
         for id in node_ids(&arena) {
             if let Node::InputParameter { index, .. } = &arena[id] {

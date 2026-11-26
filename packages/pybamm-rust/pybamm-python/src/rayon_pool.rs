@@ -2,10 +2,11 @@
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::{ThreadPool, ThreadPoolBuilder};
+
+use crate::errors::IntegrationError;
 
 /// Pools kept at once; building another drops the least recently used from the cache.
 const MAX_CACHED_POOLS: usize = 4;
@@ -75,7 +76,7 @@ fn build_pool(threads: usize) -> PyResult<ThreadPool> {
         .thread_name(|i| format!("pybamm-solve-{i}"))
         .build()
         .map_err(|e| {
-            PyRuntimeError::new_err(format!(
+            IntegrationError::new_err(format!(
                 "could not build a rayon pool of {threads} thread(s): {e}"
             ))
         })
