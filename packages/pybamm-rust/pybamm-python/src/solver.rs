@@ -4,17 +4,17 @@
 use std::sync::Arc;
 
 use numpy::ndarray::{Array2, ShapeBuilder};
-use numpy::{
-    IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
-};
+use numpy::{IntoPyArray, PyArray1, PyArray2};
+use pyo3::Borrowed;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyFloat, PyInt};
 
 use pybamm_core::CoreError;
 use pybamm_core::solver::SolverOptions;
 use pybamm_core::solver::solve as core_solve;
 
+use crate::arrays::{self, RealMatrix, RealVector};
 use crate::errors::{BindingError, BindingResult, InvalidInputError};
 use crate::model::CompiledModel;
 use crate::rayon_pool::pool_for;
@@ -287,24 +287,6 @@ fn take_cached_matrix_opt<'py>(
     )
 }
 
-/// The `dy0/dp` seed as a flat slice; a missing seed is the empty (all-zero) one.
-///
-/// A seed without `sensitivities` is rejected rather than silently ignored.
-fn y0_sens_slice<'a>(
-    y0_sens: Option<&'a PyReadonlyArray1<'_, f64>>,
-    sensitivities: bool,
-) -> PyResult<&'a [f64]> {
-    match y0_sens {
-        Some(_) if !sensitivities => Err(seed_without_sensitivities()),
-        Some(arr) => Ok(arr.as_slice()?),
-        None => Ok(&[]),
-    }
-}
-
-fn seed_without_sensitivities() -> PyErr {
-    InvalidInputError::new_err("y0_sens was given but sensitivities=False")
-}
-
 /// Per-parameter flat sensitivity blocks as a list of 1-D numpy arrays.
 fn sens_blocks<'py>(blocks: &[Vec<f64>], py: Python<'py>) -> Vec<Bound<'py, PyArray1<f64>>> {
     blocks
@@ -314,19 +296,43 @@ fn sens_blocks<'py>(blocks: &[Vec<f64>], py: Python<'py>) -> Vec<Bound<'py, PyAr
 }
 
 /// Absolute tolerance: one value shared by every state, or one per state.
-///
-/// `PerState` comes first because a length-1 array would also extract as `Uniform`.
-#[derive(Debug, FromPyObject)]
+#[derive(Debug)]
 pub enum PyAtol<'py> {
-    PerState(PyReadonlyArray1<'py, f64>),
+    PerState(RealVector<'py>),
     Uniform(f64),
+}
+
+impl<'py> FromPyObject<'_, 'py> for PyAtol<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        let py = obj.py();
+        if obj.is_instance_of::<PyFloat>() || obj.is_instance_of::<PyInt>() {
+            return obj.extract().map(Self::Uniform);
+        }
+        match obj.extract() {
+            Ok(per_state) => Ok(Self::PerState(per_state)),
+            // A NumPy scalar reads as a 0-D array, which a vector refuses.
+            Err(refused) if refused.is_instance_of::<InvalidInputError>(py) => {
+                obj.extract().map(Self::Uniform).map_err(|_| {
+                    let neither = InvalidInputError::new_err(format!(
+                        "expected a real number or a 1-D array of real numbers, got {}",
+                        arrays::describe(&obj)
+                    ));
+                    neither.set_cause(py, Some(refused));
+                    neither
+                })
+            },
+            Err(other) => Err(other),
+        }
+    }
 }
 
 impl PyAtol<'_> {
     /// Widen to the per-state vector the core takes.
     fn into_vec(self, n_states: usize) -> Vec<f64> {
         match self {
-            Self::PerState(atol) => atol.as_array().to_vec(),
+            Self::PerState(atol) => atol.values().into_owned(),
             Self::Uniform(atol) => vec![atol; n_states],
         }
     }
@@ -384,50 +390,60 @@ impl PreparedSolver {
     fn solve(
         &self,
         py: Python<'_>,
-        t_eval: PyReadonlyArray1<'_, f64>,
-        t_stop: PyReadonlyArray1<'_, f64>,
-        y0: PyReadonlyArray1<'_, f64>,
-        inputs: PyReadonlyArray1<'_, f64>,
+        t_eval: RealVector<'_>,
+        t_stop: RealVector<'_>,
+        y0: RealVector<'_>,
+        inputs: RealVector<'_>,
         outputs: bool,
         sensitivities: bool,
-        y0_sens: Option<PyReadonlyArray1<'_, f64>>,
+        y0_sens: Option<RealVector<'_>>,
     ) -> BindingResult<SolveOutcome> {
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
-        let set = core_solve::InputSet::new(
-            y0.as_slice().map_err(PyErr::from)?,
-            inputs.as_slice().map_err(PyErr::from)?,
-        )
-        .with_sens_seed(y0_sens_slice(y0_sens.as_ref(), sensitivities)?);
+        let (t_eval, t_stop) = (t_eval.values(), t_stop.values());
+        let (y0, inputs) = (y0.values(), inputs.values());
+        if y0_sens.is_some() && !sensitivities {
+            return Err(seed_without_sensitivities());
+        }
+        let seed = y0_sens.as_ref().map(RealVector::values).unwrap_or_default();
+        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities);
+        let set = core_solve::InputSet::new(&y0, &inputs).with_sens_seed(&seed);
 
         let inner = &self.inner;
-        let outcome = py.detach(|| inner.solve(request, set))?;
-
-        Ok(SolveOutcome::from(outcome))
+        let outcome = py.detach(|| inner.solve(request, set));
+        Ok(SolveOutcome::from(outcome?))
     }
 
     /// Solve every input set in `y0`/`inputs`, `num_threads` at a time.
     ///
-    /// Arrays are C-contiguous with one row per set; returns one result per row, or the
-    /// unraised exception for a failed set.
+    /// Arrays hold one row per set, in any memory order; returns one result per row, or
+    /// the unraised exception for a failed set.
     #[pyo3(signature = (t_eval, t_stop, y0, inputs, num_threads, *, outputs=false, sensitivities=false, y0_sens=None))]
     #[allow(clippy::too_many_arguments)]
     fn solve_batch(
         &self,
         py: Python<'_>,
-        t_eval: PyReadonlyArray1<'_, f64>,
-        t_stop: PyReadonlyArray1<'_, f64>,
-        y0: PyReadonlyArray2<'_, f64>,
-        inputs: PyReadonlyArray2<'_, f64>,
+        t_eval: RealVector<'_>,
+        t_stop: RealVector<'_>,
+        y0: RealMatrix<'_>,
+        inputs: RealMatrix<'_>,
         num_threads: usize,
         outputs: bool,
         sensitivities: bool,
-        y0_sens: Option<PyReadonlyArray2<'_, f64>>,
+        y0_sens: Option<RealMatrix<'_>>,
     ) -> BindingResult<Vec<Py<PyAny>>> {
         check_num_threads(num_threads)?;
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
-        let y0_rows = batch_rows(&y0)?;
-        let inputs_rows = batch_rows(&inputs)?;
-        let seed_rows = batch_sens_rows(y0_sens.as_ref(), sensitivities, y0_rows.len())?;
+        if y0_sens.is_some() && !sensitivities {
+            return Err(seed_without_sensitivities());
+        }
+        let (t_eval, t_stop) = (t_eval.values(), t_stop.values());
+        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities);
+        let (y0_values, inputs_values) = (y0.rows(), inputs.rows());
+        let y0_rows = rows(&y0_values, y0.shape());
+        let inputs_rows = rows(&inputs_values, inputs.shape());
+        let seed_values = y0_sens.as_ref().map(RealMatrix::rows);
+        let seed_rows = match (&y0_sens, &seed_values) {
+            (Some(seeds), Some(values)) => rows(values, seeds.shape()),
+            _ => vec![&[][..]; y0_rows.len()],
+        };
         let seeds_given = y0_sens.is_some().then_some(seed_rows.len());
         check_batch_widths(y0_rows.len(), inputs_rows.len(), seeds_given)?;
         let sets: Vec<core_solve::InputSet<'_>> = y0_rows
@@ -474,44 +490,31 @@ fn check_num_threads(num_threads: usize) -> PyResult<()> {
     Ok(())
 }
 
+fn seed_without_sensitivities() -> BindingError {
+    InvalidInputError::new_err("y0_sens was given but sensitivities=False").into()
+}
+
 /// Build the shared half of a solve from the arguments Python sent.
-fn solve_request<'a>(
-    t_eval: &'a PyReadonlyArray1<'_, f64>,
-    t_stop: &'a PyReadonlyArray1<'_, f64>,
+const fn solve_request<'a>(
+    t_eval: &'a [f64],
+    t_stop: &'a [f64],
     outputs: bool,
     sensitivities: bool,
-) -> PyResult<core_solve::SolveRequest<'a>> {
-    Ok(core_solve::SolveRequest {
-        t_eval: t_eval.as_slice()?,
-        t_stop: t_stop.as_slice()?,
+) -> core_solve::SolveRequest<'a> {
+    core_solve::SolveRequest {
+        t_eval,
+        t_stop,
         outputs,
         sensitivities,
         interrupt: None,
-    })
-}
-
-/// One borrowed row per input set of a C-contiguous `(n_sets, width)` array.
-fn batch_rows<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<Vec<&'a [f64]>> {
-    let shape = array.shape();
-    let (n_sets, width) = (shape[0], shape[1]);
-    // `as_slice` enforces C-contiguity, which makes the row split sound.
-    let flat = array.as_slice()?;
-    Ok((0..n_sets)
-        .map(|i| &flat[i * width..(i + 1) * width])
-        .collect())
-}
-
-/// The per-set `dy0/dp` seeds, or `n_sets` empty (all-zero) seeds when omitted.
-fn batch_sens_rows<'a>(
-    y0_sens: Option<&'a PyReadonlyArray2<'_, f64>>,
-    sensitivities: bool,
-    n_sets: usize,
-) -> PyResult<Vec<&'a [f64]>> {
-    match y0_sens {
-        Some(_) if !sensitivities => Err(seed_without_sensitivities()),
-        Some(array) => batch_rows(array),
-        None => Ok(vec![&[][..]; n_sets]),
     }
+}
+
+/// One slice per input set of `values`, a `(n_sets, width)` matrix's rows end to end.
+fn rows(values: &[f64], (n_sets, width): (usize, usize)) -> Vec<&[f64]> {
+    (0..n_sets)
+        .map(|i| &values[i * width..(i + 1) * width])
+        .collect()
 }
 
 /// Convert per-set core outcomes into the Python list `solve_batch` returns.

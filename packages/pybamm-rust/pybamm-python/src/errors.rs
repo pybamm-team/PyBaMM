@@ -2,6 +2,7 @@
 //!
 //! Each class subclasses the builtin the bindings raised for the same failure before, so a
 //! caller catching `ValueError`, `NotImplementedError` or `RuntimeError` still catches it.
+//! Array arguments refused for their type are the exception: they raised `TypeError`.
 
 use pybamm_core::{CoreError, GraphError};
 use pyo3::PyErr;

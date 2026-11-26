@@ -5,14 +5,14 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyReadonlyArray1};
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
 
 use pybamm_core::{DiffTarget, JacobianData, JacobianScratch};
 
-use crate::arrays;
+use crate::arrays::RealVector;
 use crate::errors::InvalidInputError;
 use crate::function_metadata::FunctionMetadata;
 use crate::scratch_pool::ScratchPool;
@@ -71,11 +71,12 @@ impl CompiledJacobian {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let packed = self.metadata.extract_p(p)?;
-        let y = arrays::values(&y);
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let y = y.values();
         self.metadata
             .check_len("y", y.len(), self.metadata.n_states)?;
 

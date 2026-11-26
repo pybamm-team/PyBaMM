@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1};
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyCapsule, PyDict};
+use pyo3::types::{PyCapsule, PyDict, PyTuple};
 
 use pybamm_core::ffi::FfiEvaluator;
 use pybamm_core::model as core_model;
@@ -14,6 +14,7 @@ use pybamm_core::{
     CompiledExpr, CsrData, DagRef, NodeId, ObservableKind, ParamIdx, ParamRegistry, Shape,
 };
 
+use crate::arrays::{self, IndexVector, RealOutput, RealVector};
 use crate::compiled_function::CompiledFunction;
 use crate::errors::{BindingResult, InvalidInputError};
 use crate::evaluator_capsule::evaluator_capsule;
@@ -31,36 +32,13 @@ type RebuildArgs = (
     Option<u32>,
     Option<u32>,
     Vec<usize>,
-    MassCsr<usize>,
+    (Vec<f64>, Vec<usize>, Vec<usize>),
     usize,
     Vec<usize>,
 );
 
-/// A mass matrix's CSR `(data, indptr, indices)`.
-type MassCsr<I> = (Vec<f64>, Vec<I>, Vec<I>);
-
-/// CSR index entries as `usize`, refusing the negatives an `int64` array admits.
-fn csr_indices(values: &[i64], name: &str) -> PyResult<Vec<usize>> {
-    values
-        .iter()
-        .map(|&x| usize::try_from(x))
-        .collect::<Result<_, _>>()
-        .map_err(|_| InvalidInputError::new_err(format!("{name} entries must be non-negative")))
-}
-
-/// Borrow `array` for writing, refusing one that is read-only or overlaps another argument.
-fn writeable<'py>(
-    method: &str,
-    name: &str,
-    array: &Bound<'py, PyArray1<f64>>,
-) -> PyResult<PyReadwriteArray1<'py, f64>> {
-    array.try_readwrite().map_err(|err| {
-        InvalidInputError::new_err(format!(
-            "{method}: {name} must be a writeable array that shares no memory with the \
-             inputs ({err})"
-        ))
-    })
-}
+/// A sparsity pattern's two int64 index arrays.
+type IndexPair<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>);
 
 /// Pair an algebraic root with its variable indices, refusing indices that have no root.
 fn algebraic_block(
@@ -211,7 +189,8 @@ impl CompiledModel {
         }
     }
 
-    /// Build from already-resolved roots, the raw CSR mass matrix and the options.
+    /// Build from already-resolved roots, the CSR `(data, indptr, indices)` mass matrix and
+    /// the options.
     #[allow(clippy::too_many_arguments)]
     fn build_from_parts(
         py: Python<'_>,
@@ -221,9 +200,7 @@ impl CompiledModel {
         event_roots: Vec<NodeId>,
         upsampling_root: Option<NodeId>,
         algebraic: Option<(NodeId, Vec<usize>)>,
-        mass_data: Vec<f64>,
-        mass_indptr: &[i64],
-        mass_indices: &[i64],
+        (mass_data, mass_indptr, mass_indices): (Vec<f64>, Vec<usize>, Vec<usize>),
         n_nodes: Option<usize>,
         sens_param_indices: Vec<usize>,
     ) -> BindingResult<Self> {
@@ -237,17 +214,13 @@ impl CompiledModel {
                 })
             })
             .collect::<PyResult<Vec<ParamIdx>>>()?;
-        // Infer n_states from indptr length
-        if mass_indptr.is_empty() {
+        // The mass matrix is square, so its row count is the state count.
+        let Some(n) = mass_indptr.len().checked_sub(1) else {
             return Err(
                 InvalidInputError::new_err("mass_indptr must have at least 1 element").into(),
             );
-        }
-        let n = mass_indptr.len() - 1;
-
-        let indptr = csr_indices(mass_indptr, "mass_indptr")?;
-        let indices = csr_indices(mass_indices, "mass_indices")?;
-        let mass = CsrData::try_new(indptr, indices, mass_data, Shape::matrix(n, n))?;
+        };
+        let mass = CsrData::try_new(mass_indptr, mass_indices, mass_data, Shape::matrix(n, n))?;
 
         let g = graph.try_borrow(py).map_err(|_| {
             InvalidInputError::new_err("CompiledModel.build_from_parts: graph borrow conflict")
@@ -329,10 +302,10 @@ impl CompiledModel {
         mass_data,
         mass_indptr,
         mass_indices,
-        sens_param_indices = vec![],
+        sens_param_indices = IndexVector::default(),
         output_exprs = vec![],
         algebraic_expr = None,
-        algebraic_variable_indices = vec![],
+        algebraic_variable_indices = IndexVector::default(),
         event_exprs = vec![],
         upsampling_expr = None,
     ))]
@@ -341,35 +314,25 @@ impl CompiledModel {
         py: Python<'_>,
         graph: Py<ExprGraph>,
         expr: &Expr,
-        mass_data: PyReadonlyArray1<'_, f64>,
-        mass_indptr: PyReadonlyArray1<'_, i64>,
-        mass_indices: PyReadonlyArray1<'_, i64>,
-        sens_param_indices: Vec<usize>,
-        output_exprs: Vec<PyRef<'_, Expr>>,
+        mass_data: RealVector<'_>,
+        mass_indptr: IndexVector,
+        mass_indices: IndexVector,
+        sens_param_indices: IndexVector,
+        output_exprs: Vec<Bound<'_, Expr>>,
         algebraic_expr: Option<&Expr>,
-        algebraic_variable_indices: Vec<usize>,
-        event_exprs: Vec<PyRef<'_, Expr>>,
+        algebraic_variable_indices: IndexVector,
+        event_exprs: Vec<Bound<'_, Expr>>,
         upsampling_expr: Option<&Expr>,
     ) -> BindingResult<Self> {
-        let mass_data: Vec<f64> = mass_data.as_slice().map_err(PyErr::from)?.to_vec();
-        let mass_indptr = mass_indptr.as_slice().map_err(PyErr::from)?;
-        let mass_indices = mass_indices.as_slice().map_err(PyErr::from)?;
-
+        let roots_of = |exprs: &[Bound<'_, Expr>]| -> PyResult<Vec<NodeId>> {
+            exprs.iter().map(|e| e.get().node_id_in(&graph)).collect()
+        };
         let rhs_root = expr.node_id_in(&graph)?;
-        let output_roots: Vec<NodeId> = output_exprs
-            .iter()
-            .map(|e| e.node_id_in(&graph))
-            .collect::<PyResult<_>>()?;
-        let event_roots: Vec<NodeId> = event_exprs
-            .iter()
-            .map(|e| e.node_id_in(&graph))
-            .collect::<PyResult<_>>()?;
+        let output_roots = roots_of(&output_exprs)?;
+        let event_roots = roots_of(&event_exprs)?;
         let upsampling_root = upsampling_expr.map(|e| e.node_id_in(&graph)).transpose()?;
-        let algebraic_root = algebraic_expr
-            .as_ref()
-            .map(|e| e.node_id_in(&graph))
-            .transpose()?;
-        let algebraic = algebraic_block(algebraic_root, algebraic_variable_indices)?;
+        let algebraic_root = algebraic_expr.map(|e| e.node_id_in(&graph)).transpose()?;
+        let algebraic = algebraic_block(algebraic_root, algebraic_variable_indices.0)?;
 
         Self::build_from_parts(
             py,
@@ -379,11 +342,13 @@ impl CompiledModel {
             event_roots,
             upsampling_root,
             algebraic,
-            mass_data,
-            mass_indptr,
-            mass_indices,
+            (
+                mass_data.values().into_owned(),
+                mass_indptr.0,
+                mass_indices.0,
+            ),
             None,
-            sens_param_indices,
+            sens_param_indices.0,
         )
     }
 
@@ -402,10 +367,10 @@ impl CompiledModel {
         event_roots: Vec<u32>,
         upsampling_root: Option<u32>,
         algebraic_root: Option<u32>,
-        algebraic_variable_indices: Vec<usize>,
-        mass: MassCsr<i64>,
+        algebraic_variable_indices: IndexVector,
+        mass: (RealVector<'_>, IndexVector, IndexVector),
         n_nodes: usize,
-        sens_param_indices: Vec<usize>,
+        sens_param_indices: IndexVector,
     ) -> BindingResult<Self> {
         let (rhs_root, output_roots, event_roots, upsampling_root, algebraic_root) = {
             let g = graph.try_borrow(py).map_err(|_| {
@@ -422,7 +387,7 @@ impl CompiledModel {
                 algebraic_root.map(|raw| g.checked_root(raw)).transpose()?,
             )
         };
-        let algebraic = algebraic_block(algebraic_root, algebraic_variable_indices)?;
+        let algebraic = algebraic_block(algebraic_root, algebraic_variable_indices.0)?;
         let (mass_data, mass_indptr, mass_indices) = mass;
 
         Self::build_from_parts(
@@ -433,11 +398,13 @@ impl CompiledModel {
             event_roots,
             upsampling_root,
             algebraic,
-            mass_data,
-            &mass_indptr,
-            &mass_indices,
+            (
+                mass_data.values().into_owned(),
+                mass_indptr.0,
+                mass_indices.0,
+            ),
             Some(n_nodes),
-            sens_param_indices,
+            sens_param_indices.0,
         )
     }
 
@@ -446,7 +413,7 @@ impl CompiledModel {
         slf: &Bound<'py, Self>,
         py: Python<'py>,
     ) -> PyResult<(Bound<'py, PyAny>, RebuildArgs)> {
-        let this = slf.borrow();
+        let this = slf.get();
         let rebuild = slf.get_type().getattr("_rebuild")?;
         let mass = this.compiled.mass_matrix();
         let (algebraic_root, algebraic_variable_indices) = this
@@ -585,23 +552,16 @@ impl CompiledModel {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
-        yp: PyReadonlyArray1<'_, f64>,
-        inputs: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
+        yp: RealVector<'_>,
+        inputs: RealVector<'_>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let y_slice = y.as_slice()?;
-        let yp_slice = yp.as_slice()?;
-        let inputs_slice = inputs.as_slice()?;
-        self.check_eval_args(
-            "eval_residual",
-            y_slice.len(),
-            Some(yp_slice.len()),
-            inputs_slice.len(),
-        )?;
+        let (y, yp, inputs) = (y.values(), yp.values(), inputs.values());
+        self.check_eval_args("eval_residual", y.len(), Some(yp.len()), inputs.len())?;
         let mut output = vec![0.0; self.compiled.output_len()];
 
         self.with_scratch(|compiled, ws| {
-            compiled.eval_residual(ws, t, y_slice, yp_slice, inputs_slice, &mut output);
+            compiled.eval_residual(ws, t, &y, &yp, &inputs, &mut output);
         });
 
         Ok(PyArray1::from_vec(py, output))
@@ -611,35 +571,28 @@ impl CompiledModel {
     fn eval_residual_into(
         &self,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
-        yp: PyReadonlyArray1<'_, f64>,
-        inputs: PyReadonlyArray1<'_, f64>,
-        output: &Bound<'_, PyArray1<f64>>,
+        y: RealVector<'_>,
+        yp: RealVector<'_>,
+        inputs: RealVector<'_>,
+        mut output: RealOutput<'_>,
     ) -> PyResult<()> {
-        let mut output = writeable("eval_residual_into", "output", output)?;
-        let y_slice = y.as_slice()?;
-        let yp_slice = yp.as_slice()?;
-        let inputs_slice = inputs.as_slice()?;
-        self.check_eval_args(
-            "eval_residual_into",
-            y_slice.len(),
-            Some(yp_slice.len()),
-            inputs_slice.len(),
-        )?;
-        let output_slice = output.as_slice_mut()?;
+        const METHOD: &str = "eval_residual_into";
+        let (y, yp, inputs) = (y.values(), yp.values(), inputs.values());
+        self.check_eval_args(METHOD, y.len(), Some(yp.len()), inputs.len())?;
+        let output = output.values()?;
 
-        if output_slice.len() < self.compiled.n_states() {
+        if output.len() < self.compiled.n_states() {
             return Err(InvalidInputError::new_err(format!(
-                "output array too small: need {} elements, got {}",
+                "CompiledModel.{METHOD}: output array too small: need {} elements, got {}",
                 self.compiled.n_states(),
-                output_slice.len()
+                output.len()
             )));
         }
 
         // A longer buffer is allowed; the model writes its first n_states entries.
-        let output_slice = &mut output_slice[..self.compiled.n_states()];
+        let output = &mut output[..self.compiled.n_states()];
         self.with_scratch(|compiled, ws| {
-            compiled.eval_residual(ws, t, y_slice, yp_slice, inputs_slice, output_slice);
+            compiled.eval_residual(ws, t, &y, &yp, &inputs, output);
         });
         Ok(())
     }
@@ -709,14 +662,12 @@ impl CompiledModel {
     }
 
     /// CSR `(indptr, indices)` of `df/dy` merged with the mass pattern.
-    fn sparsity_pattern<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (Bound<'py, PyArray1<usize>>, Bound<'py, PyArray1<usize>>) {
+    fn sparsity_pattern<'py>(&self, py: Python<'py>) -> PyResult<IndexPair<'py>> {
         let pattern = self.compiled.sparsity();
-        let indptr = PyArray1::from_vec(py, pattern.indptr().to_vec());
-        let indices = PyArray1::from_vec(py, pattern.indices().to_vec());
-        (indptr, indices)
+        Ok((
+            arrays::indices(py, pattern.indptr())?,
+            arrays::indices(py, pattern.indices())?,
+        ))
     }
 
     /// Number of colors in the Jacobian coloring, reduced when dense rows are split out.
@@ -729,33 +680,27 @@ impl CompiledModel {
     fn assemble_jacobian_csc_into(
         &self,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         cj: f64,
-        inputs: PyReadonlyArray1<'_, f64>,
-        jac_data: &Bound<'_, PyArray1<f64>>,
+        inputs: RealVector<'_>,
+        mut jac_data: RealOutput<'_>,
     ) -> PyResult<()> {
-        let mut jac_data = writeable("assemble_jacobian_csc_into", "jac_data", jac_data)?;
-        let y_slice = y.as_slice()?;
-        let inputs_slice = inputs.as_slice()?;
-        self.check_eval_args(
-            "assemble_jacobian_csc_into",
-            y_slice.len(),
-            None,
-            inputs_slice.len(),
-        )?;
-        let jac_slice = jac_data.as_slice_mut()?;
+        const METHOD: &str = "assemble_jacobian_csc_into";
+        let (y, inputs) = (y.values(), inputs.values());
+        self.check_eval_args(METHOD, y.len(), None, inputs.len())?;
+        let jac_data = jac_data.values()?;
 
         let nnz = self.compiled.nnz();
-        if jac_slice.len() < nnz {
+        if jac_data.len() < nnz {
             return Err(InvalidInputError::new_err(format!(
-                "jac_data buffer too small: need {nnz} elements, got {}",
-                jac_slice.len()
+                "CompiledModel.{METHOD}: jac_data buffer too small: need {nnz} elements, got {}",
+                jac_data.len()
             )));
         }
 
-        let jac_slice = &mut jac_slice[..nnz];
+        let jac_data = &mut jac_data[..nnz];
         self.with_scratch(|compiled, ws| {
-            compiled.assemble_jacobian_csc_into(ws, t, y_slice, inputs_slice, cj, jac_slice);
+            compiled.assemble_jacobian_csc_into(ws, t, &y, &inputs, cj, jac_data);
         });
         Ok(())
     }
@@ -797,20 +742,18 @@ impl CompiledModel {
         dict.set_item("split_eval_dispatch_count", stats.split_eval_dispatch_count)?;
         dict.set_item(
             "branch_block_lens",
-            pyo3::types::PyTuple::new(py, &stats.branch_block_lens)?,
+            PyTuple::new(py, &stats.branch_block_lens)?,
         )?;
         Ok(dict)
     }
 
     /// Get the CSC sparsity pattern as `(colptr, rowind)`.
-    fn csc_sparsity_pattern<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (Bound<'py, PyArray1<usize>>, Bound<'py, PyArray1<usize>>) {
+    fn csc_sparsity_pattern<'py>(&self, py: Python<'py>) -> PyResult<IndexPair<'py>> {
         let csc = self.compiled.csc_sparsity();
-        let colptr = PyArray1::from_vec(py, csc.colptr().to_vec());
-        let rowind = PyArray1::from_vec(py, csc.rowind().to_vec());
-        (colptr, rowind)
+        Ok((
+            arrays::indices(py, csc.colptr())?,
+            arrays::indices(py, csc.rowind())?,
+        ))
     }
 
     /// A new evaluator over this model's tapes, with its own scratch, for one solver.

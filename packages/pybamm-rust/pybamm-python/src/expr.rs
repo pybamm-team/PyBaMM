@@ -7,7 +7,8 @@ use std::collections::HashMap;
 #[cfg(feature = "serialize")]
 use std::path::PathBuf;
 
-use numpy::{PyArray1, PyReadonlyArray1};
+use numpy::PyArray1;
+use pyo3::Borrowed;
 use pyo3::prelude::*;
 
 use pybamm_core::{
@@ -16,7 +17,7 @@ use pybamm_core::{
     ParamRegistry, ReadExtents, Shape, infer_sizes, validate,
 };
 
-use crate::arrays;
+use crate::arrays::{IndexVector, RealVector};
 use crate::errors::{BindingResult, InvalidInputError};
 
 /// Wrapper type for the rust-core [`Arena`] struct
@@ -248,11 +249,23 @@ impl ExprGraph {
     }
 }
 
-/// A linear interpolant's ordinates: numbers, or one expression per knot.
-#[derive(FromPyObject)]
+/// A linear interpolant's ordinates: one expression per knot, or numbers.
 enum LinearOrdinates<'py> {
-    Fixed(Vec<f64>),
     Exprs(Vec<Bound<'py, Expr>>),
+    Fixed(RealVector<'py>),
+}
+
+impl<'py> FromPyObject<'_, 'py> for LinearOrdinates<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        // Expressions first: refusing numbers as them costs one failed cast, while refusing
+        // expressions as numbers would build an object array first.
+        if let Ok(exprs) = obj.extract() {
+            return Ok(Self::Exprs(exprs));
+        }
+        obj.extract().map(Self::Fixed)
+    }
 }
 
 /// Every node id of `arena`, in allocation order.
@@ -365,12 +378,8 @@ impl ExprGraph {
         })
     }
 
-    fn array(
-        slf: Py<Self>,
-        py: Python<'_>,
-        data: PyReadonlyArray1<'_, f64>,
-    ) -> BindingResult<Expr> {
-        let values = arrays::values(&data).into_owned();
+    fn array(slf: Py<Self>, py: Python<'_>, data: RealVector<'_>) -> BindingResult<Expr> {
+        let values = data.values().into_owned();
         let len = values.len();
         let array = ArrayData::try_new(values, Shape::vector(len))?;
         Ok(Self::alloc(slf, py, Node::Array(Box::new(array)))?)
@@ -380,11 +389,11 @@ impl ExprGraph {
     fn dense_matrix(
         slf: Py<Self>,
         py: Python<'_>,
-        data: PyReadonlyArray1<'_, f64>,
+        data: RealVector<'_>,
         rows: usize,
         cols: usize,
     ) -> BindingResult<Expr> {
-        let values = arrays::values(&data).into_owned();
+        let values = data.values().into_owned();
         let array = ArrayData::try_new(values, Shape::matrix(rows, cols))?;
         Ok(Self::alloc(slf, py, Node::Array(Box::new(array)))?)
     }
@@ -489,14 +498,15 @@ impl ExprGraph {
     fn interpolant_1d_linear(
         slf: Py<Self>,
         py: Python<'_>,
-        x_data: Vec<f64>,
+        x_data: RealVector<'_>,
         y_data: LinearOrdinates<'_>,
         child: &Expr,
     ) -> BindingResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
+        let x_data = x_data.values().into_owned();
         let values = match y_data {
             LinearOrdinates::Fixed(y_data) => {
-                let data = InterpolantData::try_new(x_data, y_data)?;
+                let data = InterpolantData::try_new(x_data, y_data.values().into_owned())?;
                 let node = Node::Interpolant1DLinear {
                     data: Box::new(data),
                     child: child_id,
@@ -513,38 +523,36 @@ impl ExprGraph {
             ))
             .into());
         }
-        let mut graph = Self::borrow_graph_mut(&slf, py)?;
-        let node = if let Some(ordinates) = graph.ordinates(&values) {
-            let constants: Option<Vec<f64>> = ordinates
-                .iter()
-                .map(|ordinate| match *ordinate {
-                    Ordinate::Constant(value) => Some(value),
-                    Ordinate::Input { .. } => None,
-                })
-                .collect();
-            if let Some(y_data) = constants {
-                // Nothing to fit: the fixed table of the same values.
-                let data = InterpolantData::try_new(x_data, y_data)?;
-                Node::Interpolant1DLinear {
-                    data: Box::new(data),
-                    child: child_id,
+        let node = {
+            let mut graph = Self::borrow_graph_mut(&slf, py)?;
+            if let Some(ordinates) = graph.ordinates(&values) {
+                let constants: Option<Vec<f64>> = ordinates
+                    .iter()
+                    .map(|ordinate| match *ordinate {
+                        Ordinate::Constant(value) => Some(value),
+                        Ordinate::Input { .. } => None,
+                    })
+                    .collect();
+                if let Some(y_data) = constants {
+                    // Nothing to fit: the fixed table of the same values.
+                    Node::Interpolant1DLinear {
+                        data: Box::new(InterpolantData::try_new(x_data, y_data)?),
+                        child: child_id,
+                    }
+                } else {
+                    Node::InputInterpolant1DLinear {
+                        data: Box::new(InputInterpolantData::try_new(x_data, ordinates)?),
+                        child: child_id,
+                    }
                 }
             } else {
-                let data = InputInterpolantData::try_new(x_data, ordinates)?;
-                Node::InputInterpolant1DLinear {
-                    data: Box::new(data),
+                Node::ExprInterpolant1DLinear {
+                    data: Box::new(ExprInterpolantData::try_new(x_data)?),
+                    values: graph.scalar_concat(values)?,
                     child: child_id,
                 }
             }
-        } else {
-            let data = ExprInterpolantData::try_new(x_data)?;
-            Node::ExprInterpolant1DLinear {
-                data: Box::new(data),
-                values: graph.scalar_concat(values)?,
-                child: child_id,
-            }
         };
-        drop(graph);
         Ok(Self::alloc(slf, py, node)?)
     }
 
@@ -554,12 +562,15 @@ impl ExprGraph {
     fn interpolant_1d_cubic(
         slf: Py<Self>,
         py: Python<'_>,
-        breakpoints: Vec<f64>,
-        coeffs: Vec<f64>,
+        breakpoints: RealVector<'_>,
+        coeffs: RealVector<'_>,
         child: &Expr,
     ) -> BindingResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
-        let data = CubicInterpolantData::try_from_flat(breakpoints, &coeffs)?;
+        let data = CubicInterpolantData::try_from_flat(
+            breakpoints.values().into_owned(),
+            &coeffs.values(),
+        )?;
         let node = Node::Interpolant1DCubic {
             data: Box::new(data),
             child: child_id,
@@ -574,15 +585,20 @@ impl ExprGraph {
     fn interpolant_nd(
         slf: Py<Self>,
         py: Python<'_>,
-        breakpoints: Vec<Vec<f64>>,
-        coeffs: Vec<f64>,
+        breakpoints: Vec<RealVector<'_>>,
+        coeffs: RealVector<'_>,
         order: usize,
         children: Vec<Bound<'_, Expr>>,
     ) -> BindingResult<Expr> {
         let order_u32 = u32::try_from(order).map_err(|_| {
             InvalidInputError::new_err(format!("interpolant_nd: order {order} is too large"))
         })?;
-        let data = NdInterpolantData::try_new(breakpoints, coeffs, order_u32)?;
+        let breakpoints = breakpoints
+            .iter()
+            .map(|axis| axis.values().into_owned())
+            .collect();
+        let data =
+            NdInterpolantData::try_new(breakpoints, coeffs.values().into_owned(), order_u32)?;
         let child_ids = Self::node_ids_in(&slf, &children)?;
         let node = Node::interpolant_nd(data, child_ids)?;
         Ok(Self::alloc(slf, py, node)?)
@@ -656,14 +672,18 @@ impl ExprGraph {
     fn sparse_matrix(
         slf: Py<Self>,
         py: Python<'_>,
-        indptr: Vec<usize>,
-        indices: Vec<usize>,
-        data: PyReadonlyArray1<'_, f64>,
+        indptr: IndexVector,
+        indices: IndexVector,
+        data: RealVector<'_>,
         rows: usize,
         cols: usize,
     ) -> BindingResult<Expr> {
-        let data = arrays::values(&data).into_owned();
-        let csr = pybamm_core::CsrData::try_new(indptr, indices, data, Shape::matrix(rows, cols))?;
+        let csr = pybamm_core::CsrData::try_new(
+            indptr.0,
+            indices.0,
+            data.values().into_owned(),
+            Shape::matrix(rows, cols),
+        )?;
         Ok(Self::alloc(slf, py, Node::SparseMatrix(Box::new(csr)))?)
     }
 
@@ -673,14 +693,19 @@ impl ExprGraph {
         py: Python<'_>,
         expr: &Expr,
         t: f64,
-        y: Vec<f64>,
-        y_dot: Vec<f64>,
-        inputs: Vec<f64>,
+        y: RealVector<'_>,
+        y_dot: RealVector<'_>,
+        inputs: RealVector<'_>,
     ) -> BindingResult<f64> {
         let node_id = expr.node_id_in(&slf)?;
-        let g = Self::borrow_graph(&slf, py)?;
-        let compiled =
-            g.compile_as_built(node_id, "eval_to_float", y.len(), y_dot.len(), inputs.len())?;
+        let (y, y_dot, inputs) = (y.values(), y_dot.values(), inputs.values());
+        let compiled = Self::borrow_graph(&slf, py)?.compile_as_built(
+            node_id,
+            "eval_to_float",
+            y.len(),
+            y_dot.len(),
+            inputs.len(),
+        )?;
         if compiled.output_len() != 1 {
             return Err(InvalidInputError::new_err(format!(
                 "eval_to_float: expression evaluates to {} values, not one; use eval_to_array",
@@ -698,15 +723,19 @@ impl ExprGraph {
         py: Python<'py>,
         expr: &Expr,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
-        y_dot: PyReadonlyArray1<'_, f64>,
-        inputs: Vec<f64>,
+        y: RealVector<'_>,
+        y_dot: RealVector<'_>,
+        inputs: RealVector<'_>,
     ) -> BindingResult<Bound<'py, PyArray1<f64>>> {
         let node_id = expr.node_id_in(&slf)?;
-        let g = Self::borrow_graph(&slf, py)?;
-        let (y, y_dot) = (arrays::values(&y), arrays::values(&y_dot));
-        let compiled =
-            g.compile_as_built(node_id, "eval_to_array", y.len(), y_dot.len(), inputs.len())?;
+        let (y, y_dot, inputs) = (y.values(), y_dot.values(), inputs.values());
+        let compiled = Self::borrow_graph(&slf, py)?.compile_as_built(
+            node_id,
+            "eval_to_array",
+            y.len(),
+            y_dot.len(),
+            inputs.len(),
+        )?;
         let mut scratch = vec![0.0; compiled.scratch_len()];
         let result = compiled.eval(&mut scratch, t, &y, &y_dot, &inputs);
         Ok(PyArray1::from_slice(py, result))

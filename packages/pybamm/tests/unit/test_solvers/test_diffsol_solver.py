@@ -1355,6 +1355,102 @@ class TestNativeSolveRequest:
             )
 
 
+def _two_state_model():
+    """``dy_i/dt = -k_i * y_i`` for two states, each with its own rate input."""
+    from pybamm.rust import CompiledModel, ExprGraph
+
+    g = ExprGraph()
+    y = g.state_vector(0, 2)
+    rates = g.concat([g.input_parameter("k0"), g.input_parameter("k1")])
+    return CompiledModel.from_expr(
+        g,
+        g.mul(g.mul(g.scalar(-1.0), rates), y),
+        np.ones(2),
+        np.arange(3),
+        np.arange(2),
+    )
+
+
+def _two_state_prepared_solver():
+    from pybamm.rust import PreparedSolver
+
+    return PreparedSolver(_two_state_model(), 1e-10, 1e-10)
+
+
+class TestNativeSolveOutcome:
+    _T_EVAL = np.linspace(0.0, 1.0, 11)
+
+    def _solve(self, solver, y0=None, inputs=None, **flags):
+        y0 = np.array([1.0, 2.0]) if y0 is None else np.asarray(y0, dtype=float)
+        inputs = (
+            np.array([0.5, 2.0]) if inputs is None else np.asarray(inputs, dtype=float)
+        )
+        return solver.solve(self._T_EVAL, _NO_STOPS, y0, inputs, **flags)
+
+    def test_array_likes_solve_like_float64_arrays(self):
+        solver = _two_state_prepared_solver()
+        expected = self._solve(solver)
+        result = solver.solve(
+            list(self._T_EVAL), [], [1, 2], np.array([0.5, 2.0], dtype=np.float32)
+        )
+        np.testing.assert_allclose(result.y, expected.y, rtol=1e-12)
+
+    @pytest.mark.parametrize("order", ["C", "F"])
+    def test_a_batch_reads_its_rows_in_either_memory_order(self, order):
+        solver = _two_state_prepared_solver()
+        y0 = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        inputs = np.array([[0.5, 1.0], [1.5, 2.0], [2.5, 3.0]])
+
+        results = solver.solve_batch(
+            self._T_EVAL,
+            _NO_STOPS,
+            np.asarray(y0, order=order),
+            np.asarray(inputs, order=order),
+            1,
+        )
+
+        for i, result in enumerate(results):
+            serial = self._solve(solver, y0[i], inputs[i])
+            np.testing.assert_array_equal(result.y, serial.y, err_msg=f"set {i}")
+
+
+class TestNativeAbsoluteTolerance:
+    @pytest.mark.parametrize(
+        "atol",
+        [1e-10, np.float32(1e-10), np.full(2, 1e-10), [1e-10, 1e-10]],
+        ids=["float", "NumPy scalar", "array", "list"],
+    )
+    def test_a_real_number_or_one_per_state_is_taken(self, atol):
+        from pybamm.rust import PreparedSolver
+
+        model = _two_state_model()
+        y0, inputs = np.array([1.0, 2.0]), np.array([0.5, 2.0])
+        t_eval = np.linspace(0.0, 1.0, 11)
+        expected = PreparedSolver(model, 1e-10, 1e-10).solve(
+            t_eval, _NO_STOPS, y0, inputs
+        )
+        result = PreparedSolver(model, 1e-10, atol).solve(t_eval, _NO_STOPS, y0, inputs)
+        np.testing.assert_allclose(result.y, expected.y, rtol=1e-8)
+
+    @pytest.mark.parametrize(
+        ("atol", "message"),
+        [
+            (np.array([1j, 1e-10]), r"dtype complex128"),
+            (np.full((2, 1), 1e-10), r"got a 2-D array of dtype float64"),
+            (
+                "tight",
+                r"expected a real number or a 1-D array of real numbers, got str",
+            ),
+        ],
+        ids=["complex", "2-D", "str"],
+    )
+    def test_anything_else_is_invalid_input(self, atol, message):
+        from pybamm.rust import InvalidInputError, PreparedSolver
+
+        with pytest.raises(InvalidInputError, match=message):
+            PreparedSolver(_two_state_model(), 1e-10, atol)
+
+
 def _structurally_singular_prepared_solver():
     """``dv/dt = -v`` with ``0 = v - 1``: ``z`` appears in no equation."""
     from pybamm.rust import CompiledModel, ExprGraph, PreparedSolver
