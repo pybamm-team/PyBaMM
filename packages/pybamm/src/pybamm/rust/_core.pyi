@@ -613,7 +613,10 @@ class SolverStatistics:
 
 @final
 class SolveOutcome:
-    """What one diffsol solve returns, whichever payloads it was asked for."""
+    """What one diffsol solve returns, whichever payloads it was asked for.
+
+    Each array owns the solver's buffer, uncopied, and every read returns the same object.
+    """
 
     @property
     def flag(self) -> int:
@@ -638,7 +641,7 @@ class SolveOutcome:
         """Row derivatives ``(n_rows, n_times)``, or ``None`` without ``store_yp`` or for outputs."""
 
     @property
-    def yS(self) -> list[_FloatArray] | None:
+    def yS(self) -> tuple[_FloatArray, ...] | None:
         """Per-parameter sensitivities in the flat layout of ``y``, or ``None``."""
 
     @property
@@ -650,11 +653,11 @@ class SolveOutcome:
         """The full state after the initial-condition solve, never an outputs row."""
 
     @property
-    def yS_start(self) -> list[_FloatArray] | None:
+    def yS_start(self) -> tuple[_FloatArray, ...] | None:
         """Per-parameter state sensitivities at ``y_start``, or ``None``."""
 
     @property
-    def yS_event(self) -> list[_FloatArray] | None:
+    def yS_event(self) -> tuple[_FloatArray, ...] | None:
         """Per-parameter state sensitivities at ``y_event``, or ``None``."""
 
 @final

@@ -2,6 +2,9 @@
 //!
 //! Bindings own the boundary checks, so core code can assume valid lengths and
 //! indices; classes carry `module = "pybamm.rust"` so pickle can import them.
+//!
+//! The module supports free-threaded Python: every class is frozen, and the state a call
+//! mutates sits behind a lock that waits detached from the interpreter.
 
 use pyo3::prelude::*;
 
@@ -20,7 +23,7 @@ mod scratch_pool;
 mod solver;
 
 /// The `pybamm.rust._core` extension module.
-#[pymodule]
+#[pymodule(gil_used = false)]
 mod _core {
     #[pymodule_export]
     use crate::compiled_function::CompiledFunction;

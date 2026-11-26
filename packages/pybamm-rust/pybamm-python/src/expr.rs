@@ -6,10 +6,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 #[cfg(feature = "serialize")]
 use std::path::PathBuf;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use numpy::PyArray1;
 use pyo3::Borrowed;
 use pyo3::prelude::*;
+use pyo3::sync::RwLockExt;
 
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, ExprInterpolantData,
@@ -18,12 +20,20 @@ use pybamm_core::{
 };
 
 use crate::arrays::{IndexVector, RealVector};
-use crate::errors::{BindingResult, InvalidInputError};
+use crate::errors::{BindingResult, InvalidInputError, poisoned};
 
 /// Wrapper type for the rust-core [`Arena`] struct
-#[pyclass(module = "pybamm.rust")]
+///
+/// Frozen, so threads share it; a build waits, detached, for any call using the graph.
+#[pyclass(frozen, module = "pybamm.rust")]
 #[derive(Debug)]
 pub struct ExprGraph {
+    state: RwLock<GraphState>,
+}
+
+/// The arena an [`ExprGraph`] builds into, and the inputs registered in it.
+#[derive(Debug)]
+pub struct GraphState {
     arena: Arena,
     /// Names, registration indices and packed slots of the inputs in `arena`.
     params: ParamRegistry,
@@ -59,12 +69,20 @@ impl Expr {
     }
 }
 
-impl ExprGraph {
+impl GraphState {
+    fn new() -> Self {
+        Self {
+            arena: Arena::new(),
+            params: ParamRegistry::new(),
+            input_nodes: HashMap::new(),
+        }
+    }
+
     pub(crate) const fn arena(&self) -> &Arena {
         &self.arena
     }
 
-    /// `raw` as a node of this graph, or a `ValueError` if it is out of range.
+    /// `raw` as a node of this graph, or an error if it is out of range.
     pub(crate) fn checked_root(&self, raw: u32) -> PyResult<NodeId> {
         let root = NodeId::from(raw);
         let n_nodes = self.arena.len();
@@ -74,56 +92,6 @@ impl ExprGraph {
             )));
         }
         Ok(root)
-    }
-
-    /// Shared access to `slf`, as a `ValueError` instead of a panic while it is borrowed mutably.
-    fn borrow_graph<'py>(slf: &'py Py<Self>, py: Python<'py>) -> PyResult<PyRef<'py, Self>> {
-        slf.try_borrow(py)
-            .map_err(|_| InvalidInputError::new_err("ExprGraph: graph borrow conflict"))
-    }
-
-    /// Exclusive access to `slf`, as a `ValueError` instead of a panic while it is borrowed.
-    fn borrow_graph_mut<'py>(slf: &'py Py<Self>, py: Python<'py>) -> PyResult<PyRefMut<'py, Self>> {
-        slf.try_borrow_mut(py)
-            .map_err(|_| InvalidInputError::new_err("ExprGraph: graph borrow conflict"))
-    }
-
-    /// Allocate `node` in `slf` and hand back its `Expr`.
-    fn alloc(slf: Py<Self>, py: Python<'_>, node: Node) -> PyResult<Expr> {
-        let id = Self::borrow_graph_mut(&slf, py)?.arena.alloc(node);
-        Ok(Expr {
-            node_id: id,
-            graph: slf,
-        })
-    }
-
-    /// Allocate `make(child)` after checking `a` belongs to `slf`.
-    fn alloc_unary(
-        slf: Py<Self>,
-        py: Python<'_>,
-        a: &Expr,
-        make: impl FnOnce(NodeId) -> Node,
-    ) -> PyResult<Expr> {
-        let a_id = a.node_id_in(&slf)?;
-        Self::alloc(slf, py, make(a_id))
-    }
-
-    /// Allocate `make(left, right)` after checking both operands belong to `slf`.
-    fn alloc_binary(
-        slf: Py<Self>,
-        py: Python<'_>,
-        a: &Expr,
-        b: &Expr,
-        make: impl FnOnce(NodeId, NodeId) -> Node,
-    ) -> PyResult<Expr> {
-        let a_id = a.node_id_in(&slf)?;
-        let b_id = b.node_id_in(&slf)?;
-        Self::alloc(slf, py, make(a_id, b_id))
-    }
-
-    /// Node ids of `exprs`, each checked to belong to `slf`.
-    fn node_ids_in(slf: &Py<Self>, exprs: &[Bound<'_, Expr>]) -> PyResult<Vec<NodeId>> {
-        exprs.iter().map(|e| e.get().node_id_in(slf)).collect()
     }
 
     /// The arena as it stood when it held `n_nodes` nodes, which is a prefix of it, since
@@ -247,6 +215,87 @@ impl ExprGraph {
         }
         Ok(self.arena.alloc(Node::Concat(values)))
     }
+
+    /// Replace this empty graph with the serialized arena `state`, rebuilding its registry.
+    #[cfg(feature = "serialize")]
+    fn restore(&mut self, state: &[u8]) -> BindingResult<()> {
+        // Live `Expr`s and compiled artifacts hold ids into this arena; a swap would repoint them.
+        if !self.arena.is_empty() {
+            return Err(InvalidInputError::new_err(format!(
+                "ExprGraph.__setstate__ restores into an empty graph only; this one has {} nodes",
+                self.arena.len()
+            ))
+            .into());
+        }
+        let arena: Arena = bincode::deserialize(state).map_err(|e| {
+            InvalidInputError::new_err(format!("ExprGraph deserialize failed: {e}"))
+        })?;
+        self.params = ParamRegistry::from_arena(&arena)?;
+        self.input_nodes.clear();
+        for id in node_ids(&arena) {
+            if let Node::InputParameter { index, .. } = &arena[id] {
+                self.input_nodes
+                    .entry(ParamIdx::from_usize(*index))
+                    .or_insert(id);
+            }
+        }
+        self.arena = arena;
+        Ok(())
+    }
+}
+
+impl ExprGraph {
+    /// Shared access, waiting detached while another thread builds into the graph.
+    pub(crate) fn read(&self, py: Python<'_>) -> PyResult<RwLockReadGuard<'_, GraphState>> {
+        self.state
+            .read_py_attached(py)
+            .map_err(|_| poisoned("ExprGraph"))
+    }
+
+    /// Exclusive access, waiting detached while another thread uses the graph.
+    pub(crate) fn write(&self, py: Python<'_>) -> PyResult<RwLockWriteGuard<'_, GraphState>> {
+        self.state
+            .write_py_attached(py)
+            .map_err(|_| poisoned("ExprGraph"))
+    }
+
+    /// Allocate `node` in `slf` and hand back its `Expr`.
+    fn alloc(slf: Py<Self>, py: Python<'_>, node: Node) -> PyResult<Expr> {
+        let id = slf.get().write(py)?.arena.alloc(node);
+        Ok(Expr {
+            node_id: id,
+            graph: slf,
+        })
+    }
+
+    /// Allocate `make(child)` after checking `a` belongs to `slf`.
+    fn alloc_unary(
+        slf: Py<Self>,
+        py: Python<'_>,
+        a: &Expr,
+        make: impl FnOnce(NodeId) -> Node,
+    ) -> PyResult<Expr> {
+        let a_id = a.node_id_in(&slf)?;
+        Self::alloc(slf, py, make(a_id))
+    }
+
+    /// Allocate `make(left, right)` after checking both operands belong to `slf`.
+    fn alloc_binary(
+        slf: Py<Self>,
+        py: Python<'_>,
+        a: &Expr,
+        b: &Expr,
+        make: impl FnOnce(NodeId, NodeId) -> Node,
+    ) -> PyResult<Expr> {
+        let a_id = a.node_id_in(&slf)?;
+        let b_id = b.node_id_in(&slf)?;
+        Self::alloc(slf, py, make(a_id, b_id))
+    }
+
+    /// Node ids of `exprs`, each checked to belong to `slf`.
+    fn node_ids_in(slf: &Py<Self>, exprs: &[Bound<'_, Expr>]) -> PyResult<Vec<NodeId>> {
+        exprs.iter().map(|e| e.get().node_id_in(slf)).collect()
+    }
 }
 
 /// A linear interpolant's ordinates: one expression per knot, or numbers.
@@ -301,9 +350,7 @@ impl ExprGraph {
     #[new]
     fn new() -> Self {
         Self {
-            arena: Arena::new(),
-            params: ParamRegistry::new(),
-            input_nodes: HashMap::new(),
+            state: RwLock::new(GraphState::new()),
         }
     }
 
@@ -336,19 +383,19 @@ impl ExprGraph {
     }
 
     /// Total packed width of the registered inputs (the stacked `p` length).
-    const fn n_inputs(&self) -> usize {
-        self.params.packed_width().get()
+    fn n_inputs(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read(py)?.params.packed_width().get())
     }
 
     /// Registration index (not packed offset) of `name`, or `None` if unregistered.
-    fn input_index(&self, name: &str) -> Option<usize> {
-        self.params.index_of(name).map(ParamIdx::index)
+    fn input_index(&self, py: Python<'_>, name: &str) -> PyResult<Option<usize>> {
+        Ok(self.read(py)?.params.index_of(name).map(ParamIdx::index))
     }
 
     /// Number of nodes in the expression arena.
     #[getter]
-    const fn n_nodes(&self) -> usize {
-        self.arena.len()
+    fn n_nodes(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.read(py)?.arena.len())
     }
 
     /// Register a named input parameter of `width` packed values, or look up its node.
@@ -360,17 +407,23 @@ impl ExprGraph {
         width: usize,
     ) -> BindingResult<Expr> {
         let id = {
-            let mut graph = Self::borrow_graph_mut(&slf, py)?;
-            let graph = &mut *graph;
-            let (index, slot) = graph.params.register(name, width)?;
-            *graph.input_nodes.entry(index).or_insert_with(|| {
-                graph.arena.alloc(Node::InputParameter {
+            let mut guard = slf.get().write(py)?;
+            let GraphState {
+                arena,
+                params,
+                input_nodes,
+            } = &mut *guard;
+            let (index, slot) = params.register(name, width)?;
+            let id = *input_nodes.entry(index).or_insert_with(|| {
+                arena.alloc(Node::InputParameter {
                     name: name.to_string(),
                     index: index.index(),
                     offset: slot.offset.index(),
                     width: slot.width.index(),
                 })
-            })
+            });
+            drop(guard);
+            id
         };
         Ok(Expr {
             node_id: id,
@@ -524,7 +577,7 @@ impl ExprGraph {
             .into());
         }
         let node = {
-            let mut graph = Self::borrow_graph_mut(&slf, py)?;
+            let mut graph = slf.get().write(py)?;
             if let Some(ordinates) = graph.ordinates(&values) {
                 let constants: Option<Vec<f64>> = ordinates
                     .iter()
@@ -699,7 +752,7 @@ impl ExprGraph {
     ) -> BindingResult<f64> {
         let node_id = expr.node_id_in(&slf)?;
         let (y, y_dot, inputs) = (y.values(), y_dot.values(), inputs.values());
-        let compiled = Self::borrow_graph(&slf, py)?.compile_as_built(
+        let compiled = slf.get().read(py)?.compile_as_built(
             node_id,
             "eval_to_float",
             y.len(),
@@ -729,7 +782,7 @@ impl ExprGraph {
     ) -> BindingResult<Bound<'py, PyArray1<f64>>> {
         let node_id = expr.node_id_in(&slf)?;
         let (y, y_dot, inputs) = (y.values(), y_dot.values(), inputs.values());
-        let compiled = Self::borrow_graph(&slf, py)?.compile_as_built(
+        let compiled = slf.get().read(py)?.compile_as_built(
             node_id,
             "eval_to_array",
             y.len(),
@@ -753,7 +806,7 @@ impl ExprGraph {
         n_states: Option<usize>,
     ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let node_id = expr.node_id_in(&slf)?;
-        Self::borrow_graph(&slf, py)?.check_supported([node_id])?;
+        slf.get().read(py)?.check_supported([node_id])?;
         Ok(crate::compiled_function::CompiledFunction::build(
             py, slf, node_id, name, n_states, None,
         )?)
@@ -772,7 +825,7 @@ impl ExprGraph {
             .iter()
             .map(|(key, value)| {
                 let name = key.extract::<String>()?;
-                let id = value.extract::<PyRef<'_, Expr>>()?.node_id_in(&slf)?;
+                let id = value.cast::<Expr>()?.get().node_id_in(&slf)?;
                 Ok((name, id))
             })
             .collect::<PyResult<_>>()?;
@@ -781,7 +834,7 @@ impl ExprGraph {
                 InvalidInputError::new_err("compile_outputs requires at least one output").into(),
             );
         }
-        Self::borrow_graph(&slf, py)?.check_supported(ids.iter().copied())?;
+        slf.get().read(py)?.check_supported(ids.iter().copied())?;
         Ok(crate::compiled_function::CompiledFunction::build_outputs(
             py, slf, names, ids, name, n_states,
         )?)
@@ -803,7 +856,7 @@ impl ExprGraph {
     ) -> BindingResult<()> {
         let node_id = expr.node_id_in(&slf)?;
         let snapshot = {
-            let graph = Self::borrow_graph(&slf, py)?;
+            let graph = slf.get().read(py)?;
             graph.check_supported([node_id])?;
             let dag = DagRef::new(&graph.arena, node_id);
             let extent = ReadExtents::scan(dag.arena(), dag.root()).n_states();
@@ -825,36 +878,15 @@ impl ExprGraph {
     /// cannot disagree.
     #[cfg(feature = "serialize")]
     fn __getstate__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
-        let bytes = bincode::serialize(&self.arena)
+        let bytes = bincode::serialize(&self.read(py)?.arena)
             .map_err(|e| InvalidInputError::new_err(format!("ExprGraph serialize failed: {e}")))?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
     /// Restore the graph from bytes (pickle protocol), into a fresh graph only.
     #[cfg(feature = "serialize")]
-    fn __setstate__(&mut self, state: &[u8]) -> BindingResult<()> {
-        // Live `Expr`s and compiled artifacts hold ids into this arena; a swap would repoint them.
-        if !self.arena.is_empty() {
-            return Err(InvalidInputError::new_err(format!(
-                "ExprGraph.__setstate__ restores into an empty graph only; this one has {} nodes",
-                self.arena.len()
-            ))
-            .into());
-        }
-        let arena: Arena = bincode::deserialize(state).map_err(|e| {
-            InvalidInputError::new_err(format!("ExprGraph deserialize failed: {e}"))
-        })?;
-        self.params = ParamRegistry::from_arena(&arena)?;
-        self.input_nodes.clear();
-        for id in node_ids(&arena) {
-            if let Node::InputParameter { index, .. } = &arena[id] {
-                self.input_nodes
-                    .entry(ParamIdx::from_usize(*index))
-                    .or_insert(id);
-            }
-        }
-        self.arena = arena;
-        Ok(())
+    fn __setstate__(&self, py: Python<'_>, state: &[u8]) -> BindingResult<()> {
+        self.write(py)?.restore(state)
     }
 }
 
@@ -905,18 +937,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setstate_restores_only_into_an_empty_graph() {
-        let mut source = ExprGraph::new();
+    fn restore_fills_only_an_empty_graph() {
+        let mut source = GraphState::new();
         let _ = source.arena.alloc(Node::Time);
         let state = bincode::serialize(&source.arena).expect("an arena serializes");
 
-        let mut fresh = ExprGraph::new();
-        assert!(fresh.__setstate__(&state).is_ok());
-        assert_eq!(fresh.n_nodes(), 1);
+        let mut fresh = GraphState::new();
+        assert!(fresh.restore(&state).is_ok());
+        assert_eq!(fresh.arena.len(), 1);
         assert!(
-            fresh.__setstate__(&state).is_err(),
+            fresh.restore(&state).is_err(),
             "a populated graph must refuse a new arena"
         );
-        assert_eq!(fresh.n_nodes(), 1);
+        assert_eq!(fresh.arena.len(), 1);
     }
 }
