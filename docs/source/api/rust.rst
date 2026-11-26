@@ -32,6 +32,22 @@ An array a method writes into, such as ``out`` of
 :meth:`~pybamm.rust.CompiledFunction.eval_into`, is the exception: it must be a
 contiguous, writeable ``float64`` array.
 
+Threads
+-------
+
+Each class is safe to share between threads. Threads building into one
+:class:`~pybamm.rust.ExprGraph` take turns, and compiled artifacts evaluate
+concurrently. The extension declares this to free-threaded Python, which keeps the
+GIL disabled when it loads one built for it. PyBaMM as a whole does not run
+free-threaded yet: its wheels target the stable ABI, and CasADi publishes none for
+free-threaded Python.
+
+A call reads its array arguments in place, and a long one releases the GIL while it
+does. The extension's borrow checks guard arrays only against other calls into it,
+not against Python code, so a thread that writes to an array while a call reads it
+races that read, as it would with any NumPy function. Pass a copy of an array that
+another thread may write to.
+
 Exceptions
 ----------
 

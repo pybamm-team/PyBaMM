@@ -222,9 +222,7 @@ impl CompiledModel {
         };
         let mass = CsrData::try_new(mass_indptr, mass_indices, mass_data, Shape::matrix(n, n))?;
 
-        let g = graph.try_borrow(py).map_err(|_| {
-            InvalidInputError::new_err("CompiledModel.build_from_parts: graph borrow conflict")
-        })?;
+        let g = graph.get().read(py)?;
         let n_nodes = n_nodes.unwrap_or_else(|| g.arena().len());
         let arena = g.arena_at(n_nodes)?;
         let mut roots = std::iter::once(rhs_root)
@@ -373,9 +371,7 @@ impl CompiledModel {
         sens_param_indices: IndexVector,
     ) -> BindingResult<Self> {
         let (rhs_root, output_roots, event_roots, upsampling_root, algebraic_root) = {
-            let g = graph.try_borrow(py).map_err(|_| {
-                InvalidInputError::new_err("CompiledModel._rebuild: graph borrow conflict")
-            })?;
+            let g = graph.get().read(py)?;
             let checked = |roots: Vec<u32>| -> PyResult<Vec<NodeId>> {
                 roots.into_iter().map(|raw| g.checked_root(raw)).collect()
             };

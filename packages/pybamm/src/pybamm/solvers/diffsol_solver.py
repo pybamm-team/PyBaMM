@@ -580,10 +580,8 @@ class DiffsolSolver(pybamm.BaseSolver):
             yS_out = {}
             if model.calculate_sensitivities:
                 sensitivity_names = model.calculate_sensitivities
-                # Bind yS once — the getter rebuilds the list on every access.
-                yS_list = result.yS
                 yS_out = {
-                    name: np.asarray(yS_list[i]).reshape(-1, 1)
+                    name: np.asarray(result.yS[i]).reshape(-1, 1)
                     for i, name in enumerate(sensitivity_names)
                 }
                 yS_out["all"] = np.hstack([yS_out[name] for name in sensitivity_names])
@@ -603,7 +601,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         # Names the event, so BaseSolver need not re-evaluate them all at y_event
         sol.closest_event_idx = result.event_index
 
-        # Bind statistics once — the getter clones the struct on every access.
         statistics = result.statistics
         # Measured in Rust, as batched sets' wall clocks overlap
         sol.integration_time = statistics.integration_time_secs

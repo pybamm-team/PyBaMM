@@ -10,9 +10,9 @@
 
 use std::borrow::Cow;
 
-use numpy::ndarray::{ArrayView1, Dimension, Ix1};
+use numpy::ndarray::{Array2, ArrayView1, Dimension, Ix1, ShapeBuilder};
 use numpy::{
-    Element, PyArray, PyArray1, PyArrayDescrMethods, PyArrayMethods, PyReadonlyArray,
+    Element, PyArray, PyArray1, PyArray2, PyArrayDescrMethods, PyArrayMethods, PyReadonlyArray,
     PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -297,6 +297,25 @@ pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntyped
         py.import("numpy")?.getattr("asarray").map(Bound::unbind)
     })?;
     Ok(asarray.bind(py).call1((value,))?.cast_into()?)
+}
+
+/// `values` as a new 1-D array, which takes ownership of them.
+#[cfg(feature = "diffsol")]
+pub fn vector(py: Python<'_>, values: Vec<f64>) -> Py<PyArray1<f64>> {
+    PyArray1::from_vec(py, values).unbind()
+}
+
+/// Column-major `values` as an `(n_rows, n_cols)` F-contiguous array, which takes ownership
+/// of them.
+pub fn column_major(
+    py: Python<'_>,
+    values: Vec<f64>,
+    (n_rows, n_cols): (usize, usize),
+) -> PyResult<Bound<'_, PyArray2<f64>>> {
+    let array = Array2::from_shape_vec((n_rows, n_cols).f(), values).map_err(|err| {
+        PyRuntimeError::new_err(format!("a ({n_rows}, {n_cols}) result is misshapen: {err}"))
+    })?;
+    Ok(PyArray2::from_owned_array(py, array))
 }
 
 /// `values` as a new int64 index array, the dtype `SciPy` and IDAKLU take without converting.

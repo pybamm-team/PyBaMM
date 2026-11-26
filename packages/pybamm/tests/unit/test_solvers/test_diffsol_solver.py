@@ -1,5 +1,6 @@
 """General ``DiffsolSolver`` behaviour on small models."""
 
+import concurrent.futures
 import logging
 import multiprocessing
 import pickle
@@ -1420,6 +1421,17 @@ class TestNativeSolveOutcome:
         )
         return solver.solve(self._T_EVAL, _NO_STOPS, y0, inputs, **flags)
 
+    def test_every_read_returns_the_same_object(self):
+        result = self._solve(
+            _native_prepared_solver(with_sens=True), [1.0], [1.0], sensitivities=True
+        )
+        for name in ("t", "y", "y_start", "statistics", "yS", "yS_start"):
+            assert getattr(result, name) is getattr(result, name), name
+        assert isinstance(result.yS, tuple)
+        # Each array is a view of the solver's own buffer, which it keeps alive
+        assert result.y.flags.owndata is False
+        assert result.y.flags.f_contiguous
+
     def test_array_likes_solve_like_float64_arrays(self):
         solver = _two_state_prepared_solver()
         expected = self._solve(solver)
@@ -1445,6 +1457,20 @@ class TestNativeSolveOutcome:
         for i, result in enumerate(results):
             serial = self._solve(solver, y0[i], inputs[i])
             np.testing.assert_array_equal(result.y, serial.y, err_msg=f"set {i}")
+
+    def test_threads_share_one_prepared_solver(self):
+        solver = _two_state_prepared_solver()
+        rates = [(0.1 * i, 0.2 * i) for i in range(1, 17)]
+        serial = [self._solve(solver, inputs=rate).y for rate in rates]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            threaded = list(
+                pool.map(lambda rate: self._solve(solver, inputs=rate), rates)
+            )
+
+        for i, result in enumerate(threaded):
+            np.testing.assert_array_equal(result.y, serial[i], err_msg=f"set {i}")
+            assert result.y is result.y
 
 
 class TestNativeAbsoluteTolerance:

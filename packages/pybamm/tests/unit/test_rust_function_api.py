@@ -2,7 +2,12 @@
 
 import collections
 import concurrent.futures
+import os
 import pickle
+import subprocess
+import sys
+import sysconfig
+import threading
 import types
 import warnings
 from pathlib import Path
@@ -1486,6 +1491,68 @@ class TestArrayArguments:
         )
         for pattern in (model.sparsity_pattern(), model.csc_sparsity_pattern()):
             assert all(array.dtype == np.int64 for array in pattern)
+
+
+class TestFreeThreading:
+    @pytest.mark.skipif(
+        not sysconfig.get_config_var("Py_GIL_DISABLED"),
+        reason="needs a free-threaded build of Python",
+    )
+    def test_loading_the_extension_leaves_the_gil_disabled(self):
+        from pybamm.rust import _core
+
+        # A fresh interpreter that loads the extension alone: this one has also loaded
+        # PyBaMM's dependencies, any of which may have turned the GIL back on.
+        script = (
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('_core', {_core.__file__!r})\n"
+            "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+            "sys.exit(sys._is_gil_enabled())\n"
+        )
+        environment = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
+        loaded = subprocess.run(
+            [sys.executable, "-c", script], env=environment, check=False
+        )
+        assert loaded.returncode == 0
+
+    def test_threads_building_into_one_graph_each_get_their_own_nodes(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        n_threads, per_thread = 8, 200
+        barrier = threading.Barrier(n_threads)
+
+        def build(offset):
+            barrier.wait(timeout=30)
+            return [g.add(y, g.scalar(float(offset + i))).id for i in range(per_thread)]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as pool:
+            ids = [
+                node
+                for nodes in pool.map(
+                    build, range(0, n_threads * per_thread, per_thread)
+                )
+                for node in nodes
+            ]
+        assert len(set(ids)) == len(ids)
+        assert g.n_nodes == 1 + 2 * n_threads * per_thread
+
+    def test_derivatives_build_while_another_thread_extends_the_graph(self):
+        g, f = _make_fn()
+        y = g.state_vector(0, 1)
+        stop = threading.Event()
+
+        def extend():
+            while not stop.is_set():
+                g.add(y, g.scalar(1.0))
+
+        extender = threading.Thread(target=extend)
+        extender.start()
+        try:
+            jacobian = f.jacobian()(0.0, np.array([0.5, 2.0]), np.array([3.0, 4.0]))
+        finally:
+            stop.set()
+            extender.join()
+        assert jacobian.shape == (2, 2)
 
 
 class TestExtensionModuleLocation:

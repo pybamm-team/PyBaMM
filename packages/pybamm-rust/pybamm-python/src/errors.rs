@@ -82,3 +82,10 @@ impl From<CoreError> for BindingError {
         }
     }
 }
+
+/// The exception for a lock that a panic on another call left poisoned.
+pub fn poisoned(what: &str) -> PyErr {
+    PyRuntimeError::new_err(format!(
+        "{what} is unusable: an earlier call panicked while modifying it"
+    ))
+}
