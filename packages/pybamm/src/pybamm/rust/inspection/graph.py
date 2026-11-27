@@ -638,7 +638,10 @@ def _named_nodes(
             add(lowering.lowered(symbol), symbol.name)
     if name_variables:
         for name in model.variables:
-            add(lowering.lowered(model.get_processed_variable_or_event(name)), name)
+            symbol = model.get_processed_variable_or_event(name)
+            # A constant is a node any expression may share, so names no variable
+            if not symbol.is_constant():
+                add(lowering.lowered(symbol), name)
     return list(named.values())
 
 

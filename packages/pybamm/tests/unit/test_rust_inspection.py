@@ -275,6 +275,21 @@ class TestGraphView:
 
         assert RustModelLowering.current(model) is lowering
 
+    def test_a_constant_variable_names_no_node(self):
+        # A constant is a node other expressions share, so it names none of them
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.solve([0, 60])
+        model = sim.built_model
+        variable = model.get_processed_variable_or_event("Discharge energy [W.h]")
+        assert variable.is_constant()
+
+        views = model_views(model, stages=("built",))
+
+        assert all(
+            node.name != "Discharge energy [W.h]"
+            for node in views["built"].nodes.values()
+        )
+
     def test_a_casadi_model_keeps_no_rust_graph(self):
         from pybamm.solvers.rust_lowering import RustModelLowering
 
