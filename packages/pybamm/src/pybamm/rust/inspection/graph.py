@@ -149,7 +149,7 @@ def model_views(
             "built_model"
         )
     ordered = _ordered_inputs(model, inputs or {})
-    lowering = RustModelLowering(model, ordered)
+    lowering = RustModelLowering.of(model, ordered)
     residual = lowering.state_residual()
     roots: dict[str, Expr] = {
         f"rhs: {variable.name}": lowering.lower(equation)
@@ -575,7 +575,7 @@ class GraphView:
 def _ordered_inputs(
     model: pybamm.BaseModel, inputs: Mapping[str, npt.ArrayLike]
 ) -> dict[str, npt.ArrayLike]:
-    """``inputs`` in the order ``model`` registers its input parameters.
+    """``inputs`` in the order a solve stacks them, sorted by name.
 
     Raises
     ------
@@ -585,7 +585,7 @@ def _ordered_inputs(
     from pybamm.solvers.base_solver import validate_rust_input_widths
     from pybamm.solvers.rust_lowering import rust_input_parameter_widths
 
-    names = list(rust_input_parameter_widths(model))
+    names = sorted(rust_input_parameter_widths(model))
     unknown = sorted(set(inputs) - set(names))
     if unknown:
         raise pybamm.SolverError(f"The model has no input parameters {unknown}")
