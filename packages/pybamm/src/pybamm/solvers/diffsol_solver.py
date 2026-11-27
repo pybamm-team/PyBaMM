@@ -7,10 +7,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.solvers.base_solver import (
-    flatten_inputs,
-    validate_rust_sensitivity_widths,
-)
+from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.idaklu_solver import _state_sensitivities
 from pybamm.solvers.observation import ObserverCache, OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
@@ -124,7 +121,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         memory-light long experiments. Default is False.
     """
 
-    _integrates_via_compiled_model = True
     # By design, a variable that cannot be lowered to Rust hard-fails on read
     _observes_via_compiled_model = True
 
@@ -299,8 +295,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
             if not ics_only:
-                inputs_dict = inputs[0] if isinstance(inputs, list) else inputs or {}
-                self._build_rust_model(model, inputs_dict)
+                self._prepare_solver(model)
         except NotImplementedError as error:
             # The lowering's advice to use a CasADi model needs a solver that takes one
             raise NotImplementedError(
@@ -310,31 +305,18 @@ class DiffsolSolver(pybamm.BaseSolver):
 
         return base_set_up_return
 
-    def _build_rust_model(self, model, inputs_dict):
-        """Lower the model to a Rust ``CompiledModel`` and prepare the solver."""
-        lowering = RustModelLowering(model, inputs_dict)
-        lowering.state_residual()
-
-        if model.calculate_sensitivities:
-            validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
-            lowering.sensitivity_indices(model.calculate_sensitivities)
-
-        # Time-integral outputs lower to their integrand; the sum runs in the assembly
-        _, output_lens = lowering.outputs(
-            self.output_variables, time_integral_vars=self._time_integral_vars
-        )
-        self._output_assembly = OutputAssembly.dense(
-            self.output_variables,
-            output_lens,
-            time_integrals=self._time_integral_vars,
-        )
-
-        lowering.termination_events()
-
-        self._rust_model = lowering.compile()
-        lowering.bind_generic_evaluators(self._rust_model, root_method=self.root_method)
+    def _prepare_solver(self, model):
+        """Prepare the diffsol integrator over the model's ``CompiledModel``."""
+        lowering = RustModelLowering.current(model)
+        self._rust_model = lowering.compiled
         if self._observes_via_compiled_model:
             ObserverCache.of(model).bind_rust_model(self._rust_model)
+        # Time-integral outputs lower to their integrand; the sum runs in the assembly
+        self._output_assembly = OutputAssembly.dense(
+            self.output_variables,
+            lowering.output_lens,
+            time_integrals=self._time_integral_vars,
+        )
 
         from pybamm.rust import PreparedSolver
 

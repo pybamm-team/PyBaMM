@@ -375,7 +375,7 @@ class TestDiffsolTerminationEvent:
         model.events = [pybamm.Event("dv/dt > -0.5", v.diff(pybamm.t) + 0.5)]
         model.convert_to_format = "rust"
         pybamm.Discretisation().process_model(model)
-        with pytest.raises(pybamm.SolverError, match=r"an event reads y_dot"):
+        with pytest.raises(pybamm.ModelError, match=r"Must provide a 'y_dot'"):
             pybamm.DiffsolSolver().solve(model, [0, 3])
 
 
