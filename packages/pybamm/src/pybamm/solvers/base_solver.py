@@ -7,7 +7,7 @@ import numbers
 import platform
 import re
 import warnings
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import casadi
 import numpy as np
@@ -20,6 +20,9 @@ from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.input_parameter import DUMMY_INPUT_PARAMETER_VALUE
 from pybamm.models.base_model import ModelSolutionObservability
 from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
+
+if TYPE_CHECKING:
+    from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
 _NOT_IDENTIFIER_CHARS = re.compile(r"[^a-z0-9]+")
@@ -267,7 +270,7 @@ class BaseSolver:
         return None
 
     def _set_up_rust_model(self, model: pybamm.BaseModel, inputs: dict) -> None:
-        """Compile the model's ``CompiledModel`` and view its evaluators from it.
+        """Compile the model's ``CompiledModel`` and set this solver up over it.
 
         Parameters
         ----------
@@ -283,15 +286,81 @@ class BaseSolver:
         """
         if model.calculate_sensitivities:
             validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
-        lowering = RustModelLowering.of(model, inputs)
-        lowering.compile_model(
+        compiled = RustModelLowering.of(model, inputs).compile_model(
             sensitivities=model.calculate_sensitivities,
             output_variables=self.output_variables,
             time_integral_vars=self._time_integral_vars,
             upsampling=self._upsampling_variable(model),
             allow_y_dot_events=self.supports_state_derivative_events,
         )
-        lowering.bind_evaluators(rhs_jacobian=self.uses_rhs_jacobian)
+        self._bind_rust_evaluators(model, compiled)
+        self._prepare_integrator(model, compiled)
+
+    def _bind_rust_evaluators(
+        self, model: pybamm.BaseModel, compiled: CompiledModel
+    ) -> None:
+        """Set the model's generic ``*_eval`` functions to views of ``compiled``.
+
+        The right-hand side is the residual's first ``len_rhs`` rows, and its
+        Jacobian is served only to a solver that uses it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
+        from pybamm.solvers.rust_evaluator import RustEvaluator
+
+        residual, jacobian = compiled.rhs, compiled.jacobian
+        use_jacobian = model.use_jacobian
+        # An ODE's residual is its right-hand side, so needs no row selection
+        rows = None if model.len_alg == 0 else slice(0, model.len_rhs)
+        algebraic = compiled.algebraic_residual
+
+        model.rhs_eval = RustEvaluator(residual, "func", rows=rows)
+        model.algebraic_eval = (
+            None if algebraic is None else RustEvaluator(algebraic, "func")
+        )
+        model.rhs_algebraic_eval = RustEvaluator(residual, "func")
+        model.terminate_events_eval = [
+            RustEvaluator(event, "func") for event in compiled.events
+        ]
+        # Views, so a Jacobian is evaluated only when read
+        model.jac_rhs_eval = (
+            RustEvaluator(residual, "jac", rows=rows, jacobian=jacobian)
+            if use_jacobian and self.uses_rhs_jacobian
+            else None
+        )
+        model.jac_algebraic_eval = (
+            RustEvaluator(algebraic, "jac")
+            if algebraic is not None and use_jacobian
+            else None
+        )
+        model.jac_rhs_algebraic_eval = (
+            RustEvaluator(residual, "jac", jacobian=jacobian) if use_jacobian else None
+        )
+        # Nothing reads these for a Rust model: its solvers take the CompiledModel
+        model.jac_rhs_action_eval = model.jacp_rhs_eval = None
+        model.jac_algebraic_action_eval = model.jacp_algebraic_eval = None
+        model.jac_rhs_algebraic_action_eval = model.jacp_rhs_algebraic_eval = None
+
+    def _prepare_integrator(
+        self, model: pybamm.BaseModel, compiled: CompiledModel
+    ) -> None:
+        """Prepare this solver's own integrator over a Rust model's ``CompiledModel``.
+
+        A solver without one, which integrates through the generic evaluators, does
+        nothing.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
 
     def _set_up_part_evaluators(
         self,
@@ -429,12 +498,20 @@ class BaseSolver:
         self._set_up_model_sensitivities_inplace(model)
 
         vars_for_processing = self._get_vars_for_processing(model, inputs[0])
+        initial_vars = vars_for_processing
+        if model.convert_to_format == "rust":
+            # They change from solve to solve, so a graph of their own keeps the
+            # model's from growing
+            initial_vars = {
+                **vars_for_processing,
+                "lowering": RustModelLowering(model, inputs[0]),
+            }
 
         # Process initial conditions
         initial_conditions, _, jacp_ic, _ = process(
             model.concatenated_initial_conditions,
             "initial_conditions",
-            vars_for_processing,
+            initial_vars,
             use_jacobian=False,
         )
         model.initial_conditions_eval = initial_conditions
@@ -2716,7 +2793,9 @@ def process(
                 "Use the per-parameter tuple returned by jacp instead."
             )
         report(f"Converting {name} to Rust")
-        lowering = RustModelLowering.of(model, vars_for_processing["input_names"])
+        lowering = vars_for_processing.get("lowering") or RustModelLowering.of(
+            model, vars_for_processing["input_names"]
+        )
         cf = lowering.function(symbol, name)
         func = RustEvaluator(cf, "func")
         # Derived from the function on its first call

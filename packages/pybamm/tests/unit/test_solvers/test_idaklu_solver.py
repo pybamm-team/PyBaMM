@@ -2614,13 +2614,17 @@ class TestIDAKLUSolver:
             solver.solve(model, [0, 1])
 
     def test_rust_backend_rejects_output_lengths_rust_disagrees_with(self, monkeypatch):
-        lower_outputs = RustModelLowering._lower_outputs
+        idaklu = pybamm.solvers.idaklu_solver.idaklu
 
-        def outputs_one_too_long(lowering, *args, **kwargs):
-            exprs, lengths = lower_outputs(lowering, *args, **kwargs)
-            return exprs, [length + 1 for length in lengths]
+        class OneTooLongIdaklu:
+            def __getattr__(self, name):
+                return getattr(idaklu, name)
 
-        monkeypatch.setattr(RustModelLowering, "_lower_outputs", outputs_one_too_long)
+            def create_rust_solver_group(self, **kwargs):
+                kwargs["output_lens"] = [length + 1 for length in kwargs["output_lens"]]
+                return idaklu.create_rust_solver_group(**kwargs)
+
+        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", OneTooLongIdaklu())
         model = self._rust_model_with_a_vector_event()
         model.events = []
         solver = pybamm.IDAKLUSolver(output_variables=["v"])

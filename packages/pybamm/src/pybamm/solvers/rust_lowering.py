@@ -1,4 +1,4 @@
-"""The one Rust graph of a discretised model, and everything compiled on it."""
+"""The one Rust graph of a discretised model, and the functions compiled on it."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ class RustModelLowering:
 
     Its ``CompiledModel`` and its standalone functions share one memo of lowered
     symbols, so each symbol is lowered once. The graph registers the model's inputs
-    when it is made, and no others.
+    when it is made, and refuses any other.
 
     Parameters
     ----------
@@ -116,12 +116,8 @@ class RustModelLowering:
             self.graph.input_parameter(name, widths.get(name, 1))
         self._symbols = _LoweredSymbols(self.input_name_order)
         self._cache: dict = {}
-        #: The ``CompiledModel`` of the last :meth:`compile_model`, or None.
+        #: The model's ``CompiledModel``, from the last :meth:`compile_model`, or None.
         self.compiled: CompiledModel | None = None
-        #: Flattened length of each output variable of :attr:`compiled`.
-        self.output_lens: list[int] = []
-        #: Names of the sensitivity inputs of :attr:`compiled`.
-        self.sensitivity_names: list[str] = []
 
     @classmethod
     def of(
@@ -243,12 +239,11 @@ class RustModelLowering:
         upsampling: tuple[str, pybamm.Symbol] | None = None,
         allow_y_dot_events: bool = True,
     ) -> CompiledModel:
-        """Compile the model's ``CompiledModel``, kept as :attr:`compiled`.
+        """Compile the model's ``CompiledModel``, kept as :attr:`compiled` once it has.
 
         It holds the residual, the algebraic block of a DAE, the termination events
         and the ``df/dp`` of ``sensitivities``, plus any output variables and
-        upsampling output. :attr:`compiled`, :attr:`output_lens` and
-        :attr:`sensitivity_names` change only once it has compiled.
+        upsampling output.
 
         Parameters
         ----------
@@ -281,11 +276,8 @@ class RustModelLowering:
 
         residual = self.lower(residual_symbol(self.model))
         algebraic_expr, algebraic_indices = self._lower_algebraic_block()
-        sensitivity_names = list(sensitivities or [])
-        sens_param_indices = self._sensitivity_indices(sensitivity_names)
-        output_exprs, output_lens = self._lower_outputs(
-            output_variables, time_integral_vars or {}
-        )
+        sens_param_indices = self._sensitivity_indices(list(sensitivities or []))
+        output_exprs = self._lower_outputs(output_variables, time_integral_vars or {})
         upsampling_expr = (
             None if upsampling is None else self._lower_upsampling(*upsampling)
         )
@@ -306,58 +298,7 @@ class RustModelLowering:
             upsampling_expr=upsampling_expr,
         )
         self.compiled = compiled
-        self.output_lens = output_lens
-        self.sensitivity_names = sensitivity_names
         return compiled
-
-    def bind_evaluators(self, *, rhs_jacobian: bool = True) -> None:
-        """Set the model's generic ``*_eval`` functions to views of :attr:`compiled`.
-
-        The right-hand side is the residual's first ``len_rhs`` rows.
-
-        Parameters
-        ----------
-        rhs_jacobian : bool, optional
-            Whether to serve ``jac_rhs_eval``. Default is True.
-        """
-        from pybamm.solvers.rust_evaluator import RustEvaluator
-
-        if self.compiled is None:
-            raise pybamm.SolverError(
-                "Cannot bind evaluators before compile_model() has run"
-            )
-        model, compiled = self.model, self.compiled
-        residual, jacobian = compiled.rhs, compiled.jacobian
-        use_jacobian = model.use_jacobian
-        # An ODE's residual is its right-hand side, so needs no row selection
-        rows = None if model.len_alg == 0 else slice(0, model.len_rhs)
-
-        model.rhs_eval = RustEvaluator(residual, "func", rows=rows)
-        model.jac_rhs_eval = (
-            RustEvaluator(residual, "jac", rows=rows, jacobian=jacobian)
-            if rhs_jacobian and use_jacobian
-            else None
-        )
-        model.rhs_algebraic_eval = RustEvaluator(residual, "func")
-        model.jac_rhs_algebraic_eval = (
-            RustEvaluator(residual, "jac", jacobian=jacobian) if use_jacobian else None
-        )
-        algebraic = compiled.algebraic_residual
-        model.algebraic_eval = (
-            None if algebraic is None else RustEvaluator(algebraic, "func")
-        )
-        model.jac_algebraic_eval = (
-            RustEvaluator(algebraic, "jac")
-            if algebraic is not None and use_jacobian
-            else None
-        )
-        model.terminate_events_eval = [
-            RustEvaluator(event, "func") for event in compiled.events
-        ]
-        # Nothing reads these for a Rust model: its solvers take the CompiledModel
-        model.jac_rhs_action_eval = model.jacp_rhs_eval = None
-        model.jac_algebraic_action_eval = model.jacp_algebraic_eval = None
-        model.jac_rhs_algebraic_action_eval = model.jacp_rhs_algebraic_eval = None
 
     def _lower_algebraic_block(self) -> tuple[Expr | None, list[int]]:
         """Lower the algebraic sub-block a Newton initialisation solves."""
@@ -390,8 +331,8 @@ class RustModelLowering:
         self,
         output_variables: Iterable[str],
         time_integral_vars: dict[str, pybamm.ProcessedVariableTimeIntegral],
-    ) -> tuple[list[Expr], list[int]]:
-        """Lower the output variables, with their flattened component counts.
+    ) -> list[Expr]:
+        """Lower the output variables.
 
         Raises
         ------
@@ -400,7 +341,7 @@ class RustModelLowering:
         pybamm.ModelError
             If an output variable reads the state derivatives, ``y_dot``.
         """
-        exprs, lens = [], []
+        exprs = []
         for name in output_variables:
             time_integral = time_integral_vars.get(name)
             if time_integral is not None:
@@ -415,8 +356,7 @@ class RustModelLowering:
                 )
             _reject_y_dot_symbol(symbol)
             exprs.append(self.lower(symbol))
-            lens.append(_flat_size(symbol))
-        return exprs, lens
+        return exprs
 
     def _lower_upsampling(self, name: str, symbol: pybamm.Symbol) -> Expr:
         """Lower ``symbol``, the upsampling output read from the variable ``name``.
