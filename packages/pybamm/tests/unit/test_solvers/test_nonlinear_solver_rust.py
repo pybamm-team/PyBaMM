@@ -134,7 +134,7 @@ class TestNonlinearSolverRust:
     def test_a_rust_model_of_another_size_is_rejected(self, monkeypatch):
         from pybamm.solvers.rust_lowering import RustModelLowering
 
-        other = RustModelLowering(
+        other = RustModelLowering.of(
             self._input_model(n_vars=2), {"param": 7.0}
         ).compile_model()
         monkeypatch.setattr(
@@ -173,7 +173,7 @@ class TestNonlinearSolverRust:
 
         from pybamm.solvers.rust_lowering import RustModelLowering
 
-        lowering = RustModelLowering(self._input_model(n_vars=2), {"param": 7.0})
+        lowering = RustModelLowering.of(self._input_model(n_vars=2), {"param": 7.0})
         rust_model = lowering.compile_model()
         jac_rows, jac_cols = rust_model.algebraic_jacobian_sparsity_pattern()
         kwargs = {

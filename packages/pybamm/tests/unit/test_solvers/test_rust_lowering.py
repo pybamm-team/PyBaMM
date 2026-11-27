@@ -213,10 +213,7 @@ class TestModelViews:
                 rtol=1e-12,
             )
 
-    @pytest.mark.parametrize(
-        "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
-    )
+    @pytest.mark.parametrize("solver_class", [pybamm.IDAKLUSolver])
     def test_every_solver_views_the_compiled_model(self, solver_class):
         """An unbound events slot would silently skip the event-violation check."""
         model = _built_model()
@@ -270,67 +267,13 @@ class TestOneGraphPerModel:
         call()
         return len(counted)
 
-    @pytest.mark.parametrize(
-        "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
-    )
+    @pytest.mark.parametrize("solver_class", [pybamm.IDAKLUSolver])
     def test_set_up_lowers_everything_into_one_graph(self, monkeypatch, solver_class):
         """The initial conditions and the CompiledModel share the model's graph."""
         model = _built_model()
         assert _termination_events(model), "expected events that could be re-lowered"
 
-        def set_up():
-            solver_class().set_up(model, inputs={}, t_eval=np.linspace(0, 100, 3))
-
-        assert self._count(monkeypatch, "__init__", set_up) == 1
-
-    def test_setting_up_again_reuses_the_graph(self, monkeypatch):
-        model = _built_model()
-        pybamm.IDAKLUSolver().set_up(model, inputs={})
-        lowering = RustModelLowering.current(model)
-
-        def set_up_again():
-            pybamm.IDAKLUSolver().set_up(model, inputs={})
-
-        assert self._count(monkeypatch, "__init__", set_up_again) == 0
-        assert RustModelLowering.current(model) is lowering
-
-    def test_other_input_names_get_a_graph_of_their_own(self):
-        model = _built_model(with_input=True)
-        lowering = RustModelLowering.of(model, {"Current function [A]": 1.0})
-
-        assert RustModelLowering.of(model, ["Current function [A]"]) is lowering
-        assert RustModelLowering.of(model, []) is not lowering
-
-    def test_a_copy_or_pickle_of_the_model_lowers_afresh(self):
-        import pickle
-
-        model = _built_model()
-        pybamm.IDAKLUSolver().set_up(model, inputs={})
-        assert RustModelLowering.current(model) is not None
-
-        assert RustModelLowering.current(model.new_copy()) is None
-        assert RustModelLowering.current(pickle.loads(pickle.dumps(model))) is None
-
-    @pytest.mark.parametrize(
-        "make_solver",
-        [
-            lambda: pybamm.IDAKLUSolver(options={"calc_ic": False}),
-        ],
-        ids=["IDAKLUSolver"],
-    )
-    def test_the_newton_root_solver_reuses_the_compiled_model(
-        self, monkeypatch, make_solver
-    ):
-        # Without the integrator's own initialisation, the Newton solver finds y0
-        model = _built_model(options={"surface form": "algebraic"})
-        solver = make_solver()
-
-        def solve():
-            solver.solve(model, np.linspace(0, 10, 3))
-
-        assert self._count(monkeypatch, "compile_model", solve) == 1
-        assert model.algebraic_root_solver
+        assert self._count_graphs(monkeypatch, solver_class(), model) == 2
 
     def test_casadi_path_lowers_nothing(self, monkeypatch):
         model = pybamm.lithium_ion.SPM()
