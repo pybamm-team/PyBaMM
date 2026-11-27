@@ -34,13 +34,14 @@ def _termination_events(model):
 
 class TestOutputLengths:
     def test_lengths_are_the_flattened_component_counts(self):
-        lowering = RustModelLowering.of(_built_model(), {})
+        compiled = RustModelLowering.of(_built_model(), {}).compile_model(
+            output_variables=_OUTPUTS
+        )
 
-        lowering.compile_model(output_variables=_OUTPUTS)
-
-        assert lowering.output_lens[0] == 1
-        assert lowering.output_lens[1] > 1, "a spatial variable gives every value"
-        assert lowering.output_lens[2] == 1
+        lengths = [output.output_len for output in compiled.outputs]
+        assert lengths[0] == 1
+        assert lengths[1] > 1, "a spatial variable gives every value"
+        assert lengths[2] == 1
 
     def test_tensor_field_output_is_rejected(self):
         model = _built_model()
@@ -69,7 +70,6 @@ class TestInputRegistration:
         compiled = lowering.compile_model(sensitivities=["Current function [A]"])
 
         assert compiled.n_sens_params == 1
-        assert lowering.sensitivity_names == ["Current function [A]"]
 
     def test_sensitivity_names_not_supplied_as_inputs_are_rejected(self):
         model = _built_model(with_input=True)
@@ -128,7 +128,6 @@ class TestCompileModel:
             lowering.compile_model(output_variables=["field"])
 
         assert lowering.compiled is compiled
-        assert lowering.output_lens == [1]
 
 
 class TestTerminationEvents:
@@ -159,13 +158,17 @@ class TestTerminationEvents:
         assert lowering.compile_model().events_read_y_dot == [True]
 
 
+def _set_up(model, solver=None):
+    """Set ``model`` up, by an IDAKLUSolver unless ``solver`` is given."""
+    (solver or pybamm.IDAKLUSolver()).set_up(model, inputs={})
+    return RustModelLowering.current(model).compiled
+
+
 class TestModelViews:
     def test_the_rhs_is_the_residual_s_differential_rows(self):
         model = _built_model(options={"surface form": "algebraic"})
         assert model.len_alg > 0, "expected a DAE"
-        lowering = RustModelLowering.of(model, {})
-        compiled = lowering.compile_model()
-        lowering.bind_evaluators()
+        compiled = _set_up(model)
 
         y0 = np.asarray(model.concatenated_initial_conditions.evaluate()).reshape(-1)
         residual = np.asarray(compiled.rhs(0.0, y0, np.array([]))).reshape(-1)
@@ -176,9 +179,7 @@ class TestModelViews:
 
     def test_every_evaluator_views_the_compiled_model(self):
         model = _built_model(options={"surface form": "algebraic"})
-        lowering = RustModelLowering.of(model, {})
-        compiled = lowering.compile_model()
-        lowering.bind_evaluators()
+        compiled = _set_up(model)
 
         assert model.rhs_eval._cf is compiled.rhs
         assert model.rhs_algebraic_eval._cf is compiled.rhs
@@ -188,9 +189,7 @@ class TestModelViews:
 
     def test_the_algebraic_jacobian_spans_every_state(self):
         model = _built_model(options={"surface form": "algebraic"})
-        lowering = RustModelLowering.of(model, {})
-        lowering.compile_model()
-        lowering.bind_evaluators()
+        _set_up(model)
 
         y0 = np.asarray(model.concatenated_initial_conditions.evaluate()).reshape(-1)
         jacobian = model.jac_algebraic_eval(0.0, y0, np.array([]))
@@ -199,9 +198,7 @@ class TestModelViews:
 
     def test_bound_events_follow_model_events_order(self):
         model = _built_model()
-        lowering = RustModelLowering.of(model, {})
-        lowering.compile_model()
-        lowering.bind_evaluators()
+        _set_up(model)
 
         events = _termination_events(model)
         assert len(model.terminate_events_eval) == len(events)
@@ -213,16 +210,18 @@ class TestModelViews:
                 rtol=1e-12,
             )
 
-    @pytest.mark.parametrize("solver_class", [pybamm.IDAKLUSolver])
+    @pytest.mark.parametrize(
+        "solver_class",
+        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+    )
     def test_every_solver_views_the_compiled_model(self, solver_class):
         """An unbound events slot would silently skip the event-violation check."""
         model = _built_model()
         events = _termination_events(model)
         assert events, "expected events the check could silently skip"
 
-        solver_class().set_up(model, inputs={}, t_eval=np.linspace(0, 100, 3))
+        compiled = _set_up(model, solver_class())
 
-        compiled = RustModelLowering.current(model).compiled
         assert model.rhs_eval._cf is compiled.rhs
         assert len(model.terminate_events_eval) == len(events)
 
@@ -253,29 +252,74 @@ class TestSetUpFailures:
 
 
 class TestOneGraphPerModel:
-    @staticmethod
-    def _count(monkeypatch, name, call):
-        """How many times ``call`` calls ``RustModelLowering.<name>``."""
-        counted = []
-        original = getattr(RustModelLowering, name)
-
-        def counting(*args, **kwargs):
-            counted.append(None)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(RustModelLowering, name, counting)
-        call()
-        return len(counted)
-
-    @pytest.mark.parametrize("solver_class", [pybamm.IDAKLUSolver])
-    def test_set_up_lowers_everything_into_one_graph(self, monkeypatch, solver_class):
-        """The initial conditions and the CompiledModel share the model's graph."""
+    def test_setting_up_again_reuses_the_graph(self):
         model = _built_model()
-        assert _termination_events(model), "expected events that could be re-lowered"
+        _set_up(model)
+        lowering = RustModelLowering.current(model)
+        nodes = lowering.graph.n_nodes
 
-        assert self._count_graphs(monkeypatch, solver_class(), model) == 2
+        _set_up(model)
 
-    def test_casadi_path_lowers_nothing(self, monkeypatch):
+        assert RustModelLowering.current(model) is lowering
+        assert lowering.graph.n_nodes == nodes
+
+    def test_new_initial_conditions_leave_the_graph_alone(self):
+        # They compile on a graph of their own, so a sweep cannot grow the model's
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model)
+        sim.solve([0, 60], initial_soc=0.5)
+        lowering = RustModelLowering.current(sim.built_model)
+        nodes = lowering.graph.n_nodes
+
+        for initial_soc in (0.6, 0.7, 0.8):
+            sim.solve([0, 60], initial_soc=initial_soc)
+
+        assert RustModelLowering.current(sim.built_model) is lowering
+        assert lowering.graph.n_nodes == nodes
+
+    def test_other_input_names_get_a_graph_of_their_own(self):
+        model = _built_model(with_input=True)
+        lowering = RustModelLowering.of(model, {"Current function [A]": 1.0})
+
+        assert RustModelLowering.of(model, ["Current function [A]"]) is lowering
+        assert RustModelLowering.of(model, []) is not lowering
+
+    def test_a_copy_or_pickle_of_the_model_lowers_afresh(self):
+        import pickle
+
+        model = _built_model()
+        _set_up(model)
+
+        assert RustModelLowering.current(model.new_copy()) is None
+        assert RustModelLowering.current(pickle.loads(pickle.dumps(model))) is None
+
+    @pytest.mark.parametrize(
+        "make_solver",
+        [
+            lambda: pybamm.IDAKLUSolver(options={"calc_ic": False}),
+        ],
+        ids=["IDAKLUSolver"],
+    )
+    def test_the_newton_root_solver_reuses_the_compiled_model(
+        self, monkeypatch, make_solver
+    ):
+        # Without the integrator's own initialisation, the Newton solver finds y0
+        model = _built_model(options={"surface form": "algebraic"})
+        compiles = []
+        compile_model = RustModelLowering.compile_model
+
+        def counting(lowering, **kwargs):
+            compiles.append(None)
+            return compile_model(lowering, **kwargs)
+
+        monkeypatch.setattr(RustModelLowering, "compile_model", counting)
+        make_solver().solve(model, np.linspace(0, 10, 3))
+
+        assert len(compiles) == 1
+        assert model.algebraic_root_solver
+
+    def test_casadi_path_lowers_nothing(self):
         model = pybamm.lithium_ion.SPM()
         model.convert_to_format = "casadi"
         sim = pybamm.Simulation(model)
@@ -283,9 +327,8 @@ class TestOneGraphPerModel:
         built = sim.built_model
         built.convert_to_format = "casadi"
 
-        def set_up():
-            pybamm.IDAKLUSolver().set_up(built, inputs={})
+        pybamm.IDAKLUSolver().set_up(built, inputs={})
 
-        assert self._count(monkeypatch, "__init__", set_up) == 0
+        assert RustModelLowering.current(built) is None
         assert built.rhs_eval is not None
         assert len(built.terminate_events_eval) == len(_termination_events(built))

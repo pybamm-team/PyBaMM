@@ -15,7 +15,6 @@ from pybamm.codegen.compilation import aot_compile
 from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.solvers.base_solver import flatten_inputs, process, stack_inputs
 from pybamm.solvers.observation import OutputAssembly
-from pybamm.solvers.rust_lowering import RustModelLowering
 
 _UNSET = object()
 
@@ -578,13 +577,20 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
         return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
-    def _set_up_rust(self, model):
-        """Set up the integrator over the model's ``CompiledModel``."""
+    def _check_and_prepare_model_inplace(self, model):
+        super()._check_and_prepare_model_inplace(model)
+        # IDA needs a state to integrate; its C++ set-up would crash without one
+        if model.len_rhs_and_alg == 0:
+            raise pybamm.SolverError(
+                f"IDAKLUSolver cannot integrate '{model.name}', which has no states; "
+                "use pybamm.DummySolver"
+            )
+
+    def _prepare_integrator(self, model, compiled):
+        """Set up the IDA solver group over the model's ``CompiledModel``."""
         options = self._validate_rust_compatibility(model)
-        lowering = RustModelLowering.current(model)
-        rust_model = lowering.compiled
-        sensitivity_names = lowering.sensitivity_names
-        output_lens = lowering.output_lens
+        sensitivity_names = list(model.calculate_sensitivities)
+        output_lens = [output.output_len for output in compiled.outputs]
 
         if self._options["hermite_reduction_factor"] > 1.0 and sensitivity_names:
             warnings.warn(
@@ -595,24 +601,22 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 stacklevel=2,
             )
 
-        colptrs, rowinds = rust_model.csc_sparsity_pattern()
-        nnz = rust_model.nnz
+        colptrs, rowinds = compiled.csc_sparsity_pattern()
+        nnz = compiled.nnz
         jac_bw_lower, jac_bw_upper = _csc_bandwidths(colptrs, rowinds)
         # IDA `id` vector (1.0 differential, 0.0 algebraic), from the mass matrix
-        ids = np.asarray(rust_model.algebraic_ids(), dtype=np.float64)
+        ids = np.asarray(compiled.algebraic_ids(), dtype=np.float64)
 
         # The sub-block Newton IC needs a standard-form DAE
         enable_alg_subblock = (
             self._options.get("newton_mode", "auto") == "auto"
             and model.is_standard_form_dae
-            and rust_model.has_algebraic
+            and compiled.has_algebraic
         )
         if enable_alg_subblock:
-            alg_jac_rows, alg_jac_cols = (
-                rust_model.algebraic_jacobian_sparsity_pattern()
-            )
-            alg_jac_nnz = rust_model.algebraic_jacobian_nnz
-            n_alg = rust_model.n_algebraic
+            alg_jac_rows, alg_jac_cols = compiled.algebraic_jacobian_sparsity_pattern()
+            alg_jac_nnz = compiled.algebraic_jacobian_nnz
+            n_alg = compiled.n_algebraic
             # IDAKLU sizes the sub-block buffers from `ids` and the pattern, Rust from its block
             n_alg_ids = int(np.count_nonzero(ids <= 0.5))
             if n_alg != n_alg_ids or not (
@@ -633,14 +637,14 @@ class IDAKLUSolver(pybamm.BaseSolver):
         atol = self._check_atol_type(getattr(model, "atol", self.atol), model)
 
         self._setup = {
-            "rust_model": rust_model,
-            # One evaluator per parallel solver, all sharing rust_model's tape.
+            "rust_model": compiled,
+            # One evaluator per parallel solver, all sharing the compiled model's tape
             "rust_evaluators": [
-                rust_model.evaluator() for _ in range(options["num_solvers"])
+                compiled.evaluator() for _ in range(options["num_solvers"])
             ],
-            "number_of_states": rust_model.n_states,
-            "number_of_inputs": rust_model.n_inputs,
-            "number_of_sensitivity_parameters": rust_model.n_sens_params,
+            "number_of_states": compiled.n_states,
+            "number_of_inputs": compiled.n_inputs,
+            "number_of_sensitivity_parameters": compiled.n_sens_params,
             "sensitivity_names": sensitivity_names,
             "output_lens": output_lens,
             "output_assembly": OutputAssembly.dense(
@@ -660,9 +664,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
             "ids": ids,
             "atol": atol,
             # Same keys as the CasADi setup, for `_post_process_solution`
-            "num_of_events": rust_model.n_events,
-            "events_read_yp": rust_model.events_read_y_dot,
-            "upsampling": rust_model.upsampling_len > 0,
+            "num_of_events": compiled.n_events,
+            "events_read_yp": compiled.events_read_y_dot,
+            "upsampling": compiled.upsampling_len > 0,
         }
 
         self._setup["solver"] = idaklu.create_rust_solver_group(
@@ -695,6 +699,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
             model.convert_to_format = "casadi"
         base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
+        # A Rust model's integrator is prepared by the base set-up
+        if ics_only or model.convert_to_format == "rust":
+            return base_set_up_return
 
         if isinstance(inputs, list):
             # for setup, just use first input dict
@@ -713,20 +720,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         if isinstance(y0, casadi.DM):
             y0 = y0.full()
         y0 = y0.flatten()
-
-        if ics_only:
-            return base_set_up_return
-
-        # IDA needs a state to integrate; its C++ set-up would crash without one
-        if model.len_rhs_and_alg == 0:
-            raise pybamm.SolverError(
-                f"IDAKLUSolver cannot integrate '{model.name}', which has no states; "
-                "use pybamm.DummySolver"
-            )
-
-        if model.convert_to_format == "rust":
-            self._set_up_rust(model)
-            return base_set_up_return
 
         if model.convert_to_format != "casadi":
             msg = "The python-idaklu solver has been deprecated."
