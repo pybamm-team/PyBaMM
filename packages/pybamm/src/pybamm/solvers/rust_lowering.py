@@ -12,7 +12,7 @@ import pybamm
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-    from pybamm.rust import CompiledFunction, CompiledModel, Expr, ExprGraph
+    from pybamm.rust import CompiledFunction, CompiledModel, Expr
 
 
 def rust_input_parameter_widths(model: pybamm.BaseModel) -> dict[str, int]:
@@ -27,7 +27,7 @@ _Y_DOT_REQUIRED = (
 )
 
 
-def reject_y_dot(function: CompiledFunction) -> None:
+def _reject_y_dot(function: CompiledFunction) -> None:
     """Refuse a compiled function that reads the state derivatives, ``y_dot``.
 
     Raises
@@ -72,39 +72,29 @@ def residual_symbol(model: pybamm.BaseModel) -> pybamm.Symbol:
     return model.concatenated_rhs
 
 
-def rust_graph_with_inputs(
-    model: pybamm.BaseModel, input_names: Iterable[str]
-) -> ExprGraph:
-    """Build an ``ExprGraph`` with ``input_names`` registered in stacking order.
+class _LoweredSymbols(dict):
+    """A memo of lowered symbols, by symbol id, for a graph with fixed inputs.
 
-    Registration precedes any lowering so graph input indices match that order.
+    An input parameter lowered with it refuses to register a name outside
+    :attr:`input_names` on its graph.
 
     Parameters
     ----------
-    model : :class:`pybamm.BaseModel`
-        The discretised model whose input parameter widths are registered.
     input_names : iterable of str
-        Input parameter names, in the order the inputs are stacked.
-
-    Returns
-    -------
-    :class:`pybamm.rust.ExprGraph`
-        A graph with each input registered at its packed width.
+        The names of the graph's input parameters.
     """
-    from pybamm.rust import ExprGraph
 
-    graph = ExprGraph()
-    widths = rust_input_parameter_widths(model)
-    for name in input_names:
-        graph.input_parameter(name, widths.get(name, 1))
-    return graph
+    def __init__(self, input_names: Iterable[str]):
+        super().__init__()
+        self.input_names = frozenset(input_names)
 
 
 class RustModelLowering:
     """The Rust graph of one discretised model, and the functions compiled on it.
 
     Its ``CompiledModel`` and its standalone functions share one memo of lowered
-    symbols, so each symbol is lowered once.
+    symbols, so each symbol is lowered once. The graph registers the model's inputs
+    when it is made, and no others.
 
     Parameters
     ----------
@@ -115,15 +105,23 @@ class RustModelLowering:
     """
 
     def __init__(self, model: pybamm.BaseModel, input_names: Iterable[str]):
+        from pybamm.rust import ExprGraph
+
         self.model = model
         self.input_name_order = list(input_names)
-        self.graph = rust_graph_with_inputs(model, self.input_name_order)
-        self._n_inputs = self.graph.n_inputs()
-        self._symbols: dict = {}
+        self.graph = ExprGraph()
+        widths = rust_input_parameter_widths(model)
+        # Registered before any lowering, so graph input indices follow this order
+        for name in self.input_name_order:
+            self.graph.input_parameter(name, widths.get(name, 1))
+        self._symbols = _LoweredSymbols(self.input_name_order)
         self._cache: dict = {}
         #: The ``CompiledModel`` of the last :meth:`compile_model`, or None.
         self.compiled: CompiledModel | None = None
-        self._reset_parts()
+        #: Flattened length of each output variable of :attr:`compiled`.
+        self.output_lens: list[int] = []
+        #: Names of the sensitivity inputs of :attr:`compiled`.
+        self.sensitivity_names: list[str] = []
 
     @classmethod
     def of(
@@ -132,8 +130,7 @@ class RustModelLowering:
         """The lowering of ``model``, made on first use.
 
         The model's lowering is replaced when the input names differ from its own,
-        or its graph has registered inputs beyond them, either of which would shift
-        the stacked inputs its functions read.
+        in which case its stacked inputs would mean something else.
 
         Parameters
         ----------
@@ -148,11 +145,7 @@ class RustModelLowering:
         """
         names = list(input_names)
         lowering = cls.current(model)
-        if (
-            lowering is None
-            or lowering.input_name_order != names
-            or lowering.graph.n_inputs() != lowering.n_inputs
-        ):
+        if lowering is None or lowering.input_name_order != names:
             lowering = cls(model, names)
             model._rust_lowering = lowering
         return lowering
@@ -162,40 +155,24 @@ class RustModelLowering:
         """The lowering :meth:`of` last made for ``model``, or None."""
         return getattr(model, "_rust_lowering", None)
 
-    def _reset_parts(self) -> None:
-        """Forget the parts of a previous :meth:`compile_model`."""
-        self._state_residual: Expr | None = None
-        self._output_exprs: list[Expr] = []
-        self._output_lens: list[int] = []
-        self._event_exprs: list[Expr] = []
-        self._upsampling_expr: Expr | None = None
-        self._algebraic_expr: Expr | None = None
-        self._algebraic_var_indices: list[int] = []
-        self._sens_param_indices: list[int] = []
-        self._sensitivity_names: list[str] = []
-
     @property
     def n_inputs(self) -> int:
         """Packed width of the inputs, as stacked in :attr:`input_name_order`."""
-        return self._n_inputs
+        return self.graph.n_inputs()
 
     @property
     def n_states(self) -> int:
         """The model's number of states."""
         return self.model.len_rhs_and_alg
 
-    @property
-    def output_lens(self) -> list[int]:
-        """Flattened length of each output variable of the last compile."""
-        return list(self._output_lens)
-
-    @property
-    def sensitivity_names(self) -> list[str]:
-        """Names of the sensitivity inputs of the last compile."""
-        return list(self._sensitivity_names)
-
     def lower(self, symbol: pybamm.Symbol) -> Expr:
-        """Lower one symbol into this graph, reusing already-lowered subtrees."""
+        """Lower one symbol into this graph, reusing already-lowered subtrees.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If ``symbol`` reads an input parameter the graph does not register.
+        """
         return symbol.to_rust(self.graph, self._symbols)
 
     def cached(self, key: Any, build: Callable[[], Any]) -> Any:
@@ -210,7 +187,6 @@ class RustModelLowering:
         name: str,
         *,
         n_states: int | None = None,
-        allow_y_dot: bool = False,
     ) -> CompiledFunction:
         """Compile ``symbol`` on this graph, outside the ``CompiledModel``.
 
@@ -222,8 +198,6 @@ class RustModelLowering:
             The compiled function's name.
         n_states : int, optional
             Length of the state vector it reads; the model's by default.
-        allow_y_dot : bool, optional
-            Whether it may read the state derivatives, ``y_dot``. Default is False.
 
         Returns
         -------
@@ -232,15 +206,14 @@ class RustModelLowering:
         Raises
         ------
         :class:`pybamm.ModelError`
-            If it reads ``y_dot`` and ``allow_y_dot`` is False.
+            If it reads the state derivatives, ``y_dot``.
         """
         function = self.graph.compile(
             self.lower(symbol),
             name=name,
             n_states=self.n_states if n_states is None else n_states,
         )
-        if not allow_y_dot:
-            reject_y_dot(function)
+        _reject_y_dot(function)
         return function
 
     def outputs_function(
@@ -257,178 +230,8 @@ class RustModelLowering:
             {name: self.lower(symbol) for name, symbol in symbols.items()},
             n_states=self.n_states if n_states is None else n_states,
         )
-        reject_y_dot(function)
+        _reject_y_dot(function)
         return function
-
-    def state_residual(self) -> Expr:
-        """Lower the right-hand side, concatenated with the algebraic block."""
-        self._state_residual = self.lower(residual_symbol(self.model))
-        return self._state_residual
-
-    def algebraic_block(self) -> tuple[Expr | None, list[int]]:
-        """Lower the algebraic sub-block a Newton initialisation solves."""
-        model = self.model
-        if model.len_alg == 0:
-            return None, []
-        self._algebraic_expr = self.lower(model.concatenated_algebraic)
-        self._algebraic_var_indices = list(range(model.len_rhs, model.len_rhs_and_alg))
-        return self._algebraic_expr, self._algebraic_var_indices
-
-    def outputs(
-        self,
-        output_variables: Iterable[str],
-        time_integral_vars: dict[str, pybamm.ProcessedVariableTimeIntegral]
-        | None = None,
-    ) -> tuple[list[Expr], list[int]]:
-        """Lower the requested output variables; lengths are flattened component counts.
-
-        A name in ``time_integral_vars`` lowers its ``sum_node``, summed post-solve.
-
-        Raises
-        ------
-        pybamm.SolverError
-            If an output variable is a tensor field.
-        pybamm.ModelError
-            If an output variable reads the state derivatives, ``y_dot``.
-        """
-        time_integral_vars = time_integral_vars or {}
-        exprs, lens = [], []
-        for name in output_variables:
-            time_integral = time_integral_vars.get(name)
-            if time_integral is not None:
-                symbol = time_integral.sum_node
-            else:
-                symbol = self.model.get_processed_variable_or_event(name)
-            if isinstance(symbol, pybamm.TensorField):
-                raise pybamm.SolverError(
-                    f"Output variable '{name}' is a tensor field, which cannot be "
-                    "read back from a Solution. Request a scalar component with "
-                    "pybamm.Component instead."
-                )
-            _reject_y_dot_symbol(symbol)
-            exprs.append(self.lower(symbol))
-            lens.append(_flat_size(symbol))
-        self._output_exprs, self._output_lens = exprs, lens
-        return self._output_exprs, self._output_lens
-
-    def upsampling(self, name: str, symbol: pybamm.Symbol) -> Expr:
-        """Lower ``symbol``, the upsampling output read from the variable ``name``.
-
-        Raises
-        ------
-        pybamm.SolverError
-            If ``symbol`` is not scalar.
-        pybamm.ModelError
-            If ``symbol`` reads the state derivatives, ``y_dot``.
-        """
-        if _flat_size(symbol) != 1:
-            raise pybamm.SolverError(
-                f"upsampling_tolerance needs a scalar variable, got '{name}'"
-            )
-        _reject_y_dot_symbol(symbol)
-        self._upsampling_expr = self.lower(symbol)
-        return self._upsampling_expr
-
-    def termination_events(self, allow_y_dot: bool = True) -> list[Expr]:
-        """Lower every termination event expression, for root-finding.
-
-        Raises
-        ------
-        pybamm.SolverError
-            If an event expression is not scalar.
-        pybamm.ModelError
-            If an event reads the state derivatives, ``y_dot``, and ``allow_y_dot``
-            is False.
-        """
-        events = [
-            event
-            for event in self.model.events
-            if event.event_type == pybamm.EventType.TERMINATION
-        ]
-        for event in events:
-            # A shape-only walk: Symbol.shape would evaluate every event numerically
-            shape = np.shape(event.expression.evaluate_for_shape())
-            if np.prod(shape) != 1:
-                raise pybamm.SolverError(
-                    f"Termination event '{event.name}' has shape "
-                    f"{shape}, but a root function must be scalar. "
-                    "Reduce it with pybamm.min or pybamm.max."
-                )
-            if not allow_y_dot:
-                _reject_y_dot_symbol(event.expression)
-        self._event_exprs = [self.lower(event.expression) for event in events]
-        return self._event_exprs
-
-    def sensitivity_indices(
-        self, sensitivity_names: Iterable[str] | None
-    ) -> tuple[list[int], list[str]]:
-        """Map sensitivity names to graph input indices.
-
-        Raises
-        ------
-        pybamm.SolverError
-            If a name is not one of the inputs this lowering was built with.
-        """
-        sensitivity_names = list(sensitivity_names or [])
-        unknown = [
-            name for name in sensitivity_names if name not in self.input_name_order
-        ]
-        if unknown:
-            raise pybamm.SolverError(
-                f"Sensitivities were requested for {unknown}, but the model's "
-                f"inputs are {self.input_name_order}"
-            )
-        # The graph numbers the inputs, which registration ordered as the solver's;
-        # every name is registered, as checked above
-        indices = [
-            cast(int, self.graph.input_index(name)) for name in sensitivity_names
-        ]
-        self._sens_param_indices = indices
-        self._sensitivity_names = sensitivity_names
-        return indices, sensitivity_names
-
-    def mass_matrix_csr(
-        self,
-    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-        """Return the mass matrix as the ``(data, indptr, indices)`` CSR triple.
-
-        A model without one, as discretisation leaves a model with no states, has
-        the empty matrix.
-        """
-        from scipy.sparse import csr_matrix
-
-        mass_matrix = self.model.mass_matrix
-        mass = csr_matrix((0, 0)) if mass_matrix is None else mass_matrix.entries
-        return (
-            mass.data.astype(np.float64),
-            mass.indptr.astype(np.int64),
-            mass.indices.astype(np.int64),
-        )
-
-    def compile(self) -> CompiledModel:
-        """Compile everything lowered so far into a ``CompiledModel``."""
-        from pybamm.rust import CompiledModel
-
-        if self._state_residual is None:
-            raise pybamm.SolverError(
-                "Cannot compile a Rust model before lowering its state residual; "
-                "call state_residual() first."
-            )
-        data, indptr, indices = self.mass_matrix_csr()
-        return CompiledModel.from_expr(
-            self.graph,
-            self._state_residual,
-            data,
-            indptr,
-            indices,
-            n_inputs=self.n_inputs,
-            sens_param_indices=self._sens_param_indices,
-            output_exprs=self._output_exprs,
-            algebraic_expr=self._algebraic_expr,
-            algebraic_variable_indices=self._algebraic_var_indices,
-            event_exprs=self._event_exprs,
-            upsampling_expr=self._upsampling_expr,
-        )
 
     def compile_model(
         self,
@@ -444,7 +247,8 @@ class RustModelLowering:
 
         It holds the residual, the algebraic block of a DAE, the termination events
         and the ``df/dp`` of ``sensitivities``, plus any output variables and
-        upsampling output.
+        upsampling output. :attr:`compiled`, :attr:`output_lens` and
+        :attr:`sensitivity_names` change only once it has compiled.
 
         Parameters
         ----------
@@ -453,7 +257,8 @@ class RustModelLowering:
         output_variables : iterable of str, optional
             Variables the solver evaluates itself.
         time_integral_vars : dict, optional
-            The time integrals among ``output_variables``.
+            The time integrals among ``output_variables``, which lower their
+            ``sum_node``.
         upsampling : tuple, optional
             The upsampling variable's name and the expression it reads.
         allow_y_dot_events : bool, optional
@@ -462,17 +267,48 @@ class RustModelLowering:
         Returns
         -------
         :class:`pybamm.rust.CompiledModel`
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If a sensitivity is not an input, an output variable is a tensor field,
+            or the upsampling output or a termination event is not scalar.
+        :class:`pybamm.ModelError`
+            If an output, the upsampling output or, unless ``allow_y_dot_events``,
+            a termination event reads the state derivatives, ``y_dot``.
         """
-        self._reset_parts()
-        self.state_residual()
-        self.algebraic_block()
-        self.sensitivity_indices(sensitivities)
-        self.outputs(output_variables, time_integral_vars)
-        if upsampling is not None:
-            self.upsampling(*upsampling)
-        self.termination_events(allow_y_dot=allow_y_dot_events)
-        self.compiled = self.compile()
-        return self.compiled
+        from pybamm.rust import CompiledModel
+
+        residual = self.lower(residual_symbol(self.model))
+        algebraic_expr, algebraic_indices = self._lower_algebraic_block()
+        sensitivity_names = list(sensitivities or [])
+        sens_param_indices = self._sensitivity_indices(sensitivity_names)
+        output_exprs, output_lens = self._lower_outputs(
+            output_variables, time_integral_vars or {}
+        )
+        upsampling_expr = (
+            None if upsampling is None else self._lower_upsampling(*upsampling)
+        )
+        event_exprs = self._lower_termination_events(allow_y_dot_events)
+        data, indptr, indices = self._mass_matrix_csr()
+        compiled = CompiledModel.from_expr(
+            self.graph,
+            residual,
+            data,
+            indptr,
+            indices,
+            n_inputs=self.n_inputs,
+            sens_param_indices=sens_param_indices,
+            output_exprs=output_exprs,
+            algebraic_expr=algebraic_expr,
+            algebraic_variable_indices=algebraic_indices,
+            event_exprs=event_exprs,
+            upsampling_expr=upsampling_expr,
+        )
+        self.compiled = compiled
+        self.output_lens = output_lens
+        self.sensitivity_names = sensitivity_names
+        return compiled
 
     def bind_evaluators(self, *, rhs_jacobian: bool = True) -> None:
         """Set the model's generic ``*_eval`` functions to views of :attr:`compiled`.
@@ -522,3 +358,126 @@ class RustModelLowering:
         model.jac_rhs_action_eval = model.jacp_rhs_eval = None
         model.jac_algebraic_action_eval = model.jacp_algebraic_eval = None
         model.jac_rhs_algebraic_action_eval = model.jacp_rhs_algebraic_eval = None
+
+    def _lower_algebraic_block(self) -> tuple[Expr | None, list[int]]:
+        """Lower the algebraic sub-block a Newton initialisation solves."""
+        model = self.model
+        if model.len_alg == 0:
+            return None, []
+        expr = self.lower(model.concatenated_algebraic)
+        return expr, list(range(model.len_rhs, model.len_rhs_and_alg))
+
+    def _sensitivity_indices(self, sensitivity_names: list[str]) -> list[int]:
+        """Map sensitivity names to graph input indices.
+
+        Raises
+        ------
+        pybamm.SolverError
+            If a name is not one of the inputs this lowering was built with.
+        """
+        unknown = [
+            name for name in sensitivity_names if name not in self.input_name_order
+        ]
+        if unknown:
+            raise pybamm.SolverError(
+                f"Sensitivities were requested for {unknown}, but the model's "
+                f"inputs are {self.input_name_order}"
+            )
+        # Registration ordered the graph's inputs as the solver stacks them
+        return [cast(int, self.graph.input_index(name)) for name in sensitivity_names]
+
+    def _lower_outputs(
+        self,
+        output_variables: Iterable[str],
+        time_integral_vars: dict[str, pybamm.ProcessedVariableTimeIntegral],
+    ) -> tuple[list[Expr], list[int]]:
+        """Lower the output variables, with their flattened component counts.
+
+        Raises
+        ------
+        pybamm.SolverError
+            If an output variable is a tensor field.
+        pybamm.ModelError
+            If an output variable reads the state derivatives, ``y_dot``.
+        """
+        exprs, lens = [], []
+        for name in output_variables:
+            time_integral = time_integral_vars.get(name)
+            if time_integral is not None:
+                symbol = time_integral.sum_node
+            else:
+                symbol = self.model.get_processed_variable_or_event(name)
+            if isinstance(symbol, pybamm.TensorField):
+                raise pybamm.SolverError(
+                    f"Output variable '{name}' is a tensor field, which cannot be "
+                    "read back from a Solution. Request a scalar component with "
+                    "pybamm.Component instead."
+                )
+            _reject_y_dot_symbol(symbol)
+            exprs.append(self.lower(symbol))
+            lens.append(_flat_size(symbol))
+        return exprs, lens
+
+    def _lower_upsampling(self, name: str, symbol: pybamm.Symbol) -> Expr:
+        """Lower ``symbol``, the upsampling output read from the variable ``name``.
+
+        Raises
+        ------
+        pybamm.SolverError
+            If ``symbol`` is not scalar.
+        pybamm.ModelError
+            If ``symbol`` reads the state derivatives, ``y_dot``.
+        """
+        if _flat_size(symbol) != 1:
+            raise pybamm.SolverError(
+                f"upsampling_tolerance needs a scalar variable, got '{name}'"
+            )
+        _reject_y_dot_symbol(symbol)
+        return self.lower(symbol)
+
+    def _lower_termination_events(self, allow_y_dot: bool) -> list[Expr]:
+        """Lower every termination event expression, for root-finding.
+
+        Raises
+        ------
+        pybamm.SolverError
+            If an event expression is not scalar.
+        pybamm.ModelError
+            If an event reads the state derivatives, ``y_dot``, and ``allow_y_dot``
+            is False.
+        """
+        events = [
+            event
+            for event in self.model.events
+            if event.event_type == pybamm.EventType.TERMINATION
+        ]
+        for event in events:
+            # A shape-only walk: Symbol.shape would evaluate every event numerically
+            shape = np.shape(event.expression.evaluate_for_shape())
+            if np.prod(shape) != 1:
+                raise pybamm.SolverError(
+                    f"Termination event '{event.name}' has shape "
+                    f"{shape}, but a root function must be scalar. "
+                    "Reduce it with pybamm.min or pybamm.max."
+                )
+            if not allow_y_dot:
+                _reject_y_dot_symbol(event.expression)
+        return [self.lower(event.expression) for event in events]
+
+    def _mass_matrix_csr(
+        self,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+        """The mass matrix as the ``(data, indptr, indices)`` CSR triple.
+
+        A model without one, as discretisation leaves a model with no states, has
+        the empty matrix.
+        """
+        from scipy.sparse import csr_matrix
+
+        mass_matrix = self.model.mass_matrix
+        mass = csr_matrix((0, 0)) if mass_matrix is None else mass_matrix.entries
+        return (
+            mass.data.astype(np.float64),
+            mass.indptr.astype(np.int64),
+            mass.indices.astype(np.int64),
+        )

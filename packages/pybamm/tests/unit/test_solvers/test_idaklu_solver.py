@@ -2567,6 +2567,16 @@ class TestIDAKLUSolver:
         model.convert_to_format = "rust"
         return model
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_model_without_states_is_refused(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.variables = {"x": 2 * pybamm.t}
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+
+        with pytest.raises(pybamm.SolverError, match=r"no states"):
+            pybamm.IDAKLUSolver().solve(model, [0, 1])
+
     def test_vector_event_is_rejected_rust(self):
         model = self._rust_model_with_a_vector_event()
         with pytest.raises(pybamm.SolverError, match=r"'Vector event' has shape"):
@@ -2574,14 +2584,13 @@ class TestIDAKLUSolver:
 
     def test_rust_backend_rejects_a_vector_event_past_the_lowering(self, monkeypatch):
         # IDA sizes its root buffer by the event count, so a vector event would overrun it
-        def lower_without_the_scalar_check(lowering, allow_y_dot=True):
-            lowering._event_exprs = [
-                lowering.lower(event.expression) for event in lowering.model.events
-            ]
-            return lowering._event_exprs
+        def lower_without_the_scalar_check(lowering, allow_y_dot):
+            return [lowering.lower(event.expression) for event in lowering.model.events]
 
         monkeypatch.setattr(
-            RustModelLowering, "termination_events", lower_without_the_scalar_check
+            RustModelLowering,
+            "_lower_termination_events",
+            lower_without_the_scalar_check,
         )
         model = self._rust_model_with_a_vector_event()
         with pytest.raises(ValueError, match=r"termination event must be scalar"):
@@ -2592,11 +2601,10 @@ class TestIDAKLUSolver:
     ):
         # IDAKLU evaluates the upsampling output into one scalar, so a vector would overrun it
         def lower_without_the_scalar_check(lowering, name, symbol):
-            lowering._upsampling_expr = lowering.lower(symbol)
-            return lowering._upsampling_expr
+            return lowering.lower(symbol)
 
         monkeypatch.setattr(
-            RustModelLowering, "upsampling", lower_without_the_scalar_check
+            RustModelLowering, "_lower_upsampling", lower_without_the_scalar_check
         )
         model = self._rust_model_with_a_vector_event()
         model.events = []
@@ -2606,14 +2614,13 @@ class TestIDAKLUSolver:
             solver.solve(model, [0, 1])
 
     def test_rust_backend_rejects_output_lengths_rust_disagrees_with(self, monkeypatch):
-        lower_outputs = RustModelLowering.outputs
+        lower_outputs = RustModelLowering._lower_outputs
 
         def outputs_one_too_long(lowering, *args, **kwargs):
             exprs, lengths = lower_outputs(lowering, *args, **kwargs)
-            lowering._output_lens = [length + 1 for length in lengths]
-            return exprs, lowering._output_lens
+            return exprs, [length + 1 for length in lengths]
 
-        monkeypatch.setattr(RustModelLowering, "outputs", outputs_one_too_long)
+        monkeypatch.setattr(RustModelLowering, "_lower_outputs", outputs_one_too_long)
         model = self._rust_model_with_a_vector_event()
         model.events = []
         solver = pybamm.IDAKLUSolver(output_variables=["v"])
@@ -2693,7 +2700,7 @@ class TestIDAKLUSolver:
     def test_rust_backend_rejects_an_algebraic_block_the_mass_matrix_disagrees_with(
         self, monkeypatch
     ):
-        compile_model = RustModelLowering.compile
+        compiled_model = pybamm.rust.CompiledModel
 
         class OneMoreAlgebraic:
             def __init__(self, rust_model):
@@ -2706,11 +2713,11 @@ class TestIDAKLUSolver:
             def n_algebraic(self):
                 return self._rust_model.n_algebraic + 1
 
-        monkeypatch.setattr(
-            RustModelLowering,
-            "compile",
-            lambda lowering: OneMoreAlgebraic(compile_model(lowering)),
-        )
+            @staticmethod
+            def from_expr(*args, **kwargs):
+                return OneMoreAlgebraic(compiled_model.from_expr(*args, **kwargs))
+
+        monkeypatch.setattr(pybamm.rust, "CompiledModel", OneMoreAlgebraic)
         model = pybamm.BaseModel()
         u = pybamm.Variable("u")
         v = pybamm.Variable("v")

@@ -209,8 +209,10 @@ class EISSimulation(BaseSimulation):
 
         y0 = model.concatenated_initial_conditions.evaluate(0, inputs=inputs_dict)
         if model.convert_to_format == "rust":
-            output_function = RustModelLowering.of(model, inputs_dict).function(
-                outputs, "eis_outputs"
+            lowering = RustModelLowering.of(model, inputs_dict)
+            output_function = lowering.cached(
+                ("eis outputs", outputs.id),
+                lambda: lowering.function(outputs, "eis_outputs"),
             )
             self._output_jacobian = output_function.jacobian("y")(
                 0.0, np.ravel(y0), eval_inputs

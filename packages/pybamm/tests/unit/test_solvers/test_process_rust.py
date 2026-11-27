@@ -242,14 +242,26 @@ class TestRustEvaluatorWrappers:
         assert scipy.sparse.issparse(jac)
         np.testing.assert_allclose(jac.toarray(), [[3.0, -1.0], [1.0, -4.0]])
 
-    def test_jac_action_matches_jac_matvec(self):
+    def test_rows_select_the_output_rows(self):
         from pybamm.solvers.rust_evaluator import RustEvaluator
 
         cf = self._cf()
-        y, p, v = np.array([1.5, -2.0]), np.array([3.0]), np.array([0.3, 0.7])
-        jv = RustEvaluator(cf, "jac_action")(0.0, y, p, v)
-        full = RustEvaluator(cf, "jac")(0.0, y, p).toarray() @ v
-        np.testing.assert_allclose(jv.ravel(), full)
+        y, p = np.array([1.5, -2.0]), np.array([3.0])
+        rows = slice(1, 2)
+        np.testing.assert_allclose(
+            RustEvaluator(cf, "func", rows=rows)(0.0, y, p), [[5.5]]
+        )
+        jac = RustEvaluator(cf, "jac", rows=rows)(0.0, y, p)
+        np.testing.assert_allclose(jac.toarray(), [[1.0, -4.0]])
+
+    def test_a_prepared_jacobian_is_used_as_given(self):
+        from pybamm.solvers.rust_evaluator import RustEvaluator
+
+        cf = self._cf()
+        prepared = cf.jacobian("y")
+        ev = RustEvaluator(cf, "jac", jacobian=prepared)
+        ev(0.0, np.array([1.5, -2.0]), np.array([3.0]))
+        assert ev._jac is prepared
 
     def test_jacp_tuple_per_param(self):
         from pybamm.solvers.rust_evaluator import RustEvaluator
@@ -261,13 +273,11 @@ class TestRustEvaluatorWrappers:
         assert isinstance(out, tuple) and len(out) == 1
         np.testing.assert_allclose(out[0].ravel(), [1.5, 0.0])
 
-    def test_jac_action_without_v_and_jacp_without_indices_raise(self):
+    def test_jacp_without_indices_raises(self):
         from pybamm.solvers.rust_evaluator import RustEvaluator
 
         cf = self._cf()
         y, p = np.array([1.5, -2.0]), np.array([3.0])
-        with pytest.raises(pybamm.SolverError, match="needs the vector v"):
-            RustEvaluator(cf, "jac_action")(0.0, y, p)
         with pytest.raises(pybamm.SolverError, match="needs sens_indices"):
             RustEvaluator(cf, "jacp")(0.0, y, p)
 
@@ -294,6 +304,13 @@ def _jacp_as_list(result):
     if isinstance(result, casadi.DM):
         result = (result,)
     return [np.asarray(j).ravel() for j in result]
+
+
+def _dense(value):
+    """A CasADi or Rust evaluator's output as a dense array."""
+    if isinstance(value, casadi.DM):
+        return np.asarray(value.full())
+    return value.toarray() if scipy.sparse.issparse(value) else np.asarray(value)
 
 
 def _toy_dae(convert_to_format):
@@ -334,31 +351,30 @@ class TestProcessRustParity:
             return casadi.vertcat(*inputs.values())
         return np.array(list(inputs.values()), dtype=np.float64)
 
-    def test_rhs_algebraic_func_jac_action_jacp(self, pair):
-        from pybamm.solvers.base_solver import process
+    def test_the_model_views_match_casadi(self):
+        from pybamm.solvers.base_solver import BaseSolver
 
         t, y, inputs = 0.3, np.array([1.1, 0.4]), {"a": 0.5}
         results = {}
-        for fmt, (_model, vars_, rhs_alg) in pair.items():
-            func, jac, jacp, jac_action = process(rhs_alg, "rhs_algebraic", vars_)
+        for fmt in ("casadi", "rust"):
+            model = _toy_dae(fmt)
+            BaseSolver().set_up(model, inputs=[inputs])
             p = self._stack(fmt, inputs)
-            jac_mat = jac(t, y, p)
             results[fmt] = {
-                "f": np.asarray(func(t, y, p)).ravel(),
-                "jac": np.asarray(
-                    jac_mat.toarray() if hasattr(jac_mat, "toarray") else jac_mat
-                ),
-                "jv": np.asarray(jac_action(t, y, p, np.array([0.2, -0.3]))).ravel(),
-                "jacp": _jacp_as_list(jacp(t, y, p)),
+                name: _dense(getattr(model, name)(t, y, p))
+                for name in (
+                    "rhs_eval",
+                    "algebraic_eval",
+                    "rhs_algebraic_eval",
+                    "jac_rhs_eval",
+                    "jac_algebraic_eval",
+                    "jac_rhs_algebraic_eval",
+                )
             }
-        for key in ("f", "jac", "jv"):
+        for name, value in results["rust"].items():
             np.testing.assert_allclose(
-                results["rust"][key], results["casadi"][key], rtol=1e-12, atol=1e-14
+                value, results["casadi"][name], rtol=1e-12, atol=1e-14, err_msg=name
             )
-        for r, c in zip(
-            results["rust"]["jacp"], results["casadi"]["jacp"], strict=True
-        ):
-            np.testing.assert_allclose(r, c, rtol=1e-12, atol=1e-14)
 
     def test_event_and_ic_eval_only(self, pair):
         from pybamm.solvers.base_solver import process
@@ -385,21 +401,25 @@ class TestProcessRustParity:
 
     def test_state_derivative_event_matches_casadi(self, pair):
         from pybamm.solvers.base_solver import process
+        from pybamm.solvers.rust_lowering import RustModelLowering
 
         t, y, y_dot = 0.0, np.array([1.0, 2.0]), np.array([-1.5, 0.5])
-        vals = {}
         u, v = pybamm.StateVector(slice(0, 1)), pybamm.StateVector(slice(1, 2))
-        for fmt, (_model, vars_, _) in pair.items():
-            event = process(
-                1 + u.diff(pybamm.t) * v,
-                "event_0",
-                vars_,
-                use_jacobian=False,
-                use_state_derivatives=True,
-            )[0]
-            p = self._stack(fmt, {"a": 0.5})
-            vals[fmt] = float(np.asarray(event(t, y, p, y_dot)).item())
-        assert vals["rust"] == pytest.approx(vals["casadi"], rel=1e-12)
+        expression = 1 + u.diff(pybamm.t) * v
+        p = {fmt: self._stack(fmt, {"a": 0.5}) for fmt in pair}
+        _, vars_, _ = pair["casadi"]
+        event = process(
+            expression, "event_0", vars_, use_jacobian=False, use_state_derivatives=True
+        )[0]
+        rust_model = pair["rust"][0]
+        rust_model.events = [pybamm.Event("event_0", expression)]
+        compiled = RustModelLowering.of(rust_model, {"a": 0.5}).compile_model()
+
+        rust_value = compiled.events[0](t, y, p["rust"], y_dot)
+        casadi_value = event(t, y, p["casadi"], y_dot)
+        assert float(np.asarray(rust_value).item()) == pytest.approx(
+            float(np.asarray(casadi_value).item()), rel=1e-12
+        )
 
     @pytest.mark.parametrize("fmt", ["casadi", "rust"])
     def test_state_derivative_event_needs_state_derivatives(self, pair, fmt):
@@ -410,35 +430,8 @@ class TestProcessRustParity:
         with pytest.raises(pybamm.ModelError, match=r"Must provide a 'y_dot'"):
             process(expression, "event_0", vars_, use_jacobian=False)
 
-    def test_rectangular_group_jacobian_matches_casadi(self, pair):
-        from pybamm.solvers.base_solver import process
 
-        t, y = 0.3, np.array([1.1, 0.4])
-        mats = {}
-        for fmt, (model, vars_, _) in pair.items():
-            _, jac, _, jac_action = process(model.concatenated_rhs, "RHS", vars_)
-            assert jac is not None and jac_action is not None
-            p = self._stack(fmt, inputs={"a": 0.5})
-            jm = jac(t, y, p)
-            mats[fmt] = np.asarray(jm.toarray() if hasattr(jm, "toarray") else jm)
-        np.testing.assert_allclose(mats["rust"], mats["casadi"], rtol=1e-12, atol=1e-14)
-
-
-class TestProcessRustDuplication:
-    def test_lazy_jac_not_built_for_uncalled_groups(self):
-        from pybamm.solvers.base_solver import BaseSolver, process
-        from pybamm.solvers.rust_evaluator import RustEvaluator
-
-        model = _toy_dae("rust")
-        model.calculate_sensitivities = []
-        vars_ = BaseSolver._get_vars_for_processing(model, {"a": 0.5})
-        _, jac, _, jac_action = process(model.concatenated_rhs, "RHS", vars_)
-        assert (
-            isinstance(jac, RustEvaluator)
-            and jac._jac is None
-            and jac_action is not None
-        )
-
+class TestRustModelSetUp:
     def test_every_solver_views_its_evaluators_from_the_compiled_model(self):
         from pybamm.solvers.base_solver import BaseSolver
         from pybamm.solvers.rust_lowering import RustModelLowering
@@ -578,20 +571,35 @@ class TestRustSolverGuards:
         np.testing.assert_allclose(solution.y, 1.0, rtol=1e-6, atol=1e-6)
         assert model.solution_observable_status == enabled
 
-    def test_return_jacp_stacked_is_rejected_before_compiling(self, monkeypatch):
-        from pybamm.solvers import rust_lowering
+    def test_process_derives_a_jacobian_on_its_first_call(self):
         from pybamm.solvers.base_solver import BaseSolver, process
+
+        model = _toy_dae("rust")
+        model.calculate_sensitivities = []
+        vars_ = BaseSolver._get_vars_for_processing(model, {"a": 0.5})
+        _, jac, _, jac_action = process(model.concatenated_rhs, "RHS", vars_)
+
+        assert jac._jac is None and jac_action is None
+        value = jac(0.0, np.array([3.0, 4.0]), np.array([0.5]))
+        np.testing.assert_allclose(value.toarray(), [[-2.0, 0.5]])
+
+    @pytest.mark.parametrize(
+        ("option", "match"),
+        [
+            ("use_state_derivatives", r"cannot read y_dot"),
+            ("return_jacp_stacked", r"return_jacp_stacked"),
+        ],
+    )
+    def test_process_refuses_what_a_rust_model_does_not_convert(self, option, match):
+        from pybamm.solvers.base_solver import BaseSolver, process
+        from pybamm.solvers.rust_lowering import RustModelLowering
 
         model = _toy_dae("rust")
         model.calculate_sensitivities = ["a"]
         vars_ = BaseSolver._get_vars_for_processing(model, {"a": 0.5})
-
-        def no_lowering(*args, **kwargs):  # pragma: no cover
-            raise AssertionError("lowered before rejecting return_jacp_stacked")
-
-        monkeypatch.setattr(rust_lowering, "rust_graph_with_inputs", no_lowering)
-        with pytest.raises(pybamm.SolverError, match=r"return_jacp_stacked"):
-            process(model.concatenated_rhs, "RHS", vars_, return_jacp_stacked=True)
+        with pytest.raises(pybamm.SolverError, match=match):
+            process(model.concatenated_rhs, "RHS", vars_, **{option: True})
+        assert RustModelLowering.current(model) is None
 
     def test_return_jacp_stacked_without_sensitivities_compiles(self):
         # Output variables always pass return_jacp_stacked, with or without sensitivities

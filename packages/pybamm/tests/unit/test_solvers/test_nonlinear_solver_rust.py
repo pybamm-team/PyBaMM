@@ -134,12 +134,11 @@ class TestNonlinearSolverRust:
     def test_a_rust_model_of_another_size_is_rejected(self, monkeypatch):
         from pybamm.solvers.rust_lowering import RustModelLowering
 
-        compile_model = RustModelLowering.compile
-        other = RustModelLowering(self._input_model(n_vars=2), {"param": 7.0})
-        other.state_residual()
-        other.algebraic_block()
+        other = RustModelLowering(
+            self._input_model(n_vars=2), {"param": 7.0}
+        ).compile_model()
         monkeypatch.setattr(
-            RustModelLowering, "compile", lambda _: compile_model(other)
+            RustModelLowering, "compile_model", lambda lowering, **kwargs: other
         )
 
         solver = pybamm.NonlinearSolver()
