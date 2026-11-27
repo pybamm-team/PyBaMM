@@ -143,18 +143,21 @@ A Rust model has one expression graph, held by its ``RustModelLowering``
 
 - solver set-up compiles one ``CompiledModel`` on the graph: the residual and its
   Jacobian, the mass matrix, the algebraic block of a DAE, the termination events,
-  ``df/dp`` for sensitivities, and any ``output_variables``. The integrator, the
-  Newton initialisation, and the model's ``rhs_eval``-style functions all read it;
-- what is not fixed when the model compiles gets a function of its own on the same
-  graph: initial conditions, which experiment steps change, discontinuity times,
-  the state mapping between experiment steps, and the variables read from a
-  :class:`pybamm.Solution`.
+  ``df/dp`` for sensitivities, and any ``output_variables``. The model's
+  ``rhs_eval``-style functions are views of it, the solver prepares its integrator
+  over it, and the Newton initialisation reuses it;
+- discontinuity times, the state mapping between experiment steps, and the
+  variables read from a :class:`pybamm.Solution` compile as functions of their own
+  on the same graph.
+
+The initial conditions are the one exception: they change from solve to solve, so
+they compile on a graph of their own, which would otherwise grow the model's.
 
 The graph registers the model's inputs when it is made and refuses any other, so a
 symbol reading an input the solve was not given raises a :class:`pybamm.SolverError`.
 It is kept while the model's input names stay the same; a copied or unpickled model
-lowers into a graph of its own. If a set-up fails to compile the ``CompiledModel``,
-the model keeps the evaluators of its last set-up.
+lowers into a graph of its own. If the ``CompiledModel`` fails to compile, the
+model keeps the right-hand side, algebraic and event functions of its last set-up.
 
 Adding new expression types
 ---------------------------
