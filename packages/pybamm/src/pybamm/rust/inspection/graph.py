@@ -141,7 +141,7 @@ def model_views(
         If the inputs do not match the model's input parameters.
     """
     from pybamm.solvers.base_solver import flatten_inputs
-    from pybamm.solvers.rust_lowering import RustModelLowering
+    from pybamm.solvers.rust_lowering import RustModelLowering, residual_symbol
 
     if not model.is_discretised:
         raise pybamm.ModelError(
@@ -149,8 +149,12 @@ def model_views(
             "built_model"
         )
     ordered = _ordered_inputs(model, inputs or {})
-    lowering = RustModelLowering.of(model, ordered)
-    residual = lowering.state_residual()
+    # A Rust model's own graph; another model's is left off it
+    if model.convert_to_format == "rust":
+        lowering = RustModelLowering.of(model, ordered)
+    else:
+        lowering = RustModelLowering(model, ordered)
+    residual = lowering.lower(residual_symbol(model))
     roots: dict[str, Expr] = {
         f"rhs: {variable.name}": lowering.lower(equation)
         for variable, equation in model.rhs.items()

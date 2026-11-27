@@ -275,6 +275,18 @@ class TestGraphView:
 
         assert RustModelLowering.current(model) is lowering
 
+    def test_a_casadi_model_keeps_no_rust_graph(self):
+        from pybamm.solvers.rust_lowering import RustModelLowering
+
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.build()
+        model = sim.built_model
+        model.convert_to_format = "casadi"
+
+        model_views(model, stages=("built",))
+
+        assert RustModelLowering.current(model) is None
+
 
 class TestTapeView:
     def test_each_stage_has_a_tape_of_its_nodes(self, spm_views):
