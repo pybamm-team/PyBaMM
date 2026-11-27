@@ -124,7 +124,9 @@ class TestCompileModel:
         compiled = RustModelLowering.of(model, {}).compile_model()
 
         assert compiled.n_states == 0
-        np.testing.assert_allclose(compiled.events[0](3.0, [], []), [2.0])
+        np.testing.assert_allclose(
+            compiled.events[0](3.0, np.array([]), np.array([])), [2.0]
+        )
 
     def test_a_failed_compile_keeps_the_previous_one(self):
         model = _built_model()
@@ -237,7 +239,7 @@ class TestModelViews:
     def test_a_dae_compiles_its_algebraic_block_for_every_solver(self):
         model = _built_model(options={"surface form": "algebraic"})
 
-        pybamm.DiffsolSolver().set_up(model, inputs={}, t_eval=np.linspace(0, 1, 3))
+        compiled = _set_up(model, pybamm.DiffsolSolver())
 
         assert compiled.n_algebraic == model.len_alg > 0
 
@@ -290,21 +292,35 @@ class TestOneGraphPerModel:
     def test_set_up_compiles_on_the_model_s_graph(self, solver_class):
         model = _built_model()
 
-        def set_up():
-            solver_class().set_up(model, inputs={}, t_eval=np.linspace(0, 100, 3))
+        compiled = _set_up(model, solver_class())
 
-        assert self._count(monkeypatch, "__init__", set_up) == 1
+        assert compiled.graph is RustModelLowering.current(model).graph
 
-    def test_setting_up_again_reuses_the_graph(self, monkeypatch):
+    def test_setting_up_again_reuses_the_graph(self):
         model = _built_model()
-        pybamm.IDAKLUSolver().set_up(model, inputs={})
+        _set_up(model)
         lowering = RustModelLowering.current(model)
+        nodes = lowering.graph.n_nodes
 
-        def set_up_again():
-            pybamm.IDAKLUSolver().set_up(model, inputs={})
+        _set_up(model)
 
-        assert self._count(monkeypatch, "__init__", set_up_again) == 0
         assert RustModelLowering.current(model) is lowering
+        assert lowering.graph.n_nodes == nodes
+
+    def test_new_initial_conditions_leave_the_graph_alone(self):
+        # They compile on a graph of their own, so a sweep cannot grow the model's
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model)
+        sim.solve([0, 60], initial_soc=0.5)
+        lowering = RustModelLowering.current(sim.built_model)
+        nodes = lowering.graph.n_nodes
+
+        for initial_soc in (0.6, 0.7, 0.8):
+            sim.solve([0, 60], initial_soc=initial_soc)
+
+        assert RustModelLowering.current(sim.built_model) is lowering
+        assert lowering.graph.n_nodes == nodes
 
     def test_other_input_names_get_a_graph_of_their_own(self):
         model = _built_model(with_input=True)
@@ -317,8 +333,7 @@ class TestOneGraphPerModel:
         import pickle
 
         model = _built_model()
-        pybamm.IDAKLUSolver().set_up(model, inputs={})
-        assert RustModelLowering.current(model) is not None
+        _set_up(model)
 
         assert RustModelLowering.current(model.new_copy()) is None
         assert RustModelLowering.current(pickle.loads(pickle.dumps(model))) is None
@@ -336,12 +351,17 @@ class TestOneGraphPerModel:
     ):
         # Without the integrator's own initialisation, the Newton solver finds y0
         model = _built_model(options={"surface form": "algebraic"})
-        solver = make_solver()
+        compiles = []
+        compile_model = RustModelLowering.compile_model
 
-        def solve():
-            solver.solve(model, np.linspace(0, 10, 3))
+        def counting(lowering, **kwargs):
+            compiles.append(None)
+            return compile_model(lowering, **kwargs)
 
-        assert self._count(monkeypatch, "compile_model", solve) == 1
+        monkeypatch.setattr(RustModelLowering, "compile_model", counting)
+        make_solver().solve(model, np.linspace(0, 10, 3))
+
+        assert len(compiles) == 1
         assert model.algebraic_root_solver
 
     def test_casadi_path_lowers_nothing(self):
