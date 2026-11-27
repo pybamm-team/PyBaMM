@@ -151,6 +151,18 @@ def _rust_decay_model(factor):
     return model
 
 
+def _solved_input_decay_model():
+    """A Rust model whose "w" is input ``c`` times a state decaying at rate ``k``."""
+    model = pybamm.BaseModel()
+    u = pybamm.Variable("u")
+    model.rhs = {u: -pybamm.InputParameter("k") * u}
+    model.initial_conditions = {u: 1}
+    model.variables = {"w": pybamm.InputParameter("c") * u}
+    pybamm.Discretisation().process_model(model)
+    model.convert_to_format = "rust"
+    return model, pybamm.IDAKLUSolver().solve(model, [0, 1], inputs={"c": 2, "k": 1})
+
+
 class TestNativeReading:
     def test_a_rust_solve_reads_through_its_model_s_graph(self):
         model = _rust_decay_model(2)
@@ -230,14 +242,7 @@ class TestNativeReading:
         np.testing.assert_allclose(after, 2 * before)
 
     def test_inputs_in_another_order_read_through_the_same_graph(self):
-        model = pybamm.BaseModel()
-        u = pybamm.Variable("u")
-        model.rhs = {u: -pybamm.InputParameter("k") * u}
-        model.initial_conditions = {u: 1}
-        model.variables = {"w": pybamm.InputParameter("c") * u}
-        pybamm.Discretisation().process_model(model)
-        model.convert_to_format = "rust"
-        solution = pybamm.IDAKLUSolver().solve(model, [0, 1], inputs={"c": 2, "k": 1})
+        model, solution = _solved_input_decay_model()
         lowering = RustModelLowering.current(model)
 
         reordered = pybamm.Solution(
@@ -247,8 +252,26 @@ class TestNativeReading:
         np.testing.assert_allclose(reordered["w"].entries, solution["w"].entries)
         assert RustModelLowering.current(model) is lowering
 
+    def test_other_inputs_read_through_a_graph_that_leaves_the_model_s(self):
+        model, solution = _solved_input_decay_model()
+        lowering = RustModelLowering.current(model)
+        compiled = lowering.compiled
+
+        other = pybamm.Solution(
+            solution.all_ts,
+            solution.all_ys,
+            solution.all_models,
+            [{"c": 2, "k": 1, "unused": 0.0}],
+        )
+
+        np.testing.assert_allclose(other["w"].entries, solution["w"].entries)
+        assert RustModelLowering.current(model) is lowering
+        assert lowering.compiled is compiled
+
     def test_observing_an_input_the_model_lacks_leaves_its_graph_alone(self):
-        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model)
         solution = sim.solve([0, 600])
         lowering = RustModelLowering.current(sim.built_model)
 

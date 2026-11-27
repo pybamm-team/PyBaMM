@@ -268,14 +268,18 @@ def _native_segments(solution: pybamm.Solution) -> list[_NativeSegment] | None:
 
 
 def _lowering_for(model: pybamm.BaseModel, inputs: dict) -> RustModelLowering:
-    """The model's lowering, when it has every input in ``inputs``.
+    """The lowering to read ``model`` through with ``inputs``.
 
-    Leaves take their inputs by name, so the order of the names does not matter.
+    It is the model's own when it takes these inputs in any order, as leaves take
+    their inputs by name, and one made for the model if it has none. Other inputs
+    read through a lowering of their own, which leaves the model's in place.
     """
     lowering = RustModelLowering.current(model)
-    if lowering is not None and set(lowering.input_name_order) == set(inputs):
+    if lowering is None:
+        return RustModelLowering.of(model, inputs)
+    if set(lowering.input_name_order) == set(inputs):
         return lowering
-    return RustModelLowering.of(model, inputs)
+    return RustModelLowering(model, inputs)
 
 
 def _placeholder_states(solution: pybamm.Solution) -> list[int] | None:
