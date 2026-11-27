@@ -263,6 +263,18 @@ class TestGraphView:
         np.testing.assert_array_equal(inputs[0].values, [2.0])
         assert any(n.kind == "TangentParameter" for n in views["jvp_p"].nodes.values())
 
+    def test_views_read_the_graph_the_solver_compiled(self):
+        from pybamm.solvers.rust_lowering import RustModelLowering
+
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.solve([0, 600])
+        model = sim.built_model
+        lowering = RustModelLowering.current(model)
+
+        model_views(model, stages=("built",))
+
+        assert RustModelLowering.current(model) is lowering
+
 
 class TestTapeView:
     def test_each_stage_has_a_tape_of_its_nodes(self, spm_views):
