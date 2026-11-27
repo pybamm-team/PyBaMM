@@ -13,12 +13,7 @@ from scipy.sparse import csc_matrix
 import pybamm
 from pybamm.codegen.compilation import aot_compile
 from pybamm.expression_tree.array import to_casadi_dm
-from pybamm.solvers.base_solver import (
-    flatten_inputs,
-    process,
-    stack_inputs,
-    validate_rust_sensitivity_widths,
-)
+from pybamm.solvers.base_solver import flatten_inputs, process, stack_inputs
 from pybamm.solvers.observation import OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
 
@@ -360,7 +355,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
     uses_rhs_jacobian = False
     supports_state_derivative_events = True
-    _integrates_via_compiled_model = True
 
     class StateID(IntEnum):
         ALGEBRAIC = 0
@@ -419,8 +413,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         Raises
         ------
         pybamm.SolverError
-            If the model does not use the Jacobian, or a sensitivity input is a
-            vector.
+            If the model does not use the Jacobian.
         """
         if not model.use_jacobian:
             raise pybamm.SolverError("KLU requires the Jacobian")
@@ -436,8 +429,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 "The Rust backend runs one solver per thread; num_solvers is "
                 f"set to num_threads ({num_threads})."
             )
-        if model.calculate_sensitivities:
-            validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
         return {**self._options, "num_solvers": num_threads}
 
     def _combine_options(self, user_options: dict | None) -> dict:
@@ -587,15 +578,13 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
         return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
-    def _set_up_rust(self, model, inputs_dict, y0):
-        """Set up solver with Rust evaluation backend."""
+    def _set_up_rust(self, model, y0):
+        """Set up the integrator over the model's ``CompiledModel``."""
         options = self._validate_rust_compatibility(model)
-        lowering = RustModelLowering(model, inputs_dict)
-        lowering.state_residual()
-
-        _, sensitivity_names = lowering.sensitivity_indices(
-            model.calculate_sensitivities
-        )
+        lowering = RustModelLowering.current(model)
+        rust_model = lowering.compiled
+        sensitivity_names = lowering.sensitivity_names
+        output_lens = lowering.output_lens
 
         if self._options["hermite_reduction_factor"] > 1.0 and sensitivity_names:
             warnings.warn(
@@ -605,22 +594,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 pybamm.SolverWarning,
                 stacklevel=2,
             )
-
-        # Time-integral outputs lower to their integrand; the sum runs post-solve
-        _, output_lens = lowering.outputs(
-            self.output_variables, time_integral_vars=self._time_integral_vars
-        )
-
-        upsampling = self._upsampling_variable(model)
-        if upsampling is not None:
-            lowering.upsampling(*upsampling)
-
-        lowering.algebraic_block()
-        lowering.termination_events()
-
-        n_inputs = lowering.n_inputs
-        rust_model = lowering.compile()
-        lowering.bind_generic_evaluators(rust_model, root_method=self.root_method)
 
         colptrs, rowinds = rust_model.csc_sparsity_pattern()
         nnz = rust_model.nnz
@@ -666,7 +639,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 rust_model.evaluator() for _ in range(options["num_solvers"])
             ],
             "number_of_states": len(y0),
-            "number_of_inputs": n_inputs,
+            "number_of_inputs": rust_model.n_inputs,
             "number_of_sensitivity_parameters": rust_model.n_sens_params,
             "sensitivity_names": sensitivity_names,
             "output_lens": output_lens,
@@ -745,7 +718,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             return base_set_up_return
 
         if model.convert_to_format == "rust":
-            self._set_up_rust(model, inputs_dict, y0)
+            self._set_up_rust(model, y0)
             return base_set_up_return
 
         if model.convert_to_format != "casadi":

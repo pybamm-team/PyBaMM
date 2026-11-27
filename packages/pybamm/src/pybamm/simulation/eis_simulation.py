@@ -5,6 +5,7 @@ from scipy.sparse import csc_matrix
 
 import pybamm
 from pybamm.solvers.base_solver import stack_inputs
+from pybamm.solvers.rust_lowering import RustModelLowering
 
 from .base_simulation import BaseSimulation
 
@@ -207,13 +208,21 @@ class EISSimulation(BaseSimulation):
             solver.set_up(model, inputs=inputs_dict)
 
         y0 = model.concatenated_initial_conditions.evaluate(0, inputs=inputs_dict)
-        from casadi import MX, Function, jacobian
+        if model.convert_to_format == "rust":
+            output_function = RustModelLowering.of(model, inputs_dict).function(
+                outputs, "eis_outputs"
+            )
+            self._output_jacobian = output_function.jacobian("y")(
+                0.0, np.ravel(y0), eval_inputs
+            )
+        else:
+            from casadi import MX, Function, jacobian
 
-        y = MX.sym("y", y0.size)
-        output_expression = outputs.to_casadi(t=0, y=y, inputs=inputs_dict)
-        self._output_jacobian = Function(
-            "eis_outputs", [y], [jacobian(output_expression, y)]
-        )(y0).sparse()
+            y = MX.sym("y", y0.size)
+            output_expression = outputs.to_casadi(t=0, y=y, inputs=inputs_dict)
+            self._output_jacobian = Function(
+                "eis_outputs", [y], [jacobian(output_expression, y)]
+            )(y0).sparse()
         J = model.jac_rhs_algebraic_eval(0, y0, eval_inputs)
         if model.convert_to_format == "casadi":
             J = J.sparse()

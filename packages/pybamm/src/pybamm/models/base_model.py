@@ -190,6 +190,7 @@ class BaseModel:
         self._is_standard_form_dae = None
         # Built on first read by pybamm.solvers.observation.ObserverCache
         self._observer_cache = None
+        self._rust_lowering = None
         self._geometry = pybamm.Geometry({})
         self._symbol_processor = SymbolProcessor()
         self._solution_observable = ModelSolutionObservability.ENABLED
@@ -283,14 +284,21 @@ class BaseModel:
     def name(self, value):
         self._name = value
 
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        # A copy or unpickled model lowers to a graph of its own on first use
+        state["_rust_lowering"] = None
+        return state
+
     def __setstate__(self, state: dict) -> None:
         # Pickles from before convert_to_format was a property hold it under the
         # public name, which the property shadows; copy rather than mutate state.
         if "convert_to_format" in state:
             state = dict(state)
             state["_convert_to_format"] = state.pop("convert_to_format")
-        # Older pickles carry no observer cache
+        # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
+        self._rust_lowering = None
         self.__dict__.update(state)
 
     @property

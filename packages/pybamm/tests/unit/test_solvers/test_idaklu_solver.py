@@ -20,6 +20,7 @@ from scipy.sparse import csc_matrix
 
 import pybamm
 from pybamm.solvers.idaklu_solver import _csc_bandwidths
+from pybamm.solvers.rust_lowering import RustModelLowering
 from tests import (
     get_broken_input_model,
     get_discretisation_for_testing,
@@ -2562,9 +2563,7 @@ class TestIDAKLUSolver:
 
     def test_rust_backend_rejects_a_vector_event_past_the_lowering(self, monkeypatch):
         # IDA sizes its root buffer by the event count, so a vector event would overrun it
-        from pybamm.solvers.rust_lowering import RustModelLowering
-
-        def lower_without_the_scalar_check(lowering):
+        def lower_without_the_scalar_check(lowering, allow_y_dot=True):
             lowering._event_exprs = [
                 lowering.lower(event.expression) for event in lowering.model.events
             ]
@@ -2581,8 +2580,6 @@ class TestIDAKLUSolver:
         self, monkeypatch
     ):
         # IDAKLU evaluates the upsampling output into one scalar, so a vector would overrun it
-        from pybamm.solvers.rust_lowering import RustModelLowering
-
         def lower_without_the_scalar_check(lowering, name, symbol):
             lowering._upsampling_expr = lowering.lower(symbol)
             return lowering._upsampling_expr
@@ -2598,13 +2595,12 @@ class TestIDAKLUSolver:
             solver.solve(model, [0, 1])
 
     def test_rust_backend_rejects_output_lengths_rust_disagrees_with(self, monkeypatch):
-        from pybamm.solvers.rust_lowering import RustModelLowering
-
         lower_outputs = RustModelLowering.outputs
 
         def outputs_one_too_long(lowering, *args, **kwargs):
             exprs, lengths = lower_outputs(lowering, *args, **kwargs)
-            return exprs, [length + 1 for length in lengths]
+            lowering._output_lens = [length + 1 for length in lengths]
+            return exprs, lowering._output_lens
 
         monkeypatch.setattr(RustModelLowering, "outputs", outputs_one_too_long)
         model = self._rust_model_with_a_vector_event()
@@ -2686,8 +2682,6 @@ class TestIDAKLUSolver:
     def test_rust_backend_rejects_an_algebraic_block_the_mass_matrix_disagrees_with(
         self, monkeypatch
     ):
-        from pybamm.solvers.rust_lowering import RustModelLowering
-
         compile_model = RustModelLowering.compile
 
         class OneMoreAlgebraic:
