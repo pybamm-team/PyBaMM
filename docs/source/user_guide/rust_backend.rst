@@ -150,8 +150,11 @@ A Rust model has one expression graph, held by its ``RustModelLowering``
   the state mapping between experiment steps, and the variables read from a
   :class:`pybamm.Solution`.
 
-The graph is kept while the model's input names stay the same; a copied or
-unpickled model lowers into a graph of its own.
+The graph registers the model's inputs when it is made and refuses any other, so a
+symbol reading an input the solve was not given raises a :class:`pybamm.SolverError`.
+It is kept while the model's input names stay the same; a copied or unpickled model
+lowers into a graph of its own. A set-up compiles the ``CompiledModel`` whole or
+leaves the model as it was.
 
 Adding new expression types
 ---------------------------
