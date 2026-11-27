@@ -153,8 +153,8 @@ A Rust model has one expression graph, held by its ``RustModelLowering``
 The graph registers the model's inputs when it is made and refuses any other, so a
 symbol reading an input the solve was not given raises a :class:`pybamm.SolverError`.
 It is kept while the model's input names stay the same; a copied or unpickled model
-lowers into a graph of its own. A set-up compiles the ``CompiledModel`` whole or
-leaves the model as it was.
+lowers into a graph of its own. If a set-up fails to compile the ``CompiledModel``,
+the model keeps the evaluators of its last set-up.
 
 Adding new expression types
 ---------------------------
