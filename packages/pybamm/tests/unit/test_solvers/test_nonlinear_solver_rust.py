@@ -136,7 +136,7 @@ class TestNonlinearSolverRust:
 
         compile_model = RustModelLowering.compile
         other = RustModelLowering(self._input_model(n_vars=2), {"param": 7.0})
-        other.state_residual(algebraic_only=True)
+        other.state_residual()
         other.algebraic_block()
         monkeypatch.setattr(
             RustModelLowering, "compile", lambda _: compile_model(other)
@@ -175,9 +175,7 @@ class TestNonlinearSolverRust:
         from pybamm.solvers.rust_lowering import RustModelLowering
 
         lowering = RustModelLowering(self._input_model(n_vars=2), {"param": 7.0})
-        lowering.state_residual(algebraic_only=True)
-        lowering.algebraic_block()
-        rust_model = lowering.compile()
+        rust_model = lowering.compile_model()
         jac_rows, jac_cols = rust_model.algebraic_jacobian_sparsity_pattern()
         kwargs = {
             "n_rhs": 0,

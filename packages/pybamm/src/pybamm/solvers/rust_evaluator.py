@@ -20,7 +20,7 @@ def _as_1d(arr: npt.ArrayLike) -> npt.NDArray[np.float64]:
 
 
 class RustEvaluator:
-    """Role-specific view over a per-group ``CompiledFunction``.
+    """Role-specific view over a ``CompiledFunction``.
 
     Parameters
     ----------
@@ -32,6 +32,11 @@ class RustEvaluator:
         column per ``sens_indices`` entry, as CasADi's ``jacp``).
     sens_indices : list of int, optional
         Graph input indices of the sensitivity parameters, read by ``"jacp"``.
+    rows : slice, optional
+        The rows of ``cf``'s output to return; all of them by default.
+    jacobian : :class:`pybamm.rust.CompiledJacobian`, optional
+        An already prepared ``d(cf)/dy`` for ``"jac"``; derived from ``cf`` on first
+        use otherwise.
     """
 
     def __init__(
@@ -39,12 +44,16 @@ class RustEvaluator:
         cf: CompiledFunction,
         role: Literal["func", "jac", "jac_action", "jacp"],
         sens_indices: list[int] | None = None,
+        *,
+        rows: slice | None = None,
+        jacobian: CompiledJacobian | None = None,
     ) -> None:
         self._cf = cf
         self._role = role
         self._sens_indices = sens_indices
-        # Derived lazily on the first jac/jacp call
-        self._jac: CompiledJacobian | None = None
+        self._rows = rows
+        # Derived lazily on the first jac/jacp call unless given
+        self._jac: CompiledJacobian | None = jacobian
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
@@ -55,6 +64,9 @@ class RustEvaluator:
         if self._jac is None:
             self._jac = self._cf.jacobian(wrt)
         return self._jac
+
+    def _select(self, value):
+        return value if self._rows is None else value[self._rows]
 
     def __call__(
         self,
@@ -92,14 +104,15 @@ class RustEvaluator:
         t, y, p = float(t), _as_1d(y), _as_1d(inputs)
         if self._role == "func":
             y_dot = None if v is None else _as_1d(v)
-            return np.asarray(self._cf(t, y, p, y_dot)).reshape(-1, 1)
+            return self._select(np.asarray(self._cf(t, y, p, y_dot)).reshape(-1, 1))
         if self._role == "jac":
-            return self._jacobian("y")(t, y, p)
+            return self._select(self._jacobian("y")(t, y, p))
         if self._role == "jac_action":
             if v is None:
                 raise pybamm.SolverError("A 'jac_action' evaluator needs the vector v")
-            return np.asarray(self._cf.jvp(t, y, p, _as_1d(v))).reshape(-1, 1)
+            jvp = np.asarray(self._cf.jvp(t, y, p, _as_1d(v))).reshape(-1, 1)
+            return self._select(jvp)
         if self._sens_indices is None:
             raise pybamm.SolverError("A 'jacp' evaluator needs sens_indices")
-        dense = self._jacobian("p")(t, y, p).toarray()
+        dense = self._select(self._jacobian("p")(t, y, p).toarray())
         return tuple(dense[:, i].reshape(-1, 1) for i in self._sens_indices)

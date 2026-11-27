@@ -19,7 +19,7 @@ from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.input_parameter import DUMMY_INPUT_PARAMETER_VALUE
 from pybamm.models.base_model import ModelSolutionObservability
-from pybamm.solvers.rust_lowering import rust_input_parameter_widths
+from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
 
 # CasADi function names allow only letters, digits and single underscores
 _NOT_IDENTIFIER_CHARS = re.compile(r"[^a-z0-9]+")
@@ -73,8 +73,6 @@ class BaseSolver:
     uses_rhs_jacobian = True
     #: Whether termination events can use the state derivatives, `y_dot`
     supports_state_derivative_events = False
-    # Set by solvers integrating a whole-model CompiledModel, to skip per-group lowering
-    _integrates_via_compiled_model = False
 
     def __init__(
         self,
@@ -264,9 +262,36 @@ class BaseSolver:
         new_solver._model_set_up = {}
         return new_solver
 
-    def _lowers_via_compiled_model(self, model) -> bool:
-        """Whether one shared Rust lowering serves every evaluator of this solve."""
-        return self._integrates_via_compiled_model and model.convert_to_format == "rust"
+    def _upsampling_variable(self, model) -> tuple[str, pybamm.Symbol] | None:
+        """The name and expression of the variable to upsample, or None for none."""
+        return None
+
+    def _set_up_rust_model(self, model: pybamm.BaseModel, inputs: dict) -> None:
+        """Compile the model's ``CompiledModel`` and view its evaluators from it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model, with ``convert_to_format='rust'``.
+        inputs : dict
+            Input values, whose key order sets how the inputs are stacked.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If a sensitivity input is a vector.
+        """
+        if model.calculate_sensitivities:
+            validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
+        lowering = RustModelLowering.of(model, inputs)
+        lowering.compile_model(
+            sensitivities=model.calculate_sensitivities,
+            output_variables=self.output_variables,
+            time_integral_vars=self._time_integral_vars,
+            upsampling=self._upsampling_variable(model),
+            allow_y_dot_events=self.supports_state_derivative_events,
+        )
+        lowering.bind_evaluators(rhs_jacobian=self.uses_rhs_jacobian)
 
     def set_up(
         self,
@@ -323,8 +348,22 @@ class BaseSolver:
             pybamm.logger.info("Finish solver set-up")
             return
 
-        skip_per_group = self._lowers_via_compiled_model(model)
-        if skip_per_group:
+        # Check for any ExplicitTimeIntegral or DiscreteTimeSum output variables,
+        # whose sum node is evaluated in the solver and summed afterwards
+        self._time_integral_vars = {}
+        for key in self.output_variables:
+            processed_time_integral = (
+                pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
+                    model.get_processed_variable_or_event(key),
+                    model.len_rhs_and_alg,
+                )
+            )
+            if processed_time_integral is not None:
+                self._time_integral_vars[key] = processed_time_integral
+
+        rust = model.convert_to_format == "rust"
+        if rust:
+            # Set from the CompiledModel's views below
             rhs = jac_rhs = jacp_rhs = jac_rhs_action = None
             algebraic = jac_algebraic = jacp_algebraic = jac_algebraic_action = None
             rhs_algebraic = jac_rhs_algebraic = jacp_rhs_algebraic = (
@@ -391,6 +430,9 @@ class BaseSolver:
         model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
         model.jacp_rhs_algebraic_eval = jacp_rhs_algebraic
 
+        if rust:
+            self._set_up_rust_model(model, inputs[0])
+
         # Save CasADi functions for the CasADi solver
         # Save CasADi functions for solvers that use CasADi
         # Note: when we pass to casadi the ode part of the problem must be in
@@ -400,7 +442,8 @@ class BaseSolver:
             self,
             pybamm.CasadiSolver | pybamm.CasadiAlgebraicSolver,
         ):
-            # Only skipped above for a rust model on IDAKLUSolver, which never gets here
+            # Never a rust model: CasADi solvers convert it, and it gets a
+            # NonlinearSolver in place of a CasADi root method
             rhs, algebraic = (
                 cast(casadi.Function, rhs),
                 cast(casadi.Function, algebraic),
@@ -432,22 +475,11 @@ class BaseSolver:
         self.computed_var_fcns = {}
         self.computed_dvar_dy_fcns = {}
         self.computed_dvar_dp_fcns = {}
-        self._time_integral_vars = {}
-        function_names = BaseSolver._wrangle_names(self.output_variables)
-        for key in self.output_variables:
-            # Check for any ExplicitTimeIntegral or DiscreteTimeSum variables.
-            # We will evaluate the sum node in the solver and sum it afterwards
-            processed_time_integral = (
-                pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
-                    model.get_processed_variable_or_event(key),
-                    model.len_rhs_and_alg,
-                )
-            )
-            if processed_time_integral is not None:
-                self._time_integral_vars[key] = processed_time_integral
-            if model.convert_to_format == "rust":
-                # Rust outputs come from CompiledModel.outputs, not computed_var_fcns
-                continue
+        # Rust outputs are compiled into the CompiledModel instead
+        output_variables = [] if rust else self.output_variables
+        function_names = BaseSolver._wrangle_names(output_variables)
+        for key in output_variables:
+            processed_time_integral = self._time_integral_vars.get(key)
             if processed_time_integral is None:
                 var = model.get_processed_variable_or_event(key)
             else:
@@ -742,7 +774,7 @@ class BaseSolver:
         terminate_events = []
         interpolant_extrapolation_events = []
         discontinuity_events = []
-        skip_event_lowering = self._lowers_via_compiled_model(model)
+        skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
                 # Evaluated before the solver is called, for each input set
@@ -784,7 +816,8 @@ class BaseSolver:
                 # use the actual casadi object as this will go into the rhs
                 casadi_switch_events.append(event_casadi)
             elif skip_event_lowering:
-                # Served by the solver's own lowering; nothing reads extrapolation
+                # Termination events are the CompiledModel's; nothing reads
+                # extrapolation events
                 continue
             elif event.event_type == pybamm.EventType.TERMINATION:
                 terminate_events.append(
@@ -2660,7 +2693,6 @@ def process(
 
     elif model.convert_to_format == "rust":
         from pybamm.solvers.rust_evaluator import RustEvaluator
-        from pybamm.solvers.rust_lowering import reject_y_dot, rust_graph_with_inputs
 
         if return_jacp_stacked and model.calculate_sensitivities:
             raise pybamm.SolverError(
@@ -2670,14 +2702,9 @@ def process(
 
         report(f"Converting {name} to Rust")
         input_names = vars_for_processing["input_names"]
-
-        graph = rust_graph_with_inputs(model, input_names)
-        rust_expr = symbol.to_rust(graph, {})
-
-        # Full system width, so rectangular sub-groups differentiate wrt all states
-        cf = graph.compile(rust_expr, name=name, n_states=model.len_rhs_and_alg)
-        if not use_state_derivatives:
-            reject_y_dot(cf)
+        lowering = RustModelLowering.of(model, input_names)
+        graph = lowering.graph
+        cf = lowering.function(symbol, name, allow_y_dot=use_state_derivatives)
         func = RustEvaluator(cf, "func")
 
         if model.calculate_sensitivities:

@@ -439,47 +439,27 @@ class TestProcessRustDuplication:
             and jac_action is not None
         )
 
-    def test_whole_model_solver_skips_every_per_group_lowering(self, monkeypatch):
+    def test_every_solver_views_its_evaluators_from_the_compiled_model(self):
         from pybamm.solvers.base_solver import BaseSolver
-
-        class _WholeModelSolver(BaseSolver):
-            _integrates_via_compiled_model = True
-
-            def _run(self, *a, **kw):  # pragma: no cover
-                raise NotImplementedError
+        from pybamm.solvers.rust_lowering import RustModelLowering
 
         model = _toy_dae("rust")
-        solver = _WholeModelSolver()
 
-        monkeypatch.setattr(
-            BaseSolver, "_set_initial_conditions", lambda *a, **kw: None
-        )
-        monkeypatch.setattr(
-            BaseSolver,
-            "_set_up_events",
-            lambda *a, **kw: ([], [], [], {}, [], []),
-        )
+        BaseSolver().set_up(model, inputs=[{"a": 0.5}])
 
-        solver.set_up(model, inputs=[{"a": 0.5}])
-
-        assert model.rhs_eval is None
-        assert model.jac_rhs_eval is None
+        compiled = RustModelLowering.current(model).compiled
+        assert model.rhs_eval._cf is compiled.rhs
+        assert model.rhs_algebraic_eval._cf is compiled.rhs
+        assert model.algebraic_eval._cf is compiled.algebraic_residual
+        assert model.jac_rhs_algebraic_eval._jac is compiled.jacobian
         assert model.jac_rhs_action_eval is None
         assert model.jacp_rhs_eval is None
-        assert model.algebraic_eval is None
-        assert model.rhs_algebraic_eval is None
 
     def test_rust_output_block_skipped(self, monkeypatch):
         from pybamm.solvers.base_solver import BaseSolver
 
-        class _WholeModelSolver(BaseSolver):
-            _integrates_via_compiled_model = True
-
-            def _run(self, *a, **kw):  # pragma: no cover
-                raise NotImplementedError
-
         model = _toy_dae("rust")
-        solver = _WholeModelSolver(output_variables=["u"])
+        solver = BaseSolver(output_variables=["u"])
 
         monkeypatch.setattr(
             BaseSolver, "_set_initial_conditions", lambda *a, **kw: None

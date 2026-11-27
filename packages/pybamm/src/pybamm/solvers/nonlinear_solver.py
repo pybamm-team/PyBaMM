@@ -258,10 +258,10 @@ class NonlinearSolver(pybamm.BaseSolver):
                 "for this configuration"
             )
 
-        lowering = RustModelLowering(model, inputs_dict)
-        lowering.state_residual(algebraic_only=len_rhs == 0)
-        lowering.algebraic_block()
-        rust_model = lowering.compile()
+        # Set-up compiles the model with its algebraic block; a model that has not
+        # been set up, or was unpickled, compiles it here
+        lowering = RustModelLowering.of(model, inputs_dict)
+        rust_model = lowering.compiled or lowering.compile_model()
         len_alg = model.len_rhs_and_alg - len_rhs
         # C++ sizes the Newton buffers from these, and Rust reads them at its own sizes
         if (rust_model.n_states, rust_model.n_algebraic) != (
