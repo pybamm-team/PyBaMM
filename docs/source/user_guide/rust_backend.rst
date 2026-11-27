@@ -135,6 +135,24 @@ A symbol the backend cannot convert raises ``NotImplementedError`` naming the
 symbol at solver set-up, so an unsupported model fails loudly rather than
 mis-evaluating.
 
+How a model is compiled
+-----------------------
+
+A Rust model has one expression graph, held by its ``RustModelLowering``
+(``pybamm/solvers/rust_lowering.py``), and every symbol is lowered into it once:
+
+- solver set-up compiles one ``CompiledModel`` on the graph: the residual and its
+  Jacobian, the mass matrix, the algebraic block of a DAE, the termination events,
+  ``df/dp`` for sensitivities, and any ``output_variables``. The integrator, the
+  Newton initialisation, and the model's ``rhs_eval``-style functions all read it;
+- what is not fixed when the model compiles gets a function of its own on the same
+  graph: initial conditions, which experiment steps change, discontinuity times,
+  the state mapping between experiment steps, and the variables read from a
+  :class:`pybamm.Solution`.
+
+The graph is kept while the model's input names stay the same; a copied or
+unpickled model lowers into a graph of its own.
+
 Adding new expression types
 ---------------------------
 
