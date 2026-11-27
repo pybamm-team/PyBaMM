@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import pybamm
-from pybamm.solvers.observation import _native_caches
+from pybamm.solvers.observation import _native_segments
 
 _PARITY_RTOL = 1e-5
 _PARITY_ATOL = 1e-8
@@ -294,7 +294,7 @@ class TestDiffsolSensitivities:
             inputs=inputs,
             calculate_sensitivities=["a", "b"],
         )
-        assert _native_caches(sol_n) is not None
+        assert _native_segments(sol_n) is not None
 
         m_casadi = self._build_time_integral_model("casadi")
         sol_c = pybamm.IDAKLUSolver(
@@ -575,7 +575,7 @@ class TestDiffsolSensitivities:
             inputs={"a": 0.7, "b": 1.0},
             calculate_sensitivities=["a", "b"],
         )
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         with pytest.raises(pybamm.SolverError, match="discrete times"):
             _ = sol["data_comparison"].sensitivities
 

@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given
 
 import pybamm
-from pybamm.solvers.observation import _native_caches
+from pybamm.solvers.observation import _native_segments
 from pybamm.solvers.variable_observer import NativeObserver
 from tests.shared import get_broken_input_model as _broken_input_model
 from tests.strategies import solve_settings
@@ -44,7 +44,7 @@ class TestDiffsolOutputsOnlyStates:
     def test_last_state_carries_the_terminal_state(self):
         sol = self._solve_outputs(_decay_model(), np.linspace(0, 1, 5))
         assert sol.termination == "final time"
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         last = sol.last_state
         np.testing.assert_allclose(last["v"].data, np.exp(-1.0), rtol=1e-8)
         np.testing.assert_allclose(last["2v"].data, 2 * np.exp(-1.0), rtol=1e-8)
@@ -279,7 +279,7 @@ class TestDiffsolHermiteInterpolation:
         solver = pybamm.DiffsolSolver(rtol=1e-10, atol=1e-10, output_variables=["2v"])
         sol = solver.solve(_decay_model(), np.linspace(0, 1, 5))
         assert sol.all_yps is None
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         assert isinstance(sol.first_state["v"]._observer, NativeObserver)
 
     def test_the_event_root_column_carries_the_wound_back_slope(self):
@@ -338,7 +338,7 @@ class TestDiffsolStep:
             sol = solver.step(sol, model, dt=0.5, npts=6)
 
         assert len(sol.sub_solutions) == 2
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         # One on-grid point per segment, so grid interpolation adds no error.
         t_check = np.array([0.2, 0.7])
         np.testing.assert_allclose(sol["v"](t_check), np.exp(-t_check), rtol=1e-6)
