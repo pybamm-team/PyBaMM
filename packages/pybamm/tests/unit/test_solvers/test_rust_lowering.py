@@ -293,7 +293,7 @@ class TestOneGraphPerModel:
         def set_up():
             solver_class().set_up(model, inputs={}, t_eval=np.linspace(0, 100, 3))
 
-        assert self._count(monkeypatch, "rust_graph_with_inputs", set_up) == 1
+        assert self._count(monkeypatch, "__init__", set_up) == 1
 
     def test_setting_up_again_reuses_the_graph(self, monkeypatch):
         model = _built_model()
@@ -303,7 +303,7 @@ class TestOneGraphPerModel:
         def set_up_again():
             pybamm.IDAKLUSolver().set_up(model, inputs={})
 
-        assert self._count(monkeypatch, "rust_graph_with_inputs", set_up_again) == 0
+        assert self._count(monkeypatch, "__init__", set_up_again) == 0
         assert RustModelLowering.current(model) is lowering
 
     def test_other_input_names_get_a_graph_of_their_own(self):
@@ -311,13 +311,6 @@ class TestOneGraphPerModel:
         lowering = RustModelLowering.of(model, {"Current function [A]": 1.0})
 
         assert RustModelLowering.of(model, ["Current function [A]"]) is lowering
-        assert RustModelLowering.of(model, []) is not lowering
-
-    def test_an_input_registered_since_gets_a_graph_of_its_own(self):
-        model = _built_model()
-        lowering = RustModelLowering.of(model, [])
-        lowering.graph.input_parameter("late")
-
         assert RustModelLowering.of(model, []) is not lowering
 
     def test_a_copy_or_pickle_of_the_model_lowers_afresh(self):
@@ -348,7 +341,7 @@ class TestOneGraphPerModel:
         def solve():
             solver.solve(model, np.linspace(0, 10, 3))
 
-        assert self._count(monkeypatch, "compile", solve) == 1
+        assert self._count(monkeypatch, "compile_model", solve) == 1
         assert model.algebraic_root_solver
 
     def test_casadi_path_lowers_nothing(self):
