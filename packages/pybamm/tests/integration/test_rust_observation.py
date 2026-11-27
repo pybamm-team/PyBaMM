@@ -200,7 +200,7 @@ class TestDiffsolNativeObservation:
         model = pybamm.lithium_ion.SPM()
         sim = pybamm.Simulation(model, solver=pybamm.DiffsolSolver())
         sol = sim.solve(t_eval=t_eval, t_interp=t_eval)
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
 
         # Cross-solver comparison at default tolerances, hence rtol=1e-4.
         cmodel = pybamm.lithium_ion.SPM()
@@ -243,15 +243,14 @@ class TestMultiStepTimeIntegralParity:
             )
             solver = pybamm.IDAKLUSolver()
             model.convert_to_format = "rust"
-            solver._observes_via_compiled_model = native
             sim = pybamm.Simulation(model, solver=solver)
             for _ in range(3):
                 sim.step(360)
-            return sim.solution
+            return _read(sim.solution, native)
 
         native_sol = _build(native=True)
         casadi_sol = _build(native=False)
-        assert _native_caches(native_sol) is not None
+        assert _native_segments(native_sol) is not None
         nv = native_sol["Integrated current [A.s]"].entries
         cv = casadi_sol["Integrated current [A.s]"].entries
         assert nv.shape == (1,), f"expected single scalar, got shape {nv.shape}"
@@ -344,15 +343,14 @@ class TestDenseTrajectoryParity:
             model = pybamm.lithium_ion.SPMe()
             model.convert_to_format = "rust"
             solver = solver_cls()
-            solver._observes_via_compiled_model = native
-            return pybamm.Simulation(model, solver=solver).solve(
+            solution = pybamm.Simulation(model, solver=solver).solve(
                 t_eval=[0, 3600], t_interp=t_interp
             )
             return _read(solution, native)
 
         native_sol = build(native=True)
         casadi_sol = build(native=False)
-        assert _native_caches(native_sol) is not None
+        assert _native_segments(native_sol) is not None
         assert native_sol["Terminal voltage [V]"].entries.shape[-1] == len(t_interp)
         for var in ("Terminal voltage [V]", "Electrolyte concentration [mol.m-3]"):
             np.testing.assert_allclose(

@@ -396,17 +396,15 @@ class TestDiffsolObservationCache:
         sim = pybamm.Simulation(model, solver=pybamm.DiffsolSolver())
 
         sol1 = sim.solve(np.linspace(0, 600, 50))
-        _ = sol1["Terminal voltage [V]"]
-        cache = ObserverCache.of(sol1.all_models[0])
-        assert cache.rust_model is sim._solver._rust_model
-        fn1 = cache._native_leaves["Terminal voltage [V]"][0]
-        nodes_after_first = sim._solver._rust_model.graph.n_nodes
+        fn1 = sol1["Terminal voltage [V]"]._observer.leaves[0]
+        lowering = RustModelLowering.current(sol1.all_models[0])
+        assert lowering.compiled is sim._solver._rust_model
+        nodes_after_first = lowering.graph.n_nodes
 
         sol2 = sim.solve(np.linspace(0, 600, 50))
-        _ = sol2["Terminal voltage [V]"]
-        assert ObserverCache.of(sol2.all_models[0]) is cache
-        assert cache._native_leaves["Terminal voltage [V]"][0] is fn1
-        assert sim._solver._rust_model.graph.n_nodes == nodes_after_first
+        assert sol2["Terminal voltage [V]"]._observer.leaves[0] is fn1
+        assert RustModelLowering.current(sol2.all_models[0]) is lowering
+        assert lowering.graph.n_nodes == nodes_after_first
 
 
 class TestBatchedNativeObservation:

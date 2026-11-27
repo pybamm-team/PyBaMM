@@ -9,7 +9,7 @@ import numpy.typing as npt
 import pybamm
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.idaklu_solver import _state_sensitivities
-from pybamm.solvers.observation import ObserverCache, OutputAssembly
+from pybamm.solvers.observation import OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
 
 # Native handles and set-up products that the next set_up() rebuilds
@@ -120,9 +120,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         full ``[t_eval[0], t_eval[-1]]`` window in :meth:`solve`), for
         memory-light long experiments. Default is False.
     """
-
-    # By design, a variable that cannot be lowered to Rust hard-fails on read
-    _observes_via_compiled_model = True
 
     #: diffsol's defaults, bar ``max_number_timesteps``, raised from 5000 to IDAKLU's
     #: ``max_num_steps``. Literal so ``import pybamm`` needs no extension.
@@ -309,8 +306,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         """Prepare the diffsol integrator over the model's ``CompiledModel``."""
         lowering = RustModelLowering.current(model)
         self._rust_model = lowering.compiled
-        if self._observes_via_compiled_model:
-            ObserverCache.of(model).bind_rust_model(self._rust_model)
         # Time-integral outputs lower to their integrand; the sum runs in the assembly
         self._output_assembly = OutputAssembly.dense(
             self.output_variables,
