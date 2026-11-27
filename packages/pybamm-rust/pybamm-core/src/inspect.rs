@@ -1,0 +1,689 @@
+//! Read-only views of an expression DAG for inspection tools: the graph at each stage of
+//! compilation, the value each node takes at one point, and the tape it lowers to.
+//!
+//! Every function here expects a graph [`validate`](crate::validate) accepts, or one the
+//! rewrite passes built from such a graph, and panics on anything else.
+
+use crate::arena::{Arena, DagRef, NodeId};
+use crate::eval::{CompiledExpr, TangentInputs};
+use crate::ir::{
+    BroadcastKind, Instruction, Slot, TypedIr, infer_sizes, instruction_dst_extent,
+    instruction_src_extents,
+};
+use crate::node::Node;
+use crate::simplify::{copy_reachable, simplify_family};
+use crate::tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states};
+
+/// A form a graph takes on its way to a compiled tape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// As built, before any rewrite.
+    Built,
+    /// After simplification, zero propagation and CSE, where every compiled tape starts.
+    Simplified,
+    /// The Jacobian-vector product of the simplified graph, simplified again, as the
+    /// Jacobian assembly compiles it.
+    Tangent(DiffTarget),
+}
+
+/// A graph at one [`Stage`], holding only what its roots and tracked nodes reach.
+#[derive(Clone, Debug)]
+pub struct StagedGraph {
+    pub stage: Stage,
+    pub arena: Arena,
+    /// Each root at this stage: a copy, its simplified form, or its tangent.
+    pub roots: Vec<NodeId>,
+    /// Each tracked node at this stage, kept alive through every rewrite.
+    pub tracked: Vec<NodeId>,
+    /// At a tangent stage, each tracked node's tangent; otherwise empty.
+    pub tracked_tangents: Vec<NodeId>,
+}
+
+/// Carry `roots` and `tracked` of `arena` to `stage`.
+///
+/// Tracking a node, e.g. a named one, keeps it through the rewrites so the caller can find
+/// it again. A tangent stage differentiates each root, and tracks both each tracked node
+/// and its tangent.
+///
+/// # Panics
+/// If `roots` is empty.
+pub fn stage(arena: &Arena, roots: &[NodeId], tracked: &[NodeId], stage: Stage) -> StagedGraph {
+    assert!(!roots.is_empty(), "a staged graph needs at least one root");
+    let all: Vec<NodeId> = roots.iter().chain(tracked).copied().collect();
+    let (arena, members) = match stage {
+        Stage::Built => {
+            let (copy, moved) = copy_reachable(arena, &all);
+            let mut members = all;
+            moved.remap(&mut members);
+            (copy, members)
+        },
+        Stage::Simplified => simplified(arena, &all),
+        Stage::Tangent(target) => {
+            let (mut primal, members) = simplified(arena, &all);
+            let differentiate = match target {
+                DiffTarget::States => tangent_wrt_states,
+                DiffTarget::Params => tangent_wrt_params,
+            };
+            // One node at a time leaves shared tangents duplicated, which CSE then merges.
+            let tangents: Vec<NodeId> = members
+                .iter()
+                .map(|&member| differentiate(&mut primal, member))
+                .collect();
+            let (root_tangents, tracked_tangents) = tangents.split_at(roots.len());
+            let kept: Vec<NodeId> = root_tangents
+                .iter()
+                .chain(&members[roots.len()..])
+                .chain(tracked_tangents)
+                .copied()
+                .collect();
+            simplified(&primal, &kept)
+        },
+    };
+    let (roots, rest) = members.split_at(roots.len());
+    let (tracked, tracked_tangents) = rest.split_at(tracked.len());
+    StagedGraph {
+        stage,
+        arena,
+        roots: roots.to_vec(),
+        tracked: tracked.to_vec(),
+        tracked_tangents: tracked_tangents.to_vec(),
+    }
+}
+
+/// `roots` simplified together, as compilation does, and where each landed.
+fn simplified(arena: &Arena, roots: &[NodeId]) -> (Arena, Vec<NodeId>) {
+    let (family, members) = simplify_family(arena, roots);
+    (family.into_parts().0, members)
+}
+
+/// One node of a DAG, as an inspection tool shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeSummary {
+    pub id: NodeId,
+    /// The [`Node`] variant's name.
+    pub kind: &'static str,
+    /// The node's own payload in brief, e.g. `y[0:20]`; empty for a plain operator.
+    pub detail: String,
+    /// Number of values the node evaluates to.
+    pub width: usize,
+    pub children: Vec<NodeId>,
+}
+
+/// Summaries of the nodes `roots` reach, children before parents.
+pub fn summarise(arena: &Arena, roots: &[NodeId]) -> Vec<NodeSummary> {
+    let order = arena.topological_order_of(roots.iter().copied());
+    let widths = infer_sizes(arena, &order);
+    order
+        .into_iter()
+        .map(|id| {
+            let node = &arena[id];
+            let mut children = Vec::new();
+            node.for_each_child(|child| children.push(child));
+            NodeSummary {
+                id,
+                kind: node.name(),
+                detail: detail(node),
+                width: widths[id.index()],
+                children,
+            }
+        })
+        .collect()
+}
+
+/// Every node's value at one point, in [`summarise`] order.
+///
+/// Node `i` holds `values[indptr[i]..indptr[i + 1]]`; a constant matrix, which only a
+/// matrix product reads, holds nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeValues {
+    pub ids: Vec<NodeId>,
+    pub indptr: Vec<usize>,
+    pub values: Vec<f64>,
+}
+
+/// The point a graph is evaluated at: time, state, state derivative and packed inputs.
+#[derive(Clone, Copy, Debug)]
+pub struct EvalPoint<'a> {
+    pub t: f64,
+    pub y: &'a [f64],
+    pub y_dot: &'a [f64],
+    pub inputs: &'a [f64],
+}
+
+/// Evaluate every node `roots` reach at `point`, with the seeds `tangent`.
+///
+/// Every branch of a `Conditional` is evaluated, so a branch the selector skips can hold
+/// values the compiled tape never computes, NaN included.
+///
+/// # Panics
+/// If a buffer or seed is shorter than the nodes read; check with
+/// [`ReadExtents`](crate::ReadExtents) first.
+pub fn node_values(
+    arena: &Arena,
+    roots: &[NodeId],
+    point: &EvalPoint<'_>,
+    tangent: &TangentInputs<'_>,
+) -> NodeValues {
+    let ids = arena.topological_order_of(roots.iter().copied());
+    let widths = infer_sizes(arena, &ids);
+    let has_value = |id: NodeId| !is_matrix(&arena[id]);
+    // Only the reached nodes, so the gathering concat costs no more than the graph shown.
+    let (mut gathered, moved) = copy_reachable(arena, roots);
+    let outputs: Vec<NodeId> = ids
+        .iter()
+        .copied()
+        .filter(|&id| has_value(id))
+        .map(|id| moved.rebuilt(id))
+        .collect();
+    let root = gathered.alloc(Node::Concat(outputs));
+    let compiled = CompiledExpr::new(DagRef::new(&gathered, root));
+    let mut scratch = vec![0.0; compiled.scratch_len()];
+    let values = compiled
+        .eval_with_tangent(
+            &mut scratch,
+            point.t,
+            point.y,
+            point.y_dot,
+            point.inputs,
+            tangent,
+        )
+        .to_vec();
+    let mut indptr = Vec::with_capacity(ids.len() + 1);
+    indptr.push(0);
+    let mut end = 0;
+    for &id in &ids {
+        if has_value(id) {
+            end += widths[id.index()];
+        }
+        indptr.push(end);
+    }
+    NodeValues {
+        ids,
+        indptr,
+        values,
+    }
+}
+
+/// One instruction of a tape, as an inspection tool shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionSummary {
+    /// The instruction's operation, e.g. `Mul` or `LoadStateVector`.
+    pub op: String,
+    /// Its operands in brief, e.g. `y[0:20]`.
+    pub detail: String,
+    /// The buffer window it writes; `None` for a `Dispatch`.
+    pub writes: Option<Slot>,
+    /// The buffer windows it reads.
+    pub reads: Vec<Slot>,
+    /// The earlier instructions whose writes it reads, ascending.
+    pub deps: Vec<usize>,
+    /// The node it lowers, when the tape was built from the graph as given.
+    pub node: Option<NodeId>,
+}
+
+/// A compiled tape, as an inspection tool shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TapeSummary {
+    pub instructions: Vec<InstructionSummary>,
+    /// Elements in the evaluation buffer.
+    pub buffer_size: usize,
+    /// The buffer window holding the result.
+    pub output: Slot,
+    /// Where the tangent section starts, on a split tape.
+    pub tangent_start: Option<usize>,
+}
+
+/// The tape `root` lowers to: split into primal and tangent sections when `split`, as the
+/// Jacobian sweep compiles a tangent graph, else as a function compiles.
+///
+/// Instructions inside a `Dispatch` block run only when their branch is taken, but count
+/// as writers here, so a dependency on one is conservative.
+pub fn summarise_tape(arena: &Arena, root: NodeId, split: bool) -> TapeSummary {
+    let traced = TypedIr::from_dag_traced(DagRef::new(arena, root), split);
+    let ir = &traced.ir;
+    let consts = ir.consts();
+    let mut last_writer: Vec<Option<usize>> = vec![None; ir.buffer_size()];
+    let mut instructions = Vec::with_capacity(ir.instructions().len());
+    for (pc, instr) in ir.instructions().iter().enumerate() {
+        let reads = instruction_src_extents(instr, consts);
+        let mut deps: Vec<usize> = reads
+            .iter()
+            .flat_map(|slot| last_writer[slot.bounds()].iter().flatten().copied())
+            .collect();
+        deps.sort_unstable();
+        deps.dedup();
+        let writes = instruction_dst_extent(instr, consts);
+        if let Some(slot) = writes {
+            last_writer[slot.bounds()].fill(Some(pc));
+        }
+        instructions.push(InstructionSummary {
+            op: op_name(instr),
+            detail: instruction_detail(instr, ir),
+            writes,
+            reads,
+            deps,
+            node: traced.origins.as_ref().map(|origins| origins[pc]),
+        });
+    }
+    TapeSummary {
+        instructions,
+        buffer_size: ir.buffer_size(),
+        output: ir.root_slot(),
+        tangent_start: traced.split.map(|split| split.primal_end),
+    }
+}
+
+/// The operation `instr` performs: the operator of an element-wise instruction, else the
+/// instruction's variant name.
+fn op_name(instr: &Instruction) -> String {
+    match instr {
+        Instruction::Binary { op, .. } => format!("{op:?}"),
+        Instruction::Unary { op, .. } => format!("{op:?}"),
+        // Instructions are 24 bytes with no heap payload, so their debug text is short.
+        other => format!("{other:?}")
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+/// The operands of `instr` in brief; empty when its windows say it all.
+fn instruction_detail(instr: &Instruction, ir: &TypedIr) -> String {
+    let range = |start: usize, len: usize| format!("[{start}:{}]", start + len);
+    match *instr {
+        Instruction::LoadScalar { value, .. } => number(value),
+        Instruction::LoadStateVector { start, width, .. } => {
+            format!("y{}", range(start.index(), width.index()))
+        },
+        Instruction::LoadStateVectorDot { start, width, .. } => {
+            format!("y_dot{}", range(start.index(), width.index()))
+        },
+        Instruction::LoadTangentState { start, width, .. } => {
+            format!("dy{}", range(start.index(), width.index()))
+        },
+        Instruction::LoadTangentParameter { index, .. } => format!("dp[{}]", index.index()),
+        Instruction::LoadInputParameter { offset, width, .. } => {
+            format!("p{}", range(offset.index(), width.index()))
+        },
+        Instruction::Binary { kind, .. } => match kind {
+            BroadcastKind::VectorVector => String::new(),
+            BroadcastKind::ScalarScalar => "scalar".into(),
+            BroadcastKind::ScalarVector => "scalar, vector".into(),
+            BroadcastKind::VectorScalar => "vector, scalar".into(),
+        },
+        Instruction::MatMul { csr_idx, .. } => {
+            let csr = &ir.consts().csr_data[csr_idx.index()];
+            format!(
+                "{}, {} nnz",
+                shape(csr.shape.rows, csr.shape.cols),
+                csr.data.len()
+            )
+        },
+        Instruction::DenseMatMul { rows, cols, .. } => {
+            format!("{} dense", shape(rows.index(), cols.index()))
+        },
+        Instruction::Index { start, len, .. } => range(start.index(), len.index()),
+        Instruction::Concat { sources_len, .. } => format!("{} parts", sources_len.index()),
+        Instruction::Conditional { branches_len, .. } => {
+            format!("{} branches", branches_len.index())
+        },
+        Instruction::Dispatch {
+            blocks_len,
+            span_len,
+            ..
+        } => format!(
+            "{} blocks over {} instructions",
+            blocks_len.index(),
+            span_len.index()
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Whether `node` is a constant matrix, which has no vector value of its own.
+fn is_matrix(node: &Node) -> bool {
+    match node {
+        Node::SparseMatrix(_) => true,
+        Node::Array(array) => array.shape.cols > 1,
+        _ => false,
+    }
+}
+
+/// The payload of `node` in brief; empty when the kind says it all.
+fn detail(node: &Node) -> String {
+    match node {
+        Node::Scalar(value) => number(*value),
+        Node::Array(array) => shape(array.shape.rows, array.shape.cols),
+        Node::ZeroVector { len } => len.to_string(),
+        Node::SparseMatrix(csr) => format!(
+            "{}, {} nnz",
+            shape(csr.shape.rows, csr.shape.cols),
+            csr.data.len()
+        ),
+        Node::StateVector { start, end } => format!("y[{start}:{end}]"),
+        Node::StateVectorDot { start, end } => format!("y_dot[{start}:{end}]"),
+        Node::TangentStateVector { start, end } => format!("dy[{start}:{end}]"),
+        Node::TangentParameter { index } => format!("dp[{index}]"),
+        Node::InputParameter { name, width, .. } if *width > 1 => format!("{name} [{width}]"),
+        Node::InputParameter { name, .. } => name.clone(),
+        Node::Index { start, end, .. } => format!("[{start}:{end}]"),
+        Node::Interpolant1DLinear { data, .. } | Node::Interpolant1DLinearDeriv { data, .. } => {
+            format!("{} knots", data.x_data.len())
+        },
+        Node::Interpolant1DCubic { data, .. } | Node::Interpolant1DCubicDeriv { data, .. } => {
+            format!("{} breakpoints", data.breakpoints.len())
+        },
+        Node::InterpolantNd { data, .. } => format!("{}-D", data.breakpoints.len()),
+        Node::InterpolantNdPartial { data, axis, .. } => {
+            format!("{}-D, axis {axis}", data.breakpoints.len())
+        },
+        Node::InputInterpolant1DLinear { data, .. }
+        | Node::InputInterpolant1DLinearDeriv { data, .. }
+        | Node::InputInterpolant1DLinearTangent { data, .. } => {
+            format!("{} knots", data.knots.len())
+        },
+        Node::ExprInterpolant1DLinear { data, .. }
+        | Node::ExprInterpolant1DLinearDeriv { data, .. } => format!("{} knots", data.knots.len()),
+        Node::Conditional { branches, .. } => format!("{} branches", branches.len()),
+        Node::ReduceArgSelect { is_max, .. } => (if *is_max { "argmax" } else { "argmin" }).into(),
+        _ => String::new(),
+    }
+}
+
+/// `rows`, or `rowsxcols` for a matrix.
+fn shape(rows: usize, cols: usize) -> String {
+    if cols == 1 {
+        rows.to_string()
+    } else {
+        format!("{rows}x{cols}")
+    }
+}
+
+/// `value` to four significant figures, as `%.4g` prints it but with no `+` or padding in
+/// the exponent.
+fn number(value: f64) -> String {
+    let scientific = format!("{value:.3e}");
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        // Infinite or NaN.
+        return scientific;
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if value == 0.0 || !(-4..4).contains(&exponent) {
+        return if value == 0.0 {
+            "0".into()
+        } else {
+            format!("{}e{exponent}", trim_zeros(mantissa))
+        };
+    }
+    let decimals = usize::try_from(3 - exponent).unwrap_or(0);
+    trim_zeros(&format!("{value:.decimals$}")).to_owned()
+}
+
+/// `text` without the trailing zeros, or the point, of its fractional part.
+fn trim_zeros(text: &str) -> &str {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::{CsrData, Shape};
+
+    const NO_SEEDS: TangentInputs<'static> = TangentInputs { dy: None, dp: None };
+
+    /// `exp(y[0:2]) * 2 + A @ y[0:2]` with `A` a 1x2 sparse matrix.
+    fn sample() -> (Arena, NodeId) {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::state_vector(0, 2).unwrap());
+        let exp = arena.alloc(Node::Exp(y));
+        let two = arena.alloc(Node::Scalar(2.0));
+        let scaled = arena.alloc(Node::Mul(exp, two));
+        let matrix = CsrData::try_new(vec![0, 2], vec![0, 1], vec![1.0, 1.0], Shape::matrix(1, 2));
+        let matrix = arena.alloc(Node::SparseMatrix(Box::new(matrix.unwrap())));
+        let product = arena.alloc(Node::MatMul(matrix, y));
+        let root = arena.alloc(Node::Add(scaled, product));
+        (arena, root)
+    }
+
+    /// `(y[0:1] * 1) * y[0:1] + 0`, which simplifies to `y * y`.
+    fn foldable() -> (Arena, NodeId, NodeId) {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::state_vector(0, 1).unwrap());
+        let one = arena.alloc(Node::Scalar(1.0));
+        let scaled = arena.alloc(Node::Mul(y, one));
+        let square = arena.alloc(Node::Mul(scaled, y));
+        let zero = arena.alloc(Node::Scalar(0.0));
+        let root = arena.alloc(Node::Add(square, zero));
+        (arena, root, square)
+    }
+
+    fn at(y: &[f64]) -> EvalPoint<'_> {
+        EvalPoint {
+            t: 0.0,
+            y,
+            y_dot: &[],
+            inputs: &[],
+        }
+    }
+
+    fn assert_close(got: &[f64], expected: &[f64]) {
+        assert_eq!(got.len(), expected.len());
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() <= 1e-14 * e.abs().max(1.0),
+                "{got:?} != {expected:?}"
+            );
+        }
+    }
+
+    fn value_of(values: &NodeValues, id: NodeId) -> &[f64] {
+        let at = values.ids.iter().position(|&v| v == id).unwrap();
+        &values.values[values.indptr[at]..values.indptr[at + 1]]
+    }
+
+    #[test]
+    fn summaries_list_children_before_parents() {
+        let (arena, root) = sample();
+        let nodes = summarise(&arena, &[root]);
+        let position = |id: NodeId| nodes.iter().position(|node| node.id == id).unwrap();
+        for node in &nodes {
+            for &child in &node.children {
+                assert!(position(child) < position(node.id));
+            }
+        }
+        assert_eq!(nodes.len(), arena.len());
+        let leaf = &nodes[position(NodeId::from(0))];
+        assert_eq!(
+            (leaf.kind, leaf.detail.as_str(), leaf.width),
+            ("StateVector", "y[0:2]", 2)
+        );
+        let matrix = &nodes[position(NodeId::from(4))];
+        assert_eq!(
+            (matrix.kind, matrix.detail.as_str()),
+            ("SparseMatrix", "1x2, 2 nnz")
+        );
+        assert_eq!(nodes.last().unwrap().kind, "Add");
+    }
+
+    #[test]
+    fn values_skip_matrices_and_match_each_node() {
+        let (arena, root) = sample();
+        let y = [0.0, 1.0];
+        let result = node_values(&arena, &[root], &at(&y), &NO_SEEDS);
+        let e = 1.0_f64.exp();
+        assert_close(value_of(&result, NodeId::from(0)), &y);
+        assert_close(value_of(&result, NodeId::from(1)), &[1.0, e]);
+        assert_eq!(value_of(&result, NodeId::from(4)).len(), 0);
+        assert_close(value_of(&result, NodeId::from(5)), &[1.0]);
+        assert_close(value_of(&result, root), &[3.0, 2.0 * e + 1.0]);
+        assert_eq!(result.indptr.len(), result.ids.len() + 1);
+    }
+
+    #[test]
+    fn values_leave_unreached_nodes_out() {
+        let (mut arena, root) = sample();
+        let stray = arena.alloc(Node::Scalar(7.0));
+        let result = node_values(&arena, &[root], &at(&[0.0, 1.0]), &NO_SEEDS);
+        assert!(!result.ids.contains(&stray));
+    }
+
+    #[test]
+    fn simplified_stage_folds_identities_and_keeps_tracked_nodes() {
+        let (arena, root, square) = foldable();
+        let built = stage(&arena, &[root], &[square], Stage::Built);
+        assert_eq!(summarise(&built.arena, &built.roots).len(), arena.len());
+
+        let simplified = stage(&arena, &[root], &[square], Stage::Simplified);
+        let kinds: Vec<&str> = summarise(&simplified.arena, &simplified.roots)
+            .iter()
+            .map(|node| node.kind)
+            .collect();
+        assert_eq!(kinds, ["StateVector", "Mul"]);
+        // The tracked product is the simplified root itself.
+        assert_eq!(simplified.tracked, simplified.roots);
+    }
+
+    #[test]
+    fn tangent_stage_differentiates_each_root() {
+        let (arena, root, square) = foldable();
+        let tangent = stage(
+            &arena,
+            &[root],
+            &[square],
+            Stage::Tangent(DiffTarget::States),
+        );
+        let nodes = summarise(&tangent.arena, &tangent.roots);
+        assert!(nodes.iter().any(|node| node.kind == "TangentStateVector"));
+        let extents = crate::ReadExtents::scan_all(&tangent.arena, tangent.roots.clone());
+        assert_eq!(extents.seed_y, 1);
+        // d(y^2)/dy · dy = 2 y dy
+        let seeds = TangentInputs {
+            dy: Some(&[0.5]),
+            dp: None,
+        };
+        let roots = [tangent.roots[0], tangent.tracked[0]];
+        let values = node_values(&tangent.arena, &roots, &at(&[3.0]), &seeds);
+        assert_close(value_of(&values, tangent.roots[0]), &[3.0]);
+        // The primal product is still there, tracked, and so is its tangent.
+        assert_close(value_of(&values, tangent.tracked[0]), &[9.0]);
+        assert_eq!(tangent.tracked_tangents, tangent.roots);
+    }
+
+    #[test]
+    fn tape_dependencies_point_at_earlier_writers() {
+        let (arena, root) = sample();
+        let tape = summarise_tape(&arena, root, false);
+        for (pc, instr) in tape.instructions.iter().enumerate() {
+            assert!(instr.deps.iter().all(|&dep| dep < pc));
+            assert!(instr.node.is_some());
+        }
+        let last = tape.instructions.last().unwrap();
+        assert_eq!(
+            (last.op.as_str(), last.node, last.writes),
+            ("Add", Some(root), Some(tape.output))
+        );
+        let load = tape
+            .instructions
+            .iter()
+            .position(|instr| instr.op == "LoadStateVector")
+            .unwrap();
+        assert_eq!(tape.instructions[load].detail, "y[0:2]");
+        assert!(
+            tape.instructions
+                .iter()
+                .filter(|instr| instr.op == "Exp")
+                .all(|instr| instr.deps == [load])
+        );
+        assert_eq!(tape.tangent_start, None);
+    }
+
+    #[test]
+    fn split_tape_marks_its_tangent_section() {
+        let (arena, root, square) = foldable();
+        let tangent = stage(
+            &arena,
+            &[root],
+            &[square],
+            Stage::Tangent(DiffTarget::States),
+        );
+        let tape = summarise_tape(&tangent.arena, tangent.roots[0], true);
+        let start = tape.tangent_start.unwrap();
+        assert!(
+            tape.instructions[start..]
+                .iter()
+                .any(|instr| instr.op == "LoadTangentState")
+        );
+        assert!(
+            tape.instructions[..start]
+                .iter()
+                .all(|instr| instr.op != "LoadTangentState")
+        );
+    }
+
+    /// The staged views lower, instruction for instruction, to the tapes a model runs, even
+    /// with every equation as a root and their nodes tracked.
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn stages_compile_the_tapes_a_model_runs() {
+        use crate::DagSnapshot;
+        use crate::eval::SplitCompiledExpr;
+        use crate::jacobian::tangent_dag;
+        use crate::simplify::simplify_pipeline;
+
+        let bytes = include_bytes!("../benches/fixtures/dfn.bin");
+        let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
+        let (arena, root) = (snapshot.dag().arena(), snapshot.dag().root());
+        let (family, members) = simplify_family(arena, &[root]);
+        let simplified = DagRef::new(family.arena(), members[0]);
+        let primal = TypedIr::from_dag(simplified);
+        let jvp = SplitCompiledExpr::compile(
+            simplify_pipeline(tangent_dag(simplified, tangent_wrt_states)).as_ref(),
+        );
+
+        let Node::Concat(equations) = &arena[root] else {
+            panic!("the fixture's rhs is a concatenation");
+        };
+        let roots: Vec<NodeId> = std::iter::once(root).chain(equations.clone()).collect();
+        let tracked: Vec<NodeId> = equations
+            .iter()
+            .flat_map(|&equation| arena.topological_order(equation))
+            .step_by(7)
+            .collect();
+        let tape_of = |staged: &StagedGraph, split: bool| {
+            TypedIr::from_dag_traced(DagRef::new(&staged.arena, staged.roots[0]), split)
+        };
+
+        let staged = stage(arena, &roots, &tracked, Stage::Simplified);
+        let view = tape_of(&staged, false);
+        assert_eq!(
+            format!("{:?}", view.ir.instructions()),
+            format!("{:?}", primal.instructions())
+        );
+
+        let staged = stage(arena, &roots, &tracked, Stage::Tangent(DiffTarget::States));
+        let view = tape_of(&staged, true);
+        assert_eq!(
+            format!("{:?}", view.ir.instructions()),
+            format!("{:?}", jvp.ir().instructions())
+        );
+        assert_eq!(view.split.unwrap().primal_end, jvp.split_info().primal_end);
+    }
+
+    #[test]
+    fn numbers_print_to_four_significant_figures() {
+        assert_eq!(number(0.5), "0.5");
+        assert_eq!(number(0.0), "0");
+        assert_eq!(number(1.006_086_321_111_634_7), "1.006");
+        assert_eq!(number(0.007_594), "0.007594");
+        assert_eq!(number(1e-10), "1e-10");
+        assert_eq!(number(-96485.33212), "-9.649e4");
+        assert_eq!(number(-1_416_982.325_497_466_4), "-1.417e6");
+        assert_eq!(number(3e7), "3e7");
+        assert_eq!(number(f64::INFINITY), "inf");
+    }
+}

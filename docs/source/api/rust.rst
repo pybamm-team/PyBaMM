@@ -19,6 +19,43 @@ the expression and its Jacobian-vector products, and a
 .. autoclass:: pybamm.rust.CompiledJacobian
   :members:
 
+Inspecting a compiled model
+---------------------------
+
+:func:`pybamm.rust.inspection.model_views` shows the expression graph a discretised
+model compiles to at each stage: as built, simplified, and differentiated with
+respect to the states or the input parameters. Each node carries its value at one
+point, and each :class:`~pybamm.rust.inspection.GraphView` gives the instruction tape
+it compiles to. A view renders with Graphviz, and
+:func:`~pybamm.rust.inspection.show_model_explorer` opens several side by side in
+Google's Model Explorer (``pip install ai-edge-model-explorer``).
+
+A tape runs top to bottom from instruction 0. Each instruction reads buffer windows
+that earlier ones wrote and writes one, so values flow from the loads of states,
+inputs and constants to the output at the end. A differentiated graph's tape runs
+its primal section once, then its tangent section once per seed.
+
+.. autofunction:: pybamm.rust.inspection.model_views
+
+.. autoclass:: pybamm.rust.inspection.GraphView
+  :members:
+
+.. autoclass:: pybamm.rust.inspection.GraphNode
+  :members:
+
+.. autoclass:: pybamm.rust.inspection.TapeView
+  :members:
+
+.. autoclass:: pybamm.rust.inspection.TapeInstruction
+  :members:
+
+.. autofunction:: pybamm.rust.inspection.show_model_explorer
+
+.. autofunction:: pybamm.rust.inspection.write_model_explorer
+
+.. autoclass:: pybamm.rust.DagView
+  :members:
+
 Array arguments
 ---------------
 
