@@ -20,6 +20,7 @@ mod error;
 pub mod eval;
 mod eval_batch;
 pub mod ffi;
+pub mod inspect;
 pub mod ir;
 pub mod jacobian;
 pub mod model;

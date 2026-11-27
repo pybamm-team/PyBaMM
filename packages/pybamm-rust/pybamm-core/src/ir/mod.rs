@@ -5,7 +5,7 @@ pub mod ids;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::arena::{Arena, DagRef, NodeId, NodeMap};
+use crate::arena::{Arena, Dag, DagRef, NodeId, NodeMap};
 use crate::branch_regions::{
     RegionGroup, privatise_conditionals, region_owners, schedule_regions,
     schedule_regions_partitioned,
@@ -568,6 +568,38 @@ impl TypedIr {
     pub fn from_dag_pinned(dag: DagRef<'_>) -> Self {
         Self::privatise_then(dag, IRBuilder::build_pinned)
     }
+
+    /// [`from_dag`](Self::from_dag), or with `split` the split-eval tape, with the node
+    /// behind each instruction.
+    pub(crate) fn from_dag_traced(dag: DagRef<'_>, split: bool) -> TracedIr {
+        let privatised = privatise_conditionals(dag);
+        let lowered = privatised.as_ref().map_or(dag, Dag::as_ref);
+        let (arena, root) = (lowered.arena(), lowered.root());
+        let (ir, split, origins) = if split {
+            let (ir, info, origins) = IRBuilder::build_split_eval_traced(arena, root);
+            (ir, Some(info), origins)
+        } else {
+            let (ir, origins) = IRBuilder::build_traced(arena, root);
+            (ir, None, origins)
+        };
+        TracedIr {
+            ir,
+            split,
+            // Privatising renumbers the graph, so its ids would name the wrong nodes.
+            origins: privatised.is_none().then_some(origins),
+        }
+    }
+}
+
+/// A tape and what produced each of its instructions.
+#[derive(Debug)]
+pub(crate) struct TracedIr {
+    pub(crate) ir: TypedIr,
+    /// Where the tangent section starts, for a split-eval tape.
+    pub(crate) split: Option<SplitEvalInfo>,
+    /// The node each instruction lowers (a `Dispatch`, its `Conditional`), or `None` when
+    /// conditional privatisation renumbered the graph first.
+    pub(crate) origins: Option<Vec<NodeId>>,
 }
 
 /// Builder for constructing `TypedIr` from an expression DAG.
@@ -578,6 +610,8 @@ struct IRBuilder {
     slots: Vec<Slot>,
     /// The pool entry of each `SparseMatrix` node, shared by every product that reads it.
     csr_of_matrix: NodeMap<CsrIdx>,
+    /// The node behind each instruction, in step with `instructions`.
+    origins: Vec<NodeId>,
 }
 
 impl IRBuilder {
@@ -592,11 +626,17 @@ impl IRBuilder {
                 .map(|(offset, len)| Slot::from_usize(offset, len))
                 .collect(),
             csr_of_matrix: NodeMap::new(arena_len),
+            origins: Vec::with_capacity(n_nodes),
         }
     }
 
     /// Lower the DAG at `root` into one tape whose slots are recycled after their last use.
     fn build(arena: &Arena, root: NodeId) -> TypedIr {
+        Self::build_traced(arena, root).0
+    }
+
+    /// [`Self::build`], with the node behind each instruction.
+    fn build_traced(arena: &Arena, root: NodeId) -> (TypedIr, Vec<NodeId>) {
         Self::build_scheduled(arena, root, |sizes, order| {
             assign_slots(arena, sizes, order, &[root])
         })
@@ -604,7 +644,7 @@ impl IRBuilder {
 
     /// Like [`Self::build`] but never recycles a slot (see [`assign_slots_pinned`]).
     fn build_pinned(arena: &Arena, root: NodeId) -> TypedIr {
-        Self::build_scheduled(arena, root, assign_slots_pinned)
+        Self::build_scheduled(arena, root, assign_slots_pinned).0
     }
 
     /// Lower in one region schedule, with slots from `assign(sizes, order)`.
@@ -612,7 +652,7 @@ impl IRBuilder {
         arena: &Arena,
         root: NodeId,
         assign: impl FnOnce(&[usize], &[NodeId]) -> (Vec<(usize, usize)>, usize),
-    ) -> TypedIr {
+    ) -> (TypedIr, Vec<NodeId>) {
         let base_order = arena.topological_order(root);
         let schedule = schedule_regions(arena, &base_order);
         let sizes = infer_sizes(arena, &schedule.order);
@@ -630,6 +670,15 @@ impl IRBuilder {
     /// [`SplitEvalInfo::primal_buffer_size`], where the tangent section never writes, so one
     /// primal pass serves any number of tangent sweeps.
     fn build_split_eval(arena: &Arena, root: NodeId) -> (TypedIr, SplitEvalInfo) {
+        let (ir, split, _) = Self::build_split_eval_traced(arena, root);
+        (ir, split)
+    }
+
+    /// [`Self::build_split_eval`], with the node behind each instruction.
+    fn build_split_eval_traced(
+        arena: &Arena,
+        root: NodeId,
+    ) -> (TypedIr, SplitEvalInfo, Vec<NodeId>) {
         let eval_order = arena.topological_order(root);
         let sizes = infer_sizes(arena, &eval_order);
         let is_tangent = classify_tangent_nodes(arena, &eval_order);
@@ -689,17 +738,19 @@ impl IRBuilder {
             primal_end,
             primal_buffer_size: primal_hw,
         };
-        (builder.finish(root, total_hw), split)
+        let (ir, origins) = builder.finish(root, total_hw);
+        (ir, split, origins)
     }
 
-    /// The finished tape, whose result is `root`'s slot.
-    fn finish(self, root: NodeId, buffer_size: usize) -> TypedIr {
-        TypedIr {
+    /// The finished tape, whose result is `root`'s slot, and the node behind each instruction.
+    fn finish(self, root: NodeId, buffer_size: usize) -> (TypedIr, Vec<NodeId>) {
+        let ir = TypedIr {
             root_slot: self.slot_for(root),
             instructions: self.instructions,
             buffer_size,
             consts: self.consts,
-        }
+        };
+        (ir, self.origins)
     }
 
     /// The buffer window allocated for a node's value.
@@ -748,6 +799,7 @@ impl IRBuilder {
             blocks_idx.index() + group.branch_lens.len(),
             BlockSpan::new(0, 0),
         );
+        self.origins.push(group.cond);
         self.instructions.push(Instruction::Dispatch {
             selector: selector_slot,
             blocks_idx,
@@ -1174,6 +1226,7 @@ impl IRBuilder {
             },
         };
 
+        self.origins.push(node_id);
         self.instructions.push(instr);
     }
 
@@ -1317,22 +1370,26 @@ pub fn validate(arena: &Arena, roots: impl IntoIterator<Item = NodeId>) -> Resul
 
 /// Refuse a node kind only the rewrite passes build.
 fn caller_buildable(node_id: NodeId, node: &Node) -> Result<(), String> {
-    let kind = match node {
-        Node::ZeroVector { .. } => "ZeroVector",
-        Node::ReduceArgSelect { .. } => "ReduceArgSelect",
-        Node::TangentStateVector { .. } => "TangentStateVector",
-        Node::TangentParameter { .. } => "TangentParameter",
-        Node::Interpolant1DLinearDeriv { .. } => "Interpolant1DLinearDeriv",
-        Node::InputInterpolant1DLinearDeriv { .. } => "InputInterpolant1DLinearDeriv",
-        Node::InputInterpolant1DLinearTangent { .. } => "InputInterpolant1DLinearTangent",
-        Node::ExprInterpolant1DLinearDeriv { .. } => "ExprInterpolant1DLinearDeriv",
-        Node::Interpolant1DCubicDeriv { .. } => "Interpolant1DCubicDeriv",
-        Node::InterpolantNdPartial { .. } => "InterpolantNdPartial",
-        Node::MaskedMul(..) => "MaskedMul",
-        _ => return Ok(()),
-    };
+    let internal = matches!(
+        node,
+        Node::ZeroVector { .. }
+            | Node::ReduceArgSelect { .. }
+            | Node::TangentStateVector { .. }
+            | Node::TangentParameter { .. }
+            | Node::Interpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearTangent { .. }
+            | Node::ExprInterpolant1DLinearDeriv { .. }
+            | Node::Interpolant1DCubicDeriv { .. }
+            | Node::InterpolantNdPartial { .. }
+            | Node::MaskedMul(..)
+    );
+    if !internal {
+        return Ok(());
+    }
     Err(format!(
-        "node {node_id:?} is an internal {kind} node, which no caller builds"
+        "node {node_id:?} is an internal {} node, which no caller builds",
+        node.name()
     ))
 }
 
@@ -1691,7 +1748,7 @@ impl SrcExtent {
 }
 
 /// The exact buffer window an instruction writes, or `None` for `Dispatch`.
-fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slot> {
+pub(crate) fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slot> {
     let extent = match *instr {
         Instruction::LoadScalar { dst, .. }
         | Instruction::LoadTime { dst }
@@ -1739,6 +1796,13 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
         Instruction::Dispatch { .. } => return None,
     };
     Some(extent)
+}
+
+/// Each slot range `instr` reads, with exact widths.
+pub(crate) fn instruction_src_extents(instr: &Instruction, consts: &ConstPool) -> Vec<Slot> {
+    let mut reads = Vec::new();
+    for_each_src_extent(instr, consts, |extent| reads.push(extent.slot));
+    reads
 }
 
 /// Hand each slot range `instr` reads to `visit`, with exact widths.
@@ -2596,7 +2660,7 @@ mod tests {
         for _ in 0..8 {
             x = arena.alloc(Node::Sin(x));
         }
-        let mut tangent = crate::arena::Dag::new(arena, x);
+        let mut tangent = Dag::new(arena, x);
         tangent.rewrite_in_place(crate::tangent::tangent_wrt_states);
         let (ir, split) = TypedIr::from_dag_split_eval(tangent.as_ref());
         assert_eq!(ir.buffer_size() - split.primal_buffer_size, 8);

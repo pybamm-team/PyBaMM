@@ -13,6 +13,7 @@ __all__ = [
     "CompiledFunction",
     "CompiledJacobian",
     "CompiledModel",
+    "DagView",
     "Expr",
     "ExprGraph",
     "IntegrationError",
@@ -91,6 +92,74 @@ class _JacobianStats(TypedDict):
     split_eval_raw_instructions: int
     split_eval_dispatch_count: int
     branch_block_lens: tuple[int, ...]
+
+# `(id, kind, detail, width, children)` of one node.
+_NodeRow: TypeAlias = tuple[int, str, str, int, list[int]]
+# A buffer window, `(offset, length)`.
+_Window: TypeAlias = tuple[int, int]
+# `(op, detail, writes, reads, deps, node)` of one instruction.
+_InstructionRow: TypeAlias = tuple[
+    str, str, _Window | None, list[_Window], list[int], int | None
+]
+
+class _Tape(TypedDict):
+    """The tape returned by :meth:`DagView.tape`, instructions in evaluation order."""
+
+    instructions: list[_InstructionRow]
+    buffer_size: int
+    output: _Window
+    tangent_start: int | None
+
+_Stage: TypeAlias = Literal["built", "simplified", "jvp_y", "jvp_p"]
+
+@final
+class DagView:
+    """An expression graph at one compilation stage, holding only what its roots reach."""
+
+    @property
+    def stage(self) -> _Stage:
+        """The stage: ``"built"``, ``"simplified"``, ``"jvp_y"`` or ``"jvp_p"``."""
+
+    @property
+    def roots(self) -> list[int]:
+        """Each root's node in this view, in the order the roots were given."""
+
+    @property
+    def tracked(self) -> list[int]:
+        """Each tracked node's node in this view, in the order they were given."""
+
+    @property
+    def tracked_tangents(self) -> list[int]:
+        """At a tangent stage, each tracked node's tangent in this view; otherwise empty."""
+
+    def nodes(self) -> list[_NodeRow]:
+        """``(id, kind, detail, width, children)`` of each node the roots reach, children
+        first."""
+
+    def node_values(
+        self,
+        t: float,
+        y: _RealVector,
+        y_dot: _RealVector,
+        inputs: _RealVector,
+        vy: _RealVector | None = None,
+        vp: _RealVector | None = None,
+    ) -> list[_FloatArray | None]:
+        """The value of each node the roots reach at one point, in :meth:`nodes` order;
+        ``None`` for a constant matrix.
+
+        A tangent stage also reads the seeds ``vy`` (states) or ``vp`` (parameters, by
+        registration index).
+        """
+
+    def tape(self) -> _Tape:
+        """The tape the first root compiles to; a tangent stage's is split into primal and
+        tangent sections, as the Jacobian sweep runs it.
+
+        Each instruction is ``(op, detail, writes, reads, deps, node)``: windows are
+        ``(offset, length)``, ``writes`` is ``None`` for a ``Dispatch``, ``deps`` are the
+        earlier instructions it reads from, and ``node`` the node it lowers, when known.
+        """
 
 @final
 class ExprGraph:
@@ -214,6 +283,18 @@ class ExprGraph:
         """Evaluate ``expr`` as built, without simplifying it first.
 
         A test/debug helper; the buffers may be longer than ``expr`` reads, not shorter.
+        """
+
+    def view(
+        self,
+        roots: Sequence[Expr],
+        stage: _Stage = "built",
+        track: Sequence[Expr] | None = None,
+    ) -> DagView:
+        """The graph ``roots`` reach at a compilation ``stage``, carrying ``track`` along.
+
+        Tracked nodes survive every rewrite, so a caller can find them again; a tangent
+        stage also tracks their tangents.
         """
 
     def compile(

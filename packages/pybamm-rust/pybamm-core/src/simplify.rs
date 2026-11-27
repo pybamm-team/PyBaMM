@@ -458,7 +458,7 @@ pub fn dce(dag: DagRef<'_>) -> Dag {
 }
 
 /// The nodes `roots` reach, copied in order into a new arena, and where each went.
-fn copy_reachable(arena: &Arena, roots: &[NodeId]) -> (Arena, NodeMap<NodeId>) {
+pub fn copy_reachable(arena: &Arena, roots: &[NodeId]) -> (Arena, NodeMap<NodeId>) {
     let mut new_arena = Arena::new();
     let mut old_to_new: NodeMap<NodeId> = NodeMap::new(arena.len());
     for old_id in arena.topological_order_of(roots.iter().copied()) {
