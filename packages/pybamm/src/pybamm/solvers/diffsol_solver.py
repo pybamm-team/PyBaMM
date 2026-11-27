@@ -10,7 +10,6 @@ import pybamm
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.idaklu_solver import _state_sensitivities
 from pybamm.solvers.observation import OutputAssembly
-from pybamm.solvers.rust_lowering import RustModelLowering
 
 # Native handles and set-up products that the next set_up() rebuilds
 _REBUILDABLE_STATE_KEYS = (
@@ -291,8 +290,6 @@ class DiffsolSolver(pybamm.BaseSolver):
 
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
-            if not ics_only:
-                self._prepare_solver(model)
         except NotImplementedError as error:
             # The lowering's advice to use a CasADi model needs a solver that takes one
             raise NotImplementedError(
@@ -302,14 +299,13 @@ class DiffsolSolver(pybamm.BaseSolver):
 
         return base_set_up_return
 
-    def _prepare_solver(self, model):
+    def _prepare_integrator(self, model, compiled):
         """Prepare the diffsol integrator over the model's ``CompiledModel``."""
-        lowering = RustModelLowering.current(model)
-        self._rust_model = lowering.compiled
+        self._rust_model = compiled
         # Time-integral outputs lower to their integrand; the sum runs in the assembly
         self._output_assembly = OutputAssembly.dense(
             self.output_variables,
-            lowering.output_lens,
+            [output.output_len for output in compiled.outputs],
             time_integrals=self._time_integral_vars,
         )
 
@@ -327,8 +323,7 @@ class DiffsolSolver(pybamm.BaseSolver):
                 sensitivity_error_control=self._options["sensitivity_error_control"],
             )
         except ValueError as error:
-            # The binding rejects an invalid tolerance or option, or an event reading
-            # y_dot, with ValueError
+            # The binding rejects an invalid tolerance or option with ValueError
             raise pybamm.SolverError(str(error)) from error
 
     def _integrate(
