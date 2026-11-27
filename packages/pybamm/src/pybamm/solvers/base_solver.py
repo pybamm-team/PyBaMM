@@ -293,6 +293,105 @@ class BaseSolver:
         )
         lowering.bind_evaluators(rhs_jacobian=self.uses_rhs_jacobian)
 
+    def _set_up_part_evaluators(
+        self,
+        model: pybamm.BaseModel,
+        vars_for_processing: dict,
+        terminate_events: list,
+        casadi_switch_events: list,
+    ) -> None:
+        """Convert the right-hand side, algebraic equations and both together, each apart.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        vars_for_processing : dict
+            The variables the conversion uses.
+        terminate_events : list
+            The converted termination events.
+        casadi_switch_events : list
+            The converted switch events of the CasADi solver's "fast with events".
+        """
+        rhs, jac_rhs, jacp_rhs, jac_rhs_action = process(
+            model.concatenated_rhs,
+            "RHS",
+            vars_for_processing,
+            use_jacobian=model.use_jacobian and self.uses_rhs_jacobian,
+        )
+
+        algebraic, jac_algebraic, jacp_algebraic, jac_algebraic_action = process(
+            model.concatenated_algebraic, "algebraic", vars_for_processing
+        )
+
+        # combine rhs and algebraic functions
+        if len(model.rhs) == 0:
+            rhs_algebraic = model.concatenated_algebraic
+        elif len(model.algebraic) == 0:
+            rhs_algebraic = model.concatenated_rhs
+        else:
+            rhs_algebraic = pybamm.NumpyConcatenation(
+                model.concatenated_rhs, model.concatenated_algebraic
+            )
+
+        (
+            rhs_algebraic,
+            jac_rhs_algebraic,
+            jacp_rhs_algebraic,
+            jac_rhs_algebraic_action,
+        ) = process(rhs_algebraic, "rhs_algebraic", vars_for_processing)
+
+        model.rhs_eval = rhs
+        model.algebraic_eval = algebraic
+        model.rhs_algebraic_eval = rhs_algebraic
+
+        model.terminate_events_eval = terminate_events
+
+        model.jac_rhs_eval = jac_rhs
+        model.jac_rhs_action_eval = jac_rhs_action
+        model.jacp_rhs_eval = jacp_rhs
+
+        model.jac_algebraic_eval = jac_algebraic
+        model.jac_algebraic_action_eval = jac_algebraic_action
+        model.jacp_algebraic_eval = jacp_algebraic
+
+        model.jac_rhs_algebraic_eval = jac_rhs_algebraic
+        model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
+        model.jacp_rhs_algebraic_eval = jacp_rhs_algebraic
+
+        # The functions the CasADi solvers and CasADi root method read
+        if isinstance(
+            self._root_method_for(model), pybamm.CasadiAlgebraicSolver
+        ) or isinstance(
+            self,
+            pybamm.CasadiSolver | pybamm.CasadiAlgebraicSolver,
+        ):
+            rhs, algebraic = (
+                cast(casadi.Function, rhs),
+                cast(casadi.Function, algebraic),
+            )
+            # can use DAE solver to solve model with algebraic equations only
+            if len(model.rhs) > 0:
+                t_casadi = vars_for_processing["t_casadi"]
+                y_casadi = vars_for_processing["y_casadi"]
+                p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
+                rhs_eval = rhs(t_casadi, y_casadi, p_casadi_stacked)
+                if model.is_standard_form_dae:
+                    explicit_rhs = rhs_eval
+                else:
+                    M_ode = to_casadi_dm(
+                        model.mass_matrix.entries[: model.len_rhs, : model.len_rhs]
+                    )
+                    explicit_rhs = casadi.solve(M_ode, rhs_eval)
+                model.casadi_rhs = casadi.Function(
+                    "rhs", [t_casadi, y_casadi, p_casadi_stacked], [explicit_rhs]
+                )
+            model.casadi_switch_events = casadi_switch_events
+            model.casadi_algebraic = algebraic
+            model.casadi_sensitivities = jacp_rhs_algebraic
+            model.casadi_sensitivities_rhs = jacp_rhs
+            model.casadi_sensitivities_algebraic = jacp_algebraic
+
     def set_up(
         self,
         model: pybamm.BaseModel,
@@ -361,43 +460,6 @@ class BaseSolver:
             if processed_time_integral is not None:
                 self._time_integral_vars[key] = processed_time_integral
 
-        rust = model.convert_to_format == "rust"
-        if rust:
-            # Set from the CompiledModel's views below
-            rhs = jac_rhs = jacp_rhs = jac_rhs_action = None
-            algebraic = jac_algebraic = jacp_algebraic = jac_algebraic_action = None
-            rhs_algebraic = jac_rhs_algebraic = jacp_rhs_algebraic = (
-                jac_rhs_algebraic_action
-            ) = None
-        else:
-            rhs, jac_rhs, jacp_rhs, jac_rhs_action = process(
-                model.concatenated_rhs,
-                "RHS",
-                vars_for_processing,
-                use_jacobian=model.use_jacobian and self.uses_rhs_jacobian,
-            )
-
-            algebraic, jac_algebraic, jacp_algebraic, jac_algebraic_action = process(
-                model.concatenated_algebraic, "algebraic", vars_for_processing
-            )
-
-            # combine rhs and algebraic functions
-            if len(model.rhs) == 0:
-                rhs_algebraic = model.concatenated_algebraic
-            elif len(model.algebraic) == 0:
-                rhs_algebraic = model.concatenated_rhs
-            else:
-                rhs_algebraic = pybamm.NumpyConcatenation(
-                    model.concatenated_rhs, model.concatenated_algebraic
-                )
-
-            (
-                rhs_algebraic,
-                jac_rhs_algebraic,
-                jacp_rhs_algebraic,
-                jac_rhs_algebraic_action,
-            ) = process(rhs_algebraic, "rhs_algebraic", vars_for_processing)
-
         (
             casadi_switch_events,
             terminate_events,
@@ -406,69 +468,18 @@ class BaseSolver:
             discontinuity_events,
             discontinuity_periods,
         ) = self._set_up_events(model, inputs, vars_for_processing)
-
-        # Add the solver attributes
-        model.rhs_eval = rhs
-        model.algebraic_eval = algebraic
-        model.rhs_algebraic_eval = rhs_algebraic
-
-        model.terminate_events_eval = terminate_events
         model.interpolant_extrapolation_events_eval = interpolant_extrapolation_events
         model.discontinuity_events_eval = discontinuity_events
         model.discontinuity_periods_eval = discontinuity_periods
         model.t_discon_constant_symbols = t_discon_constant_symbols
 
-        model.jac_rhs_eval = jac_rhs
-        model.jac_rhs_action_eval = jac_rhs_action
-        model.jacp_rhs_eval = jacp_rhs
-
-        model.jac_algebraic_eval = jac_algebraic
-        model.jac_algebraic_action_eval = jac_algebraic_action
-        model.jacp_algebraic_eval = jacp_algebraic
-
-        model.jac_rhs_algebraic_eval = jac_rhs_algebraic
-        model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
-        model.jacp_rhs_algebraic_eval = jacp_rhs_algebraic
-
+        rust = model.convert_to_format == "rust"
         if rust:
             self._set_up_rust_model(model, inputs[0])
-
-        # Save CasADi functions for the CasADi solver
-        # Save CasADi functions for solvers that use CasADi
-        # Note: when we pass to casadi the ode part of the problem must be in
-        if isinstance(
-            self._root_method_for(model), pybamm.CasadiAlgebraicSolver
-        ) or isinstance(
-            self,
-            pybamm.CasadiSolver | pybamm.CasadiAlgebraicSolver,
-        ):
-            # Never a rust model: CasADi solvers convert it, and it gets a
-            # NonlinearSolver in place of a CasADi root method
-            rhs, algebraic = (
-                cast(casadi.Function, rhs),
-                cast(casadi.Function, algebraic),
+        else:
+            self._set_up_part_evaluators(
+                model, vars_for_processing, terminate_events, casadi_switch_events
             )
-            # can use DAE solver to solve model with algebraic equations only
-            if len(model.rhs) > 0:
-                t_casadi = vars_for_processing["t_casadi"]
-                y_casadi = vars_for_processing["y_casadi"]
-                p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
-                rhs_eval = rhs(t_casadi, y_casadi, p_casadi_stacked)
-                if model.is_standard_form_dae:
-                    explicit_rhs = rhs_eval
-                else:
-                    M_ode = to_casadi_dm(
-                        model.mass_matrix.entries[: model.len_rhs, : model.len_rhs]
-                    )
-                    explicit_rhs = casadi.solve(M_ode, rhs_eval)
-                model.casadi_rhs = casadi.Function(
-                    "rhs", [t_casadi, y_casadi, p_casadi_stacked], [explicit_rhs]
-                )
-            model.casadi_switch_events = casadi_switch_events
-            model.casadi_algebraic = algebraic
-            model.casadi_sensitivities = jacp_rhs_algebraic
-            model.casadi_sensitivities_rhs = jacp_rhs
-            model.casadi_sensitivities_algebraic = jacp_algebraic
 
         # if output_variables specified then convert functions to casadi
         # expressions for evaluation within the respective solver
@@ -2693,41 +2704,36 @@ def process(
     elif model.convert_to_format == "rust":
         from pybamm.solvers.rust_evaluator import RustEvaluator
 
+        if use_state_derivatives:
+            raise pybamm.SolverError(
+                f"'{name}' cannot read y_dot on a Rust model, whose termination "
+                "events alone do, in its CompiledModel"
+            )
         if return_jacp_stacked and model.calculate_sensitivities:
             raise pybamm.SolverError(
                 "return_jacp_stacked is not supported for convert_to_format='rust'. "
                 "Use the per-parameter tuple returned by jacp instead."
             )
-
         report(f"Converting {name} to Rust")
-        input_names = vars_for_processing["input_names"]
-        lowering = RustModelLowering.of(model, input_names)
-        graph = lowering.graph
-        cf = lowering.function(symbol, name, allow_y_dot=use_state_derivatives)
+        lowering = RustModelLowering.of(model, vars_for_processing["input_names"])
+        cf = lowering.function(symbol, name)
         func = RustEvaluator(cf, "func")
-
+        # Derived from the function on its first call
+        jac = RustEvaluator(cf, "jac") if use_jacobian else None
+        jac_action = None
         if model.calculate_sensitivities:
             report(
                 f"Calculating sensitivities for {name} with respect "
                 f"to parameters {model.calculate_sensitivities} using Rust"
             )
-            # The graph's registry numbers the parameters; `input_names` only filters
-            sens_indices = []
-            for p in model.calculate_sensitivities:
-                index = graph.input_index(p)
-                if index is not None and p in input_names:
-                    sens_indices.append(index)
+            sens_indices = [
+                cast(int, lowering.graph.input_index(p))
+                for p in model.calculate_sensitivities
+                if p in lowering.input_name_order
+            ]
             jacp = RustEvaluator(cf, "jacp", sens_indices=sens_indices)
         else:
             jacp = None
-
-        if use_jacobian:
-            report(f"Calculating jacobian for {name} using Rust")
-            jac = RustEvaluator(cf, "jac")
-            jac_action = RustEvaluator(cf, "jac_action")
-        else:
-            jac = None
-            jac_action = None
 
     elif model.convert_to_format != "casadi":
         y = vars_for_processing["y"]

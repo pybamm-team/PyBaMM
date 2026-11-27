@@ -578,7 +578,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
         return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
-    def _set_up_rust(self, model, y0):
+    def _set_up_rust(self, model):
         """Set up the integrator over the model's ``CompiledModel``."""
         options = self._validate_rust_compatibility(model)
         lowering = RustModelLowering.current(model)
@@ -638,7 +638,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             "rust_evaluators": [
                 rust_model.evaluator() for _ in range(options["num_solvers"])
             ],
-            "number_of_states": len(y0),
+            "number_of_states": rust_model.n_states,
             "number_of_inputs": rust_model.n_inputs,
             "number_of_sensitivity_parameters": rust_model.n_sens_params,
             "sensitivity_names": sensitivity_names,
@@ -717,8 +717,15 @@ class IDAKLUSolver(pybamm.BaseSolver):
         if ics_only:
             return base_set_up_return
 
+        # IDA needs a state to integrate; its C++ set-up would crash without one
+        if model.len_rhs_and_alg == 0:
+            raise pybamm.SolverError(
+                f"IDAKLUSolver cannot integrate '{model.name}', which has no states; "
+                "use pybamm.DummySolver"
+            )
+
         if model.convert_to_format == "rust":
-            self._set_up_rust(model, y0)
+            self._set_up_rust(model)
             return base_set_up_return
 
         if model.convert_to_format != "casadi":
