@@ -89,11 +89,9 @@ class VariableObserver(ABC):
     def leaves(self) -> list:
         """The variable's per-sub-solution evaluable leaves, in solve order."""
 
+    @abstractmethod
     def with_leaves(self, leaves: list) -> VariableObserver:
         """An observer of this kind over ``leaves``, one per sub-solution."""
-        raise NotImplementedError(
-            f"{type(self).__name__} cannot be rebuilt over other leaves"
-        )
 
     def segments(
         self,

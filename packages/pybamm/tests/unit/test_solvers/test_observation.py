@@ -207,7 +207,7 @@ class TestNativeReading:
 
         assert solution["w"]._observer.leaves[0] is leaf
 
-    def test_rebinding_leaves_how_a_solution_without_yps_is_read(self):
+    def test_setting_up_again_leaves_how_a_solution_without_yps_is_read(self):
         model = _rust_decay_model(2)
         solver = pybamm.IDAKLUSolver(options={"hermite_interpolation": False})
         solution = solver.solve(model, [0, 1])
@@ -219,6 +219,46 @@ class TestNativeReading:
 
         assert isinstance(solution["w"]._observer, NativeObserver)
         np.testing.assert_array_equal(solution["w"].entries, before)
+
+    def test_a_variable_given_a_new_expression_is_read_afresh(self):
+        model = _rust_decay_model(2)
+        before = pybamm.IDAKLUSolver().solve(model, [0, 1])["w"].entries
+
+        model.update_processed_variables({"w": model.get_processed_variable("w") * 2})
+        after = pybamm.IDAKLUSolver().solve(model, [0, 1])["w"].entries
+
+        np.testing.assert_allclose(after, 2 * before)
+
+    def test_inputs_in_another_order_read_through_the_same_graph(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -pybamm.InputParameter("k") * u}
+        model.initial_conditions = {u: 1}
+        model.variables = {"w": pybamm.InputParameter("c") * u}
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = "rust"
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 1], inputs={"c": 2, "k": 1})
+        lowering = RustModelLowering.current(model)
+
+        reordered = pybamm.Solution(
+            solution.all_ts, solution.all_ys, solution.all_models, [{"k": 1, "c": 2}]
+        )
+
+        np.testing.assert_allclose(reordered["w"].entries, solution["w"].entries)
+        assert RustModelLowering.current(model) is lowering
+
+    def test_observing_an_input_the_model_lacks_leaves_its_graph_alone(self):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        solution = sim.solve([0, 600])
+        lowering = RustModelLowering.current(sim.built_model)
+
+        with pytest.raises(pybamm.SolverError, match=r"'other' is not one of"):
+            solution.observe(pybamm.InputParameter("other") * pybamm.t)
+
+        assert lowering.graph.input_index("other") is None
+        assert solution["Voltage [V]"].entries.size > 0
+        assert RustModelLowering.current(sim.built_model) is lowering
+        assert lowering.compiled is not None
 
     def test_a_model_copy_reads_through_a_graph_of_its_own(self):
         model = _rust_decay_model(2)

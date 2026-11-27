@@ -181,6 +181,9 @@ def build_variables(
 class _NativeSegment:
     """One segment's native leaves, compiled on its model's Rust graph.
 
+    Each is cached by the expression it compiles as well as its name, as a name
+    may come to mean another expression.
+
     Parameters
     ----------
     lowering : :class:`pybamm.solvers.rust_lowering.RustModelLowering`
@@ -198,7 +201,7 @@ class _NativeSegment:
     ) -> pybamm.ProcessedVariableTimeIntegral | None:
         """The time integral ``var_pybamm`` reads, or None, found on first use."""
         return self.lowering.cached(
-            ("time integral", name, self.n_states),
+            ("time integral", name, var_pybamm.id, self.n_states),
             lambda: pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
                 var_pybamm, self.n_states
             ),
@@ -217,12 +220,16 @@ class _NativeSegment:
             leaf = self.lowering.function(integrand, name, n_states=self.n_states)
             return leaf, integrand, time_integral
 
-        return self.lowering.cached(("leaf", name, self.n_states), build)
+        return self.lowering.cached(("leaf", name, var_pybamm.id, self.n_states), build)
 
     def shared_leaf(self, vars_pybamm: dict[str, pybamm.Symbol]) -> object:
         """One tape over a set of variables, compiled on first use."""
         return self.lowering.cached(
-            ("set", tuple(vars_pybamm), self.n_states),
+            (
+                "set",
+                tuple((name, var.id) for name, var in vars_pybamm.items()),
+                self.n_states,
+            ),
             lambda: self.lowering.outputs_function(vars_pybamm, n_states=self.n_states),
         )
 
@@ -236,7 +243,7 @@ class _NativeSegment:
         # Its states are the integral's values
         n_integral = time_integral.sum_node.evaluate_for_shape().shape[0]
         return self.lowering.cached(
-            ("post sum", name),
+            ("post sum", name, post_sum_node.id),
             lambda: self.lowering.function(
                 post_sum_node, "post_sum", n_states=n_integral
             ),
@@ -251,13 +258,24 @@ def _native_segments(solution: pybamm.Solution) -> list[_NativeSegment] | None:
     placeholder_states = _placeholder_states(solution)
     return [
         _NativeSegment(
-            RustModelLowering.of(model, inputs),
+            _lowering_for(model, inputs),
             ys.shape[0] if placeholder_states is None else placeholder_states[i],
         )
         for i, (model, ys, inputs) in enumerate(
             zip(models, solution.all_ys, solution.all_inputs, strict=True)
         )
     ]
+
+
+def _lowering_for(model: pybamm.BaseModel, inputs: dict) -> RustModelLowering:
+    """The model's lowering, when it has every input in ``inputs``.
+
+    Leaves take their inputs by name, so the order of the names does not matter.
+    """
+    lowering = RustModelLowering.current(model)
+    if lowering is not None and set(lowering.input_name_order) == set(inputs):
+        return lowering
+    return RustModelLowering.of(model, inputs)
 
 
 def _placeholder_states(solution: pybamm.Solution) -> list[int] | None:
