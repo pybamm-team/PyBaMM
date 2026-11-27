@@ -20,7 +20,6 @@ from scipy.interpolate import CubicHermiteSpline
 from scipy.sparse import csc_matrix
 
 import pybamm
-from pybamm.solvers.observation import ObserverCache
 from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import NativeObserver
 from tests import (
@@ -3606,7 +3605,7 @@ class TestIDAKLUNativeObservation:
         name = "Terminal voltage [V]"
         vars_pybamm = [m.get_processed_variable_or_event(name) for m in sol.all_models]
         rust_fns = [
-            ObserverCache.of(m).native_leaf(name, vp)[0]
+            RustModelLowering.current(m).function(vp, name)
             for m, vp in zip(sol.all_models, vars_pybamm, strict=True)
         ]
         pv = pybamm.process_variable(

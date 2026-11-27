@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pybamm.rust import ExprGraph
-from pybamm.solvers.observation import ObserverCache
+from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import chain_rule_sensitivities
 
 # Default tolerances split the backends' step sequences on D_n; 1e-11 converges both.
@@ -91,10 +91,11 @@ class TestSingleVariableNative:
         model = pybamm.lithium_ion.SPM()
         sol = _native_idaklu_sim(model).solve([0, 600])
         leaf = sol["Terminal voltage [V]"]._observer.leaves[0]
-        cache = ObserverCache.of(sol.all_models[0])
-        assert cache._native_leaves["Terminal voltage [V]"][0] is leaf
+        graph = RustModelLowering.current(sol.all_models[0]).graph
+        nodes = graph.n_nodes
         sol.update("Terminal voltage [V]")
         assert sol["Terminal voltage [V]"]._observer.leaves[0] is leaf
+        assert graph.n_nodes == nodes
 
     def test_a_time_derivative_needs_y_dot(self):
         import pybamm
@@ -323,23 +324,22 @@ class TestObservationCacheAcrossSolves:
         sol2 = sim.solve([0, 600])
         v2 = sol2["Terminal voltage [V]"]
 
-        cache = ObserverCache.of(sol1.all_models[0])
+        lowering = RustModelLowering.current(sol1.all_models[0])
         assert sol2.all_models[0] is sol1.all_models[0]
-        assert cache.rust_model is sim._solver._setup["rust_model"]
+        assert lowering.compiled is sim._solver._setup["rust_model"]
         assert v2._observer.leaves[0] is v1._observer.leaves[0]
 
     def test_retained_graph_stops_growing(self):
         sim = self._sim()
         sol1 = sim.solve([0, 600])
         _ = sol1["Terminal voltage [V]"]
-        cache = ObserverCache.of(sol1.all_models[0])._native_leaves
-        nodes_after_first = sim._solver._setup["rust_model"].graph.n_nodes
-        cache_len_after_first = len(cache)
+        graph = sim._solver._setup["rust_model"].graph
+        nodes_after_first = graph.n_nodes
 
         sol2 = sim.solve([0, 600])
         _ = sol2["Terminal voltage [V]"]
-        assert sim._solver._setup["rust_model"].graph.n_nodes == nodes_after_first
-        assert len(cache) == cache_len_after_first
+        assert RustModelLowering.current(sol2.all_models[0]).graph is graph
+        assert graph.n_nodes == nodes_after_first
 
     def test_discrete_time_sum_across_two_solves(self):
         import pybamm
@@ -371,9 +371,7 @@ class TestObservationCacheAcrossSolves:
         sol_c = pybamm.IDAKLUSolver().solve(model_c, t_eval=[0, 1], t_interp=data_times)
         np.testing.assert_allclose(val1, sol_c["dts"](), rtol=1e-6, atol=1e-8)
 
-        time_integral = ObserverCache.of(model)._time_integrals["dts"]
-        assert sol2["dts"].time_integral is time_integral
-        assert sol1["dts"].time_integral is time_integral
+        assert sol2["dts"].time_integral is sol1["dts"].time_integral
 
     def test_pickle_round_trip_after_observe(self):
         import pickle
@@ -444,16 +442,15 @@ class TestBatchedNativeObservation:
 
     def test_the_set_is_compiled_once_and_reused(self):
         solution = self._experiment_solution()
-        cache = ObserverCache.of(solution.all_models[0])
-        graph = cache.rust_model.graph
+        graph = RustModelLowering.current(solution.all_models[0]).graph
 
         solution.update(self.NAMES)
-        sets = dict(cache._native_sets)
+        function = solution[self.NAMES[0]]._observer.leaves[0]._shared.function
         nodes = graph.n_nodes
-        assert tuple(self.NAMES) in sets
 
         solution.update(self.NAMES)
-        assert cache._native_sets == sets
+        leaf = solution[self.NAMES[0]]._observer.leaves[0]
+        assert leaf._shared.function is function
         assert graph.n_nodes == nodes
 
     def test_a_time_integral_keeps_the_per_name_path(self):

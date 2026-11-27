@@ -4,24 +4,22 @@ import numpy as np
 import pytest
 
 import pybamm
-from pybamm.solvers.observation import _native_caches
+from pybamm.solvers.observation import _native_segments
+
+
+def _read(solution, native):
+    """``solution``, read natively or, by marking its models CasADi, through CasADi."""
+    if not native:
+        for model in solution.all_models:
+            model.convert_to_format = "casadi"
+    return solution
 
 
 def _solve(solver_cls, native, model_cls=pybamm.lithium_ion.SPM, **opts):
     model = model_cls()
     model.convert_to_format = "rust"
-    solver = solver_cls(**opts)
-    # The instance attribute survives the shallow solver.copy() Simulation performs.
-    solver._observes_via_compiled_model = native
-    sim = pybamm.Simulation(model, solver=solver)
-    return sim.solve([0, 3600])
-
-
-def _native_idaklu(native=True):
-    """An IDAKLUSolver observing natively (``native=True``) or through CasADi."""
-    solver = pybamm.IDAKLUSolver()
-    solver._observes_via_compiled_model = native
-    return solver
+    sim = pybamm.Simulation(model, solver=solver_cls(**opts))
+    return _read(sim.solve([0, 3600]), native)
 
 
 SOLVERS = [
@@ -70,7 +68,7 @@ class TestZeroCopyStateTrajectory:
         self, solver_name, solver_cls, native_opts
     ):
         sol = _solve(solver_cls, native=True, **native_opts)
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         for ys in sol.all_ys:
             arr = np.asarray(ys)
             assert arr.ndim == 2
@@ -84,7 +82,7 @@ class TestZeroCopyStateTrajectory:
         # Each stepped segment is consumed by its own eval_trajectory.
         model = pybamm.lithium_ion.SPM()
         model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model, solver=_native_idaklu())
+        sim = pybamm.Simulation(model, solver=pybamm.IDAKLUSolver())
         for _ in range(3):
             sim.step(360)
         for ys in sim.solution.all_ys:
@@ -121,12 +119,13 @@ class TestTimeIntegralParity:
             )
             solver = solver_cls(**native_opts)
             model.convert_to_format = "rust"
-            solver._observes_via_compiled_model = native
-            return pybamm.Simulation(model, solver=solver).solve([0, 3600])
+            return _read(
+                pybamm.Simulation(model, solver=solver).solve([0, 3600]), native
+            )
 
         native_sol = _build(native=True)
         casadi_sol = _build(native=False)
-        assert _native_caches(native_sol) is not None
+        assert _native_segments(native_sol) is not None
         native_entries = native_sol["Integrated current [A.s]"].entries
         assert native_entries.shape == (1,), (
             f"Expected scalar shape (1,) for time-integral output, got {native_entries.shape}"
@@ -143,23 +142,23 @@ class TestSteppedSolutionParity:
     def test_stepping_addition_parity(self):
         model = pybamm.lithium_ion.SPM()
         model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model, solver=_native_idaklu())
+        sim = pybamm.Simulation(model, solver=pybamm.IDAKLUSolver())
         for _ in range(5):
             sim.step(360)
         native_v = sim.solution["Terminal voltage [V]"].entries
 
         cmodel = pybamm.lithium_ion.SPM()
         cmodel.convert_to_format = "rust"
-        csim = pybamm.Simulation(cmodel, solver=_native_idaklu(native=False))
+        csim = pybamm.Simulation(cmodel, solver=pybamm.IDAKLUSolver())
         for _ in range(5):
             csim.step(360)
-        casadi_v = csim.solution["Terminal voltage [V]"].entries
+        casadi_v = _read(csim.solution, native=False)["Terminal voltage [V]"].entries
         np.testing.assert_allclose(native_v, casadi_v, rtol=1e-8, atol=1e-10)
 
     def test_first_last_state_parity(self):
         model = pybamm.lithium_ion.SPM()
         model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model, solver=_native_idaklu())
+        sim = pybamm.Simulation(model, solver=pybamm.IDAKLUSolver())
         sol = sim.solve([0, 3600])
         # Observation must still work through first/last_state, which carry the context.
         assert sol.first_state["Terminal voltage [V]"].entries.size >= 1
@@ -174,10 +173,10 @@ class TestSteppedSolutionParity:
         sim = pybamm.Simulation(
             model,
             experiment=experiment,
-            solver=_native_idaklu(),
+            solver=pybamm.IDAKLUSolver(),
         )
         sol = sim.solve()
-        assert _native_caches(sol) is not None, (
+        assert _native_segments(sol) is not None, (
             "Experiment solution does not read natively"
         )
         native_v = sol["Terminal voltage [V]"].entries
@@ -185,9 +184,9 @@ class TestSteppedSolutionParity:
         cmodel = pybamm.lithium_ion.SPM()
         cmodel.convert_to_format = "rust"
         csim = pybamm.Simulation(
-            cmodel, experiment=experiment, solver=_native_idaklu(native=False)
+            cmodel, experiment=experiment, solver=pybamm.IDAKLUSolver()
         )
-        csol = csim.solve()
+        csol = _read(csim.solve(), native=False)
         np.testing.assert_allclose(
             native_v, csol["Terminal voltage [V]"].entries, rtol=1e-7, atol=1e-9
         )
@@ -202,15 +201,14 @@ def test_multistep_time_integral_parity():
         )
         solver = pybamm.IDAKLUSolver()
         model.convert_to_format = "rust"
-        solver._observes_via_compiled_model = native
         sim = pybamm.Simulation(model, solver=solver)
         for _ in range(3):
             sim.step(360)
-        return sim.solution
+        return _read(sim.solution, native)
 
     native_sol = _build(native=True)
     casadi_sol = _build(native=False)
-    assert _native_caches(native_sol) is not None
+    assert _native_segments(native_sol) is not None
     nv = native_sol["Integrated current [A.s]"].entries
     cv = casadi_sol["Integrated current [A.s]"].entries
     assert nv.shape == (1,), f"expected single scalar, got shape {nv.shape}"
@@ -230,14 +228,14 @@ class TestDiscreteTimeSumParity:
             )
             solver = pybamm.IDAKLUSolver()
             model.convert_to_format = "rust"
-            solver._observes_via_compiled_model = native
-            return pybamm.Simulation(model, solver=solver).solve(
+            solution = pybamm.Simulation(model, solver=solver).solve(
                 t_eval=[0, 3600], t_interp=discrete_times
             )
+            return _read(solution, native)
 
         native_sol = _build(native=True)
         casadi_sol = _build(native=False)
-        assert _native_caches(native_sol) is not None
+        assert _native_segments(native_sol) is not None
         nv = native_sol["DT sum"].entries
         cv = casadi_sol["DT sum"].entries
         assert nv.shape == (1,), f"expected a single scalar, got shape {nv.shape}"
@@ -254,7 +252,7 @@ class TestNativeInputParity:
             param = model.default_parameter_values
             param["Current function [A]"] = pybamm.InputParameter("I")
             sim = pybamm.Simulation(
-                model, parameter_values=param, solver=_native_idaklu()
+                model, parameter_values=param, solver=pybamm.IDAKLUSolver()
             )
             return sim.solve(
                 [0, 3600],
@@ -263,7 +261,7 @@ class TestNativeInputParity:
             )
 
         sol = _build(calculate_sensitivities=False)
-        assert _native_caches(sol) is not None
+        assert _native_segments(sol) is not None
         v = sol["Terminal voltage [V]"]
         assert len(sol.all_inputs[0]) > 0
         with pytest.raises(ValueError, match=r"calculate_sensitivities"):
@@ -280,13 +278,12 @@ class TestNativeInputParity:
             param = model.default_parameter_values
             param["Current function [A]"] = pybamm.InputParameter("I")
             solver = pybamm.IDAKLUSolver()
-            solver._observes_via_compiled_model = native
             sim = pybamm.Simulation(model, parameter_values=param, solver=solver)
-            return sim.solve([0, 3600], inputs={"I": input_val})
+            return _read(sim.solve([0, 3600], inputs={"I": input_val}), native)
 
         native_sol = build(native=True)
         casadi_sol = build(native=False)
-        assert _native_caches(native_sol) is not None
+        assert _native_segments(native_sol) is not None
         np.testing.assert_allclose(
             native_sol["Terminal voltage [V]"].entries,
             casadi_sol["Terminal voltage [V]"].entries,
@@ -303,14 +300,14 @@ def test_dense_trajectory_parity(solver_cls):
         model = pybamm.lithium_ion.SPMe()
         model.convert_to_format = "rust"
         solver = solver_cls()
-        solver._observes_via_compiled_model = native
-        return pybamm.Simulation(model, solver=solver).solve(
+        solution = pybamm.Simulation(model, solver=solver).solve(
             t_eval=[0, 3600], t_interp=t_interp
         )
+        return _read(solution, native)
 
     native_sol = build(native=True)
     casadi_sol = build(native=False)
-    assert _native_caches(native_sol) is not None
+    assert _native_segments(native_sol) is not None
     assert native_sol["Terminal voltage [V]"].entries.shape[-1] == len(t_interp)
     for var in ("Terminal voltage [V]", "Electrolyte concentration [mol.m-3]"):
         np.testing.assert_allclose(

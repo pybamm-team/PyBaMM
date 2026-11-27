@@ -11,6 +11,7 @@ import scipy
 
 import pybamm
 from pybamm.solvers.observation import ObserverCache
+from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import (
     CasadiObserver,
     NativeObserver,
@@ -151,12 +152,13 @@ def _rust_decay_model(factor):
 
 
 class TestNativeReading:
-    def test_a_rust_solve_binds_its_compiled_model(self):
+    def test_a_rust_solve_reads_through_its_model_s_graph(self):
         model = _rust_decay_model(2)
         solver = pybamm.IDAKLUSolver()
         solution = solver.solve(model, [0, 1])
 
-        assert ObserverCache.of(model).rust_model is solver._setup["rust_model"]
+        lowering = RustModelLowering.current(model)
+        assert lowering.compiled is solver._setup["rust_model"]
         assert isinstance(solution["w"]._observer, NativeObserver)
         np.testing.assert_allclose(solution["w"].entries, 2 * solution["u"].entries)
 
@@ -197,18 +199,13 @@ class TestNativeReading:
 
         assert isinstance(solution["w"]._observer, CasadiObserver)
 
-    def test_setting_up_again_drops_the_previous_graph_s_tapes(self):
+    def test_setting_up_again_keeps_the_graph_s_tapes(self):
         model = _rust_decay_model(2)
-        pybamm.IDAKLUSolver().solve(model, [0, 1])["w"]
-        cache = ObserverCache.of(model)
-        cache.bind_rust_model(cache.rust_model)
-        assert "w" in cache._native_leaves
+        leaf = pybamm.IDAKLUSolver().solve(model, [0, 1])["w"]._observer.leaves[0]
 
-        solver = pybamm.IDAKLUSolver()
-        solver.set_up(model)
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 1])
 
-        assert cache.rust_model is solver._setup["rust_model"]
-        assert "w" not in cache._native_leaves
+        assert solution["w"]._observer.leaves[0] is leaf
 
     def test_rebinding_leaves_how_a_solution_without_yps_is_read(self):
         model = _rust_decay_model(2)
@@ -223,14 +220,17 @@ class TestNativeReading:
         assert isinstance(solution["w"]._observer, NativeObserver)
         np.testing.assert_array_equal(solution["w"].entries, before)
 
-    def test_a_model_copy_keeps_the_binding_and_its_tapes(self):
+    def test_a_model_copy_reads_through_a_graph_of_its_own(self):
         model = _rust_decay_model(2)
-        leaf = pybamm.IDAKLUSolver().solve(model, [0, 1])["w"]._observer.leaves[0]
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 1])
+        leaf = solution["w"]._observer.leaves[0]
 
-        cache = ObserverCache.of(model.new_copy())
+        copy = model.new_copy()
+        copied = pybamm.IDAKLUSolver().solve(copy, [0, 1])
 
-        assert cache.rust_model is ObserverCache.of(model).rust_model
-        assert cache._native_leaves["w"][0] is leaf
+        assert RustModelLowering.current(copy) is not RustModelLowering.current(model)
+        assert copied["w"]._observer.leaves[0] is not leaf
+        np.testing.assert_allclose(copied["w"].entries, solution["w"].entries)
 
 
 class _Variable:

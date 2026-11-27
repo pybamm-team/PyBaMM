@@ -89,6 +89,12 @@ class VariableObserver(ABC):
     def leaves(self) -> list:
         """The variable's per-sub-solution evaluable leaves, in solve order."""
 
+    def with_leaves(self, leaves: list) -> VariableObserver:
+        """An observer of this kind over ``leaves``, one per sub-solution."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot be rebuilt over other leaves"
+        )
+
     def segments(
         self,
         variable: pybamm.ProcessedVariable,
@@ -141,6 +147,9 @@ class CasadiObserver(VariableObserver):
     @property
     def leaves(self) -> list:
         return self._leaves
+
+    def with_leaves(self, leaves: list) -> CasadiObserver:
+        return CasadiObserver(leaves)
 
     def _serialise(self, idxs):
         """Serialised leaves for `idxs`, memoised by leaf identity.
@@ -286,6 +295,9 @@ class NativeObserver(VariableObserver):
     @property
     def leaves(self) -> list:
         return self._leaves
+
+    def with_leaves(self, leaves: list) -> NativeObserver:
+        return NativeObserver(leaves, self._placeholder_states)
 
     def _states(self, variable, idxs) -> list[npt.NDArray[np.float64]]:
         """The states of segments ``idxs``; zeros of that shape if none are stored."""
