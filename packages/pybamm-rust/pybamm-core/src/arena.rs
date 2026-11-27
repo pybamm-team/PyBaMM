@@ -264,6 +264,11 @@ impl Dag {
         self.root = root;
     }
 
+    /// The arena and root, apart.
+    pub(crate) fn into_parts(self) -> (Arena, NodeId) {
+        (self.arena, self.root)
+    }
+
     /// Borrow the pair.
     pub const fn as_ref(&self) -> DagRef<'_> {
         DagRef {
@@ -301,7 +306,8 @@ impl<'a> DagRef<'a> {
     }
 }
 
-/// How far into `y`, `y_dot` and the packed inputs the sub-DAG at a root reads.
+/// How far into `y`, `y_dot`, the packed inputs and the tangent seeds the sub-DAG at a root
+/// reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReadExtents {
     /// One past the highest element of `y` read.
@@ -310,13 +316,17 @@ pub struct ReadExtents {
     pub y_dot: Option<usize>,
     /// One past the highest packed input element read.
     pub inputs: usize,
+    /// One past the highest element of the state seed `dy` read.
+    pub seed_y: usize,
+    /// One past the highest parameter index of the parameter seed `dp` read.
+    pub seed_p: usize,
 }
 
 impl ReadExtents {
     /// Scan the nodes `root` reaches.
     ///
-    /// Tangent leaves read the seeds `dy` and `dp`, not `y`, `y_dot` or the inputs, so they are
-    /// not counted.
+    /// Tangent leaves read the seeds `dy` and `dp`, not `y`, `y_dot` or the inputs, so they count
+    /// toward `seed_y` and `seed_p` alone.
     pub fn scan(arena: &Arena, root: NodeId) -> Self {
         Self::scan_all(arena, [root])
     }
@@ -349,6 +359,11 @@ impl ReadExtents {
                 Node::InputInterpolant1DLinear { data, .. }
                 | Node::InputInterpolant1DLinearDeriv { data, .. } => {
                     extents.inputs = extents.inputs.max(data.input_extent());
+                },
+                Node::TangentStateVector { end, .. } => extents.seed_y = extents.seed_y.max(*end),
+                Node::TangentParameter { index } => extents.seed_p = extents.seed_p.max(index + 1),
+                Node::InputInterpolant1DLinearTangent { data, .. } => {
+                    extents.seed_p = extents.seed_p.max(data.index_extent());
                 },
                 _ => {},
             }
@@ -569,7 +584,8 @@ mod tests {
             ReadExtents {
                 y: 5,
                 y_dot: Some(1),
-                inputs: 3
+                inputs: 3,
+                ..ReadExtents::default()
             }
         );
         assert_eq!(extents.n_states(), 5);
@@ -617,7 +633,7 @@ mod tests {
             ReadExtents {
                 y: 7,
                 y_dot: Some(2),
-                inputs: 0
+                ..ReadExtents::default()
             }
         );
         assert_eq!(ReadExtents::scan_all(&arena, []), ReadExtents::default());
