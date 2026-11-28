@@ -301,19 +301,11 @@ class DiffsolSolver(pybamm.BaseSolver):
 
     def _prepare_integrator(self, model, compiled):
         """Prepare the diffsol integrator over the model's ``CompiledModel``."""
-        self._rust_model = compiled
-        # Time-integral outputs lower to their integrand; the sum runs in the assembly
-        self._output_assembly = OutputAssembly.dense(
-            self.output_variables,
-            [output.output_len for output in compiled.outputs],
-            time_integrals=self._time_integral_vars,
-        )
-
         from pybamm.rust import PreparedSolver
 
         try:
-            self._prepared_solver = PreparedSolver(
-                self._rust_model,
+            prepared_solver = PreparedSolver(
+                compiled,
                 float(self.rtol),
                 self._check_atol_type(getattr(model, "atol", self.atol), model),
                 self._sens_atol_factor,
@@ -325,6 +317,14 @@ class DiffsolSolver(pybamm.BaseSolver):
         except ValueError as error:
             # The binding rejects an invalid tolerance or option with ValueError
             raise pybamm.SolverError(str(error)) from error
+        self._rust_model = compiled
+        self._prepared_solver = prepared_solver
+        # Time-integral outputs lower to their integrand; the sum runs in the assembly
+        self._output_assembly = OutputAssembly.dense(
+            self.output_variables,
+            [output.output_len for output in compiled.outputs],
+            time_integrals=self._time_integral_vars,
+        )
 
     def _integrate(
         self,
