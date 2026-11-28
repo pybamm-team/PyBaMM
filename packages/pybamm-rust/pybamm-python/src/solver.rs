@@ -13,7 +13,6 @@ use pyo3::types::PyDict;
 
 use pybamm_core::CoreError;
 use pybamm_core::solver::SolverOptions;
-use pybamm_core::solver::batch::check_batch_widths;
 use pybamm_core::solver::solve as core_solve;
 
 use crate::errors::core_err_to_py;
@@ -429,8 +428,7 @@ impl PreparedSolver {
         let inputs_rows = batch_rows(&inputs)?;
         let seed_rows = batch_sens_rows(y0_sens.as_ref(), sensitivities, y0_rows.len())?;
         let seeds_given = y0_sens.is_some().then_some(seed_rows.len());
-        check_batch_widths(y0_rows.len(), inputs_rows.len(), seeds_given)
-            .map_err(core_err_to_py)?;
+        check_batch_widths(y0_rows.len(), inputs_rows.len(), seeds_given)?;
         let sets: Vec<core_solve::InputSet<'_>> = y0_rows
             .iter()
             .zip(&inputs_rows)
@@ -445,6 +443,24 @@ impl PreparedSolver {
         })?;
         batch_entries(py, outcomes)
     }
+}
+
+/// Refuse batch arguments that disagree on how many input sets there are.
+fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyResult<()> {
+    if y0 != inputs {
+        return Err(PyValueError::new_err(format!(
+            "a batch needs one entry per input set, but got {y0} initial state(s) and {inputs} \
+             input vector(s)"
+        )));
+    }
+    if let Some(got) = y0_sens
+        && got != y0
+    {
+        return Err(PyValueError::new_err(format!(
+            "a batch of {y0} input set(s) needs {y0} dy0/dp seed(s), but got {got}"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuse `num_threads = 0`, which a rayon pool would read as one worker per CPU.

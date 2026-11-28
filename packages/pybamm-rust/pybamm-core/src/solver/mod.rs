@@ -3,7 +3,7 @@
 //! diffsol applies `RhsOp::jac_mul_inplace` and `MassOp::gemv_inplace` to `S`, one lane per
 //! parameter; every other callback expects one lane, read with `lane` or `lane_mut`.
 
-pub mod batch;
+mod batch;
 mod equations;
 mod init;
 mod mass;

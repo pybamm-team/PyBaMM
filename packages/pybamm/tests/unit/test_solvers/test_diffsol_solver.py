@@ -856,6 +856,17 @@ class TestDiffsolNumThreads:
         with pytest.raises(ValueError, match=r"num_threads must be at least 1"):
             prepared.solve_batch(t, t, y0, inputs, 0)
 
+    def test_the_binding_rejects_batch_arguments_of_different_widths(self):
+        solver = pybamm.DiffsolSolver()
+        solver.solve(_decay_model(with_input=True), [0, 1], inputs={"k": 0.3})
+        prepared = solver._prepared_solver
+        t = np.array([0.0, 1.0])
+        y0, inputs = np.ones((2, 1)), np.full((3, 1), 0.3)
+        with pytest.raises(
+            ValueError, match=r"2 initial state\(s\) and 3 input vector"
+        ):
+            prepared.solve_batch(t, t, y0, inputs, 1)
+
     @pytest.mark.parametrize("num_threads", [0, -1, 2.5, "4", True, None, 10**30])
     def test_a_num_threads_that_is_not_a_count_is_rejected(self, num_threads):
         with pytest.raises(pybamm.SolverError, match=r"num_threads must be an integer"):
