@@ -195,10 +195,7 @@ class DiffsolSolver(pybamm.BaseSolver):
             )
         self._sens_atol_factor = factor
 
-        if root_method is None and not calc_ic:
-            self._use_default_root_method = True
-        else:
-            self._use_default_root_method = False
+        self._use_default_root_method = root_method is None and not calc_ic
 
     @property
     def on_failure(self) -> str:
@@ -416,7 +413,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         inside = (t_interp >= t_eval[0]) & (t_interp <= t_eval[-1])
         return np.union1d(t_eval, t_interp[inside])
 
-    def _solve_one(self, model, t_eval, t_stop, inputs_dict, y0, y0S=None):
+    def _solve_one(self, model, t_eval, t_stop, inputs_dict, y0, y0S):
         """Integrate one input set, returning the raw Rust result or its failure.
 
         ``t_stop`` entries not also in ``t_eval`` are integrated through.
@@ -470,8 +467,6 @@ class DiffsolSolver(pybamm.BaseSolver):
     @staticmethod
     def _stack_y0_sens(model, y0S_list, n_states):
         """The batch's ``dy0/dp`` seeds, one row per set, or ``None`` if all zero."""
-        if not model.calculate_sensitivities:
-            return None
         n_params = len(model.calculate_sensitivities)
 
         def seed(y0S):
