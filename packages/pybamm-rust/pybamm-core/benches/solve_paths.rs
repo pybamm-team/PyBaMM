@@ -196,11 +196,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    // As `DiffsolSolver` prepares it: stored slopes also compile `dF/dt`.
-    let stepped_yp = prepare(&stepped, stepped.compile(false))
-        .with_store_yp(true)
-        .with_time_derivative(stepped.snap.dag())
-        .expect("dF/dt compiles");
+    let stepped_yp = prepare(&stepped, stepped.compile(false)).with_store_yp(true);
     bench_solve(
         &mut group,
         "corners_yp",

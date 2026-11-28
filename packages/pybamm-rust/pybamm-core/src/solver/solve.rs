@@ -27,16 +27,11 @@ use faer::{Conj, Mat, MatMut, Par, Spec};
 use super::equations::Equations;
 use super::options::SolverOptions;
 use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
-use crate::arena::DagRef;
 use crate::error::CoreError;
-use crate::eval::CompiledExpr;
-use crate::ir::validate;
 use crate::jacobian::CscPattern;
 use crate::model::{CompiledModel, Workspace};
-use crate::node::{CsrData, Node};
+use crate::node::CsrData;
 use crate::params::ParamBinding;
-use crate::simplify::{dce, simplify_pipeline};
-use crate::tangent::derivative_wrt_time;
 
 /// Sparse LU used by every Newton iteration.
 type SparseLu = FaerSparseLU<f64>;
@@ -205,8 +200,6 @@ pub struct PreparedSolver {
     sens_atol_factor: f64,
     options: SolverOptions,
     store_yp: bool,
-    /// `dF/dt` at fixed states and inputs, for time-dependent algebraic constraints.
-    time_derivative: Option<CompiledExpr>,
     /// How a pure ODE reads `dy/dt` off `f`; `None` on a DAE.
     ode_mass: Option<OdeMass>,
     /// `g_v`'s layout, built once [`Self::with_store_yp`] needs it on a DAE.
@@ -267,7 +260,6 @@ impl PreparedSolver {
             sens_atol_factor: DEFAULT_SENS_ATOL_FACTOR,
             options: SolverOptions::default(),
             store_yp: false,
-            time_derivative: None,
             ode_mass,
             algebraic_block: None,
             mass_sparsity,
@@ -395,39 +387,6 @@ impl PreparedSolver {
             self.algebraic_block = Some(block);
         }
         self
-    }
-
-    /// Compile `dF/dt` from `rhs`, the graph this model was compiled from.
-    ///
-    /// Only compiled when there are algebraic states and `rhs` reads `t`. `rhs` is simplified
-    /// first, as the model's residual is, and `dF/dt` derives from that graph.
-    ///
-    /// # Errors
-    /// [`CoreError::Graph`] if `rhs` fails [`validate`], and [`CoreError::ResidualLength`] if
-    /// `dF/dt` is not `n_states` wide, so `rhs` is not the model's root.
-    pub fn with_time_derivative(mut self, rhs: DagRef<'_>) -> Result<Self, CoreError> {
-        let reads_time = || {
-            let arena = rhs.arena();
-            arena
-                .topological_order(rhs.root())
-                .iter()
-                .any(|&id| matches!(&arena[id], Node::Time))
-        };
-        if self.compiled.state_kinds().n_algebraic() > 0 && reads_time() {
-            // The caller's graph, not the derivative, which holds rewrite-only node kinds.
-            validate(rhs.arena(), [rhs.root()])?;
-            let mut derivative = simplify_pipeline(dce(rhs));
-            derivative.rewrite_in_place(derivative_wrt_time);
-            let expr = CompiledExpr::new(simplify_pipeline(derivative).as_ref());
-            if expr.output_len() != self.n_states() {
-                return Err(CoreError::ResidualLength {
-                    got: expr.output_len(),
-                    n_states: self.n_states(),
-                });
-            }
-            self.time_derivative = Some(expr);
-        }
-        Ok(self)
     }
 
     fn algebraic_states(&self) -> &[bool] {
@@ -1286,8 +1245,6 @@ fn reset_step_size<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) {
 struct HoldScratch {
     /// The Jacobian's CSC values.
     jacobian: Vec<f64>,
-    /// The `dF/dt` tape's scratch.
-    time_scratch: Vec<f64>,
 }
 
 impl PreparedSolver {
@@ -1323,12 +1280,7 @@ impl PreparedSolver {
         let mut g_u_du = vec![0.0; n];
         compiled.jac_action(ws, t, y, inputs, &du, &mut g_u_du);
         let mut time_derivative = vec![0.0; n];
-        if let Some(expr) = &self.time_derivative {
-            scratch.time_scratch.clear();
-            scratch.time_scratch.resize(expr.scratch_len(), 0.0);
-            let result = expr.eval(&mut scratch.time_scratch, t, y, &[], inputs);
-            time_derivative[..result.len()].copy_from_slice(result);
-        }
+        compiled.eval_time_derivative(ws, t, y, inputs, &mut time_derivative);
 
         scratch.jacobian.clear();
         scratch.jacobian.resize(compiled.csc_sparsity().nnz(), 0.0);
@@ -2166,82 +2118,6 @@ mod tests {
     }
 
     #[test]
-    fn the_time_derivative_follows_the_simplified_rhs() {
-        // `sqrt(t) / sqrt(t) * t` simplifies to `t`; differentiated unsimplified, it is NaN at 0.
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let z = arena.alloc(Node::StateVector { start: 1, end: 2 });
-        let t = arena.alloc(Node::Time);
-        let root_t = arena.alloc(Node::Sqrt(t));
-        let ratio = arena.alloc(Node::Div(root_t, root_t));
-        let ramp = arena.alloc(Node::Mul(ratio, t));
-        let decay = arena.alloc(Node::Neg(y));
-        let constraint = arena.alloc(Node::Sub(z, ramp));
-        let rhs = arena.alloc(Node::Concat(vec![decay, constraint]));
-        let model = compile(&arena, rhs, differential_then_algebraic_mass(), 2, 0);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8])
-            .expect("prepare")
-            .with_time_derivative(DagRef::new(&arena, rhs))
-            .expect("the model's own rhs");
-
-        let derivative = prepared.time_derivative.as_ref().expect("the rhs reads t");
-        let mut scratch = vec![0.0; derivative.scratch_len()];
-        let values = derivative.eval(&mut scratch, 0.0, &[1.0, 0.0], &[], &[]);
-        assert_eq!(values, [0.0, -1.0]);
-    }
-
-    /// A prepared `dy/dt = -y` with `0 = z - t`, and `y`, `z` and `t` for building other roots.
-    fn time_dependent_dae(arena: &mut Arena) -> (PreparedSolver, [NodeId; 3]) {
-        let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let z = arena.alloc(Node::StateVector { start: 1, end: 2 });
-        let t = arena.alloc(Node::Time);
-        let decay = arena.alloc(Node::Neg(y));
-        let constraint = arena.alloc(Node::Sub(z, t));
-        let rhs = arena.alloc(Node::Concat(vec![decay, constraint]));
-        let model = compile(arena, rhs, differential_then_algebraic_mass(), 2, 0);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("prepare");
-        (prepared, [y, z, t])
-    }
-
-    #[test]
-    fn a_time_derivative_of_an_unsupported_rhs_is_an_error_not_a_panic() {
-        let mut arena = Arena::new();
-        let (prepared, [y, z, t]) = time_dependent_dae(&mut arena);
-        let unsupported = arena.alloc(Node::MatMul(y, y));
-        let constraint = arena.alloc(Node::Sub(z, t));
-        let rhs = arena.alloc(Node::Concat(vec![unsupported, constraint]));
-
-        let err = prepared
-            .with_time_derivative(DagRef::new(&arena, rhs))
-            .expect_err("an unsupported rhs must be refused, not lowered");
-        assert!(
-            matches!(err, CoreError::Graph(_)),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn a_time_derivative_of_another_width_is_an_error_not_a_panic() {
-        let mut arena = Arena::new();
-        let (prepared, [_, z, t]) = time_dependent_dae(&mut arena);
-        let narrow = arena.alloc(Node::Sub(z, t));
-
-        let err = prepared
-            .with_time_derivative(DagRef::new(&arena, narrow))
-            .expect_err("a one-row rhs is not this two-state model's root");
-        assert!(
-            matches!(
-                err,
-                CoreError::ResidualLength {
-                    got: 1,
-                    n_states: 2
-                }
-            ),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
     fn a_time_dependent_constraint_takes_its_first_slope_from_the_time_derivative() {
         // dy/dt = -a*y with 0 = z - t: only dF/dt gives dz/dt = 1 at t0.
         let mut arena = Arena::new();
@@ -2258,9 +2134,7 @@ mod tests {
         let model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
         let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8])
             .expect("prepare")
-            .with_store_yp(true)
-            .with_time_derivative(DagRef::new(&arena, rhs))
-            .expect("the model's own rhs");
+            .with_store_yp(true);
         let t_eval = [0.0, 0.5, 1.0];
 
         for request in [
