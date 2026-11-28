@@ -8,21 +8,24 @@ use common::numeric_eq::assert_bitwise_eq;
 use proptest::prelude::*;
 use pybamm_core::ir::Instruction;
 use pybamm_core::tangent_batch::tangent_scratch_len;
-use pybamm_core::{
-    Arena, ArrayData, DagRef, Node, Shape, SplitCompiledExpr, TangentInputs, tangent_wrt_states,
-};
+use pybamm_core::{Arena, ArrayData, Node, Shape, SplitCompiledExpr, TangentInputs};
 
-/// A batched tangent sweep reproduces its scalar sweeps bit for bit, at every lane count.
+/// A batched tangent sweep reproduces its scalar sweeps bit for bit, at every lane count, for
+/// the tangent a model compiles and for the unsimplified one.
 fn check_batched_matches_scalar(case: &TangentCase) {
-    for lanes in [4, 8] {
-        check_lanes(case, lanes);
+    for tangent in case.state_tangents() {
+        let compiled = SplitCompiledExpr::compile(tangent.as_ref());
+        for lanes in [4, 8] {
+            check_lanes(case, &compiled, lanes);
+        }
     }
 }
 
-fn check_lanes(case: &TangentCase, lanes: usize) {
-    let mut arena = case.arena.clone();
-    let tangent_root = tangent_wrt_states(&mut arena, case.root);
-    let compiled = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
+fn tangent_section(compiled: &SplitCompiledExpr) -> &[Instruction] {
+    &compiled.ir().instructions()[compiled.split_info().primal_end..]
+}
+
+fn check_lanes(case: &TangentCase, compiled: &SplitCompiledExpr, lanes: usize) {
     if !compiled.is_batchable() {
         return;
     }
@@ -62,7 +65,7 @@ fn check_lanes(case: &TangentCase, lanes: usize) {
     }
 
     // Scalar sweeps write only tangent slots, so the primal region is still this point's.
-    let mut tan = vec![0.0; tangent_scratch_len(&compiled, lanes)];
+    let mut tan = vec![0.0; tangent_scratch_len(compiled, lanes)];
     let batched = cache.eval_tangent_batch(lanes, &mut tan, &lane_seeds);
 
     for (lane, want) in scalar.iter().enumerate() {
@@ -106,13 +109,20 @@ fn zero_width_tangent_nodes_sweep_batched() {
         inputs: Vec::new(),
     };
 
-    let mut tangent_arena = case.arena.clone();
-    let tangent_root = tangent_wrt_states(&mut tangent_arena, case.root);
-    let compiled = SplitCompiledExpr::compile(DagRef::new(&tangent_arena, tangent_root));
-    assert!(
-        compiled.is_batchable(),
-        "the case must take the batched sweep"
-    );
+    for tangent in case.state_tangents() {
+        let compiled = SplitCompiledExpr::compile(tangent.as_ref());
+        assert!(
+            compiled.is_batchable(),
+            "the case must take the batched sweep"
+        );
+        assert!(
+            tangent_section(&compiled).iter().any(|instr| matches!(
+                instr,
+                Instruction::LoadTangentState { width, .. } if width.index() == 0
+            )),
+            "a zero-width load must reach the tangent section"
+        );
+    }
     check_batched_matches_scalar(&case);
 }
 
@@ -143,31 +153,30 @@ fn dispatched_conditional_tangents_sweep_batched() {
         branches: vec![sines, exps, literal],
     });
 
-    let mut tangent_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut tangent_arena, root);
-    let compiled = SplitCompiledExpr::compile(DagRef::new(&tangent_arena, tangent_root));
-    let split = compiled.split_info();
-    assert!(
-        compiled.ir().instructions()[split.primal_end..]
-            .iter()
-            .any(|instr| matches!(instr, Instruction::Dispatch { .. })),
-        "the tangent section must short-circuit its branches"
-    );
-    assert!(
-        compiled.is_batchable(),
-        "the case must take the batched sweep"
-    );
+    let case_at = |selector: f64| TangentCase {
+        arena: arena.clone(),
+        root,
+        y: vec![0.3, -0.2],
+        seeds: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![0.5, -2.0]],
+        n_states: 2,
+        inputs: vec![selector],
+    };
+    for tangent in case_at(1.0).state_tangents() {
+        let compiled = SplitCompiledExpr::compile(tangent.as_ref());
+        assert!(
+            tangent_section(&compiled)
+                .iter()
+                .any(|instr| matches!(instr, Instruction::Dispatch { .. })),
+            "the tangent section must short-circuit its branches"
+        );
+        assert!(
+            compiled.is_batchable(),
+            "the case must take the batched sweep"
+        );
+    }
 
     for selector in [1.0, 2.0, 3.0, 0.0, 4.0, f64::NAN] {
-        let case = TangentCase {
-            arena: arena.clone(),
-            root,
-            y: vec![0.3, -0.2],
-            seeds: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![0.5, -2.0]],
-            n_states: 2,
-            inputs: vec![selector],
-        };
-        check_batched_matches_scalar(&case);
+        check_batched_matches_scalar(&case_at(selector));
     }
 }
 

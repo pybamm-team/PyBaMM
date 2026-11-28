@@ -1,18 +1,21 @@
 //! Read-only views of an expression DAG for inspection tools: the graph at each stage of
 //! compilation, the value each node takes at one point, and the tape it lowers to.
 //!
-//! Every function here expects a graph [`validate`](crate::validate) accepts, or one the
-//! rewrite passes built from such a graph, and panics on anything else.
+//! [`stage`] validates its roots and derives each stage as [`derivation`](crate::derivation)
+//! derives
+//! the compiled tapes. Every other function expects a graph [`validate`](crate::validate)
+//! accepts, or one [`stage`] built, and panics on anything else.
 
 use crate::arena::{Arena, DagRef, NodeId};
+use crate::derivation::ValidatedRoots;
 use crate::eval::{CompiledExpr, TangentInputs};
 use crate::ir::{
-    BroadcastKind, Instruction, Slot, TypedIr, infer_sizes, instruction_dst_extent,
+    BroadcastKind, GraphError, Instruction, Slot, TypedIr, infer_sizes, instruction_dst_extent,
     instruction_src_extents,
 };
 use crate::node::Node;
-use crate::simplify::{copy_reachable, simplify_family};
-use crate::tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states};
+use crate::simplify::copy_reachable;
+use crate::tangent::DiffTarget;
 
 /// A form a graph takes on its way to a compiled tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +42,8 @@ pub struct StagedGraph {
     pub tracked_tangents: Vec<NodeId>,
 }
 
-/// Carry `roots` and `tracked` of `arena` to `stage`.
+/// Carry `roots` and `tracked` of `arena` to `stage`, once [`validate`](crate::validate)
+/// accepts them.
 ///
 /// Tracking a node, e.g. a named one, keeps it through the rewrites so the caller can find
 /// it again. A tangent stage differentiates each root, and tracks both each tracked node
@@ -47,53 +51,35 @@ pub struct StagedGraph {
 ///
 /// # Panics
 /// If `roots` is empty.
-pub fn stage(arena: &Arena, roots: &[NodeId], tracked: &[NodeId], stage: Stage) -> StagedGraph {
+pub fn stage(
+    arena: &Arena,
+    roots: &[NodeId],
+    tracked: &[NodeId],
+    stage: Stage,
+) -> Result<StagedGraph, GraphError> {
     assert!(!roots.is_empty(), "a staged graph needs at least one root");
     let all: Vec<NodeId> = roots.iter().chain(tracked).copied().collect();
+    let validated = ValidatedRoots::new(arena, &all)?;
     let (arena, members) = match stage {
-        Stage::Built => {
-            let (copy, moved) = copy_reachable(arena, &all);
-            let mut members = all;
-            moved.remap(&mut members);
-            (copy, members)
-        },
-        Stage::Simplified => simplified(arena, &all),
+        Stage::Built => validated.into_parts(),
+        Stage::Simplified => validated.simplify().into_parts(),
         Stage::Tangent(target) => {
-            let (mut primal, members) = simplified(arena, &all);
-            let differentiate = match target {
-                DiffTarget::States => tangent_wrt_states,
-                DiffTarget::Params => tangent_wrt_params,
-            };
-            // One node at a time leaves shared tangents duplicated, which CSE then merges.
-            let tangents: Vec<NodeId> = members
-                .iter()
-                .map(|&member| differentiate(&mut primal, member))
-                .collect();
-            let (root_tangents, tracked_tangents) = tangents.split_at(roots.len());
-            let kept: Vec<NodeId> = root_tangents
-                .iter()
-                .chain(&members[roots.len()..])
-                .chain(tracked_tangents)
-                .copied()
-                .collect();
-            simplified(&primal, &kept)
+            let keep: Vec<usize> = (roots.len()..all.len()).collect();
+            let (arena, mut nodes) = validated.simplify().tangents_keeping(target.into(), &keep);
+            // Put the tracked nodes ahead of their tangents.
+            nodes[roots.len()..].rotate_right(tracked.len());
+            (arena, nodes)
         },
     };
     let (roots, rest) = members.split_at(roots.len());
     let (tracked, tracked_tangents) = rest.split_at(tracked.len());
-    StagedGraph {
+    Ok(StagedGraph {
         stage,
         arena,
         roots: roots.to_vec(),
         tracked: tracked.to_vec(),
         tracked_tangents: tracked_tangents.to_vec(),
-    }
-}
-
-/// `roots` simplified together, as compilation does, and where each landed.
-fn simplified(arena: &Arena, roots: &[NodeId]) -> (Arena, Vec<NodeId>) {
-    let (family, members) = simplify_family(arena, roots);
-    (family.into_parts().0, members)
+    })
 }
 
 /// One node of a DAG, as an inspection tool shows it.
@@ -535,10 +521,10 @@ mod tests {
     #[test]
     fn simplified_stage_folds_identities_and_keeps_tracked_nodes() {
         let (arena, root, square) = foldable();
-        let built = stage(&arena, &[root], &[square], Stage::Built);
+        let built = stage(&arena, &[root], &[square], Stage::Built).expect("valid roots");
         assert_eq!(summarise(&built.arena, &built.roots).len(), arena.len());
 
-        let simplified = stage(&arena, &[root], &[square], Stage::Simplified);
+        let simplified = stage(&arena, &[root], &[square], Stage::Simplified).expect("valid roots");
         let kinds: Vec<&str> = summarise(&simplified.arena, &simplified.roots)
             .iter()
             .map(|node| node.kind)
@@ -556,7 +542,8 @@ mod tests {
             &[root],
             &[square],
             Stage::Tangent(DiffTarget::States),
-        );
+        )
+        .expect("valid roots");
         let nodes = summarise(&tangent.arena, &tangent.roots);
         assert!(nodes.iter().any(|node| node.kind == "TangentStateVector"));
         let extents = crate::ReadExtents::scan_all(&tangent.arena, tangent.roots.clone());
@@ -610,7 +597,8 @@ mod tests {
             &[root],
             &[square],
             Stage::Tangent(DiffTarget::States),
-        );
+        )
+        .expect("valid roots");
         let tape = summarise_tape(&tangent.arena, tangent.roots[0], true);
         let start = tape.tangent_start.unwrap();
         assert!(
@@ -631,19 +619,16 @@ mod tests {
     #[test]
     fn stages_compile_the_tapes_a_model_runs() {
         use crate::DagSnapshot;
-        use crate::eval::SplitCompiledExpr;
-        use crate::jacobian::tangent_dag;
-        use crate::simplify::simplify_pipeline;
+        use crate::derivation::Wrt;
 
         let bytes = include_bytes!("../benches/fixtures/dfn.bin");
         let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
         let (arena, root) = (snapshot.dag().arena(), snapshot.dag().root());
-        let (family, members) = simplify_family(arena, &[root]);
-        let simplified = DagRef::new(family.arena(), members[0]);
-        let primal = TypedIr::from_dag(simplified);
-        let jvp = SplitCompiledExpr::compile(
-            simplify_pipeline(tangent_dag(simplified, tangent_wrt_states)).as_ref(),
-        );
+        let simplified = ValidatedRoots::new(arena, &[root])
+            .expect("valid")
+            .simplify();
+        let primal = simplified.root(0).primal();
+        let jvp = simplified.root(0).split_tangent_tape(Wrt::States);
 
         let Node::Concat(equations) = &arena[root] else {
             panic!("the fixture's rhs is a concatenation");
@@ -658,20 +643,38 @@ mod tests {
             TypedIr::from_dag_traced(DagRef::new(&staged.arena, staged.roots[0]), split)
         };
 
-        let staged = stage(arena, &roots, &tracked, Stage::Simplified);
+        let staged = stage(arena, &roots, &tracked, Stage::Simplified).expect("valid roots");
         let view = tape_of(&staged, false);
         assert_eq!(
             format!("{:?}", view.ir.instructions()),
-            format!("{:?}", primal.instructions())
+            format!("{:?}", primal.ir().instructions())
         );
 
-        let staged = stage(arena, &roots, &tracked, Stage::Tangent(DiffTarget::States));
+        let staged = stage(arena, &roots, &tracked, Stage::Tangent(DiffTarget::States))
+            .expect("valid roots");
         let view = tape_of(&staged, true);
         assert_eq!(
             format!("{:?}", view.ir.instructions()),
             format!("{:?}", jvp.ir().instructions())
         );
         assert_eq!(view.split.unwrap().primal_end, jvp.split_info().primal_end);
+    }
+
+    #[test]
+    fn stages_refuse_a_graph_validate_refuses() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::state_vector(0, 2).unwrap());
+        let product = arena.alloc(Node::MatMul(y, y));
+        for which in [
+            Stage::Built,
+            Stage::Simplified,
+            Stage::Tangent(DiffTarget::Params),
+        ] {
+            assert!(matches!(
+                stage(&arena, &[y], &[product], which),
+                Err(GraphError::Unsupported(_))
+            ));
+        }
     }
 
     #[test]

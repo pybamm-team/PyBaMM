@@ -5,14 +5,13 @@ mod common;
 
 use common::cases::{
     ALL_EXTRAS, DagCase, TangentCase, arb_eval_case_with, arb_smooth_tangent_case_with,
-    arb_split_eval_case_with, targeted_split_eval_cases,
+    arb_split_eval_case_with, simplified_roots, targeted_split_eval_cases,
 };
 use proptest::prelude::*;
 use pybamm_core::const_entries::classify_constant_entries;
 use pybamm_core::jacobian::{JacobianData, JacobianScratch};
 use pybamm_core::{
-    Arena, CompiledExpr, Dag, DagRef, NodeId, SplitCompiledExpr, TangentInputs,
-    detect_sparsity_per_output, simplify_pipeline, tangent_wrt_states,
+    Arena, NodeId, SplitCompiledExpr, TangentInputs, Wrt, detect_sparsity_per_output,
 };
 
 /// One generated expression and the point it was drawn at.
@@ -110,16 +109,18 @@ fn sweep_columns(
         .collect()
 }
 
+/// Classifies the tangent a model's Jacobian sweeps, of the simplified graph.
+///
 /// Returns the number of proved entries, so callers can rule out a vacuous pass.
 fn check_constants_match_the_tape(case: &Case) -> usize {
     let n_states = case.y.len();
-    let n_rows = CompiledExpr::new(DagRef::new(&case.arena, case.root)).output_len();
+    let simplified = simplified_roots(&case.arena, case.root);
+    let primal = simplified.root(0);
+    let n_rows = primal.primal().output_len();
 
-    let mut tangent = Dag::new(case.arena.clone(), case.root);
-    tangent.rewrite_in_place(tangent_wrt_states);
-    let simplified = simplify_pipeline(tangent);
-    let pattern = detect_sparsity_per_output(DagRef::new(&case.arena, case.root), n_rows, n_states);
-    let (varying, entries) = classify_constant_entries(simplified.as_ref(), &pattern);
+    let tangent = primal.tangent(Wrt::States);
+    let pattern = detect_sparsity_per_output(primal.dag(), n_rows, n_states);
+    let (varying, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
 
     assert_eq!(
         varying.iter().filter(|&&v| v).count() + entries.len(),
@@ -128,7 +129,7 @@ fn check_constants_match_the_tape(case: &Case) -> usize {
     );
 
     let rows = pattern.entry_rows();
-    let expr = SplitCompiledExpr::compile(simplified.as_ref());
+    let expr = SplitCompiledExpr::compile(tangent.as_ref());
     let mut scratch = vec![0.0; expr.scratch_len()];
 
     for probe in probe_points(&case.y, &case.inputs) {
@@ -154,13 +155,11 @@ fn check_constants_match_the_tape(case: &Case) -> usize {
 )]
 fn check_split_assembly_matches_unsplit(case: &Case) {
     let n_states = case.y.len();
-    let n_rows = CompiledExpr::new(DagRef::new(&case.arena, case.root)).output_len();
-    let split = JacobianData::new_wrt_states(DagRef::new(&case.arena, case.root), n_rows, n_states);
-    let reference = JacobianData::new_wrt_states_sweeping_constants(
-        DagRef::new(&case.arena, case.root),
-        n_rows,
-        n_states,
-    );
+    let simplified = simplified_roots(&case.arena, case.root);
+    let primal = simplified.root(0);
+    let n_rows = primal.primal().output_len();
+    let split = JacobianData::new_wrt_states(primal.dag(), n_rows, n_states);
+    let reference = JacobianData::new_wrt_states_sweeping_constants(primal.dag(), n_rows, n_states);
 
     let buffers = |jac: &JacobianData| {
         (

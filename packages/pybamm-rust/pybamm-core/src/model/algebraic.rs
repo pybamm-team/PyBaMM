@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::arena::DagRef;
+use crate::derivation::Simplified;
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
-use crate::ir::TypedIr;
 use crate::jacobian::{JacobianData, JacobianScratch};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
@@ -104,18 +103,17 @@ impl AlgebraicScratch {
 }
 
 impl CompiledModel {
-    /// Compile `residual`, already simplified, and its Jacobian over the `variable_indices`
-    /// columns.
+    /// Compile `residual` and its Jacobian over the `variable_indices` columns.
     ///
     /// The block must be square: the Newton drivers factorise `dg/dy_alg` as `n_alg x n_alg`.
     pub(super) fn compile_algebraic_block(
         &mut self,
-        residual: DagRef<'_>,
+        residual: Simplified<'_>,
         variable_indices: &[usize],
     ) -> Result<(), CoreError> {
         self.verify_algebraic_indices(variable_indices)?;
-        let residual_ir = TypedIr::from_dag(residual);
-        let n_rows = residual_ir.output_len();
+        let residual_expr = residual.primal();
+        let n_rows = residual_expr.output_len();
         if n_rows != variable_indices.len() {
             return Err(CoreError::AlgebraicBlockNotSquare {
                 rows: n_rows,
@@ -123,13 +121,13 @@ impl CompiledModel {
             });
         }
         let jac = Arc::new(JacobianData::new_wrt_state_subset(
-            residual,
+            residual.dag(),
             n_rows,
             self.n_states,
             variable_indices,
         ));
         self.algebraic = Some(AlgebraicBlock {
-            residual: Arc::new(CompiledExpr::from_ir(residual_ir)),
+            residual: Arc::new(residual_expr),
             jac,
         });
         Ok(())
@@ -172,7 +170,7 @@ mod tests {
         split_algebraic_model,
     };
     use super::*;
-    use crate::arena::{Arena, NodeId};
+    use crate::arena::{Arena, DagRef, NodeId};
     use crate::jacobian::tests::banded_nonlinear;
     use crate::model::CompiledModelOptions;
     use crate::node::{CsrData, Node, Shape};
