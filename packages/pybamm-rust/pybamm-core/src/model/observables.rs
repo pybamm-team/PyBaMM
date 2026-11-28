@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use crate::arena::{Arena, DagRef, NodeId};
+use crate::derivation::ValidatedRoots;
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
-use crate::ir::validate;
 use crate::observable::{ObservableKind, ObservableScratch, ObservableSet};
 use crate::params::{ParamRegistry, resolve_input_width};
 
@@ -43,7 +43,7 @@ impl CompiledModel {
         arena: &Arena,
         roots: &[NodeId],
     ) -> Result<(), CoreError> {
-        validate(arena, roots.iter().copied())?;
+        let validated = ValidatedRoots::new(arena, roots)?;
         let allow_y_dot = kind == ObservableKind::Events;
         for &root in roots {
             verify_state_extent(DagRef::new(arena, root), self.n_states, allow_y_dot)?;
@@ -63,7 +63,7 @@ impl CompiledModel {
         // Output sensitivities need `dH/dy` and `dH/dp`; events only locate roots and the
         // upsampling output only places output times, so they get none.
         let with_tangents = kind == ObservableKind::Outputs && self.has_sensitivities();
-        let set = ObservableSet::compile(arena, roots, with_tangents);
+        let set = ObservableSet::compile(validated, with_tangents);
         self.param_extent = self.param_extent.max(registry.index_extent());
         match kind {
             ObservableKind::Outputs => self.outputs = set,

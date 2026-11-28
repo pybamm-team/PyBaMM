@@ -8,10 +8,7 @@ use common::cases::{
 };
 use common::numeric_eq::assert_close;
 use proptest::prelude::*;
-use pybamm_core::{
-    Arena, DagRef, Node, SplitCompiledExpr, TangentInputs, cse, dce, simplify, tangent_wrt_states,
-    zero_propagate,
-};
+use pybamm_core::{Arena, DagRef, Node, SplitCompiledExpr, TangentInputs, Wrt, tangent_wrt_states};
 
 const FD_STEP: f64 = 1e-5;
 /// Deep smooth compositions amplify FD truncation to ~1e-4 relative.
@@ -75,17 +72,15 @@ fn check_ad_matches_fd(case: &TangentCase) {
     }
 }
 
-/// The optimized tangent DAG agrees with the unoptimized one for every seed direction.
+/// The tangent tape a model compiles agrees with the unoptimized tangent for every seed
+/// direction.
 fn check_optimized_matches_unoptimized(case: &TangentCase) {
     let mut unopt_arena = case.arena.clone();
     let unopt_root = tangent_wrt_states(&mut unopt_arena, case.root);
-
-    let mut opt_arena = case.arena.clone();
-    let opt_root = tangent_wrt_states(&mut opt_arena, case.root);
-    let opt_root = simplify(&mut opt_arena, opt_root);
-    let folded = zero_propagate(DagRef::new(&opt_arena, opt_root));
-    let shared = cse(folded.as_ref());
-    let optimized = dce(shared.as_ref());
+    let compiled_opt = case
+        .simplified_roots()
+        .root(0)
+        .split_tangent_tape(Wrt::States);
 
     for seed in &case.seeds {
         let tangent_inputs = TangentInputs {
@@ -99,7 +94,6 @@ fn check_optimized_matches_unoptimized(case: &TangentCase) {
             compiled_unopt.eval_primal(&mut s_unopt, 0.0, &case.y, &[], &case.inputs);
         let unopt_result = cache_unopt.eval_tangent(&tangent_inputs).to_vec();
 
-        let compiled_opt = SplitCompiledExpr::compile(optimized.as_ref());
         let mut s_opt = vec![0.0; compiled_opt.scratch_len()];
         let mut cache_opt = compiled_opt.eval_primal(&mut s_opt, 0.0, &case.y, &[], &case.inputs);
         let opt_result = cache_opt.eval_tangent(&tangent_inputs).to_vec();

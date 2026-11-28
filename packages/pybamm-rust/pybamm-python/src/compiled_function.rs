@@ -12,9 +12,8 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
 
 use pybamm_core::{
-    Arena, BatchEvalError, CompiledExpr, Dag, DagRef, DiffTarget, JacobianData, NodeId,
-    ReadExtents, TangentInputs, dce, infer_sizes, simplify_pipeline, tangent_wrt_params,
-    tangent_wrt_states,
+    BatchEvalError, CompiledExpr, DiffTarget, JacobianData, NodeId, ReadExtents, TangentInputs,
+    ValidatedRoots, infer_sizes,
 };
 
 use crate::arrays::{RealMatrix, RealOutput, RealVector, column_major};
@@ -119,7 +118,8 @@ impl std::fmt::Debug for CompiledFunction {
 }
 
 impl CompiledFunction {
-    /// Compile `root` of `graph`, checking it reads no more states than `n_states_override`.
+    /// Compile `root` of `graph`, refusing a graph the core cannot lower or one that reads
+    /// more states than `n_states_override`.
     ///
     /// The function takes the inputs registered below `vp_len` indices, or every input the
     /// graph holds for `None`.
@@ -130,16 +130,16 @@ impl CompiledFunction {
         name: Option<String>,
         n_states_override: Option<usize>,
         vp_len: Option<usize>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let g = graph.get().read(py)?;
+        // A reachable copy, so simplifying leaves the retained graph untouched.
+        let source = ValidatedRoots::new(g.arena(), &[root])?;
         // Scan before simplifying, which can shrink the reachable state extent.
         let reads = ReadExtents::scan(g.arena(), root);
         let n_states = resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
         let params = g.registry_at(vp_len, &reads)?;
-        // A reachable copy, so simplifying leaves the retained graph untouched.
-        let dag = dce(DagRef::new(g.arena(), root));
         drop(g);
-        let expr = py.detach(|| CompiledExpr::new(simplify_pipeline(dag).as_ref()));
+        let expr = py.detach(|| source.simplify().root(0).primal());
         let metadata = FunctionMetadata {
             params,
             n_states,
@@ -169,7 +169,7 @@ impl CompiledFunction {
         ids: Vec<NodeId>,
         name: Option<String>,
         n_states_override: Option<usize>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let (root, lens) = {
             let mut g = graph.get().write(py)?;
             // Checked before the concat exists, so a refused call leaves the graph as it was.
@@ -260,15 +260,7 @@ impl CompiledFunction {
         };
         cell.get_or_try_init(py, || {
             let source = self.source(py)?;
-            let rewrite: fn(&mut Arena, NodeId) -> NodeId = match wrt {
-                DiffTarget::States => tangent_wrt_states,
-                DiffTarget::Params => tangent_wrt_params,
-            };
-            let expr = py.detach(|| {
-                let mut tangent = simplify_pipeline(source);
-                tangent.rewrite_in_place(rewrite);
-                CompiledExpr::new(simplify_pipeline(tangent).as_ref())
-            });
+            let expr = py.detach(|| source.simplify().root(0).tangent_tape(wrt.into()));
             Ok(TangentEntry {
                 expr,
                 pool: ScratchPool::default(),
@@ -276,14 +268,15 @@ impl CompiledFunction {
         })
     }
 
-    /// A reachable copy of the retained root, for a derivative to simplify then differentiate.
+    /// A validated, reachable copy of the retained root, for a derivative to simplify then
+    /// differentiate.
     ///
     /// Re-simplifying it, as the primal tape was, keeps each derivative in step with the
     /// primal. That repeats work once per derivative, rather than holding the simplified
     /// graph for the function's lifetime.
-    fn source(&self, py: Python<'_>) -> PyResult<Dag> {
+    fn source(&self, py: Python<'_>) -> BindingResult<ValidatedRoots> {
         let g = self.graph.get().read(py)?;
-        Ok(dce(DagRef::new(g.arena(), self.root)))
+        Ok(ValidatedRoots::new(g.arena(), &[self.root])?)
     }
 
     /// `wrt` as a differentiation target: `"y"` or `"p"`.
@@ -539,18 +532,15 @@ impl CompiledFunction {
             let source = self.source(py)?;
             let n_rows = self.metadata.output_len;
             let data = py.detach(|| {
-                let simplified = simplify_pipeline(source);
+                let roots = source.simplify();
+                let simplified = roots.root(0).dag();
                 match wrt {
-                    DiffTarget::States => JacobianData::new_wrt_states(
-                        simplified.as_ref(),
-                        n_rows,
-                        self.metadata.n_states,
-                    ),
-                    DiffTarget::Params => JacobianData::new_wrt_params(
-                        simplified.as_ref(),
-                        n_rows,
-                        self.metadata.vp_len(),
-                    ),
+                    DiffTarget::States => {
+                        JacobianData::new_wrt_states(simplified, n_rows, self.metadata.n_states)
+                    },
+                    DiffTarget::Params => {
+                        JacobianData::new_wrt_params(simplified, n_rows, self.metadata.vp_len())
+                    },
                 }
             });
             Py::new(
@@ -781,12 +771,7 @@ impl CompiledFunction {
         output_names: Option<Vec<String>>,
         output_lens: Option<Vec<usize>>,
     ) -> BindingResult<Self> {
-        let root = {
-            let g = graph.get().read(py)?;
-            let root = g.checked_root(root)?;
-            g.check_supported([root])?;
-            root
-        };
+        let root = graph.get().read(py)?.checked_root(root)?;
         let mut this = Self::build(py, graph, root, name, n_states, Some(vp_len))?;
         this.layout = match (output_names, output_lens) {
             (Some(names), Some(lens)) => {

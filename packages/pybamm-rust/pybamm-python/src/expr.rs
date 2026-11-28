@@ -826,11 +826,10 @@ impl ExprGraph {
         let root_ids = Self::node_ids_in(&slf, &roots)?;
         let tracked_ids = Self::node_ids_in(&slf, &track.unwrap_or_default())?;
         let graph = slf.get().read(py)?;
-        graph.check_supported(root_ids.iter().chain(&tracked_ids).copied())?;
         let arena = graph.arena();
         // Simplifying and differentiating are compile-scale work.
         let staged =
-            py.detach(|| pybamm_core::inspect::stage(arena, &root_ids, &tracked_ids, stage));
+            py.detach(|| pybamm_core::inspect::stage(arena, &root_ids, &tracked_ids, stage))?;
         drop(graph);
         Ok(DagView::new(staged))
     }
@@ -847,10 +846,7 @@ impl ExprGraph {
         n_states: Option<usize>,
     ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let node_id = expr.node_id_in(&slf)?;
-        slf.get().read(py)?.check_supported([node_id])?;
-        Ok(crate::compiled_function::CompiledFunction::build(
-            py, slf, node_id, name, n_states, None,
-        )?)
+        crate::compiled_function::CompiledFunction::build(py, slf, node_id, name, n_states, None)
     }
 
     /// Compile a named set of outputs into one shared tape as a `CompiledFunction`.
@@ -876,9 +872,9 @@ impl ExprGraph {
             );
         }
         slf.get().read(py)?.check_supported(ids.iter().copied())?;
-        Ok(crate::compiled_function::CompiledFunction::build_outputs(
+        crate::compiled_function::CompiledFunction::build_outputs(
             py, slf, names, ids, name, n_states,
-        )?)
+        )
     }
 
     /// Write the graph `expr` reaches to `path` as a serialized `DagSnapshot`.

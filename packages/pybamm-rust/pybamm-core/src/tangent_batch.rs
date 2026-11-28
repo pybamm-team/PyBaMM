@@ -761,10 +761,17 @@ pub(crate) fn unit_param_columns(
 mod tests {
     use super::*;
     use crate::arena::{Arena, DagRef, NodeId};
-    use crate::jacobian::tangent_dag;
+    use crate::derivation::{ValidatedRoots, Wrt};
     use crate::node::Node;
-    use crate::simplify::simplify_pipeline;
     use crate::tangent::{tangent_wrt_params, tangent_wrt_states};
+
+    /// `root`'s split tangent tape with respect to `wrt`, as a model compiles one.
+    fn tangent_tape(arena: &Arena, root: NodeId, wrt: Wrt) -> SplitCompiledExpr {
+        let simplified = ValidatedRoots::new(arena, &[root])
+            .expect("a valid root")
+            .simplify();
+        simplified.root(0).split_tangent_tape(wrt)
+    }
 
     /// `[sum_i p_i * y0, sum_i exp(p_i * y1), p0 * sin(p1 * y0)]` over `n_params` parameters.
     fn parametric_rhs(arena: &mut Arena, n_params: usize) -> NodeId {
@@ -805,8 +812,7 @@ mod tests {
         let n_params = 11;
         let mut arena = Arena::new();
         let root = parametric_rhs(&mut arena, n_params);
-        let tangent = simplify_pipeline(tangent_dag(DagRef::new(&arena, root), tangent_wrt_params));
-        let expr = SplitCompiledExpr::compile(tangent.as_ref());
+        let expr = tangent_tape(&arena, root, Wrt::Params);
         assert!(expr.is_batchable(), "a dp tape batches");
 
         let (y, inputs) = (
@@ -861,8 +867,7 @@ mod tests {
         n_columns: usize,
         widths: &[usize],
     ) {
-        let tangent = simplify_pipeline(tangent_dag(DagRef::new(arena, root), tangent_wrt_params));
-        let expr = SplitCompiledExpr::compile(tangent.as_ref());
+        let expr = tangent_tape(arena, root, Wrt::Params);
         assert!(expr.is_batchable(), "a dp tape batches");
         let n_out = expr.ir().output_len();
         let mut tape = vec![0.0; expr.scratch_len()];
@@ -1006,8 +1011,7 @@ mod tests {
 
     /// `tangent_wrt_states` of `root`, compiled.
     fn state_tangent(arena: &Arena, root: NodeId) -> SplitCompiledExpr {
-        let tangent = simplify_pipeline(tangent_dag(DagRef::new(arena, root), tangent_wrt_states));
-        SplitCompiledExpr::compile(tangent.as_ref())
+        tangent_tape(arena, root, Wrt::States)
     }
 
     #[test]

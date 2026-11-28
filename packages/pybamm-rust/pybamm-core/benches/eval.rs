@@ -9,7 +9,7 @@ use pybamm_core::{
     SplitCompiledExpr, TangentInputs, simplify, tangent_wrt_states,
 };
 #[cfg(feature = "serialize")]
-use pybamm_core::{DagSnapshot, dce, simplify_pipeline};
+use pybamm_core::{DagSnapshot, ValidatedRoots};
 
 fn build_simple_expression(arena: &mut Arena, n_states: usize) -> NodeId {
     let y = arena.alloc(Node::StateVector {
@@ -204,9 +204,10 @@ fn bench_real_model_eval(c: &mut Criterion) {
 
     for fixture in helpers::FIXTURES {
         let snap = DagSnapshot::from_bytes(fixture.bytes).expect("fixture decodes");
-        // Time the tape the solvers run: `CompiledModel::new` compiles the simplified rhs.
-        let rhs = simplify_pipeline(dce(snap.dag()));
-        let compiled = CompiledExpr::new(rhs.as_ref());
+        // The rhs tape the solvers run, compiled as `CompiledModel::new` compiles it.
+        let rhs =
+            ValidatedRoots::new(snap.dag().arena(), &[snap.dag().root()]).expect("a valid fixture");
+        let compiled = rhs.simplify().root(0).primal();
         let mut scratch = vec![0.0; compiled.scratch_len()];
         let (y, inputs) = helpers::fixture_state(snap.n_states, snap.packed_input_width.get());
 

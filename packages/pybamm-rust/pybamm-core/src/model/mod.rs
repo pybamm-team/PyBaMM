@@ -15,18 +15,14 @@ pub(crate) mod test_fixtures;
 use std::sync::Arc;
 
 use crate::arena::{DagRef, NodeId, ReadExtents, resolve_state_count};
+use crate::derivation::{Simplified, ValidatedRoots, Wrt};
 use crate::error::CoreError;
 use crate::eval::{CompiledExpr, SplitCompiledExpr};
-use crate::ir::{TypedIr, validate};
-use crate::jacobian::{
-    CscPattern, JacobianData, JacobianLayout, JacobianScratch, JvpAt, tangent_dag,
-};
+use crate::jacobian::{CscPattern, JacobianData, JacobianLayout, JacobianScratch, JvpAt};
 use crate::node::{CsrData, Node};
 use crate::observable::{ObservableScratch, ObservableSet};
 use crate::params::{PackedWidth, ParamIdx, ParamRegistry, resolve_input_width};
-use crate::simplify::{simplify_family, simplify_pipeline};
 use crate::sparsity::CsrPattern;
-use crate::tangent::derivative_wrt_time;
 use crate::tangent_batch::{self, LanePlan};
 
 pub use algebraic::AlgebraicBlock;
@@ -175,9 +171,9 @@ impl CompiledModel {
     /// `rhs` and any algebraic residual are simplified together, once, and every tape, Jacobian
     /// and `df/dp` derives from that graph, so they agree with each other.
     ///
-    /// Refuses a graph [`validate`] rejects, declared sizes below what the graph reads, a mass
-    /// matrix that is not a canonical `n_states x n_states` CSR, and sensitivity or algebraic
-    /// specs the model cannot honour.
+    /// Refuses a graph [`validate`](crate::validate) rejects, declared sizes below what the
+    /// graph reads, a mass matrix that is not a canonical `n_states x n_states` CSR, and
+    /// sensitivity or algebraic specs the model cannot honour.
     pub fn new(
         rhs: DagRef<'_>,
         mass_matrix: CsrData,
@@ -186,7 +182,9 @@ impl CompiledModel {
         options: CompiledModelOptions<'_>,
     ) -> Result<Self, CoreError> {
         let residual = options.algebraic.as_ref().map(|spec| spec.residual);
-        validate(rhs.arena(), std::iter::once(rhs.root()).chain(residual))?;
+        // The algebraic residual mostly reuses the rhs's nodes, so both simplify in one pass.
+        let roots: Vec<NodeId> = std::iter::once(rhs.root()).chain(residual).collect();
+        let roots = ValidatedRoots::new(rhs.arena(), &roots)?;
         let params = verify_widths(rhs, n_states, input_width)?;
         if let Some(residual) = residual {
             verify_state_extent(DagRef::new(rhs.arena(), residual), n_states, false)?;
@@ -202,12 +200,10 @@ impl CompiledModel {
         // Up front, so a mass row whose column indices repeat or are unsorted fails before the
         // Jacobian build; the CSR/CSC slot maps need them strictly ascending.
         let mass_sparsity = CsrPattern::try_from(&mass_matrix)?;
-        // The algebraic residual mostly reuses the rhs's nodes, so both simplify in one pass.
-        let roots: Vec<NodeId> = std::iter::once(rhs.root()).chain(residual).collect();
-        let (family, members) = simplify_family(rhs.arena(), &roots);
-        let simplified = DagRef::new(family.arena(), members[0]);
-        let primal_ir = TypedIr::from_dag(simplified);
-        let n_outputs = primal_ir.output_len();
+        let roots = roots.simplify();
+        let simplified = roots.root(0);
+        let primal_expr = simplified.primal();
+        let n_outputs = primal_expr.output_len();
         if n_outputs != n_states {
             return Err(CoreError::ResidualLength {
                 got: n_outputs,
@@ -216,7 +212,9 @@ impl CompiledModel {
         }
 
         let jac = Arc::new(JacobianData::new_wrt_states(
-            simplified, n_outputs, n_states,
+            simplified.dag(),
+            n_outputs,
+            n_states,
         ));
 
         let mut sparsity = jac.sparsity().clone();
@@ -226,7 +224,7 @@ impl CompiledModel {
         let mass_to_csc_map = csc_sparsity.slots_of(&mass_sparsity);
         let jac_layout = jac.layout_in(&csc_sparsity);
 
-        let primal_expr = Arc::new(CompiledExpr::from_ir(primal_ir));
+        let primal_expr = Arc::new(primal_expr);
         let state_kinds = StateKinds::from_mass_matrix(&mass_matrix);
         let mass_kind = classify_mass_matrix(&mass_matrix);
 
@@ -256,8 +254,7 @@ impl CompiledModel {
         model.compile_sensitivities(simplified, options.sensitivities)?;
         model.compile_time_derivative(simplified);
         if let Some(spec) = options.algebraic {
-            let residual = DagRef::new(family.arena(), members[1]);
-            model.compile_algebraic_block(residual, spec.variable_indices)?;
+            model.compile_algebraic_block(roots.root(1), spec.variable_indices)?;
         }
         Ok(model)
     }
@@ -356,19 +353,18 @@ impl CompiledModel {
 
     /// Compile `df/dt` from the simplified `rhs`, if the model has algebraic states and `rhs`
     /// reads `t`.
-    fn compile_time_derivative(&mut self, rhs: DagRef<'_>) {
-        let arena = rhs.arena();
+    fn compile_time_derivative(&mut self, rhs: Simplified<'_>) {
+        let (arena, root) = (rhs.dag().arena(), rhs.dag().root());
         let reads_time = || {
             arena
-                .topological_order(rhs.root())
+                .topological_order(root)
                 .iter()
                 .any(|&id| matches!(arena[id], Node::Time))
         };
         if self.state_kinds.n_algebraic() == 0 || !reads_time() {
             return;
         }
-        let derivative = simplify_pipeline(tangent_dag(rhs, derivative_wrt_time));
-        self.time_derivative = Some(CompiledExpr::new(derivative.as_ref()));
+        self.time_derivative = Some(rhs.tangent_tape(Wrt::Time));
     }
 
     /// Evaluate `df/dt` at fixed states and inputs into `output`: zero when `f` does not read

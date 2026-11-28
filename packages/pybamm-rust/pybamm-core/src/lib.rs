@@ -16,6 +16,7 @@ pub mod arena;
 mod branch_regions;
 mod coloring;
 pub mod const_entries;
+pub mod derivation;
 mod error;
 pub mod eval;
 mod eval_batch;
@@ -44,6 +45,7 @@ mod zero_propagate;
 pub mod solver;
 
 pub use arena::{Arena, Dag, DagRef, NodeId, ReadExtents, resolve_state_count};
+pub use derivation::{Simplified, SimplifiedRoots, ValidatedRoots, Wrt};
 pub use error::CoreError;
 pub use eval::{CompiledExpr, SplitCompiledExpr, TangentInputs};
 pub use eval_batch::BatchEvalError;
@@ -57,7 +59,7 @@ pub use node::{
 pub use observable::ObservableKind;
 pub use params::{PackedWidth, ParamIdx, ParamRegistry, ParamSlot, resolve_input_width};
 pub use row_extract::{ScalarRowBlock, extract_scalar_rows};
-pub use simplify::{cse, dce, simplify, simplify_pipeline};
+pub use simplify::{cse, dce, simplify};
 #[cfg(feature = "serialize")]
 pub use snapshot::DagSnapshot;
 pub use sparsity::{CsrPattern, detect_sparsity_per_output};

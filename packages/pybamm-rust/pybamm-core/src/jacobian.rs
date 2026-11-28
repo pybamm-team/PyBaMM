@@ -10,26 +10,14 @@ use crate::adjoint::AdjointTape;
 use crate::arena::{Arena, Dag, DagRef, NodeId};
 use crate::coloring::{ColumnColoring, EntryMask, color_columns_masked};
 use crate::const_entries::classify_constant_entries;
+use crate::derivation::tangent_graph;
 use crate::eval::{PrimalCache, SplitCompiledExpr, TangentInputs};
 use crate::ir::{NodeWidths, infer_sizes};
 use crate::node::Node;
 use crate::row_extract::extract_scalar_rows;
-use crate::simplify::{dce, simplify_pipeline};
 use crate::sparsity::{CsrPattern, detect_sparsity_per_output, transpose};
 use crate::tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states, tangent_wrt_subset};
 use crate::tangent_batch::{self, LanePlan, MAX_LANES, Seeding};
-
-/// `differentiate`'s graph of `dag`, built over only the nodes its root reaches.
-///
-/// Copying the reachable subgraph, not the whole arena, compiles to the same tapes.
-pub(crate) fn tangent_dag(
-    dag: DagRef<'_>,
-    differentiate: impl FnOnce(&mut Arena, NodeId) -> NodeId,
-) -> Dag {
-    let mut tangent = dce(dag);
-    tangent.rewrite_in_place(differentiate);
-    tangent
-}
 
 /// CSC sparsity pattern, the ordering KLU expects.
 ///
@@ -387,7 +375,7 @@ impl JacobianData {
         n_states: usize,
         split_constants: bool,
     ) -> Self {
-        let tangent = tangent_dag(dag, tangent_wrt_states);
+        let tangent = tangent_graph(dag, tangent_wrt_states);
         let sparsity = detect_sparsity_per_output(dag, n_rows, n_states);
         Self::finish_with_options(
             dag,
@@ -411,7 +399,7 @@ impl JacobianData {
         let (arena, root) = (dag.arena(), dag.root());
         let width = infer_sizes(arena, &arena.topological_order(root))[root.index()];
         assert_eq!(width, n_rows, "the root is {width} wide, not {n_rows}");
-        let tangent = tangent_dag(dag, tangent_wrt_params);
+        let tangent = tangent_graph(dag, tangent_wrt_params);
         let sparsity = CsrPattern::dense(n_rows, n_params);
         Self::finish_with_options(
             dag,
@@ -446,7 +434,7 @@ impl JacobianData {
             subset.last().is_none_or(|&last| last < n_states),
             "subset names a state past n_states = {n_states}"
         );
-        let tangent = tangent_dag(dag, |diff_arena, root| {
+        let tangent = tangent_graph(dag, |diff_arena, root| {
             tangent_wrt_subset(diff_arena, root, subset)
         });
         let full = detect_sparsity_per_output(dag, n_rows, n_states);
@@ -466,20 +454,18 @@ impl JacobianData {
         )
     }
 
-    /// Assemble the artifact.
+    /// Assemble the artifact from `tangent`, the simplified derivative of `primal`.
     ///
-    /// `primal` is the original graph, which dense-row splitting extracts from.
+    /// Dense-row splitting extracts its rows from `primal`.
     fn finish_with_options(
         primal: DagRef<'_>,
-        tangent: Dag,
+        mut tangent: Dag,
         sparsity: CsrPattern,
         wrt: DiffTarget,
         col_to_global: Vec<usize>,
         seed_dim: usize,
         options: BuildOptions,
     ) -> Self {
-        let mut tangent = simplify_pipeline(tangent);
-
         let csc = CscPattern::from(&sparsity);
 
         // Classify on the simplified tape, so folds follow the sweep's operator order.
@@ -1818,35 +1804,6 @@ pub(crate) mod tests {
             &[],
             &mut out,
         );
-    }
-
-    /// [`tangent_dag`] renumbers nodes; every tape must still match a whole-arena copy's.
-    #[cfg(feature = "serialize")]
-    #[test]
-    fn a_reachable_copy_compiles_what_a_whole_arena_copy_does() {
-        let bytes = include_bytes!("../benches/fixtures/dfn.bin");
-        let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
-        let arena = snapshot.dag().arena();
-        let Node::Concat(rows) = &arena[snapshot.dag().root()] else {
-            panic!("the fixture's rhs is a concatenation");
-        };
-        // Interior blocks, so the whole arena holds nodes a reachable copy drops.
-        let compile = |dag: Dag| {
-            format!(
-                "{:?}",
-                SplitCompiledExpr::compile(simplify_pipeline(dag).as_ref())
-            )
-        };
-        for &root in &rows[1..rows.len() - 1] {
-            for differentiate in [tangent_wrt_states, tangent_wrt_params] {
-                let mut whole = Dag::new(arena.clone(), root);
-                whole.rewrite_in_place(differentiate);
-                assert_eq!(
-                    compile(tangent_dag(DagRef::new(arena, root), differentiate)),
-                    compile(whole),
-                );
-            }
-        }
     }
 
     #[test]

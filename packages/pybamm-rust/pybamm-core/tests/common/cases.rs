@@ -1,5 +1,8 @@
 use proptest::prelude::*;
-use pybamm_core::{Arena, CompiledExpr, DagRef, Node, NodeId, Ordinate, TypedIr};
+use pybamm_core::{
+    Arena, ArrayData, CompiledExpr, Dag, DagRef, Node, NodeId, Ordinate, SimplifiedRoots, TypedIr,
+    ValidatedRoots, Wrt, tangent_wrt_states,
+};
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -22,6 +25,48 @@ pub struct TangentCase {
     pub n_states: usize,
     /// Packed input-parameter values; empty unless [`Extra::Inputs`] is on.
     pub inputs: Vec<f64>,
+}
+
+/// `root` of `arena` validated and simplified as a model's graph is, so its tapes are the ones
+/// a model compiles.
+///
+/// A `ZeroVector` leaf, which only the rewrite passes build, goes in as an all-zero `Array`,
+/// which zero propagation folds back to one.
+#[allow(dead_code)]
+pub fn simplified_roots(arena: &Arena, root: NodeId) -> SimplifiedRoots {
+    let mut buildable = Arena::new();
+    for index in 0..arena.len() {
+        let id = NodeId::from(u32::try_from(index).expect("a small case"));
+        let node = match arena[id] {
+            Node::ZeroVector { len } => {
+                let zeros = ArrayData::try_new(vec![0.0; len], pybamm_core::Shape::vector(len));
+                Node::Array(Box::new(zeros.expect("an all-zero vector")))
+            },
+            ref node => node.clone(),
+        };
+        assert_eq!(buildable.alloc(node), id, "each node keeps its id");
+    }
+    ValidatedRoots::new(&buildable, &[root])
+        .expect("a generated case is valid")
+        .simplify()
+}
+
+impl TangentCase {
+    /// The case's graph as a model's is simplified; see [`simplified_roots`].
+    #[allow(dead_code)]
+    pub fn simplified_roots(&self) -> SimplifiedRoots {
+        simplified_roots(&self.arena, self.root)
+    }
+
+    /// The case's state tangent as a model derives it, then as `tangent_wrt_states` builds it,
+    /// unsimplified, with shapes simplification would fold away.
+    #[allow(dead_code)]
+    pub fn state_tangents(&self) -> [Dag; 2] {
+        let production = self.simplified_roots().root(0).tangent(Wrt::States);
+        let mut raw = self.arena.clone();
+        let root = tangent_wrt_states(&mut raw, self.root);
+        [production, Dag::new(raw, root)]
+    }
 }
 
 /// An opt-in generator extension; with none, every mode draws exactly its original cases.
