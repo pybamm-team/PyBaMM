@@ -12,7 +12,6 @@ mod sens;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::arena::{DagRef, NodeId, ReadExtents, resolve_state_count};
@@ -120,27 +119,6 @@ impl Workspace {
         self.sens_dp_buffer.fill(value);
         self.sens_tangent_lanes.fill(value);
         crate::jacobian::poison_grown(&mut self.sens_seed_lanes, value);
-    }
-}
-
-/// A shared [`CompiledModel`] and one caller's [`Workspace`], so callers evaluate the same
-/// tape without sharing scratch.
-#[derive(Debug)]
-pub struct ModelEvaluator {
-    pub(crate) compiled: Arc<CompiledModel>,
-    /// A `RefCell` so operators sharing the evaluator borrow it per call; the FFI, which
-    /// holds the evaluator exclusively, reaches it with `get_mut`.
-    pub(crate) workspace: RefCell<Workspace>,
-}
-
-impl ModelEvaluator {
-    /// Bind a fresh [`Workspace`] to an already-compiled model, without recompiling.
-    pub fn from_compiled(compiled: Arc<CompiledModel>) -> Self {
-        let workspace = RefCell::new(compiled.create_workspace());
-        Self {
-            compiled,
-            workspace,
-        }
     }
 }
 

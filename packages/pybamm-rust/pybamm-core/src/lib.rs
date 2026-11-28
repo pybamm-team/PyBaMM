@@ -48,7 +48,7 @@ pub use eval::{CompiledExpr, SplitCompiledExpr, TangentInputs};
 pub use eval_batch::BatchEvalError;
 pub use ir::{GraphError, TypedIr, infer_sizes, validate};
 pub use jacobian::{JacobianData, JacobianScratch};
-pub use model::{CompiledModel, CompiledModelOptions, ModelEvaluator};
+pub use model::{CompiledModel, CompiledModelOptions};
 pub use node::{
     ArrayData, CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Node, Shape,
 };
