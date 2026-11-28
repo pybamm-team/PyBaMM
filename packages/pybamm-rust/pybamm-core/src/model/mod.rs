@@ -223,14 +223,11 @@ impl CompiledModel {
         sparsity.merge_with(&mass_sparsity);
 
         let csc_sparsity = CscPattern::from(&sparsity);
-
         let mass_to_csc_map = csc_sparsity.slots_of(&mass_sparsity);
         let jac_layout = jac.layout_in(&csc_sparsity);
 
         let primal_expr = Arc::new(CompiledExpr::from_ir(primal_ir));
-
         let state_kinds = StateKinds::from_mass_matrix(&mass_matrix);
-
         let mass_kind = classify_mass_matrix(&mass_matrix);
 
         let mut model = Self {
