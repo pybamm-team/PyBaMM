@@ -469,9 +469,10 @@ class TestDiffsolInitialConditions:
     @pytest.mark.parametrize("calc_ic", [True, False])
     def test_off_grid_reads_in_the_first_interval_follow_the_solution(self, calc_ic):
         t_eval = np.linspace(0, 1, 6)
-        t_check = np.linspace(0.02, 0.18, 9)
         solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6, calc_ic=calc_ic)
         sol = solver.solve(_algebraic_model(5.0), t_eval)
+        # Inside the first output interval, so the reads lean on the stored t0 slope
+        t_check = sol.t[1] * np.linspace(0.1, 0.9, 9)
         np.testing.assert_allclose(sol["z"](t_check), _exact_z(t_check), atol=2e-5)
         # dz/dt = 2 dv/dt / (1 + 3 z^2) = -0.5 at t = 0
         np.testing.assert_allclose(sol.yp[1, 0], -0.5, rtol=1e-6)
@@ -545,6 +546,10 @@ class TestDiffsolInitialConditions:
 
         np.testing.assert_allclose(solution.yp[1, 0], 1000.0, rtol=1e-12)
         np.testing.assert_allclose(solution["z"](0.0005), 0.75, rtol=1e-9, atol=1e-9)
+        # The first interval's reads lean on dz/dt(0): 6-55% off without the time derivative
+        t_first = solution.t[1] * np.array([0.25, 0.5, 0.75])
+        exact = 1000 * t_first * (1 + 1000 * t_first)
+        np.testing.assert_allclose(solution["z"](t_first), exact, rtol=1e-9)
 
 
 class TestDiffsolPickling:

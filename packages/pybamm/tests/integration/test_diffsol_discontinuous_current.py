@@ -216,3 +216,39 @@ class TestDiffsolSteppedCurrent:
             rtol=0,
             atol=read_atol,
         )
+
+
+class TestReadsAfterACurrentStep:
+    """Off-grid reads just after a current step follow the solution."""
+
+    @staticmethod
+    def _solve(t_interp=None, **tolerances):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        t = pybamm.t
+        parameter_values["Current function [A]"] = 5 * (
+            1 + 0.5 * (t > 900) - 0.9 * (t > 1500) + 0.6 * (t > 2100)
+        )
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.DFN(),
+            parameter_values=parameter_values,
+            solver=pybamm.DiffsolSolver(**tolerances),
+        )
+        return simulation.solve([0, 2700], t_interp=t_interp)
+
+    def test_reads_in_the_first_interval_after_each_step_follow_the_solution(self):
+        solution = self._solve()
+        reads = []
+        for step in (900.0, 1500.0, 2100.0):
+            # The first output interval past the step's ULP bracket
+            j = np.searchsorted(solution.t, step, side="right") + 1
+            start, end = solution.t[j - 1], solution.t[j]
+            reads.append(
+                start + np.array([0.1, 0.2, 1 / 3, 0.5, 0.7, 0.9]) * (end - start)
+            )
+        reads = np.concatenate(reads)
+        grid = np.union1d(np.linspace(0, 2700, 100), reads)
+        reference = self._solve(t_interp=grid, rtol=1e-10, atol=1e-12)
+
+        error = solution["Voltage [V]"](reads) - reference["Voltage [V]"](reads)
+        # 2.4 mV with the consistent algebraic slope; 54.5 mV with diffsol's own
+        assert np.max(np.abs(error)) < 4e-3
