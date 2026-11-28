@@ -219,6 +219,24 @@ impl CsrData {
     pub const fn shape(&self) -> Shape {
         self.shape
     }
+
+    /// Transpose into faer's CSC sparsity plus the values in that order.
+    #[cfg(feature = "diffsol")]
+    pub(crate) fn to_faer_csc(&self) -> (faer::sparse::SymbolicSparseColMat<usize>, Vec<f64>) {
+        use faer::sparse::{SparseRowMatRef, SymbolicSparseRowMatRef};
+        let Shape { rows, cols } = self.shape;
+        let symbolic = SymbolicSparseRowMatRef::new_unsorted_checked(
+            rows,
+            cols,
+            &self.indptr,
+            None,
+            &self.indices,
+        );
+        SparseRowMatRef::new(symbolic, &self.data)
+            .to_col_major()
+            .expect("transposing a CSR matrix fails only to allocate")
+            .into_parts()
+    }
 }
 
 impl ArrayData {
@@ -912,6 +930,23 @@ mod tests {
 
     fn is_interpolant(err: &CoreError) -> bool {
         matches!(err, CoreError::Interpolant(_))
+    }
+
+    #[test]
+    #[cfg(feature = "diffsol")]
+    // Values are moved, never computed.
+    fn to_faer_csc_moves_each_value_to_its_column() {
+        // Row 1 lists its columns out of order; each CSC column still runs down the rows.
+        let csr = CsrData {
+            indptr: vec![0, 2, 4, 5],
+            indices: vec![0, 2, 2, 1, 0],
+            data: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            shape: Shape::matrix(3, 3),
+        };
+        let (sparsity, values) = csr.to_faer_csc();
+        assert_eq!(sparsity.col_ptr(), [0, 2, 3, 5]);
+        assert_eq!(sparsity.row_idx(), [0, 2, 1, 0, 1]);
+        assert_eq!(values, [1.0, 5.0, 4.0, 2.0, 3.0]);
     }
 
     #[test]

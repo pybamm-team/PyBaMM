@@ -26,13 +26,13 @@ use faer::{Conj, Mat, MatMut, Par, Spec};
 
 use super::equations::Equations;
 use super::options::SolverOptions;
-use super::{FaerSparsity, csc_to_faer_sparsity, csr_mass_to_faer_csc, lane, lane_mut, lanes};
+use super::{FaerSparsity, lane, lane_mut, lanes};
 use crate::arena::DagRef;
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
 use crate::ir::validate;
 use crate::jacobian::CscPattern;
-use crate::model::{CompiledModel, ModelEvaluator, Workspace};
+use crate::model::{CompiledModel, Workspace};
 use crate::node::{CsrData, Node};
 use crate::params::ParamBinding;
 use crate::simplify::{dce, simplify_pipeline};
@@ -211,10 +211,10 @@ pub struct PreparedSolver {
     ode_mass: Option<OdeMass>,
     /// `g_v`'s layout, built once [`Self::with_store_yp`] needs it on a DAE.
     algebraic_block: Option<AlgebraicBlock>,
-    jac_sparsity: Arc<FaerSparsity>,
-    mass_sparsity: Arc<FaerSparsity>,
+    jac_sparsity: FaerSparsity,
+    mass_sparsity: FaerSparsity,
     /// M's values in `mass_sparsity` order.
-    mass_csc_values: Arc<[f64]>,
+    mass_csc_values: Vec<f64>,
     /// The configured sensitivity subset.
     sens_binding: ParamBinding,
 }
@@ -251,7 +251,7 @@ impl PreparedSolver {
         }
 
         let mass = compiled.mass_matrix();
-        let (mass_sparsity, mass_csc_values) = csr_mass_to_faer_csc(mass);
+        let (mass_sparsity, mass_csc_values) = mass.to_faer_csc();
         let ode_mass = (compiled.state_kinds().n_algebraic() == 0)
             .then(|| OdeMass::new(mass, &mass_sparsity, &mass_csc_values))
             .flatten();
@@ -259,7 +259,7 @@ impl PreparedSolver {
             ParamBinding::sensitivities(compiled.params(), compiled.sens_param_indices());
 
         Ok(Self {
-            jac_sparsity: Arc::new(csc_to_faer_sparsity(compiled.csc_sparsity())),
+            jac_sparsity: compiled.csc_sparsity().into(),
             compiled,
             rtol,
             atol: atol.to_vec(),
@@ -270,10 +270,29 @@ impl PreparedSolver {
             time_derivative: None,
             ode_mass,
             algebraic_block: None,
-            mass_sparsity: Arc::new(mass_sparsity),
-            mass_csc_values: mass_csc_values.into(),
+            mass_sparsity,
+            mass_csc_values,
             sens_binding,
         })
+    }
+
+    pub(super) fn compiled(&self) -> &CompiledModel {
+        &self.compiled
+    }
+
+    /// The merged Jacobian's pattern, as diffsol takes it.
+    pub(super) const fn jac_sparsity(&self) -> &FaerSparsity {
+        &self.jac_sparsity
+    }
+
+    /// M's pattern, as diffsol takes it.
+    pub(super) const fn mass_sparsity(&self) -> &FaerSparsity {
+        &self.mass_sparsity
+    }
+
+    /// M's values in [`Self::mass_sparsity`] order.
+    pub(super) fn mass_csc_values(&self) -> &[f64] {
+        &self.mass_csc_values
     }
 
     fn n_states(&self) -> usize {
@@ -289,20 +308,24 @@ impl PreparedSolver {
         ParamBinding::packed_inputs(self.compiled.input_width())
     }
 
-    fn build_eqn(&self, set: InputSet<'_>, binding: &ParamBinding) -> Equations {
+    fn build_eqn(&self, set: InputSet<'_>, binding: &ParamBinding) -> Equations<'_> {
         let mut context = FaerContext::default();
         context.par = LU_PAR;
         Equations {
-            evaluator: ModelEvaluator::from_compiled(Arc::clone(&self.compiled)),
+            prepared: self,
+            workspace: RefCell::new(self.compiled.create_workspace()),
             params: set.inputs.to_vec(),
             binding: binding.clone(),
             y0: set.y0.to_vec(),
             y0_sens: set.y0_sens.to_vec(),
-            jac_sparsity: Arc::clone(&self.jac_sparsity),
-            mass_sparsity: Arc::clone(&self.mass_sparsity),
-            mass_csc_values: Arc::clone(&self.mass_csc_values),
             context,
         }
+    }
+
+    /// One solve's equations over the packed inputs, built as a solve builds them.
+    #[cfg(test)]
+    pub(crate) fn test_equations(&self, set: InputSet<'_>) -> Equations<'_> {
+        self.build_eqn(set, &self.packed_binding())
     }
 
     /// One solve's diffsol problem, owning its workspace, over `binding`'s parameter vector.
@@ -315,7 +338,7 @@ impl PreparedSolver {
         t0: f64,
         binding: &ParamBinding,
         sensitivities: bool,
-    ) -> Result<OdeSolverProblem<Equations>, CoreError> {
+    ) -> Result<OdeSolverProblem<Equations<'_>>, CoreError> {
         let eqn = self.build_eqn(set, binding);
         // The ops report the binding's width, so p narrows with it.
         let mut p = vec![0.0; binding.len()];
@@ -557,7 +580,7 @@ impl PreparedSolver {
             with_output,
             started,
         };
-        let ws = &problem.eqn.evaluator.workspace;
+        let ws = &problem.eqn.workspace;
         let mut recorder = Recorder::new(self, run, ws, false, &solver.state());
         let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
@@ -591,7 +614,7 @@ impl PreparedSolver {
             with_output,
             started,
         };
-        let ws = &problem.eqn.evaluator.workspace;
+        let ws = &problem.eqn.workspace;
         let mut recorder = Recorder::new(self, run, ws, true, &solver.state());
         let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
@@ -732,7 +755,7 @@ impl<'p> Recorder<'p> {
     }
 
     /// Read one column off `solver` and file it.
-    fn record<'a, S: OdeSolverMethod<'a, Equations>>(
+    fn record<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         &mut self,
         solver: &S,
         column: ColumnSource,
@@ -1157,7 +1180,7 @@ impl<'p> BreakpointRestarter<'p> {
     /// diffsol's `set_consistent` skips an ODE, leaving `dy` at the pre-discontinuity slope.
     fn refresh_ode_dy(
         &self,
-        problem: &OdeSolverProblem<Equations>,
+        problem: &OdeSolverProblem<Equations<'_>>,
         state: &mut StateRefMut<'_, FaerVec<f64>>,
     ) {
         let Some(mass) = self.ode_mass else {
@@ -1168,7 +1191,7 @@ impl<'p> BreakpointRestarter<'p> {
     }
 
     /// Move onto the far side of the corner at `t_next` and make `y` and `dy` consistent.
-    fn make_consistent<'a, S: OdeSolverMethod<'a, Equations>>(
+    fn make_consistent<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         &mut self,
         solver: &mut S,
         t_next: f64,
@@ -1182,7 +1205,7 @@ impl<'p> BreakpointRestarter<'p> {
     }
 
     /// Restart the integrator at a breakpoint, as IDAKLU's `HandleBreakpoint` does.
-    fn restart<'a, S: OdeSolverMethod<'a, Equations>>(
+    fn restart<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         &mut self,
         solver: &mut S,
         t_next: f64,
@@ -1195,7 +1218,7 @@ impl<'p> BreakpointRestarter<'p> {
     /// [`Self::restart`] for a solve carrying forward sensitivities.
     fn restart_sens<'a, S>(&mut self, solver: &mut S, t_next: f64) -> Result<(), CoreError>
     where
-        S: AugmentedOdeSolverMethod<'a, Equations, SensEquations<'a, Equations>>,
+        S: AugmentedOdeSolverMethod<'a, Equations<'a>, SensEquations<'a, Equations<'a>>>,
     {
         self.make_consistent(solver, t_next)?;
         // Reads the y and dy just made consistent, so it has to follow them.
@@ -1209,7 +1232,7 @@ impl<'p> BreakpointRestarter<'p> {
 }
 
 /// Pick a fresh first-order step size, as diffsol does after its own IC solve.
-fn reset_step_size<'a, S: OdeSolverMethod<'a, Equations>>(solver: &mut S) {
+fn reset_step_size<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) {
     let problem = solver.problem();
     solver
         .state_mut()
@@ -1338,7 +1361,7 @@ enum ColumnSource {
 /// Step one `t_stop` segment at a time, recording every output column.
 ///
 /// On an event, the solver is left wound back to its root.
-fn drive_segments<'a, S: OdeSolverMethod<'a, Equations>>(
+fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
     solver: &mut S,
     times: TimePlan<'_>,
     recorder: &mut Recorder<'_>,
@@ -1410,7 +1433,7 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations>>(
 /// diffsol counts the budget over a solver's life and refreshes it this way for adjoint
 /// replay. IDAS counts `mxstep` per call instead, so each stretch between stop times gets
 /// the whole budget rather than a solve with many stops running out.
-fn grant_step_budget<'a, S: OdeSolverMethod<'a, Equations>>(solver: &mut S) {
+fn grant_step_budget<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) {
     let budget = solver.problem().ode_options.max_number_timesteps;
     let taken = solver.get_statistics().number_of_steps;
     *solver.config_mut().as_base_mut().maximum_number_timesteps = taken.saturating_add(budget);
@@ -1422,7 +1445,7 @@ fn stop_time_reached(state: &StateRef<'_, FaerVec<f64>>, t_stop: f64) -> bool {
 }
 
 /// The most negative termination event at the solver's current state, if any is non-positive.
-fn violated_event<'a, S: OdeSolverMethod<'a, Equations>>(solver: &S) -> Option<usize> {
+fn violated_event<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &S) -> Option<usize> {
     let events = solver.problem().eqn.root()?;
     let state = solver.state();
     let mut values = FaerVec::zeros(events.nout(), *state.y.context());
@@ -1864,7 +1887,7 @@ mod tests {
             with_output: false,
             started: Instant::now(),
         };
-        let ws = &problem.eqn.evaluator.workspace;
+        let ws = &problem.eqn.workspace;
         let mut recorder = Recorder::new(&prepared, run, ws, false, &solver.state());
         // Drops the state past the event at y = 0.4, as a jump in an algebraic state can.
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, _| {
@@ -3170,12 +3193,17 @@ mod tests {
         assert!(r.y_start_sens.is_none() && r.y_event_sens.is_none());
     }
 
-    /// The equations over the two-input fixture with the given sensitivity subset.
-    fn two_input_rhs_at_y0(sens: &[ParamIdx]) -> Equations {
+    /// The two-input fixture prepared with the given sensitivity subset.
+    fn two_input_prepared(sens: &[ParamIdx]) -> PreparedSolver {
         let model = build_small_dae_two_inputs(sens);
         let prepared =
             PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("PreparedSolver failed");
         assert_eq!(prepared.compiled.n_sens_params(), sens.len());
+        prepared
+    }
+
+    /// The equations of `prepared` at `y0` over its sensitivity subset.
+    fn rhs_at_y0(prepared: &PreparedSolver) -> Equations<'_> {
         prepared.build_eqn(
             InputSet::new(&[1.0, 0.0], &[1.0, 0.5]),
             &prepared.sens_binding,
@@ -3194,7 +3222,8 @@ mod tests {
     #[test]
     fn rhs_sens_inplace_assembles_the_requested_subset_in_order() {
         // Reordered subset [b, a]: column order follows the subset, not the input vector.
-        let eqn = two_input_rhs_at_y0(&[ParamIdx::new(1), ParamIdx::new(0)]);
+        let prepared = two_input_prepared(&[ParamIdx::new(1), ParamIdx::new(0)]);
+        let eqn = rhs_at_y0(&prepared);
         let rhs = eqn.rhs();
         let ctx = *rhs.context();
         let mut x = FaerVec::<f64>::zeros(2, ctx);
@@ -3211,7 +3240,8 @@ mod tests {
 
     #[test]
     fn rhs_sens_inplace_matches_per_column_sens_mul_on_a_subset() {
-        let eqn = two_input_rhs_at_y0(&[ParamIdx::new(1), ParamIdx::new(0)]);
+        let prepared = two_input_prepared(&[ParamIdx::new(1), ParamIdx::new(0)]);
+        let eqn = rhs_at_y0(&prepared);
         let rhs = eqn.rhs();
         let ctx = *rhs.context();
         let mut x = FaerVec::<f64>::zeros(2, ctx);
@@ -3239,23 +3269,20 @@ mod tests {
         let one = [ParamIdx::new(0)];
         let two = [ParamIdx::new(1), ParamIdx::new(0)];
         for sens in [&one[..], &two[..]] {
-            let eqn = two_input_rhs_at_y0(sens);
+            let prepared = two_input_prepared(sens);
+            let eqn = rhs_at_y0(&prepared);
             let rhs = eqn.rhs();
             let ctx = *rhs.context();
             let mut x = FaerVec::<f64>::zeros(2, ctx);
             x.set_index(0, 1.0);
 
-            eqn.evaluator.workspace.borrow_mut().sens_primal_passes = 0;
+            eqn.workspace.borrow_mut().sens_primal_passes = 0;
             let (n, np) = (rhs.nout(), rhs.nparams());
             assert_eq!(np, sens.len(), "subset width should equal k");
             let mut m = FaerSparseMat::<f64>::new_from_sparsity(n, np, rhs.sens_sparsity(), ctx);
             rhs.sens_inplace(&x, 0.0, &mut m);
 
-            assert_eq!(
-                eqn.evaluator.workspace.borrow().sens_primal_passes,
-                1,
-                "k = {np}"
-            );
+            assert_eq!(eqn.workspace.borrow().sens_primal_passes, 1, "k = {np}");
         }
     }
 

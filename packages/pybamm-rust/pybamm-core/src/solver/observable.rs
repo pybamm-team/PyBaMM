@@ -1,37 +1,19 @@
 //! Observable operator: the model's events as diffsol's `root` function.
 
-use std::cell::RefCell;
-
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::vector::faer_serial::FaerVec;
 use diffsol::{FaerContext, NonLinearOp, NonLinearOpJacobian, NonLinearOpSens, Op};
 
+use super::equations::Equations;
 use super::{lane, lane_mut};
-
-use crate::model::{CompiledModel, Workspace};
 use crate::observable::ObservableKind;
-use crate::params::ParamBinding;
 
 /// The concatenated events as `H(t, y; p)`.
-pub struct ObservableOp<'a> {
-    pub compiled: &'a CompiledModel,
-    pub ws: &'a RefCell<Workspace>,
-    pub inputs: &'a [f64],
-    /// What the solve's parameter vector stands for.
-    pub binding: &'a ParamBinding,
-    pub context: FaerContext,
-}
+#[derive(Debug)]
+pub struct ObservableOp<'a>(pub(super) &'a Equations<'a>);
 
 /// The only family a solve hands diffsol.
 const KIND: ObservableKind = ObservableKind::Events;
-
-impl std::fmt::Debug for ObservableOp<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ObservableOp")
-            .field("n_out", &self.nout())
-            .finish_non_exhaustive()
-    }
-}
 
 impl Op for ObservableOp<'_> {
     type T = f64;
@@ -40,26 +22,27 @@ impl Op for ObservableOp<'_> {
     type C = FaerContext;
 
     fn nstates(&self) -> usize {
-        self.compiled.n_states()
+        self.0.compiled().n_states()
     }
     /// The events' concatenated length.
     fn nout(&self) -> usize {
-        self.compiled.observables(KIND).total_len()
+        self.0.compiled().observables(KIND).total_len()
     }
     fn nparams(&self) -> usize {
-        self.binding.len()
+        self.0.binding.len()
     }
     fn context(&self) -> &Self::C {
-        &self.context
+        &self.0.context
     }
 }
 
 impl NonLinearOp for ObservableOp<'_> {
     fn call_inplace(&self, x: &FaerVec<f64>, t: f64, y: &mut FaerVec<f64>) {
-        let mut ws = self.ws.borrow_mut();
+        let eqn = self.0;
+        let mut ws = eqn.workspace.borrow_mut();
         // diffsol gives no y_dot; PreparedSolver::new refuses events that read it
-        self.compiled
-            .eval_observables(&mut ws, KIND, t, lane(x), &[], self.inputs, lane_mut(y));
+        eqn.compiled()
+            .eval_observables(&mut ws, KIND, t, lane(x), &[], &eqn.params, lane_mut(y));
     }
 }
 

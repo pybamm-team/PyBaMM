@@ -17,10 +17,7 @@ mod test_fixtures;
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::vector::faer_serial::FaerVec;
 use diffsol::{Context, Vector, VectorCommon};
-use faer::sparse::{SparseRowMatRef, SymbolicSparseColMat, SymbolicSparseRowMatRef};
-
-use crate::jacobian::CscPattern;
-use crate::node::CsrData;
+use faer::sparse::SymbolicSparseColMat;
 
 pub use self::options::SolverOptions;
 
@@ -75,13 +72,6 @@ fn assert_single_lane(nbatch: usize) {
     );
 }
 
-/// Reinterpret a CSC Jacobian pattern as faer's symbolic sparsity.
-pub(crate) fn csc_to_faer_sparsity(csc: &CscPattern) -> FaerSparsity {
-    let col_ptrs: Vec<usize> = csc.colptr().to_vec();
-    let row_indices: Vec<usize> = csc.rowind().to_vec();
-    SymbolicSparseColMat::new_checked(csc.nrows(), csc.ncols(), col_ptrs, None, row_indices)
-}
-
 /// Build a dense CSC sparsity for an `nrows × ncols` matrix.
 pub(crate) fn dense_faer_sparsity(nrows: usize, ncols: usize) -> FaerSparsity {
     let col_ptrs: Vec<usize> = (0..=ncols).map(|c| c * nrows).collect();
@@ -89,27 +79,9 @@ pub(crate) fn dense_faer_sparsity(nrows: usize, ncols: usize) -> FaerSparsity {
     SymbolicSparseColMat::new_checked(nrows, ncols, col_ptrs, None, row_indices)
 }
 
-/// Transpose a CSR mass matrix into faer's CSC sparsity plus the values in that order.
-pub(crate) fn csr_mass_to_faer_csc(mass: &CsrData) -> (FaerSparsity, Vec<f64>) {
-    let shape = mass.shape();
-    let symbolic = SymbolicSparseRowMatRef::new_unsorted_checked(
-        shape.rows,
-        shape.cols,
-        mass.indptr(),
-        None,
-        mass.indices(),
-    );
-    SparseRowMatRef::new(symbolic, mass.data())
-        .to_col_major()
-        .expect("transposing M fails only to allocate")
-        .into_parts()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::sync::Arc;
-
+    use super::equations::Equations;
     use super::init::InitOp;
     use super::mass::MassOp;
     use super::rhs::RhsOp;
@@ -120,70 +92,26 @@ mod tests {
     use super::*;
     use crate::arena::Arena;
     use crate::error::CoreError;
+    use crate::model::CompiledModel;
     use crate::model::test_fixtures::{compile, identity_mass_matrix};
-    use crate::model::{CompiledModel, Workspace};
-    use crate::node::{CsrData, Node, Shape};
+    use crate::node::Node;
     use crate::observable::ObservableKind;
-    use crate::params::ParamBinding;
     use crate::test_support::bits;
     use diffsol::vector::faer_serial::FaerVec;
     use diffsol::{
         ConstantOp, Context, FaerContext, LinearOp, Matrix, NonLinearOp, NonLinearOpJacobian, Op,
     };
 
-    /// Owns what a borrowed operator view points at, so one op can be exercised alone.
-    struct OpFixture {
-        compiled: Arc<CompiledModel>,
-        ws: RefCell<Workspace>,
-        jac_sparsity: FaerSparsity,
-        mass_sparsity: FaerSparsity,
-        mass_csc_values: Vec<f64>,
-        inputs: Vec<f64>,
-        binding: ParamBinding,
-        n_states: usize,
-        context: FaerContext,
+    fn prepare(model: CompiledModel) -> PreparedSolver {
+        let atol = vec![1e-10; model.n_states()];
+        PreparedSolver::new(model, 1e-8, &atol).expect("prepare")
     }
 
-    impl OpFixture {
-        fn new(model: CompiledModel) -> Self {
-            let compiled = Arc::new(model);
-            let ws = RefCell::new(compiled.create_workspace());
-            let jac_sparsity = csc_to_faer_sparsity(compiled.csc_sparsity());
-            let (mass_sparsity, mass_csc_values) = csr_mass_to_faer_csc(compiled.mass_matrix());
-            let width = compiled.input_width();
-            let binding = ParamBinding::packed_inputs(width);
-            Self {
-                n_states: compiled.n_states(),
-                compiled,
-                ws,
-                jac_sparsity,
-                mass_sparsity,
-                mass_csc_values,
-                inputs: vec![0.0; width.get()],
-                binding,
-                context: FaerContext::default(),
-            }
-        }
-
-        fn rhs(&self) -> RhsOp<'_> {
-            RhsOp {
-                compiled: &self.compiled,
-                ws: &self.ws,
-                inputs: &self.inputs,
-                binding: &self.binding,
-                jac_sparsity: &self.jac_sparsity,
-                context: self.context,
-            }
-        }
-
-        fn mass(&self) -> MassOp<'_> {
-            MassOp {
-                compiled: &self.compiled,
-                sparsity: &self.mass_sparsity,
-                csc_values: &self.mass_csc_values,
-                context: self.context,
-            }
-        }
+    /// A solve's equations at a zero state over zero inputs.
+    fn equations(prepared: &PreparedSolver) -> Equations<'_> {
+        let y0 = vec![0.0; prepared.compiled().n_states()];
+        let inputs = vec![0.0; prepared.compiled().input_width().get()];
+        prepared.test_equations(InputSet::new(&y0, &inputs))
     }
 
     fn build_2state_model() -> CompiledModel {
@@ -197,31 +125,6 @@ mod tests {
         let rhs1 = arena.alloc(Node::Mul(neg_two, sv1));
         let rhs = arena.alloc(Node::Concat(vec![rhs0, rhs1]));
         compile(&arena, rhs, identity_mass_matrix(2), 2, 0)
-    }
-
-    #[test]
-    fn csc_to_faer_preserves_pattern() {
-        let model = build_2state_model();
-        let csc = model.csc_sparsity();
-        let sparsity = csc_to_faer_sparsity(csc);
-        assert_eq!(sparsity.col_ptr(), csc.colptr());
-        assert_eq!(sparsity.row_idx(), csc.rowind());
-    }
-
-    #[test]
-    // Values are moved, never computed.
-    fn csr_mass_to_faer_moves_each_value_to_its_column() {
-        // Row 1 lists its columns out of order; each CSC column still runs down the rows.
-        let mass = CsrData {
-            indptr: vec![0, 2, 4, 5],
-            indices: vec![0, 2, 2, 1, 0],
-            data: vec![1.0, 2.0, 3.0, 4.0, 5.0],
-            shape: Shape::matrix(3, 3),
-        };
-        let (sparsity, values) = csr_mass_to_faer_csc(&mass);
-        assert_eq!(sparsity.col_ptr(), [0, 2, 3, 5]);
-        assert_eq!(sparsity.row_idx(), [0, 2, 1, 0, 1]);
-        assert_eq!(values, [1.0, 5.0, 4.0, 2.0, 3.0]);
     }
 
     #[test]
@@ -286,8 +189,9 @@ mod tests {
 
     #[test]
     fn rhs_eval_2state_decay() {
-        let fixture = OpFixture::new(build_2state_model());
-        let rhs = fixture.rhs();
+        let prepared = prepare(build_2state_model());
+        let eqn = equations(&prepared);
+        let rhs = RhsOp(&eqn);
         let ctx = FaerContext::default();
         assert_eq!(rhs.nstates(), 2);
         assert_eq!(rhs.nout(), 2);
@@ -325,8 +229,9 @@ mod tests {
     #[test]
     fn rhs_jac_mul_takes_every_lane_at_one_state() {
         // Lane counts cover the scalar path, a padded batch, a full batch and a tail.
-        let fixture = OpFixture::new(build_2state_nonlinear_model());
-        let rhs = fixture.rhs();
+        let prepared = prepare(build_2state_nonlinear_model());
+        let eqn = equations(&prepared);
+        let rhs = RhsOp(&eqn);
         let state = [0.7, -1.3];
         let mut x = FaerContext::default().vector_zeros::<FaerVec<f64>>(2);
         lane_mut(&mut x).copy_from_slice(&state);
@@ -346,11 +251,11 @@ mod tests {
 
             for (j, direction) in directions.iter().enumerate() {
                 let mut expected = [0.0; 2];
-                fixture.compiled.jac_action(
-                    &mut fixture.ws.borrow_mut(),
+                eqn.compiled().jac_action(
+                    &mut eqn.workspace.borrow_mut(),
                     0.0,
                     &state,
-                    &fixture.inputs,
+                    &eqn.params,
                     direction,
                     &mut expected,
                 );
@@ -362,16 +267,17 @@ mod tests {
     #[test]
     #[should_panic(expected = "a single-lane callback was handed 2 lanes")]
     fn a_single_lane_callback_rejects_a_batched_state() {
-        let fixture = OpFixture::new(build_2state_model());
+        let prepared = prepare(build_2state_model());
         let x = batched(&[&[1.0, 1.0], &[2.0, 2.0]]);
         let mut y = batched(&[&[0.0; 2], &[0.0; 2]]);
-        fixture.rhs().call_inplace(&x, 0.0, &mut y);
+        RhsOp(&equations(&prepared)).call_inplace(&x, 0.0, &mut y);
     }
 
     #[test]
     fn rhs_jacobian_inplace_2state() {
-        let fixture = OpFixture::new(build_2state_model());
-        let rhs = fixture.rhs();
+        let prepared = prepare(build_2state_model());
+        let eqn = equations(&prepared);
+        let rhs = RhsOp(&eqn);
         let ctx = FaerContext::default();
 
         let mut x = ctx.vector_zeros::<FaerVec<f64>>(2);
@@ -390,8 +296,9 @@ mod tests {
 
     #[test]
     fn mass_gemv_applies_m_to_every_lane() {
-        let fixture = OpFixture::new(build_dae_model());
-        let mass = fixture.mass();
+        let prepared = prepare(build_dae_model());
+        let eqn = equations(&prepared);
+        let mass = MassOp(&eqn);
         let x = batched(&[&[1.0, 2.0], &[3.0, 4.0]]);
         let mut y = batched(&[&[10.0, 20.0], &[30.0, 40.0]]);
 
@@ -403,9 +310,10 @@ mod tests {
     #[test]
     fn mass_matrix_inplace_matches_probing_default() {
         for model in [build_2state_model(), build_dae_model()] {
-            let fixture = OpFixture::new(model);
-            let mass = fixture.mass();
-            let n = fixture.n_states;
+            let prepared = prepare(model);
+            let eqn = equations(&prepared);
+            let mass = MassOp(&eqn);
+            let n = mass.nstates();
             let ctx = FaerContext::default();
             let mut fast = FaerSparseMat::<f64>::new_from_sparsity(n, n, mass.sparsity(), ctx);
             let mut probed = FaerSparseMat::<f64>::new_from_sparsity(n, n, mass.sparsity(), ctx);
@@ -422,16 +330,11 @@ mod tests {
 
     #[test]
     fn init_copies_y0_exactly() {
-        let ctx = FaerContext::default();
-        let init = InitOp {
-            y0: &[1.5, -2.5, 3.0],
-            y0_sens: &[],
-            n_sens_params: 0,
-            context: ctx,
-        };
-        let mut y = ctx.vector_zeros::<FaerVec<f64>>(3);
-        init.call_inplace(0.0, &mut y);
-        assert_eq!(lane(&y), &[1.5, -2.5, 3.0]);
+        let prepared = prepare(build_2state_model());
+        let eqn = prepared.test_equations(InputSet::new(&[1.5, -2.5], &[]));
+        let mut y = FaerContext::default().vector_zeros::<FaerVec<f64>>(2);
+        InitOp(&eqn).call_inplace(0.0, &mut y);
+        assert_eq!(lane(&y), &[1.5, -2.5]);
     }
 
     #[test]
