@@ -91,6 +91,25 @@ class TestDagView:
             rtol=1e-15,
         )
 
+    def test_an_empty_vector_has_an_empty_value(self):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 2)
+        empty = graph.index(y, 1, 1)
+        root = graph.concat([graph.sin(y), empty])
+        view = graph.view([root])
+        by_kind = _by_kind(
+            view, view.node_values(0.0, np.ones(2), np.zeros(2), np.zeros(0))
+        )
+        assert by_kind["Index"] is not None
+        assert by_kind["Index"].size == 0
+
+    def test_repr_counts_the_nodes_it_lists(self):
+        graph, root = _sample_graph()
+        # Tracked, but out of the root's reach, so the view lists it nowhere
+        tracked = graph.exp(graph.state_vector(1, 2))
+        view = graph.view([root], "simplified", [tracked])
+        assert f"nodes={len(view.nodes())})" in repr(view)
+
     def test_refuses_a_short_state(self):
         graph, root = _sample_graph()
         view = graph.view([root])
@@ -191,6 +210,28 @@ class TestGraphView:
         assert seeds
         assert all(node.name.startswith("∂ ") for node in seeds)
         np.testing.assert_array_equal(seeds[0].values, np.ones(seeds[0].width))
+
+    def test_every_node_sharing_a_name_is_numbered(self):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        knots = np.linspace(0, 1, 5)
+
+        def table(child):
+            return pybamm.Interpolant(knots, knots**2, child, name="table")
+
+        model.rhs = {x: table(x) + table(2 * x)}
+        model.initial_conditions = {x: pybamm.Scalar(0.1)}
+        pybamm.Discretisation().process_model(model)
+
+        view = model_views(model, stages=("built",))["built"]
+
+        names = sorted(
+            name
+            for node in view.nodes.values()
+            for name in node.names
+            if "table" in name
+        )
+        assert names == ["table (1)", "table (2)"]
 
     def test_nodes_with_one_name_get_their_own_groups(self):
         nodes = [

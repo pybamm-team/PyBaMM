@@ -7,7 +7,9 @@ use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use pybamm_core::inspect::{EvalPoint, Stage, StagedGraph, node_values, summarise, summarise_tape};
+use pybamm_core::inspect::{
+    EvalPoint, Stage, StagedGraph, is_matrix, node_values, summarise, summarise_tape,
+};
 use pybamm_core::ir::Slot;
 use pybamm_core::tangent::DiffTarget;
 use pybamm_core::{NodeId, ReadExtents, TangentInputs};
@@ -150,10 +152,11 @@ impl DagView {
         // Compiling every node as an output is compile-scale work.
         let values = py.detach(|| node_values(arena, roots, &point, &seeds));
         Ok(values
-            .indptr
-            .windows(2)
-            .map(|span| {
-                (span[1] > span[0])
+            .ids
+            .iter()
+            .zip(values.indptr.windows(2))
+            .map(|(&id, span)| {
+                (!is_matrix(&arena[id]))
                     .then(|| PyArray1::from_slice(py, &values.values[span[0]..span[1]]))
             })
             .collect())
@@ -196,7 +199,10 @@ impl DagView {
             "DagView(stage={:?}, roots={}, nodes={})",
             self.stage(),
             self.graph.roots.len(),
-            self.graph.arena.len()
+            self.graph
+                .arena
+                .topological_order_of(self.graph.roots.iter().copied())
+                .len()
         )
     }
 }
