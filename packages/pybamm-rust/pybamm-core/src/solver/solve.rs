@@ -3374,6 +3374,33 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_parameter_under_sensitivity_error_control_solves() {
+        // diffsol's builder refuses a zero parameter scale, so |b| = 0 has to fall back.
+        let prepared = PreparedSolver::new(
+            build_small_dae_two_inputs(&[ParamIdx::new(1)]),
+            1e-10,
+            &[1e-10, 1e-10],
+        )
+        .expect("PreparedSolver failed")
+        .with_sens_error_control(true);
+        let t_eval = [0.0, 0.5, 1.0];
+
+        let result = prepared
+            .solve(
+                SolveRequest::new(&t_eval).with_sensitivities(),
+                InputSet::new(&[1.0, 1.0], &[1.0, 0.0]),
+            )
+            .expect("a zero parameter must still solve");
+
+        // dy/dt = -y + b with z = y: both rows' dy/db at t = 1 is 1 - exp(-1).
+        let expected = 1.0 - (-1.0f64).exp();
+        let at_one = &blocks(&result)[0][4..];
+        for (row, value) in at_one.iter().enumerate() {
+            assert!((value - expected).abs() < 1e-7, "row {row}: {value}");
+        }
+    }
+
+    #[test]
     fn with_sens_atol_factor_rejects_non_positive_and_non_finite() {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let model = build_small_dae_two_inputs(&[ParamIdx::new(0)]);
