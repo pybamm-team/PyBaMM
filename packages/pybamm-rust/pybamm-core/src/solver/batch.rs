@@ -17,8 +17,6 @@ impl PreparedSolver {
         request: SolveRequest<'_>,
         sets: &[InputSet<'_>],
     ) -> Vec<Result<SolveOutcome, CoreError>> {
-        // The sets already occupy the pool; a parallel LU in each would oversubscribe it.
-        let request = request.with_lu_threads(1);
         sets.par_iter()
             .map(|set| self.solve(request, *set))
             .collect()
@@ -116,21 +114,6 @@ mod tests {
                 assert_same_outcome(&got, want, &format!("set {i} at {threads} thread(s)"));
             }
         }
-    }
-
-    #[test]
-    fn a_parallel_lu_solve_is_bit_identical_to_the_serial_one() {
-        let solver = prepared();
-        let times = t_eval();
-        let rates = rates(1);
-        let y0 = [1.0];
-        let set = sets(&y0, &rates)[0];
-        let request = SolveRequest::new(&times);
-
-        let serial = solver.solve(request, set).expect("solve failed");
-        let parallel =
-            run_in_pool(4, || solver.solve(request.with_lu_threads(4), set)).expect("solve failed");
-        assert_same_outcome(&parallel, &serial, "4 LU threads");
     }
 
     #[test]

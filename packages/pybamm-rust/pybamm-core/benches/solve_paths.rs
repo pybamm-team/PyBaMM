@@ -24,7 +24,6 @@ const N_INTERVALS: u32 = 100;
 const T_END: f64 = 2700.0;
 /// Synthetic output variables and events, each one residual row.
 const N_OBSERVABLES: usize = 10;
-const LU_THREADS: [usize; 4] = [1, 2, 4, 8];
 const BATCH_SETS: usize = 8;
 
 fn output_grid() -> Vec<f64> {
@@ -211,20 +210,17 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    for fixture in [&dfn, &spm] {
-        let prepared = prepare(fixture, fixture.compile(false));
-        let set = InputSet::new(&fixture.y0, &fixture.inputs);
-        for threads in LU_THREADS {
-            bench_solve(
-                &mut group,
-                &format!("lu_threads_{threads}"),
-                fixture.name,
-                &prepared,
-                request.with_lu_threads(threads),
-                set,
-            );
-        }
-    }
+    // Per-solve overhead shows on a small model.
+    let spm_states = prepare(&spm, spm.compile(false));
+    let spm_set = InputSet::new(&spm.y0, &spm.inputs);
+    bench_solve(
+        &mut group,
+        "states",
+        spm.name,
+        &spm_states,
+        request,
+        spm_set,
+    );
 
     // Currents from 1.5 A to 5 A, so no set runs the cell flat inside the span.
     let currents: Vec<[f64; 1]> = (0..BATCH_SETS)

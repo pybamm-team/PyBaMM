@@ -41,6 +41,10 @@ use crate::tangent::derivative_wrt_time;
 /// Sparse LU used by every Newton iteration.
 type SparseLu = FaerSparseLU<f64>;
 
+/// The parallelism of every sparse LU a solve runs: serial, and explicit rather than faer's
+/// global setting, which a host may disable.
+const LU_PAR: Par = Par::Seq;
+
 /// Default multiplier on `atol` for the sensitivity `atol` floor.
 ///
 /// 1.0 matches IDAS's `IDASensEEtolerances`: `atol / |p_j|`, with `sens_rtol = rtol`.
@@ -128,8 +132,6 @@ pub struct SolveRequest<'a> {
     pub outputs: bool,
     /// Solve the forward-sensitivity system, seeded per set by [`InputSet::y0_sens`].
     pub sensitivities: bool,
-    /// Workers of the current rayon pool the sparse LU may use; 1 factorises serially.
-    pub lu_threads: usize,
 }
 
 impl<'a> SolveRequest<'a> {
@@ -140,7 +142,6 @@ impl<'a> SolveRequest<'a> {
             t_stop: &[],
             outputs: false,
             sensitivities: false,
-            lu_threads: 1,
         }
     }
 
@@ -160,20 +161,6 @@ impl<'a> SolveRequest<'a> {
     pub const fn with_sensitivities(mut self) -> Self {
         self.sensitivities = true;
         self
-    }
-
-    /// Factorise with up to `threads` workers of the current rayon pool.
-    pub const fn with_lu_threads(mut self, threads: usize) -> Self {
-        self.lu_threads = threads;
-        self
-    }
-
-    fn lu_par(&self) -> Par {
-        if self.lu_threads > 1 {
-            Par::rayon(self.lu_threads)
-        } else {
-            Par::Seq
-        }
     }
 }
 
@@ -302,9 +289,9 @@ impl PreparedSolver {
         ParamBinding::packed_inputs(self.compiled.input_width())
     }
 
-    fn build_eqn(&self, set: InputSet<'_>, binding: &ParamBinding, lu_par: Par) -> Equations {
+    fn build_eqn(&self, set: InputSet<'_>, binding: &ParamBinding) -> Equations {
         let mut context = FaerContext::default();
-        context.par = lu_par;
+        context.par = LU_PAR;
         Equations {
             evaluator: ModelEvaluator::from_compiled(Arc::clone(&self.compiled)),
             params: set.inputs.to_vec(),
@@ -328,9 +315,8 @@ impl PreparedSolver {
         t0: f64,
         binding: &ParamBinding,
         sensitivities: bool,
-        lu_par: Par,
     ) -> Result<OdeSolverProblem<Equations>, CoreError> {
-        let eqn = self.build_eqn(set, binding, lu_par);
+        let eqn = self.build_eqn(set, binding);
         // The ops report the binding's width, so p narrows with it.
         let mut p = vec![0.0; binding.len()];
         binding.gather_from(set.inputs, &mut p);
@@ -538,12 +524,11 @@ impl PreparedSolver {
         if request.outputs {
             self.validate_has_outputs()?;
         }
-        let lu_par = request.lu_par();
 
         if request.sensitivities {
-            self.solve_sensitivities(times, set, request.outputs, lu_par)
+            self.solve_sensitivities(times, set, request.outputs)
         } else {
-            self.solve_states(times, set, request.outputs, lu_par)
+            self.solve_states(times, set, request.outputs)
         }
     }
 
@@ -553,14 +538,13 @@ impl PreparedSolver {
         times: TimePlan<'_>,
         set: InputSet<'_>,
         with_output: bool,
-        lu_par: Par,
     ) -> Result<SolveOutcome, CoreError> {
         let started = Instant::now();
         let mut mark = started;
         let mut statistics = SolverStatistics::default();
         // Nothing here reads a `dy0/dp` seed.
         let set = InputSet::new(set.y0, set.inputs);
-        let problem = self.build_problem(set, times.t0(), &self.packed_binding(), false, lu_par)?;
+        let problem = self.build_problem(set, times.t0(), &self.packed_binding(), false)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
         let state = problem.bdf_state::<SparseLu>()?;
         statistics.ic_time_secs = lap(&mut mark);
@@ -572,7 +556,6 @@ impl PreparedSolver {
             inputs: set.inputs,
             with_output,
             started,
-            lu_par,
         };
         let ws = &problem.eqn.evaluator.workspace;
         let mut recorder = Recorder::new(self, run, ws, false, &solver.state());
@@ -591,12 +574,11 @@ impl PreparedSolver {
         times: TimePlan<'_>,
         set: InputSet<'_>,
         with_output: bool,
-        lu_par: Par,
     ) -> Result<SolveOutcome, CoreError> {
         let started = Instant::now();
         let mut mark = started;
         let mut statistics = SolverStatistics::default();
-        let problem = self.build_problem(set, times.t0(), &self.sens_binding, true, lu_par)?;
+        let problem = self.build_problem(set, times.t0(), &self.sens_binding, true)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
         let state = problem.bdf_state_sens::<SparseLu>()?;
         statistics.ic_time_secs = lap(&mut mark);
@@ -608,7 +590,6 @@ impl PreparedSolver {
             inputs: set.inputs,
             with_output,
             started,
-            lu_par,
         };
         let ws = &problem.eqn.evaluator.workspace;
         let mut recorder = Recorder::new(self, run, ws, true, &solver.state());
@@ -630,8 +611,6 @@ struct Run<'r> {
     with_output: bool,
     /// When the solve started, for its integration time.
     started: Instant,
-    /// The parallelism every sparse LU of the solve runs at.
-    lu_par: Par,
 }
 
 /// Reads each output column off the solver and files its rows and sensitivities.
@@ -640,7 +619,6 @@ struct Recorder<'p> {
     ws: &'p RefCell<Workspace>,
     inputs: &'p [f64],
     started: Instant,
-    lu_par: Par,
     /// The time of the last column filed.
     last_time: Option<f64>,
     /// The column being read: the state, and `dy` when the trajectory stores `yp`.
@@ -730,7 +708,6 @@ impl<'p> Recorder<'p> {
             ws,
             inputs: run.inputs,
             started: run.started,
-            lu_par: run.lu_par,
             last_time: None,
             y: start.y.clone(),
             dy,
@@ -745,14 +722,9 @@ impl<'p> Recorder<'p> {
     fn begin(&mut self, state: &StateRef<'_, FaerVec<f64>>, t: f64) {
         self.held_dy = if self.dy.is_some() && within_round_off(state.t, t) {
             let mut ws = self.ws.borrow_mut();
-            let held = self.prepared.consistent_dy(
-                &mut ws,
-                self.inputs,
-                state,
-                t,
-                self.lu_par,
-                &mut self.hold_scratch,
-            );
+            let held =
+                self.prepared
+                    .consistent_dy(&mut ws, self.inputs, state, t, &mut self.hold_scratch);
             held.map(|dy| (t, dy))
         } else {
             None
@@ -985,24 +957,24 @@ fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
     })
 }
 
-/// A sparse LU's factors, applied at an explicit [`Par`] rather than faer's global one.
+/// A sparse LU's factors, applied at [`LU_PAR`].
 struct LuFactors {
     symbolic: SymbolicLu<usize>,
     numeric: NumericLu<usize, f64>,
 }
 
 impl LuFactors {
-    /// Factor `matrix` at `par`, or `None` if it is singular.
-    fn new(matrix: SparseColMatRef<'_, usize, f64>, par: Par) -> Option<Self> {
+    /// Factor `matrix`, or `None` if it is singular.
+    fn new(matrix: SparseColMatRef<'_, usize, f64>) -> Option<Self> {
         let symbolic =
             factorize_symbolic_lu(matrix.symbolic(), LuSymbolicParams::default()).ok()?;
-        let numeric = factor_numeric(&symbolic, matrix, par)?;
+        let numeric = factor_numeric(&symbolic, matrix)?;
         Some(Self { symbolic, numeric })
     }
 
     /// Overwrite `rhs` with `A⁻¹ rhs`.
-    fn solve_in_place(&self, rhs: MatMut<'_, f64>, par: Par) {
-        lu_solve_in_place(&self.symbolic, &self.numeric, rhs, par);
+    fn solve_in_place(&self, rhs: MatMut<'_, f64>) {
+        lu_solve_in_place(&self.symbolic, &self.numeric, rhs);
     }
 }
 
@@ -1010,16 +982,15 @@ impl LuFactors {
 fn factor_numeric(
     symbolic: &SymbolicLu<usize>,
     matrix: SparseColMatRef<'_, usize, f64>,
-    par: Par,
 ) -> Option<NumericLu<usize, f64>> {
     let mut numeric = NumericLu::new();
-    let scratch = symbolic.factorize_numeric_lu_scratch::<f64>(par, Spec::default());
+    let scratch = symbolic.factorize_numeric_lu_scratch::<f64>(LU_PAR, Spec::default());
     let mut scratch = MemBuffer::try_new(scratch).ok()?;
     symbolic
         .factorize_numeric_lu(
             &mut numeric,
             matrix,
-            par,
+            LU_PAR,
             MemStack::new(&mut scratch),
             Spec::default(),
         )
@@ -1032,13 +1003,12 @@ fn lu_solve_in_place(
     symbolic: &SymbolicLu<usize>,
     numeric: &NumericLu<usize, f64>,
     rhs: MatMut<'_, f64>,
-    par: Par,
 ) {
-    let mut scratch = MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(rhs.ncols(), par));
+    let mut scratch = MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(rhs.ncols(), LU_PAR));
     LuRef::new_unchecked(symbolic, numeric).solve_in_place_with_conj(
         Conj::No,
         rhs,
-        par,
+        LU_PAR,
         MemStack::new(&mut scratch),
     );
 }
@@ -1053,17 +1023,15 @@ enum OdeMass {
 
 impl OdeMass {
     /// `None` for a non-diagonal `M` that cannot be factored.
-    ///
-    /// Factored serially: it runs once, as the solver is prepared.
     fn new(mass: &CsrData, sparsity: &FaerSparsity, values: &[f64]) -> Option<Self> {
         mass_diagonal(mass).map(Self::Diagonal).or_else(|| {
             let mass = SparseColMatRef::new(sparsity.as_ref(), values);
-            LuFactors::new(mass, Par::Seq).map(|lu| Self::General(Box::new(lu)))
+            LuFactors::new(mass).map(|lu| Self::General(Box::new(lu)))
         })
     }
 
     /// Overwrite `f` with `M⁻¹ f`.
-    fn solve_in_place(&self, f: &mut [f64], par: Par) {
+    fn solve_in_place(&self, f: &mut [f64]) {
         match self {
             Self::Diagonal(diagonal) => {
                 for (f, m) in f.iter_mut().zip(diagonal) {
@@ -1072,7 +1040,7 @@ impl OdeMass {
             },
             Self::General(lu) => {
                 let n = f.len();
-                lu.solve_in_place(MatMut::from_column_major_slice_mut(f, n, 1), par);
+                lu.solve_in_place(MatMut::from_column_major_slice_mut(f, n, 1));
             },
         }
     }
@@ -1138,12 +1106,12 @@ impl AlgebraicBlock {
     /// Overwrite `rhs` with `g_v⁻¹ rhs`, `g_v` read out of the full Jacobian's CSC `values`.
     ///
     /// `None`, leaving `rhs` untouched, when `g_v` is singular.
-    fn solve_in_place(&self, values: &[f64], rhs: MatMut<'_, f64>, par: Par) -> Option<()> {
+    fn solve_in_place(&self, values: &[f64], rhs: MatMut<'_, f64>) -> Option<()> {
         let symbolic = self.symbolic_lu.as_ref()?;
         let g_v: Vec<f64> = self.slots.iter().map(|&slot| values[slot]).collect();
         let g_v = SparseColMatRef::new(self.pattern.as_ref(), &g_v);
-        let numeric = factor_numeric(symbolic, g_v, par)?;
-        lu_solve_in_place(symbolic, &numeric, rhs, par);
+        let numeric = factor_numeric(symbolic, g_v)?;
+        lu_solve_in_place(symbolic, &numeric, rhs);
         Some(())
     }
 }
@@ -1196,7 +1164,7 @@ impl<'p> BreakpointRestarter<'p> {
             return;
         };
         problem.eqn.rhs().call_inplace(state.y, *state.t, state.dy);
-        mass.solve_in_place(lane_mut(state.dy), Par::Seq);
+        mass.solve_in_place(lane_mut(state.dy));
     }
 
     /// Move onto the far side of the corner at `t_next` and make `y` and `dy` consistent.
@@ -1267,7 +1235,6 @@ impl PreparedSolver {
         inputs: &[f64],
         state: &StateRef<'_, FaerVec<f64>>,
         t: f64,
-        lu_par: Par,
         scratch: &mut HoldScratch,
     ) -> Option<Vec<f64>> {
         let compiled = &self.compiled;
@@ -1277,7 +1244,7 @@ impl PreparedSolver {
             // diffsol seeds an ODE's dy with f itself, never solving M dy = f.
             let ode_mass = self.ode_mass.as_ref()?;
             compiled.eval_rhs(ws, t, y, inputs, &mut dy);
-            ode_mass.solve_in_place(&mut dy, lu_par);
+            ode_mass.solve_in_place(&mut dy);
             return Some(dy);
         }
 
@@ -1305,7 +1272,7 @@ impl PreparedSolver {
             let i = block.states[k];
             -(g_u_du[i] + time_derivative[i])
         });
-        block.solve_in_place(&scratch.jacobian, dv.as_mut(), lu_par)?;
+        block.solve_in_place(&scratch.jacobian, dv.as_mut())?;
         for (k, &i) in block.states.iter().enumerate() {
             dy[i] = dv[(k, 0)];
         }
@@ -1887,7 +1854,7 @@ mod tests {
         let times = TimePlan::new(&t_eval, &[0.5]).expect("sorted grid");
         let set = InputSet::new(&[1.0], &[1.0]);
         let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false, Par::Seq)
+            .build_problem(set, 0.0, &prepared.packed_binding(), false)
             .expect("problem");
         let state = problem.bdf_state::<SparseLu>().expect("IC");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
@@ -1896,7 +1863,6 @@ mod tests {
             inputs: set.inputs,
             with_output: false,
             started: Instant::now(),
-            lu_par: Par::Seq,
         };
         let ws = &problem.eqn.evaluator.workspace;
         let mut recorder = Recorder::new(&prepared, run, ws, false, &solver.state());
@@ -2127,9 +2093,7 @@ mod tests {
             let mut expected = rhs.clone();
             g_v.sp_lu().expect("lu").solve_in_place(expected.as_mut());
             let mut got = rhs;
-            block
-                .solve_in_place(&values, got.as_mut(), Par::Seq)
-                .expect("lu");
+            block.solve_in_place(&values, got.as_mut()).expect("lu");
             assert_eq!(
                 bits(got.col_as_slice(0)),
                 bits(expected.col_as_slice(0)),
@@ -2414,7 +2378,7 @@ mod tests {
 
         let set = InputSet::new(&y0, &inputs);
         let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false, Par::Seq)
+            .build_problem(set, 0.0, &prepared.packed_binding(), false)
             .expect("build");
         let state = problem.bdf_state::<SparseLu>().expect("state");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
@@ -2451,7 +2415,7 @@ mod tests {
             PreparedSolver::new(build_ode_with_mass(mass), 1e-8, &[1e-8, 1e-8]).expect("prepare");
         let set = InputSet::new(&[1.0, 2.0], &[0.0]);
         let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false, Par::Seq)
+            .build_problem(set, 0.0, &prepared.packed_binding(), false)
             .expect("build");
         let state = problem.bdf_state::<SparseLu>().expect("state");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
@@ -3215,7 +3179,6 @@ mod tests {
         prepared.build_eqn(
             InputSet::new(&[1.0, 0.0], &[1.0, 0.5]),
             &prepared.sens_binding,
-            Par::Seq,
         )
     }
 

@@ -107,7 +107,7 @@ fn assert_same_trajectory(got: &SolveOutcome, want: &SolveOutcome, context: &str
 }
 
 #[test]
-fn every_lu_honours_the_requested_parallelism_not_the_global_one() {
+fn no_lu_reads_the_global_parallelism() {
     let t_eval: Vec<f64> = (0..=8).map(|i| f64::from(i) * 0.25).collect();
     // A stop at every time holds a consistent derivative at each one.
     let request = SolveRequest::new(&t_eval).with_stop_times(&t_eval);
@@ -142,9 +142,5 @@ fn every_lu_honours_the_requested_parallelism_not_the_global_one() {
             let got = got.expect("batched solve");
             assert_same_trajectory(&got, want, &format!("{label}, set {i} of the batch"));
         }
-        let threaded = pool
-            .install(|| prepared.solve(request.with_lu_threads(4), sets[0]))
-            .expect("threaded solve");
-        assert_same_trajectory(&threaded, &serial[0], &format!("{label}, 4 LU threads"));
     }
 }
