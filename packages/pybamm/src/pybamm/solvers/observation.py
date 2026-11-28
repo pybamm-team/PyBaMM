@@ -272,14 +272,18 @@ def _lowering_for(model: pybamm.BaseModel, inputs: dict) -> RustModelLowering:
 
     It is the model's own when it takes these inputs in any order, as leaves take
     their inputs by name, and one made for the model if it has none. Other inputs
-    read through a lowering of their own, which leaves the model's in place.
+    read through a lowering of their own, cached on the model's, which stays in
+    place.
     """
     lowering = RustModelLowering.current(model)
     if lowering is None:
         return RustModelLowering.of(model, inputs)
-    if set(lowering.input_name_order) == set(inputs):
+    names = frozenset(inputs)
+    if set(lowering.input_name_order) == names:
         return lowering
-    return RustModelLowering(model, inputs)
+    return lowering.cached(
+        ("lowering", names), lambda: RustModelLowering(model, inputs)
+    )
 
 
 def _placeholder_states(solution: pybamm.Solution) -> list[int] | None:
