@@ -268,6 +268,15 @@ class TestNativeReading:
         assert RustModelLowering.current(model) is lowering
         assert lowering.compiled is compiled
 
+    def test_other_inputs_lower_the_model_once_per_set_of_names(self):
+        from pybamm.solvers.observation import _lowering_for
+
+        model, _ = _solved_input_decay_model()
+        first = _lowering_for(model, {"c": 2, "k": 1, "unused": 0.0})
+
+        assert first is not RustModelLowering.current(model)
+        assert _lowering_for(model, {"unused": 3.0, "k": 0, "c": 1}) is first
+
     def test_observing_an_input_the_model_lacks_leaves_its_graph_alone(self):
         model = pybamm.lithium_ion.SPM()
         model.convert_to_format = "rust"
