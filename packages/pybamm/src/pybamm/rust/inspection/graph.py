@@ -149,7 +149,7 @@ def model_views(
             "built_model"
         )
     ordered = _ordered_inputs(model, inputs or {})
-    # A Rust model's own graph; another model's is left off it
+    # A Rust model is inspected on its own graph; any other on a throwaway one
     if model.convert_to_format == "rust":
         lowering = RustModelLowering.of(model, ordered)
     else:
@@ -606,8 +606,9 @@ def _named_nodes(
 ) -> list[tuple[Expr, list[str]]]:
     """The lowered nodes the model names: states, interpolants and, optionally, variables.
 
-    A name two nodes share, e.g. an interpolant called twice, is numbered by the order
-    the residual reaches them, which every stage shares.
+    Every node holding a name another node shares, e.g. an interpolant called twice, is
+    numbered by the order the residual reaches them, which every stage shares: ``OCP (1)``,
+    ``OCP (2)``.
     """
     from pybamm.solvers.rust_lowering import residual_symbol
 
@@ -625,9 +626,9 @@ def _named_nodes(
         holders = owners.setdefault(name, [])
         if expr.id not in holders:
             holders.append(expr.id)
-        if len(holders) > 1:
-            name = f"{name} ({holders.index(expr.id) + 1})"
-        named.setdefault(expr.id, (expr, []))[1].append(name)
+        names = named.setdefault(expr.id, (expr, []))[1]
+        if name not in names:
+            names.append(name)
 
     for symbol in residual_symbol(model).pre_order(unique=True):
         if isinstance(symbol, pybamm.StateVector):
@@ -639,10 +640,18 @@ def _named_nodes(
     if name_variables:
         for name in model.variables:
             symbol = model.get_processed_variable_or_event(name)
-            # A constant is a node any expression may share, so names no variable
+            # A constant is a node any expression may share, so it names no variable
             if not symbol.is_constant():
                 add(lowering.lowered(symbol), name)
-    return list(named.values())
+
+    def label(expr: Expr, name: str) -> str:
+        holders = owners[name]
+        return name if len(holders) == 1 else f"{name} ({holders.index(expr.id) + 1})"
+
+    # Numbered only now, once every holder of each name is known
+    return [
+        (expr, [label(expr, name) for name in names]) for expr, names in named.values()
+    ]
 
 
 def _constant_text(node: GraphNode) -> str:
