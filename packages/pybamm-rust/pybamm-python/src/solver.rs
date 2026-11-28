@@ -388,8 +388,8 @@ impl PreparedSolver {
     /// Solve the model over the given time span.
     ///
     /// A `t_stop` not also in `t_eval` is integrated through; `y0_sens` is the
-    /// flattened, column-major `dy0/dp` seed. `num_threads` workers factorise the LU.
-    #[pyo3(signature = (t_eval, t_stop, y0, inputs, *, outputs=false, sensitivities=false, y0_sens=None, num_threads=1))]
+    /// flattened, column-major `dy0/dp` seed.
+    #[pyo3(signature = (t_eval, t_stop, y0, inputs, *, outputs=false, sensitivities=false, y0_sens=None))]
     #[allow(clippy::too_many_arguments)]
     fn solve(
         &self,
@@ -401,24 +401,14 @@ impl PreparedSolver {
         outputs: bool,
         sensitivities: bool,
         y0_sens: Option<PyReadonlyArray1<'_, f64>>,
-        num_threads: usize,
     ) -> PyResult<SolveOutcome> {
-        check_num_threads(num_threads)?;
-        let request =
-            solve_request(&t_eval, &t_stop, outputs, sensitivities)?.with_lu_threads(num_threads);
+        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
         let set = core_solve::InputSet::new(y0.as_slice()?, inputs.as_slice()?)
             .with_sens_seed(y0_sens_slice(y0_sens.as_ref(), sensitivities)?);
 
         let inner = &self.inner;
         let outcome = py
-            .detach(|| {
-                if num_threads <= 1 {
-                    return Ok(inner.solve(request, set));
-                }
-                // `solve_batch`'s cached pool, so the LU never exceeds `num_threads`.
-                let pool = pool_for(num_threads)?;
-                Ok::<_, PyErr>(pool.install(|| inner.solve(request, set)))
-            })?
+            .detach(|| inner.solve(request, set))
             .map_err(core_err_to_py)?;
 
         Ok(SolveOutcome::from(outcome))
@@ -488,7 +478,6 @@ fn solve_request<'a>(
         t_stop: t_stop.as_slice()?,
         outputs,
         sensitivities,
-        lu_threads: 1,
         interrupt: None,
     })
 }

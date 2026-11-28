@@ -690,7 +690,7 @@ def _assert_sweeps_identical(parallel, serial):
 
 
 class TestDiffsolNumThreads:
-    """``num_threads`` solves that many input sets at once, or one set's LU with them."""
+    """``num_threads`` solves that many input sets at once."""
 
     @staticmethod
     def _sweep(n):
@@ -760,13 +760,13 @@ class TestDiffsolNumThreads:
         second.solve(_decay_model(with_input=True), t_eval, inputs=inputs_list)
         assert _pool_ids()[8] == pool_id
 
-    def test_a_single_set_factorises_on_the_shared_pool_unchanged(self):
+    def test_a_single_set_solves_serially_whatever_num_threads(self):
         from pybamm.rust._core import _pool_ids
 
-        # A width no other test uses, so the pool is this solve's.
+        # A width no other test uses, so only this solve could build its pool.
         parallel, serial = _solve_both_ways({"k": 0.6}, 5, np.linspace(0, 3, 40))
         _assert_sweeps_identical([parallel], [serial])
-        assert 5 in _pool_ids()
+        assert 5 not in _pool_ids()
 
     @pytest.mark.skipif(
         "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
@@ -848,8 +848,6 @@ class TestDiffsolNumThreads:
         prepared = solver._prepared_solver
         t = np.array([0.0, 1.0])
         y0, inputs = np.ones((2, 1)), np.full((2, 1), 0.3)
-        with pytest.raises(ValueError, match=r"num_threads must be at least 1"):
-            prepared.solve(t, t, y0[0], inputs[0], num_threads=0)
         with pytest.raises(ValueError, match=r"num_threads must be at least 1"):
             prepared.solve_batch(t, t, y0, inputs, 0)
 
