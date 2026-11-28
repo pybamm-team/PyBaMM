@@ -85,7 +85,7 @@ mod tests {
     use super::init::InitOp;
     use super::mass::MassOp;
     use super::rhs::RhsOp;
-    use super::solve::{InputSet, PreparedSolver, SolveRequest, Termination};
+    use super::solve::{InputSet, PreparedSolver, SolveRequest, SolverConfig, Termination};
     use super::test_fixtures::{
         decay, decay_with_output_and_event, differential_then_algebraic_mass,
     };
@@ -104,7 +104,7 @@ mod tests {
 
     fn prepare(model: CompiledModel) -> PreparedSolver {
         let atol = vec![1e-10; model.n_states()];
-        PreparedSolver::new(model, 1e-8, &atol).expect("prepare")
+        PreparedSolver::new(model, SolverConfig::new(1e-8, &atol)).expect("prepare")
     }
 
     /// A solve's equations at a zero state over zero inputs.
@@ -137,7 +137,7 @@ mod tests {
         model
             .set_observables(ObservableKind::Events, &arena, &[y_dot])
             .expect("a compiled model's events may read y_dot");
-        let err = PreparedSolver::new(model, 1e-8, &[1e-10])
+        let err = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-10]))
             .expect_err("diffsol's root function takes no y_dot");
         assert!(
             matches!(err, CoreError::EventStateDotRead),
@@ -148,10 +148,13 @@ mod tests {
     #[test]
     fn a_two_state_decay_matches_the_analytic_solution() {
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.05).collect();
-        let result = PreparedSolver::new(build_2state_model(), 1e-8, &[1e-10, 1e-10])
-            .expect("prepare")
-            .solve(SolveRequest::new(&t_eval), InputSet::new(&[1.0, 1.0], &[]))
-            .expect("solve");
+        let result = PreparedSolver::new(
+            build_2state_model(),
+            SolverConfig::new(1e-8, &[1e-10, 1e-10]),
+        )
+        .expect("prepare")
+        .solve(SolveRequest::new(&t_eval), InputSet::new(&[1.0, 1.0], &[]))
+        .expect("solve");
 
         assert_eq!(result.termination, Termination::Completed);
         assert!(result.y_event.is_none(), "no event state expected");
@@ -172,7 +175,8 @@ mod tests {
     // Repeating an input set must repeat its trajectory bit for bit.
     fn one_prepared_solver_keeps_its_solves_independent() {
         let t_eval: Vec<f64> = (0..=10).map(|i| f64::from(i) * 0.1).collect();
-        let prepared = PreparedSolver::new(decay(), 1e-8, &[1e-10]).expect("prepare");
+        let prepared =
+            PreparedSolver::new(decay(), SolverConfig::new(1e-8, &[1e-10])).expect("prepare");
         let [first, scaled, again] = [1.0, 5.0, 1.0].map(|y0| {
             prepared
                 .solve(SolveRequest::new(&t_eval), InputSet::new(&[y0], &[]))
@@ -347,7 +351,11 @@ mod tests {
     fn an_outputs_request_at_final_time_carries_the_terminal_full_state() {
         // Without a trajectory, y_event is the only state a caller can restart from.
         let t_eval: Vec<f64> = (0..=5).map(|i| f64::from(i) * 0.1).collect();
-        let prepared = PreparedSolver::new(decay_with_output_and_event(), 1e-8, &[1e-10]).unwrap();
+        let prepared = PreparedSolver::new(
+            decay_with_output_and_event(),
+            SolverConfig::new(1e-8, &[1e-10]),
+        )
+        .unwrap();
         let set = InputSet::new(&[1.0], &[1.0]);
         let full = prepared.solve(SolveRequest::new(&t_eval), set).unwrap();
         let r = prepared
@@ -369,7 +377,11 @@ mod tests {
     fn an_event_non_positive_at_the_start_ends_the_solve_there() {
         // The event starts below zero and stays there: no sign change for root finding.
         let t_eval: Vec<f64> = (0..=10).map(|i| f64::from(i) * 0.1).collect();
-        let prepared = PreparedSolver::new(decay_with_output_and_event(), 1e-8, &[1e-10]).unwrap();
+        let prepared = PreparedSolver::new(
+            decay_with_output_and_event(),
+            SolverConfig::new(1e-8, &[1e-10]),
+        )
+        .unwrap();
         for request in [
             SolveRequest::new(&t_eval),
             SolveRequest::new(&t_eval).with_outputs(),
@@ -402,7 +414,8 @@ mod tests {
     fn dae_consistent_ic_and_solve() {
         let atol = vec![1e-10, 1e-10];
         let t_eval: Vec<f64> = (0..=10).map(|i| f64::from(i) * 0.1).collect();
-        let prepared = PreparedSolver::new(build_dae_model(), 1e-8, &atol).unwrap();
+        let prepared =
+            PreparedSolver::new(build_dae_model(), SolverConfig::new(1e-8, &atol)).unwrap();
         // The algebraic y1 starts deliberately inconsistent (should be 2.0).
         let r = prepared
             .solve(SolveRequest::new(&t_eval), InputSet::new(&[1.0, 0.0], &[]))

@@ -6,7 +6,7 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use helpers::identity_mass_matrix;
-use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveRequest};
+use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveRequest, SolverConfig};
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, DagRef, Node, PackedWidth, ParamIdx,
 };
@@ -63,8 +63,11 @@ fn bench_sens_params(c: &mut Criterion) {
     let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.05).collect();
 
     for k in [1usize, 4, N_PARAMS] {
-        let prepared = PreparedSolver::new(build_dense_decay_model(&all[..k]), 1e-8, &atol)
-            .expect("PreparedSolver failed");
+        let prepared = PreparedSolver::new(
+            build_dense_decay_model(&all[..k]),
+            SolverConfig::new(1e-8, &atol),
+        )
+        .expect("PreparedSolver failed");
         group.bench_function(BenchmarkId::from_parameter(k), |b| {
             b.iter(|| {
                 black_box(

@@ -12,7 +12,7 @@ use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main};
 use helpers::{SolveFixture, solve_fixtures};
 use pybamm_core::solver::solve::{
-    InputSet, PreparedSolver, SolveOutcome, SolveRequest, Termination,
+    InputSet, PreparedSolver, SolveOutcome, SolveRequest, SolverConfig, Termination,
 };
 use pybamm_core::{CompiledModel, Node, NodeId, ObservableKind};
 
@@ -78,9 +78,13 @@ fn with_observables(fixture: &SolveFixture, mut model: CompiledModel) -> Compile
     model
 }
 
-fn prepare(fixture: &SolveFixture, model: CompiledModel) -> PreparedSolver {
+fn prepare(fixture: &SolveFixture, model: CompiledModel, store_yp: bool) -> PreparedSolver {
     let atol = vec![ATOL; fixture.snap.n_states];
-    PreparedSolver::new(model, RTOL, &atol).expect("valid tolerances")
+    let config = SolverConfig {
+        store_yp,
+        ..SolverConfig::new(RTOL, &atol)
+    };
+    PreparedSolver::new(model, config).expect("valid tolerances")
 }
 
 /// Print diffsol's counters, summed over `outcomes`.
@@ -124,12 +128,12 @@ fn bench_solve_paths(c: &mut Criterion) {
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(10));
 
-    let states = prepare(&dfn, dfn.compile(false));
+    let states = prepare(&dfn, dfn.compile(false), false);
     let set = InputSet::new(&dfn.y0, &dfn.inputs);
     let request = SolveRequest::new(&grid).with_stop_times(&ends);
     bench_solve(&mut group, "states", dfn.name, &states, request, set);
 
-    let observed = prepare(&dfn, with_observables(&dfn, dfn.compile(false)));
+    let observed = prepare(&dfn, with_observables(&dfn, dfn.compile(false)), false);
     bench_solve(
         &mut group,
         "outputs",
@@ -139,7 +143,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let sens = prepare(&dfn, dfn.compile(true));
+    let sens = prepare(&dfn, dfn.compile(true), false);
     bench_solve(
         &mut group,
         "sensitivities",
@@ -149,7 +153,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let observed_sens = prepare(&dfn, with_observables(&dfn, dfn.compile(true)));
+    let observed_sens = prepare(&dfn, with_observables(&dfn, dfn.compile(true)), false);
     bench_solve(
         &mut group,
         "outputs_sensitivities",
@@ -170,13 +174,13 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let yp = prepare(&dfn, dfn.compile(false)).with_store_yp(true);
+    let yp = prepare(&dfn, dfn.compile(false), true);
     bench_solve(&mut group, "yp", dfn.name, &yp, request, set);
 
     let (times, corners) = bracketed(&grid, &stepped.discontinuities);
     let stepped_set = InputSet::new(&stepped.y0, &stepped.inputs);
     let stepped_request = SolveRequest::new(&times).with_stop_times(&corners);
-    let stepped_states = prepare(&stepped, stepped.compile(false));
+    let stepped_states = prepare(&stepped, stepped.compile(false), false);
     bench_solve(
         &mut group,
         "corners",
@@ -186,7 +190,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    let stepped_sens = prepare(&stepped, stepped.compile(true));
+    let stepped_sens = prepare(&stepped, stepped.compile(true), false);
     bench_solve(
         &mut group,
         "corners_sensitivities",
@@ -196,7 +200,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    let stepped_yp = prepare(&stepped, stepped.compile(false)).with_store_yp(true);
+    let stepped_yp = prepare(&stepped, stepped.compile(false), true);
     bench_solve(
         &mut group,
         "corners_yp",
@@ -207,7 +211,7 @@ fn bench_solve_paths(c: &mut Criterion) {
     );
 
     // Per-solve overhead shows on a small model.
-    let spm_states = prepare(&spm, spm.compile(false));
+    let spm_states = prepare(&spm, spm.compile(false), false);
     let spm_set = InputSet::new(&spm.y0, &spm.inputs);
     bench_solve(
         &mut group,

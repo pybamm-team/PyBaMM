@@ -8,7 +8,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use helpers::{FIXTURES, compile_fixture, fixture_state};
 use pybamm_core::DagSnapshot;
-use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveRequest};
+use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveRequest, SolverConfig};
 
 /// Benchmark A: `PreparedSolver::new()` only, excluding model compilation.
 fn bench_solver_setup(c: &mut Criterion) {
@@ -27,7 +27,8 @@ fn bench_solver_setup(c: &mut Criterion) {
                     |model| {
                         let n_states = model.n_states();
                         let atol = vec![1e-6; n_states];
-                        let prepared = PreparedSolver::new(model, 1e-6, &atol).unwrap();
+                        let prepared =
+                            PreparedSolver::new(model, SolverConfig::new(1e-6, &atol)).unwrap();
                         black_box(prepared);
                     },
                     criterion::BatchSize::SmallInput,
@@ -51,7 +52,7 @@ fn bench_solve_reuse(c: &mut Criterion) {
         let (y0, inputs) = fixture_state(n_states, model.input_width().get());
         let atol = vec![1e-6; n_states];
 
-        let prepared = PreparedSolver::new(model, 1e-6, &atol).unwrap();
+        let prepared = PreparedSolver::new(model, SolverConfig::new(1e-6, &atol)).unwrap();
 
         let t_eval: Vec<f64> = (0..100).map(|i| f64::from(i) * 36.0).collect();
 
@@ -100,7 +101,7 @@ fn bench_fresh_setup_and_solve(c: &mut Criterion) {
         {
             let model = compile_fixture(&snap);
             let atol = vec![1e-6; n_states];
-            let prepared = PreparedSolver::new(model, 1e-6, &atol).unwrap();
+            let prepared = PreparedSolver::new(model, SolverConfig::new(1e-6, &atol)).unwrap();
             if prepared
                 .solve(SolveRequest::new(&t_eval), InputSet::new(&y0, &inputs))
                 .is_err()
@@ -121,7 +122,8 @@ fn bench_fresh_setup_and_solve(c: &mut Criterion) {
                     || compile_fixture(&snap),
                     |model| {
                         let atol = vec![1e-6; n_states];
-                        let prepared = PreparedSolver::new(model, 1e-6, &atol).unwrap();
+                        let prepared =
+                            PreparedSolver::new(model, SolverConfig::new(1e-6, &atol)).unwrap();
                         let result = prepared
                             .solve(
                                 SolveRequest::new(black_box(&t_eval)),

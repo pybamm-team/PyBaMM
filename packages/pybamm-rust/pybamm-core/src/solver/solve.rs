@@ -93,7 +93,7 @@ pub struct SolveOutcome {
     /// Rows in `y`, and in each sensitivity block.
     pub n_rows: usize,
     /// Row time derivatives in `y`'s layout: only on a state trajectory with
-    /// [`PreparedSolver::with_store_yp`] set.
+    /// [`SolverConfig::store_yp`] set.
     pub yp: Option<Vec<f64>>,
     /// One block per sensitivity parameter in `y`'s layout and request order.
     /// On an outputs request each block is the full `dg/dp + dg/dy · y_s`.
@@ -187,22 +187,68 @@ impl<'a> InputSet<'a> {
     }
 }
 
+/// Tolerances and settings a [`PreparedSolver`] applies to every solve.
+///
+/// [`PreparedSolver::new`] validates them all at once.
+#[derive(Clone, Debug)]
+pub struct SolverConfig {
+    pub rtol: f64,
+    /// One absolute tolerance per state.
+    pub atol: Vec<f64>,
+    /// Multiplier on `atol` for the sensitivity tolerance floor, read only under
+    /// `sens_error_control`.
+    pub sens_atol_factor: f64,
+    /// Puts the sensitivities under error control, as IDAS's `IDASetSensErrCon` does.
+    ///
+    /// Off by default, as in diffsol and IDAKLU: the steps then follow the states alone.
+    pub sens_error_control: bool,
+    /// Store state time derivatives (`yp`) alongside `y` on state-trajectory paths.
+    ///
+    /// Doubles trajectory memory, so it is opt-in.
+    pub store_yp: bool,
+    /// Integrator tuning applied to every problem.
+    pub options: SolverOptions,
+}
+
+impl SolverConfig {
+    /// `rtol` and one `atol` per state, with every other setting at its default.
+    pub fn new(rtol: f64, atol: &[f64]) -> Self {
+        Self {
+            rtol,
+            atol: atol.to_vec(),
+            sens_atol_factor: DEFAULT_SENS_ATOL_FACTOR,
+            sens_error_control: false,
+            store_yp: false,
+            options: SolverOptions::default(),
+        }
+    }
+
+    /// Refuse what IDAS refuses, and an `atol` that is not `n_states` long.
+    fn validate(&self, n_states: usize) -> Result<(), CoreError> {
+        if self.atol.len() != n_states {
+            return Err(CoreError::AtolLength {
+                got: self.atol.len(),
+                expected: n_states,
+            });
+        }
+        validate_tolerances(self.rtol, &self.atol)?;
+        let factor = self.sens_atol_factor;
+        if !factor.is_finite() || factor <= 0.0 {
+            return Err(CoreError::SensAtolFactor { got: factor });
+        }
+        self.options.validate()
+    }
+}
+
 /// Prepare-once/execute-many handle for repeated solves of the same model.
 ///
 /// Holds no per-solve mutable state, so it is `Send + Sync`.
 pub struct PreparedSolver {
     compiled: Arc<CompiledModel>,
-    rtol: f64,
-    atol: Vec<f64>,
-    /// Puts the sensitivities under error control; off, they do not shape the steps.
-    sens_error_control: bool,
-    /// Multiplier applied to `atol` for the sensitivities, under sensitivity error control.
-    sens_atol_factor: f64,
-    options: SolverOptions,
-    store_yp: bool,
+    config: SolverConfig,
     /// How a pure ODE reads `dy/dt` off `f`; `None` on a DAE.
     ode_mass: Option<OdeMass>,
-    /// `g_v`'s layout, built once [`Self::with_store_yp`] needs it on a DAE.
+    /// `g_v`'s layout, on a DAE that stores `yp`.
     algebraic_block: Option<AlgebraicJacobianBlock>,
     jac_sparsity: FaerSparsity,
     mass_sparsity: FaerSparsity,
@@ -224,21 +270,13 @@ impl std::fmt::Debug for PreparedSolver {
 }
 
 impl PreparedSolver {
-    /// Build a prepared problem from a compiled model and tolerances.
+    /// Build a prepared problem from a compiled model and the settings every solve applies.
     pub fn new(
         model: impl Into<Arc<CompiledModel>>,
-        rtol: f64,
-        atol: &[f64],
+        config: SolverConfig,
     ) -> Result<Self, CoreError> {
         let compiled = model.into();
-        let n_states = compiled.n_states();
-        if atol.len() != n_states {
-            return Err(CoreError::AtolLength {
-                got: atol.len(),
-                expected: n_states,
-            });
-        }
-        validate_tolerances(rtol, atol)?;
+        config.validate(compiled.n_states())?;
         if compiled.events_read_y_dot().contains(&true) {
             return Err(CoreError::EventStateDotRead);
         }
@@ -250,18 +288,17 @@ impl PreparedSolver {
             .flatten();
         let sens_binding =
             ParamBinding::sensitivities(compiled.params(), compiled.sens_param_indices());
+        let state_kinds = compiled.state_kinds();
+        let algebraic_block = (config.store_yp && state_kinds.n_algebraic() > 0).then(|| {
+            AlgebraicJacobianBlock::new(compiled.csc_sparsity(), state_kinds.algebraic_mask())
+        });
 
         Ok(Self {
             jac_sparsity: compiled.csc_sparsity().into(),
             compiled,
-            rtol,
-            atol: atol.to_vec(),
-            sens_error_control: false,
-            sens_atol_factor: DEFAULT_SENS_ATOL_FACTOR,
-            options: SolverOptions::default(),
-            store_yp: false,
+            config,
             ode_mass,
-            algebraic_block: None,
+            algebraic_block,
             mass_sparsity,
             mass_csc_values,
             sens_binding,
@@ -322,7 +359,7 @@ impl PreparedSolver {
 
     /// One solve's diffsol problem, owning its workspace, over `binding`'s parameter vector.
     ///
-    /// With `sensitivities` and [`Self::with_sens_error_control`], the sensitivities are under
+    /// With `sensitivities` and [`SolverConfig::sens_error_control`], the sensitivities are under
     /// error control, scaled by `|p_j|`.
     fn build_problem(
         &self,
@@ -336,58 +373,19 @@ impl PreparedSolver {
         let mut p = vec![0.0; binding.len()];
         binding.gather_from(set.inputs, &mut p);
         let mut builder = OdeBuilder::<FaerSparseMat<f64>>::new()
-            .rtol(self.rtol)
-            .atol(self.atol.clone());
-        if sensitivities && self.sens_error_control {
+            .rtol(self.config.rtol)
+            .atol(self.config.atol.clone());
+        if sensitivities && self.config.sens_error_control {
             // param_scales plays the role of IDAS's pbar.
             builder = builder
-                .sens_rtol(self.rtol)
+                .sens_rtol(self.config.rtol)
                 .sens_atol(self.sens_atol())
                 .param_scales(Self::param_scales(&p));
         }
-        Ok(self.options.apply(builder.t0(t0).p(p).build_from_eqn(eqn)?))
-    }
-
-    /// Put the sensitivities under error control, as IDAS's `IDASetSensErrCon` does.
-    ///
-    /// Off by default, as in diffsol and IDAKLU: the steps then follow the states alone.
-    #[must_use]
-    pub const fn with_sens_error_control(mut self, on: bool) -> Self {
-        self.sens_error_control = on;
-        self
-    }
-
-    /// Set the multiplier on `atol` for the sensitivity tolerance floor.
-    ///
-    /// Only a solve under [`Self::with_sens_error_control`] reads it.
-    pub fn with_sens_atol_factor(mut self, factor: f64) -> Result<Self, CoreError> {
-        if !factor.is_finite() || factor <= 0.0 {
-            return Err(CoreError::SensAtolFactor { got: factor });
-        }
-        self.sens_atol_factor = factor;
-        Ok(self)
-    }
-
-    /// Set the integrator tuning applied to every problem this template builds.
-    pub fn with_options(mut self, options: SolverOptions) -> Result<Self, CoreError> {
-        options.validate()?;
-        self.options = options;
-        Ok(self)
-    }
-
-    /// Store state time derivatives (`yp`) alongside `y` on state-trajectory paths.
-    ///
-    /// Doubles trajectory memory, so it is opt-in.
-    #[must_use]
-    pub fn with_store_yp(mut self, store_yp: bool) -> Self {
-        self.store_yp = store_yp;
-        let has_algebraic = self.compiled.state_kinds().n_algebraic() > 0;
-        if store_yp && has_algebraic && self.algebraic_block.is_none() {
-            let block =
-                AlgebraicJacobianBlock::new(self.compiled.csc_sparsity(), self.algebraic_states());
-            self.algebraic_block = Some(block);
-        }
-        self
+        Ok(self
+            .config
+            .options
+            .apply(builder.t0(t0).p(p).build_from_eqn(eqn)?))
     }
 
     fn algebraic_states(&self) -> &[bool] {
@@ -396,9 +394,10 @@ impl PreparedSolver {
 
     /// Per-state sensitivity absolute tolerance.
     fn sens_atol(&self) -> Vec<f64> {
-        self.atol
+        self.config
+            .atol
             .iter()
-            .map(|a| a * self.sens_atol_factor)
+            .map(|a| a * self.config.sens_atol_factor)
             .collect()
     }
 
@@ -427,7 +426,7 @@ impl PreparedSolver {
         y_start: &[f64],
     ) -> DenseTrajectory {
         // Output mode never stores yp: its trajectory holds outputs, not states.
-        let store_yp = self.store_yp && !with_output;
+        let store_yp = self.config.store_yp && !with_output;
         let n_rows = if with_output {
             self.n_outputs()
         } else {
@@ -1729,9 +1728,14 @@ mod tests {
             max_number_timesteps: budget,
             ..SolverOptions::default()
         };
-        let prepared = PreparedSolver::new(decay(), 1e-10, &[1e-10])
-            .and_then(|prepared| prepared.with_options(options))
-            .expect("prepare");
+        let prepared = PreparedSolver::new(
+            decay(),
+            SolverConfig {
+                options,
+                ..SolverConfig::new(1e-10, &[1e-10])
+            },
+        )
+        .expect("prepare");
         let set = InputSet::new(&[1.0], &[]);
         let request = SolveRequest::new(&t_eval);
 
@@ -1771,11 +1775,12 @@ mod tests {
         ] {
             let prepared = PreparedSolver::new(
                 build_dae_with_algebraic_jump(Node::NotEqualHeaviside, false),
-                1e-6,
-                &[1e-6, 1e-6],
+                SolverConfig {
+                    store_yp,
+                    ..SolverConfig::new(1e-6, &[1e-6, 1e-6])
+                },
             )
-            .expect("prepare")
-            .with_store_yp(store_yp);
+            .expect("prepare");
             let result = prepared
                 .solve(request, InputSet::new(&[1.0, 1.0], &[a]))
                 .expect("a jump in an algebraic state at a corner must not stall the solve");
@@ -1811,8 +1816,7 @@ mod tests {
         let request = SolveRequest::new(&times).with_stop_times(&times);
         let prepared = PreparedSolver::new(
             build_dae_with_algebraic_jump(Node::NotEqualHeaviside, true),
-            1e-8,
-            &[1e-8, 1e-8],
+            SolverConfig::new(1e-8, &[1e-8, 1e-8]),
         )
         .expect("prepare");
 
@@ -1844,11 +1848,12 @@ mod tests {
         let a = 0.1;
         let prepared = PreparedSolver::new(
             build_dae_with_algebraic_jump(Node::NotEqualHeaviside, true),
-            1e-8,
-            &[1e-8, 1e-8],
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+            },
         )
-        .expect("prepare")
-        .with_store_yp(true);
+        .expect("prepare");
         let request = SolveRequest::new(&times).with_stop_times(&times);
         for request in [request, request.with_sensitivities()] {
             let result = prepared
@@ -1867,7 +1872,7 @@ mod tests {
     // The termination is reported at the time of the column already filed.
     fn an_event_violated_by_a_restart_in_place_adds_no_column() {
         // 0.5 is no corner bracket, so the restart stays at the time the last segment ended.
-        let prepared = build_decay_param_output_event().with_store_yp(true);
+        let prepared = build_decay_param_output_event_storing_yp(true);
         let t_eval = [0.0, 0.25, 0.5, 0.75, 1.0];
         let times = TimePlan::new(&t_eval, &[0.5]).expect("sorted grid");
         let set = InputSet::new(&[1.0], &[1.0]);
@@ -1911,8 +1916,7 @@ mod tests {
             let t_eval = [0.0, 0.25, bracket[0], bracket[1]];
             let prepared = PreparedSolver::new(
                 build_dae_with_algebraic_jump(switch, false),
-                1e-8,
-                &[1e-8, 1e-8],
+                SolverConfig::new(1e-8, &[1e-8, 1e-8]),
             )
             .expect("prepare");
             let request = SolveRequest::new(&t_eval).with_stop_times(&t_eval);
@@ -1958,9 +1962,11 @@ mod tests {
         let above = f64::from_bits(0.5f64.to_bits() + 1);
         let t_eval = [0.0, 0.25, 0.5, above, 1.0];
         let a = 0.1;
-        let prepared =
-            PreparedSolver::new(build_dae_with_a_far_algebraic_jump(), 1e-6, &[1e-6, 1e-6])
-                .expect("prepare");
+        let prepared = PreparedSolver::new(
+            build_dae_with_a_far_algebraic_jump(),
+            SolverConfig::new(1e-6, &[1e-6, 1e-6]),
+        )
+        .expect("prepare");
         let result = prepared
             .solve(
                 SolveRequest::new(&t_eval).with_stop_times(&t_eval),
@@ -1999,9 +2005,14 @@ mod tests {
     #[test]
     fn the_first_column_stores_the_consistent_derivative() {
         // From y = 1 the constraint gives z = 1 and dz/dt = 2 dy/dt / (1 + 3z^2) = -0.5.
-        let prepared = PreparedSolver::new(build_nonlinear_dae(), 1e-6, &[1e-6, 1e-6])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_nonlinear_dae(),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-6, &[1e-6, 1e-6])
+            },
+        )
+        .expect("prepare");
         let t_eval: Vec<f64> = (0..=4).map(|i| f64::from(i) * 0.5).collect();
         let result = prepared
             .solve(
@@ -2023,9 +2034,14 @@ mod tests {
     #[test]
     // The same held derivative fills both columns, bit for bit.
     fn a_single_column_solve_stores_the_consistent_derivative_too() {
-        let prepared = PreparedSolver::new(build_nonlinear_dae(), 1e-6, &[1e-6, 1e-6])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_nonlinear_dae(),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-6, &[1e-6, 1e-6])
+            },
+        )
+        .expect("prepare");
         let set = InputSet::new(&[1.0, 3.0], &[1.0]);
         let full = prepared
             .solve(SolveRequest::new(&[0.0, 0.5, 1.0]), set)
@@ -2076,9 +2092,14 @@ mod tests {
     #[test]
     // Bit-identical is the property under test.
     fn the_cached_algebraic_block_factors_as_a_fresh_triplet_build_does() {
-        let prepared = PreparedSolver::new(build_coupled_dae(), 1e-8, &[1e-8; 4])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_coupled_dae(),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-8, &[1e-8; 4])
+            },
+        )
+        .expect("prepare");
         let block = prepared.algebraic_block.as_ref().expect("built for yp");
         let (compiled, csc) = (&prepared.compiled, prepared.compiled.csc_sparsity());
         let algebraic = prepared.algebraic_states();
@@ -2133,9 +2154,14 @@ mod tests {
         let rhs = arena.alloc(Node::Concat(vec![dydt, constraint]));
         let mass = differential_then_algebraic_mass();
         let model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            model,
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+            },
+        )
+        .expect("prepare");
         let t_eval = [0.0, 0.5, 1.0];
 
         for request in [
@@ -2153,9 +2179,14 @@ mod tests {
     #[test]
     fn every_state_path_stores_the_derivative_of_every_column() {
         // With z = y every slope is -a*y on both rows; a stop at every time carries none over.
-        let prepared = PreparedSolver::new(build_small_dae_with_param(), 1e-10, &[1e-10, 1e-10])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_small_dae_with_param(),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-10, &[1e-10, 1e-10])
+            },
+        )
+        .expect("prepare");
         let (y0, inputs, t_eval) = small_dae_setup();
         let plain = SolveRequest::new(&t_eval);
         let stops = plain.with_stop_times(&t_eval);
@@ -2219,7 +2250,8 @@ mod tests {
 
     fn build_small_dae_prepared_with_sens() -> PreparedSolver {
         let model = build_small_dae_with_param();
-        PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("PreparedSolver failed")
+        PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8, 1e-8]))
+            .expect("PreparedSolver failed")
     }
 
     fn blocks(outcome: &SolveOutcome) -> &[Vec<f64>] {
@@ -2268,9 +2300,14 @@ mod tests {
             data: vec![2.0, 4.0],
             shape: Shape::matrix(2, 2),
         };
-        let prepared = PreparedSolver::new(build_ode_with_mass(mass), 1e-8, &[1e-8, 1e-8])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_ode_with_mass(mass),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+            },
+        )
+        .expect("prepare");
         let t_eval = [0.0, 0.5, 1.0];
         for request in [
             SolveRequest::new(&t_eval),
@@ -2293,9 +2330,14 @@ mod tests {
             data: vec![2.0, 1.0, 1.0],
             shape: Shape::matrix(2, 2),
         };
-        let prepared = PreparedSolver::new(build_ode_with_mass(mass), 1e-10, &[1e-10, 1e-10])
-            .expect("prepare")
-            .with_store_yp(true);
+        let prepared = PreparedSolver::new(
+            build_ode_with_mass(mass),
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-10, &[1e-10, 1e-10])
+            },
+        )
+        .expect("prepare");
         let result = prepared
             .solve(
                 SolveRequest::new(&[0.0, 0.5, 1.0]),
@@ -2309,8 +2351,11 @@ mod tests {
 
     #[test]
     fn a_breakpoint_restart_refreshes_dy_on_a_pure_ode() {
-        let prepared =
-            PreparedSolver::new(build_small_ode_with_param(), 1e-8, &[1e-8]).expect("prepare");
+        let prepared = PreparedSolver::new(
+            build_small_ode_with_param(),
+            SolverConfig::new(1e-8, &[1e-8]),
+        )
+        .expect("prepare");
         let inputs = [2.0_f64];
         let y0 = [1.0_f64];
 
@@ -2349,8 +2394,11 @@ mod tests {
             data: vec![2.0, 1.0, 1.0],
             shape: Shape::matrix(2, 2),
         };
-        let prepared =
-            PreparedSolver::new(build_ode_with_mass(mass), 1e-8, &[1e-8, 1e-8]).expect("prepare");
+        let prepared = PreparedSolver::new(
+            build_ode_with_mass(mass),
+            SolverConfig::new(1e-8, &[1e-8, 1e-8]),
+        )
+        .expect("prepare");
         let set = InputSet::new(&[1.0, 2.0], &[0.0]);
         let problem = prepared
             .build_problem(set, 0.0, &prepared.packed_binding(), false)
@@ -2381,7 +2429,7 @@ mod tests {
     #[test]
     // Every column is the untouched start state.
     fn a_span_that_never_leaves_t0_reports_every_column_at_the_start() {
-        let prepared = build_decay_param_output_event().with_store_yp(true);
+        let prepared = build_decay_param_output_event_storing_yp(true);
         for t_eval in [&[0.0][..], &[0.0, 0.0]] {
             let base = SolveRequest::new(t_eval).with_stop_times(t_eval);
             for request in [
@@ -2558,7 +2606,7 @@ mod tests {
     #[test]
     fn prepared_problem_atol_length_mismatch_is_error() {
         let model = build_small_dae_with_param(); // n_states = 2
-        let err = PreparedSolver::new(model, 1e-8, &[1e-8])
+        let err = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8]))
             .expect_err("atol length mismatch must be a returned error");
         assert!(
             matches!(
@@ -2585,15 +2633,19 @@ mod tests {
             (0.0, [1e-8, 0.0], "atol", Some(1)),
         ];
         for (rtol, atol, name, index) in cases {
-            let err = PreparedSolver::new(build_small_dae_with_param(), rtol, &atol)
-                .expect_err("an invalid tolerance must be rejected");
+            let err =
+                PreparedSolver::new(build_small_dae_with_param(), SolverConfig::new(rtol, &atol))
+                    .expect_err("an invalid tolerance must be rejected");
             assert!(
                 matches!(err, CoreError::Tolerance { name: n, index: i, .. } if n == name && i == index),
                 "rtol={rtol}, atol={atol:?}: got {err:?}"
             );
         }
-        let err = PreparedSolver::new(build_small_dae_with_param(), 0.0, &[1e-8, 0.0])
-            .expect_err("rtol and atol both zero");
+        let err = PreparedSolver::new(
+            build_small_dae_with_param(),
+            SolverConfig::new(0.0, &[1e-8, 0.0]),
+        )
+        .expect_err("rtol and atol both zero");
         assert_eq!(
             err.to_string(),
             "atol[1] = 0 is not a valid tolerance: rtol and atol must be finite and >= 0, and not both zero"
@@ -2603,7 +2655,7 @@ mod tests {
     #[test]
     fn a_zero_rtol_or_a_zero_atol_alone_is_a_valid_tolerance() {
         for (rtol, atol) in [(0.0, [1e-8, 1e-8]), (1e-8, [0.0, 1e-8])] {
-            PreparedSolver::new(build_small_dae_with_param(), rtol, &atol)
+            PreparedSolver::new(build_small_dae_with_param(), SolverConfig::new(rtol, &atol))
                 .expect("IDAS accepts a zero on one side");
         }
     }
@@ -2651,7 +2703,8 @@ mod tests {
         let (y0, inputs) = ([1.0, 0.0], [1.0, 0.5]);
         for param in [0, 1] {
             let model = build_small_dae_two_inputs(&[ParamIdx::from_usize(param)]);
-            let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("prepare");
+            let prepared = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8, 1e-8]))
+                .expect("prepare");
             let outcome = assert_matches_fd(&prepared, InputSet::new(&y0, &inputs), |h| {
                 let mut moved = inputs.to_vec();
                 moved[param] += h;
@@ -2690,7 +2743,8 @@ mod tests {
     #[test]
     fn a_sensitivity_request_without_sensitivity_params_is_an_error() {
         // Reported as itself, ahead of the seed and row space.
-        let prepared = PreparedSolver::new(decay(), 1e-8, &[1e-8]).expect("prepare");
+        let prepared =
+            PreparedSolver::new(decay(), SolverConfig::new(1e-8, &[1e-8])).expect("prepare");
         let request = SolveRequest::new(&[0.0, 0.1]).with_sensitivities();
         let set = InputSet::new(&[1.0], &[]);
         for (request, set) in [
@@ -2711,9 +2765,20 @@ mod tests {
     /// The shared decay fixture, its sensitivities too held to tolerances tight enough for
     /// analytic checks.
     fn build_decay_param_output_event() -> PreparedSolver {
-        PreparedSolver::new(decay_with_output_and_event(), 1e-10, &[1e-10])
-            .expect("PreparedSolver failed")
-            .with_sens_error_control(true)
+        build_decay_param_output_event_storing_yp(false)
+    }
+
+    /// [`build_decay_param_output_event`], storing `yp` when `store_yp`.
+    fn build_decay_param_output_event_storing_yp(store_yp: bool) -> PreparedSolver {
+        PreparedSolver::new(
+            decay_with_output_and_event(),
+            SolverConfig {
+                sens_error_control: true,
+                store_yp,
+                ..SolverConfig::new(1e-10, &[1e-10])
+            },
+        )
+        .expect("PreparedSolver failed")
     }
 
     /// Two states, three outputs, one sensitivity parameter and an event: row spaces differ.
@@ -2745,9 +2810,14 @@ mod tests {
             .set_observables(ObservableKind::Events, &arena, &[event])
             .expect("a valid event");
 
-        PreparedSolver::new(model, 1e-10, &[1e-10, 1e-10])
-            .expect("PreparedSolver failed")
-            .with_store_yp(true)
+        PreparedSolver::new(
+            model,
+            SolverConfig {
+                store_yp: true,
+                ..SolverConfig::new(1e-10, &[1e-10, 1e-10])
+            },
+        )
+        .expect("PreparedSolver failed")
     }
 
     #[test]
@@ -2949,7 +3019,8 @@ mod tests {
         model
             .set_observables(ObservableKind::Events, &arena, &events)
             .expect("valid events");
-        let prepared = PreparedSolver::new(model, 1e-10, &[1e-10]).expect("prepare");
+        let prepared =
+            PreparedSolver::new(model, SolverConfig::new(1e-10, &[1e-10])).expect("prepare");
         let t_eval: Vec<f64> = (0..=30).map(|i| f64::from(i) * 0.1).collect();
 
         // From 0.05 both are violated at the start; the further below zero is reported.
@@ -3005,7 +3076,7 @@ mod tests {
     #[test]
     fn the_root_column_carries_the_wound_back_derivative() {
         // yp must be the root-time slope after state_mut_back, not the overshot step's.
-        let prepared = build_decay_param_output_event().with_store_yp(true);
+        let prepared = build_decay_param_output_event_storing_yp(true);
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
         let r = prepared
             .solve(SolveRequest::new(&t_eval), InputSet::new(&[1.0], &[1.0]))
@@ -3111,8 +3182,8 @@ mod tests {
     /// The two-input fixture prepared with the given sensitivity subset.
     fn two_input_prepared(sens: &[ParamIdx]) -> PreparedSolver {
         let model = build_small_dae_two_inputs(sens);
-        let prepared =
-            PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("PreparedSolver failed");
+        let prepared = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8, 1e-8]))
+            .expect("PreparedSolver failed");
         assert_eq!(prepared.compiled.n_sens_params(), sens.len());
         prepared
     }
@@ -3223,10 +3294,14 @@ mod tests {
     #[test]
     fn sens_atol_tightens_differential_and_algebraic_states_alike() {
         let model = build_small_dae_two_inputs(&[ParamIdx::new(0)]);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8])
-            .expect("PreparedSolver failed")
-            .with_sens_atol_factor(1e-3)
-            .expect("factor rejected");
+        let prepared = PreparedSolver::new(
+            model,
+            SolverConfig {
+                sens_atol_factor: 1e-3,
+                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+            },
+        )
+        .expect("PreparedSolver failed");
         assert_eq!(prepared.sens_atol(), [1e-8 * 1e-3, 1e-8 * 1e-3]);
     }
 
@@ -3235,11 +3310,12 @@ mod tests {
         // diffsol's builder refuses a zero parameter scale, so |b| = 0 has to fall back.
         let prepared = PreparedSolver::new(
             build_small_dae_two_inputs(&[ParamIdx::new(1)]),
-            1e-10,
-            &[1e-10, 1e-10],
+            SolverConfig {
+                sens_error_control: true,
+                ..SolverConfig::new(1e-10, &[1e-10, 1e-10])
+            },
         )
-        .expect("PreparedSolver failed")
-        .with_sens_error_control(true);
+        .expect("PreparedSolver failed");
         let t_eval = [0.0, 0.5, 1.0];
 
         let result = prepared
@@ -3261,10 +3337,15 @@ mod tests {
     fn with_sens_atol_factor_rejects_non_positive_and_non_finite() {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let model = build_small_dae_two_inputs(&[ParamIdx::new(0)]);
-            let prepared =
-                PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("PreparedSolver failed");
+            let config = SolverConfig {
+                sens_atol_factor: bad,
+                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+            };
             assert!(
-                prepared.with_sens_atol_factor(bad).is_err(),
+                matches!(
+                    PreparedSolver::new(model, config),
+                    Err(CoreError::SensAtolFactor { .. })
+                ),
                 "factor {bad} should be rejected"
             );
         }
@@ -3286,7 +3367,8 @@ mod tests {
         let rhs = arena.alloc(Node::Concat(vec![dydt, constraint]));
         let mass = differential_then_algebraic_mass();
         let model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8]).expect("prepare");
+        let prepared =
+            PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8, 1e-8])).expect("prepare");
         let err = prepared
             .solve(
                 SolveRequest::new(&[0.0, 1.0]).with_sensitivities(),
@@ -3330,10 +3412,15 @@ mod tests {
             ..SolverOptions::default()
         };
         let prepare = |k| {
-            PreparedSolver::new(build_decay_with_a_switched_sensitivity(k), 1e-8, &[1e-8])
-                .and_then(|prepared| prepared.with_options(options.clone()))
-                .expect("prepare")
-                .with_sens_error_control(true)
+            PreparedSolver::new(
+                build_decay_with_a_switched_sensitivity(k),
+                SolverConfig {
+                    options: options.clone(),
+                    sens_error_control: true,
+                    ..SolverConfig::new(1e-8, &[1e-8])
+                },
+            )
+            .expect("prepare")
         };
         prepare(1.0)
             .solve(request.with_sensitivities(), set)
@@ -3357,8 +3444,12 @@ mod tests {
         let set = InputSet::new(&[1.0], &[0.0]);
         let request = SolveRequest::new(&t_eval).with_sensitivities();
         let exact = 1.0 - (-0.5f64).exp();
-        let prepare = || {
-            PreparedSolver::new(build_decay_with_a_switched_sensitivity(1.0), 1e-8, &[1e-8])
+        let prepare = |sens_error_control| {
+            let config = SolverConfig {
+                sens_error_control,
+                ..SolverConfig::new(1e-8, &[1e-8])
+            };
+            PreparedSolver::new(build_decay_with_a_switched_sensitivity(1.0), config)
                 .expect("prepare")
         };
         let error = |prepared: &PreparedSolver, request: SolveRequest<'_>| {
@@ -3367,9 +3458,9 @@ mod tests {
         };
 
         // Uncontrolled, the steps follow the state, which never sees the jump.
-        let hidden = error(&prepare(), request);
-        let stopped = error(&prepare(), request.with_stop_times(&[0.5, above]));
-        let controlled = error(&prepare().with_sens_error_control(true), request);
+        let hidden = error(&prepare(false), request);
+        let stopped = error(&prepare(false), request.with_stop_times(&[0.5, above]));
+        let controlled = error(&prepare(true), request);
         assert!(stopped < 1e-6, "a stop time resolves it: {stopped:e}");
         assert!(
             controlled < 1e-6,
@@ -3383,8 +3474,11 @@ mod tests {
 
     #[test]
     fn a_panic_inside_diffsol_fails_the_solve_instead_of_unwinding() {
-        let prepared =
-            PreparedSolver::new(structurally_singular_dae(), 1e-6, &[1e-6; 2]).expect("prepare");
+        let prepared = PreparedSolver::new(
+            structurally_singular_dae(),
+            SolverConfig::new(1e-6, &[1e-6; 2]),
+        )
+        .expect("prepare");
         let err = prepared
             .solve(
                 SolveRequest::new(&[0.0, 1.0]),
@@ -3428,8 +3522,11 @@ mod tests {
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
         let set = InputSet::new(&[1.0, 2.0], &[1.0]);
         for (name, mass) in [("diagonal", diagonal_mass()), ("general", general)] {
-            let prepared = PreparedSolver::new(ode_with_mass_and_sens(mass), 1e-8, &[1e-8, 1e-8])
-                .expect("prepare");
+            let prepared = PreparedSolver::new(
+                ode_with_mass_and_sens(mass),
+                SolverConfig::new(1e-8, &[1e-8, 1e-8]),
+            )
+            .expect("prepare");
             let plain = SolveRequest::new(&t_eval);
             for request in [plain, plain.with_sensitivities()] {
                 let outcome = prepared.solve(request, set).expect("solve");
@@ -3443,9 +3540,11 @@ mod tests {
     fn a_pure_ode_restart_divides_its_sensitivity_slope_by_the_mass() {
         // y_i = y0_i exp(-a t / m_i), so dy_i/da = -(t / m_i) y_i; without M⁻¹ on ds the
         // restarts left an error of 1.6e-6.
-        let prepared =
-            PreparedSolver::new(ode_with_mass_and_sens(diagonal_mass()), 1e-8, &[1e-8, 1e-8])
-                .expect("prepare");
+        let prepared = PreparedSolver::new(
+            ode_with_mass_and_sens(diagonal_mass()),
+            SolverConfig::new(1e-8, &[1e-8, 1e-8]),
+        )
+        .expect("prepare");
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
         let stops: Vec<f64> = t_eval.iter().copied().step_by(4).collect();
         let (y0, m) = ([1.0, 2.0], [2.0, 4.0]);

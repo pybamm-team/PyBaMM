@@ -81,7 +81,7 @@ mod tests {
     use crate::arena::Arena;
     use crate::model::test_fixtures::{compile, identity_mass_matrix};
     use crate::node::Node;
-    use crate::solver::solve::{InputSet, PreparedSolver};
+    use crate::solver::solve::{InputSet, PreparedSolver, SolverConfig};
     use diffsol::{Context, Matrix, OdeEquations, Vector};
 
     /// Run `test` on the init operator of three states over two packed inputs, seeded with `y0_sens`.
@@ -90,7 +90,8 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 3 });
         let rhs = arena.alloc(Node::Neg(y));
         let model = compile(&arena, rhs, identity_mass_matrix(3), 3, 2);
-        let prepared = PreparedSolver::new(model, 1e-8, &[1e-8; 3]).expect("prepare");
+        let prepared =
+            PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8; 3])).expect("prepare");
         let set = InputSet::new(&[0.0; 3], &[0.0; 2]).with_sens_seed(y0_sens);
         test(&prepared.test_equations(set).init());
     }

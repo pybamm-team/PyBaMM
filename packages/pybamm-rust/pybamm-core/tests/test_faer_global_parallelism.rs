@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use faer::Par;
-use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveOutcome, SolveRequest};
+use pybamm_core::solver::solve::{
+    InputSet, PreparedSolver, SolveOutcome, SolveRequest, SolverConfig,
+};
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, CsrData, DagRef, Node, PackedWidth, Shape,
 };
@@ -123,9 +125,14 @@ fn no_lu_reads_the_global_parallelism() {
     ] {
         let model = Arc::new(model);
         let prepare = || {
-            PreparedSolver::new(Arc::clone(&model), 1e-8, &[1e-8, 1e-8])
-                .expect("prepare")
-                .with_store_yp(true)
+            PreparedSolver::new(
+                Arc::clone(&model),
+                SolverConfig {
+                    store_yp: true,
+                    ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+                },
+            )
+            .expect("prepare")
         };
         let sets: Vec<InputSet<'_>> = rates.iter().map(|a| InputSet::new(&y0, a)).collect();
         let serial: Vec<SolveOutcome> = {

@@ -26,12 +26,17 @@ impl PreparedSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solver::solve::SolverConfig;
     use crate::solver::test_fixtures::{decay_with_output_and_event, structurally_singular_dae};
     use crate::test_support::{bits, block_bits};
 
     /// The event at `y = 0.4` exercises root-finding across sets.
     fn prepared() -> PreparedSolver {
-        PreparedSolver::new(decay_with_output_and_event(), 1e-8, &[1e-10]).expect("setup failed")
+        PreparedSolver::new(
+            decay_with_output_and_event(),
+            SolverConfig::new(1e-8, &[1e-10]),
+        )
+        .expect("setup failed")
     }
 
     fn t_eval() -> Vec<f64> {
@@ -144,8 +149,11 @@ mod tests {
 
     #[test]
     fn panicking_sets_each_return_an_error_instead_of_unwinding_the_batch() {
-        let solver =
-            PreparedSolver::new(structurally_singular_dae(), 1e-6, &[1e-6; 2]).expect("prepare");
+        let solver = PreparedSolver::new(
+            structurally_singular_dae(),
+            SolverConfig::new(1e-6, &[1e-6; 2]),
+        )
+        .expect("prepare");
         let times = t_eval();
         let y0 = [1.0, 0.0];
         let sets = [InputSet::new(&y0, &[]), InputSet::new(&y0, &[])];
