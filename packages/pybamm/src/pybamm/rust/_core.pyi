@@ -662,12 +662,8 @@ class PreparedSolver:
         outputs: bool = False,
         sensitivities: bool = False,
         y0_sens: _FloatArray | None = None,
-        num_threads: int = 1,
     ) -> SolveOutcome:
-        """Integrate over ``t_eval``, restarting at each ``t_stop`` also in it.
-
-        ``num_threads`` workers of the shared pool factorise the sparse LU.
-        """
+        """Integrate over ``t_eval``, restarting at each ``t_stop`` also in it."""
 
     def solve_batch(
         self,

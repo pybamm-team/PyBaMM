@@ -100,8 +100,8 @@ class DiffsolSolver(pybamm.BaseSolver):
     options : dict, optional
         diffsol ``OdeSolverOptions`` overrides, plus:
 
-        - ``num_threads``: input sets solved concurrently, or the threads a single
-          set's sparse LU uses (worthwhile from ~50k states).
+        - ``num_threads``: input sets solved concurrently; one set solves serially,
+          as in :class:`IDAKLUSolver`.
         - ``sensitivity_error_control``: put the forward sensitivities in the local
           error test, as :class:`IDAKLUSolver`'s option of that name does. Off by
           default, so the steps follow the states alone: a jump only the
@@ -435,7 +435,6 @@ class DiffsolSolver(pybamm.BaseSolver):
                 y0_np,
                 flatten_inputs(inputs_dict),
                 y0_sens=y0_sens,
-                num_threads=self._options["num_threads"],
                 **self._payload_flags(model),
             )
         except RuntimeError as error:
