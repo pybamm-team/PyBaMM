@@ -29,7 +29,7 @@ use super::options::SolverOptions;
 use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
 use crate::error::CoreError;
 use crate::jacobian::CscPattern;
-use crate::model::{CompiledModel, Workspace};
+use crate::model::CompiledModel;
 use crate::node::CsrData;
 use crate::params::ParamBinding;
 
@@ -387,10 +387,6 @@ impl PreparedSolver {
             .apply(builder.t0(t0).p(p).build_from_eqn(eqn)?))
     }
 
-    fn algebraic_states(&self) -> &[bool] {
-        self.compiled.state_kinds().algebraic_mask()
-    }
-
     /// Per-state sensitivity absolute tolerance.
     fn sens_atol(&self) -> Vec<f64> {
         self.config
@@ -557,7 +553,6 @@ struct Recorder<'p> {
     dy: Option<FaerVec<f64>>,
     /// `(t, dy)` made consistent for the column at `t` that starts a segment.
     held_dy: Option<(f64, Vec<f64>)>,
-    hold_scratch: HoldScratch,
     rows: Rows,
     sens: Option<SensColumns>,
 }
@@ -640,7 +635,6 @@ impl<'p> Recorder<'p> {
             y: start.y.clone(),
             dy,
             held_dy: None,
-            hold_scratch: HoldScratch::default(),
             rows,
             sens,
         }
@@ -648,13 +642,9 @@ impl<'p> Recorder<'p> {
 
     /// Hold the consistent derivative for a segment starting at `t`, if the solver sits on it.
     fn begin(&mut self, state: &StateRef<'_, FaerVec<f64>>, t: f64) {
+        // The solver then sits exactly at `t`: a restart crosses onto it by the same test.
         self.held_dy = if self.dy.is_some() && within_round_off(state.t, t) {
-            let eqn = self.eqn;
-            let mut ws = eqn.workspace.borrow_mut();
-            let held =
-                eqn.prepared
-                    .consistent_dy(&mut ws, &eqn.params, state, t, &mut self.hold_scratch);
-            held.map(|dy| (t, dy))
+            consistent_dy(self.eqn, state).map(|dy| (t, dy))
         } else {
             None
         };
@@ -1164,61 +1154,40 @@ fn reset_step_size<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) {
         .set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
 }
 
-/// Buffers reused by every consistent derivative a solve holds.
-#[derive(Default)]
-struct HoldScratch {
-    /// The Jacobian's CSC values.
-    jacobian: Vec<f64>,
-}
-
-impl PreparedSolver {
-    /// `dy` at `state` made consistent, or `None` to keep the interpolated slope.
-    ///
-    /// `None` when `g_v`, or a pure ODE's non-diagonal `M`, cannot be factored.
-    fn consistent_dy(
-        &self,
-        ws: &mut Workspace,
-        inputs: &[f64],
-        state: &StateRef<'_, FaerVec<f64>>,
-        t: f64,
-        scratch: &mut HoldScratch,
-    ) -> Option<Vec<f64>> {
-        let compiled = &self.compiled;
-        let algebraic = self.algebraic_states();
-        let (y, mut dy) = (lane(state.y), lane(state.dy).to_vec());
-        if !algebraic.contains(&true) {
-            // diffsol seeds an ODE's dy with f itself, never solving M dy = f.
-            let ode_mass = self.ode_mass.as_ref()?;
-            compiled.eval_rhs(ws, t, y, inputs, &mut dy);
-            ode_mass.solve_in_place(&mut dy);
-            return Some(dy);
-        }
-
-        let block = self.algebraic_block.as_ref()?;
-        let n = self.n_states();
-        let du: Vec<f64> = dy
-            .iter()
-            .zip(algebraic)
-            .map(|(&d, &is_algebraic)| if is_algebraic { 0.0 } else { d })
-            .collect();
-        let mut g_u_du = vec![0.0; n];
-        compiled.jac_action(ws, t, y, inputs, &du, &mut g_u_du);
-        let mut time_derivative = vec![0.0; n];
-        compiled.eval_time_derivative(ws, t, y, inputs, &mut time_derivative);
-
-        scratch.jacobian.clear();
-        scratch.jacobian.resize(compiled.csc_sparsity().nnz(), 0.0);
-        compiled.assemble_jacobian_csc_no_mass(ws, t, y, inputs, &mut scratch.jacobian);
-        let mut dv = Mat::from_fn(block.states.len(), 1, |k, _| {
-            let i = block.states[k];
-            -(g_u_du[i] + time_derivative[i])
-        });
-        block.solve_in_place(&scratch.jacobian, dv.as_mut())?;
-        for (k, &i) in block.states.iter().enumerate() {
-            dy[i] = dv[(k, 0)];
-        }
-        dy.iter().all(|d| d.is_finite()).then_some(dy)
+/// `dy` at `state` made consistent, or `None` to keep the interpolated slope.
+///
+/// A pure ODE's `dy` is already `M⁻¹f`: the first is seeded so, and every restart refreshes
+/// it. A DAE's algebraic slope solves `g_v dv = -(g_u du + ∂g/∂t)`. `None` when `g_v`, or a
+/// pure ODE's non-diagonal `M`, cannot be factored.
+fn consistent_dy(eqn: &Equations<'_>, state: &StateRef<'_, FaerVec<f64>>) -> Option<Vec<f64>> {
+    let prepared = eqn.prepared;
+    let mut dy = lane(state.dy).to_vec();
+    if prepared.ode_mass.is_some() {
+        return Some(dy);
     }
+    let block = prepared.algebraic_block.as_ref()?;
+    let compiled = eqn.compiled();
+    let (t, y, inputs) = (state.t, lane(state.y), eqn.params.as_slice());
+    let ws = &mut eqn.workspace.borrow_mut();
+    let mut du = dy.clone();
+    for &i in &block.states {
+        du[i] = 0.0;
+    }
+    let mut g_u_du = vec![0.0; dy.len()];
+    compiled.jac_action(ws, t, y, inputs, &du, &mut g_u_du);
+    let mut time_derivative = vec![0.0; dy.len()];
+    compiled.eval_time_derivative(ws, t, y, inputs, &mut time_derivative);
+    let mut jacobian = vec![0.0; compiled.nnz()];
+    compiled.assemble_jacobian_csc_no_mass(ws, t, y, inputs, &mut jacobian);
+    let mut dv = Mat::from_fn(block.states.len(), 1, |k, _| {
+        let i = block.states[k];
+        -(g_u_du[i] + time_derivative[i])
+    });
+    block.solve_in_place(&jacobian, dv.as_mut())?;
+    for (k, &i) in block.states.iter().enumerate() {
+        dy[i] = dv[(k, 0)];
+    }
+    dy.iter().all(|d| d.is_finite()).then_some(dy)
 }
 
 /// The times a solve reports at, together with the stop times inside them.
@@ -2010,7 +1979,7 @@ mod tests {
         .expect("prepare");
         let block = prepared.algebraic_block.as_ref().expect("built for yp");
         let (compiled, csc) = (&prepared.compiled, prepared.compiled.csc_sparsity());
-        let algebraic = prepared.algebraic_states();
+        let algebraic = prepared.compiled.state_kinds().algebraic_mask();
         let local = |i: usize| {
             block
                 .states
