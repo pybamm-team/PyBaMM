@@ -40,6 +40,7 @@ STEP_TIMES = (900.0, 1500.0, 2100.0)
 # Name, model and whether the current steps, for the solve fixtures
 SOLVE_MODELS = (
     ("spm", pybamm.lithium_ion.SPM, False),
+    ("spme", pybamm.lithium_ion.SPMe, False),
     ("dfn", pybamm.lithium_ion.DFN, False),
     ("dfn_stepped", pybamm.lithium_ion.DFN, True),
 )

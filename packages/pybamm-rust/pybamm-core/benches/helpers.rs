@@ -184,14 +184,20 @@ impl SolveFixture {
     }
 }
 
-/// The solve fixtures: SPM and DFN at a constant current, and a DFN whose current steps.
+/// The solve fixtures: the SPM, the SPM with electrolyte and the DFN at a constant current, then a
+/// DFN whose current steps.
 #[cfg(feature = "serialize")]
-pub fn solve_fixtures() -> [SolveFixture; 3] {
+pub fn solve_fixtures() -> [SolveFixture; 4] {
     [
         SolveFixture::new(
             "SPM",
             include_bytes!("fixtures/solve/spm.bin"),
             include_str!("fixtures/solve/spm.meta"),
+        ),
+        SolveFixture::new(
+            "SPMe",
+            include_bytes!("fixtures/solve/spme.bin"),
+            include_str!("fixtures/solve/spme.meta"),
         ),
         SolveFixture::new(
             "DFN",

@@ -120,7 +120,7 @@ fn bench_solve(
 }
 
 fn bench_solve_paths(c: &mut Criterion) {
-    let [spm, dfn, stepped] = solve_fixtures();
+    let [spm, spme, dfn, stepped] = solve_fixtures();
     let grid = output_grid();
     let ends = [grid[0], T_END];
 
@@ -210,17 +210,12 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    // Per-solve overhead shows on a small model.
-    let spm_states = prepare(&spm, spm.compile(false), false);
-    let spm_set = InputSet::new(&spm.y0, &spm.inputs);
-    bench_solve(
-        &mut group,
-        "states",
-        spm.name,
-        &spm_states,
-        request,
-        spm_set,
-    );
+    // Per-solve overhead shows on the small models.
+    for fixture in [&spm, &spme] {
+        let prepared = prepare(fixture, fixture.compile(false), false);
+        let set = InputSet::new(&fixture.y0, &fixture.inputs);
+        bench_solve(&mut group, "states", fixture.name, &prepared, request, set);
+    }
 
     // Currents from 1.5 A to 5 A, so no set runs the cell flat inside the span.
     let currents: Vec<[f64; 1]> = (0..BATCH_SETS)
