@@ -506,11 +506,36 @@ impl PreparedSolver {
             self.validate_has_outputs()?;
         }
 
-        if request.sensitivities {
-            self.solve_sensitivities(times, set, request.outputs)
+        let started = Instant::now();
+        let mut mark = started;
+        let mut statistics = SolverStatistics::default();
+        let sensitivities = request.sensitivities;
+        let problem = self.build_problem(set, times.t0(), sensitivities)?;
+        statistics.problem_setup_time_secs = lap(&mut mark);
+        let mut state = if sensitivities {
+            problem.bdf_state_sens::<SparseLu>()?
         } else {
-            self.solve_states(times, set, request.outputs)
-        }
+            problem.bdf_state::<SparseLu>()?
+        };
+        self.seed_ode_slopes(&problem, &mut state.as_mut(), sensitivities);
+        statistics.ic_time_secs = lap(&mut mark);
+        let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
+        let outcome = if sensitivities {
+            let solver = problem.bdf_solver_sens::<SparseLu>(state)?;
+            statistics.solver_setup_time_secs = lap(&mut mark);
+            integrate(solver, request, times, statistics, |solver, t_next| {
+                restarter.restart_sens(solver, t_next)
+            })
+        } else {
+            let solver = problem.bdf_solver::<SparseLu>(state)?;
+            statistics.solver_setup_time_secs = lap(&mut mark);
+            integrate(solver, request, times, statistics, |solver, t_next| {
+                restarter.restart(solver, t_next)
+            })
+        };
+        let mut outcome = outcome?;
+        outcome.statistics.integration_time_secs = started.elapsed().as_secs_f64();
+        Ok(outcome)
     }
 
     /// Divide a pure ODE's first `dy`, and `ds` with `sensitivities`, by a non-identity `M`,
@@ -536,88 +561,12 @@ impl PreparedSolver {
         }
         state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
     }
-
-    /// Integrate without sensitivities; reports output rows when `with_output` is set.
-    fn solve_states(
-        &self,
-        times: TimePlan<'_>,
-        set: InputSet<'_>,
-        with_output: bool,
-    ) -> Result<SolveOutcome, CoreError> {
-        let started = Instant::now();
-        let mut mark = started;
-        let mut statistics = SolverStatistics::default();
-        let problem = self.build_problem(set, times.t0(), false)?;
-        statistics.problem_setup_time_secs = lap(&mut mark);
-        let mut state = problem.bdf_state::<SparseLu>()?;
-        self.seed_ode_slopes(&problem, &mut state.as_mut(), false);
-        statistics.ic_time_secs = lap(&mut mark);
-        let mut solver = problem.bdf_solver::<SparseLu>(state)?;
-        statistics.solver_setup_time_secs = lap(&mut mark);
-
-        let run = Run {
-            times,
-            with_output,
-            started,
-        };
-        let mut recorder = Recorder::new(&problem.eqn, run, false, &solver.state());
-        let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
-        let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
-            restarter.restart(solver, t_next)
-        })?;
-        statistics.solver = solver.get_statistics().clone();
-        Ok(recorder.finish(termination, &solver.state(), statistics))
-    }
-
-    /// Integrate with sensitivities under error control; reports output rows when
-    /// `with_output` is set.
-    fn solve_sensitivities(
-        &self,
-        times: TimePlan<'_>,
-        set: InputSet<'_>,
-        with_output: bool,
-    ) -> Result<SolveOutcome, CoreError> {
-        let started = Instant::now();
-        let mut mark = started;
-        let mut statistics = SolverStatistics::default();
-        let problem = self.build_problem(set, times.t0(), true)?;
-        statistics.problem_setup_time_secs = lap(&mut mark);
-        let mut state = problem.bdf_state_sens::<SparseLu>()?;
-        self.seed_ode_slopes(&problem, &mut state.as_mut(), true);
-        statistics.ic_time_secs = lap(&mut mark);
-        let mut solver = problem.bdf_solver_sens::<SparseLu>(state)?;
-        statistics.solver_setup_time_secs = lap(&mut mark);
-
-        let run = Run {
-            times,
-            with_output,
-            started,
-        };
-        let mut recorder = Recorder::new(&problem.eqn, run, true, &solver.state());
-        let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
-        let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
-            restarter.restart_sens(solver, t_next)
-        })?;
-        statistics.solver = solver.get_statistics().clone();
-        Ok(recorder.finish(termination, &solver.state(), statistics))
-    }
-}
-
-/// What one solve integrates over.
-#[derive(Clone, Copy)]
-struct Run<'r> {
-    times: TimePlan<'r>,
-    /// Report output rows rather than states.
-    with_output: bool,
-    /// When the solve started, for its integration time.
-    started: Instant,
 }
 
 /// Reads each output column off the solver and files its rows and sensitivities.
 struct Recorder<'p> {
     /// The solve's model, workspace and inputs.
     eqn: &'p Equations<'p>,
-    started: Instant,
     /// The time of the last column filed.
     last_time: Option<f64>,
     /// The column being read: the state, and `dy` when the trajectory stores `yp`.
@@ -674,16 +623,17 @@ impl SensColumns {
 }
 
 impl<'p> Recorder<'p> {
-    /// A recorder for `run`, whose solver starts at `start`.
+    /// A recorder for `n_points` columns of states, or of outputs when `with_output`, whose
+    /// solver starts at `start`.
     fn new(
         eqn: &'p Equations<'p>,
-        run: Run<'_>,
+        n_points: usize,
+        with_output: bool,
         sensitivities: bool,
         start: &StateRef<'_, FaerVec<f64>>,
     ) -> Self {
         let prepared = eqn.prepared;
-        let n_points = run.times.eval.len();
-        let trajectory = prepared.empty_trajectory(n_points, run.with_output, lane(start.y));
+        let trajectory = prepared.empty_trajectory(n_points, with_output, lane(start.y));
         let n_columns = prepared.sens_binding.len();
         let sens = sensitivities.then(|| SensColumns {
             lanes: start.s.clone(),
@@ -692,19 +642,16 @@ impl<'p> Recorder<'p> {
                 .map(|_| Vec::with_capacity(trajectory.n_rows * n_points))
                 .collect(),
             start: sens_blocks(start.s),
-            outputs: run
-                .with_output
-                .then(|| OutputSensBuffers::new(prepared, n_columns)),
+            outputs: with_output.then(|| OutputSensBuffers::new(prepared, n_columns)),
         });
         let dy = trajectory.stores_yp().then(|| start.dy.clone());
-        let rows = if run.with_output {
+        let rows = if with_output {
             Rows::Outputs(OutputBatchWindow::new(prepared.n_states(), trajectory))
         } else {
             Rows::States(trajectory)
         };
         Self {
             eqn,
-            started: run.started,
             last_time: None,
             y: start.y.clone(),
             dy,
@@ -791,7 +738,7 @@ impl<'p> Recorder<'p> {
         self,
         termination: Termination,
         end: &StateRef<'_, FaerVec<f64>>,
-        mut statistics: SolverStatistics,
+        statistics: SolverStatistics,
     ) -> SolveOutcome {
         let rows_are_outputs = matches!(self.rows, Rows::Outputs(_));
         let trajectory = match self.rows {
@@ -802,7 +749,6 @@ impl<'p> Recorder<'p> {
                 &self.eqn.params,
             ),
         };
-        statistics.integration_time_secs = self.started.elapsed().as_secs_f64();
         let mut outcome =
             trajectory.into_outcome(termination, lane(end.y), rows_are_outputs, statistics);
         if let Some(sens) = self.sens {
@@ -1349,6 +1295,30 @@ enum ColumnSource {
     CurrentState(f64),
 }
 
+/// Integrate `solver` over `times`, filing the columns `request` asks for, and package them.
+///
+/// `restart` moves the solver onto the far side of each breakpoint.
+fn integrate<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
+    mut solver: S,
+    request: SolveRequest<'_>,
+    times: TimePlan<'_>,
+    mut statistics: SolverStatistics,
+    restart: impl FnMut(&mut S, f64) -> Result<(), CoreError>,
+) -> Result<SolveOutcome, CoreError> {
+    let eqn = &solver.problem().eqn;
+    let n_points = times.eval.len();
+    let mut recorder = Recorder::new(
+        eqn,
+        n_points,
+        request.outputs,
+        request.sensitivities,
+        &solver.state(),
+    );
+    let termination = drive_segments(&mut solver, times, &mut recorder, restart)?;
+    statistics.solver = solver.get_statistics().clone();
+    Ok(recorder.finish(termination, &solver.state(), statistics))
+}
+
 /// Step one `t_stop` segment at a time, recording every output column.
 ///
 /// On an event, the solver is left wound back to its root.
@@ -1875,20 +1845,15 @@ mod tests {
         let set = InputSet::new(&[1.0], &[1.0]);
         let problem = prepared.build_problem(set, 0.0, false).expect("problem");
         let state = problem.bdf_state::<SparseLu>().expect("IC");
-        let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
-        let run = Run {
-            times,
-            with_output: false,
-            started: Instant::now(),
-        };
-        let mut recorder = Recorder::new(&problem.eqn, run, false, &solver.state());
+        let solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
+        let request = SolveRequest::new(&t_eval).with_stop_times(&[0.5]);
+        let statistics = SolverStatistics::default();
         // Drops the state past the event at y = 0.4, as a jump in an algebraic state can.
-        let termination = drive_segments(&mut solver, times, &mut recorder, |solver, _| {
+        let result = integrate(solver, request, times, statistics, |solver, _| {
             lane_mut(solver.state_mut().y)[0] = 0.3;
             Ok(())
         })
         .expect("solve");
-        let result = recorder.finish(termination, &solver.state(), SolverStatistics::default());
 
         assert_eq!(result.termination, Termination::Event { t: 0.5, index: 0 });
         assert_eq!(result.t, t_eval[..3]);
