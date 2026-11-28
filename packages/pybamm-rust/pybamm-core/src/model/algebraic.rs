@@ -167,8 +167,9 @@ impl CompiledModel {
 #[cfg(test)]
 mod tests {
     use super::super::test_fixtures::{
-        algebraic_options, all_algebraic_mass_matrix, compile, compile_with, doubling_model,
-        element, identity_mass_matrix, input, split_algebraic_model,
+        algebraic_options, all_algebraic_mass_matrix, compile, compile_with,
+        differential_then_algebraic_mass, doubling_model, element, identity_mass_matrix, input,
+        split_algebraic_model,
     };
     use super::*;
     use crate::arena::{Arena, NodeId};
@@ -357,13 +358,7 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let rhs = arena.alloc(Node::Neg(y));
         let algebraic_row = element(&mut arena, y, 1);
-        // State 0 differential, state 1 algebraic.
-        let mass = CsrData {
-            indptr: vec![0, 1, 1],
-            indices: vec![0],
-            data: vec![1.0],
-            shape: Shape::matrix(2, 2),
-        };
+        let mass = differential_then_algebraic_mass();
         let build = |block: NodeId, indices: &[usize]| {
             CompiledModel::new(
                 DagRef::new(&arena, rhs),

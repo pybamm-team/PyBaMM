@@ -86,13 +86,12 @@ mod tests {
     use super::mass::MassOp;
     use super::rhs::RhsOp;
     use super::solve::{InputSet, PreparedSolver, SolveRequest, SolverConfig, Termination};
-    use super::test_fixtures::{
-        decay, decay_with_output_and_event, differential_then_algebraic_mass,
-    };
+    use super::test_fixtures::{decay, decay_with_output_and_event};
     use super::*;
     use crate::arena::Arena;
     use crate::error::CoreError;
     use crate::model::CompiledModel;
+    use crate::model::test_fixtures::differential_then_algebraic_mass;
     use crate::model::test_fixtures::{compile, identity_mass_matrix};
     use crate::node::Node;
     use crate::observable::ObservableKind;
@@ -342,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_problem_is_send_sync() {
+    fn prepared_solver_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<PreparedSolver>();
     }

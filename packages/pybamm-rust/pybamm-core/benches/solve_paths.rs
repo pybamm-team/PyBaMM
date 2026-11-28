@@ -35,7 +35,7 @@ fn output_grid() -> Vec<f64> {
 /// The grid with each jump bracketed as `t > t_k` is in Python: `t_k`, then the next float.
 fn bracketed(grid: &[f64], jumps: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let mut times = grid.to_vec();
-    let mut stops = vec![grid[0], T_END];
+    let mut stops = Vec::new();
     for &jump in jumps {
         let after = f64::from_bits(jump.to_bits() + 1);
         times.extend([jump, after]);
@@ -78,8 +78,8 @@ fn with_observables(fixture: &SolveFixture, mut model: CompiledModel) -> Compile
     model
 }
 
-fn prepare(fixture: &SolveFixture, model: CompiledModel, store_yp: bool) -> PreparedSolver {
-    let atol = vec![ATOL; fixture.snap.n_states];
+fn prepare(model: CompiledModel, store_yp: bool) -> PreparedSolver {
+    let atol = vec![ATOL; model.n_states()];
     let config = SolverConfig {
         store_yp,
         ..SolverConfig::new(RTOL, &atol)
@@ -122,18 +122,17 @@ fn bench_solve(
 fn bench_solve_paths(c: &mut Criterion) {
     let [spm, spme, dfn, stepped] = solve_fixtures();
     let grid = output_grid();
-    let ends = [grid[0], T_END];
 
     let mut group = c.benchmark_group("solve_paths");
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(10));
 
-    let states = prepare(&dfn, dfn.compile(false), false);
+    let states = prepare(dfn.compile(false), false);
     let set = InputSet::new(&dfn.y0, &dfn.inputs);
-    let request = SolveRequest::new(&grid).with_stop_times(&ends);
+    let request = SolveRequest::new(&grid);
     bench_solve(&mut group, "states", dfn.name, &states, request, set);
 
-    let observed = prepare(&dfn, with_observables(&dfn, dfn.compile(false)), false);
+    let observed = prepare(with_observables(&dfn, dfn.compile(false)), false);
     bench_solve(
         &mut group,
         "outputs",
@@ -143,7 +142,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let sens = prepare(&dfn, dfn.compile(true), false);
+    let sens = prepare(dfn.compile(true), false);
     bench_solve(
         &mut group,
         "sensitivities",
@@ -153,7 +152,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let observed_sens = prepare(&dfn, with_observables(&dfn, dfn.compile(true)), false);
+    let observed_sens = prepare(with_observables(&dfn, dfn.compile(true)), false);
     bench_solve(
         &mut group,
         "outputs_sensitivities",
@@ -163,8 +162,12 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    // Every tenth output time a stop, none of them a discontinuity.
-    let stops: Vec<f64> = grid.iter().copied().step_by(10).collect();
+    // Every tenth interior output time a stop, none of them a discontinuity.
+    let stops: Vec<f64> = grid[10..grid.len() - 1]
+        .iter()
+        .copied()
+        .step_by(10)
+        .collect();
     bench_solve(
         &mut group,
         "stops_no_corner",
@@ -174,13 +177,13 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let yp = prepare(&dfn, dfn.compile(false), true);
+    let yp = prepare(dfn.compile(false), true);
     bench_solve(&mut group, "yp", dfn.name, &yp, request, set);
 
     let (times, corners) = bracketed(&grid, &stepped.discontinuities);
     let stepped_set = InputSet::new(&stepped.y0, &stepped.inputs);
     let stepped_request = SolveRequest::new(&times).with_stop_times(&corners);
-    let stepped_states = prepare(&stepped, stepped.compile(false), false);
+    let stepped_states = prepare(stepped.compile(false), false);
     bench_solve(
         &mut group,
         "corners",
@@ -190,7 +193,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    let stepped_sens = prepare(&stepped, stepped.compile(true), false);
+    let stepped_sens = prepare(stepped.compile(true), false);
     bench_solve(
         &mut group,
         "corners_sensitivities",
@@ -200,7 +203,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         stepped_set,
     );
 
-    let stepped_yp = prepare(&stepped, stepped.compile(false), true);
+    let stepped_yp = prepare(stepped.compile(false), true);
     bench_solve(
         &mut group,
         "corners_yp",
@@ -212,7 +215,7 @@ fn bench_solve_paths(c: &mut Criterion) {
 
     // Per-solve overhead shows on the small models.
     for fixture in [&spm, &spme] {
-        let prepared = prepare(fixture, fixture.compile(false), false);
+        let prepared = prepare(fixture.compile(false), false);
         let set = InputSet::new(&fixture.y0, &fixture.inputs);
         bench_solve(&mut group, "states", fixture.name, &prepared, request, set);
     }

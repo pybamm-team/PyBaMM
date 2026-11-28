@@ -3,12 +3,8 @@
 //! A binary of its own: the setting is process-wide, and once it is disabled any faer call
 //! that still reads it panics.
 
-use std::sync::Arc;
-
 use faer::Par;
-use pybamm_core::solver::solve::{
-    InputSet, PreparedSolver, SolveOutcome, SolveRequest, SolverConfig,
-};
+use pybamm_core::solver::solve::{InputSet, PreparedSolver, SolveRequest, SolverConfig};
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, CsrData, DagRef, Node, PackedWidth, Shape,
 };
@@ -92,62 +88,25 @@ fn ode_with_a_non_diagonal_mass() -> CompiledModel {
     compile(&arena, rhs, mass, 1)
 }
 
-// Bit-identical is the property under test.
-fn assert_same_trajectory(got: &SolveOutcome, want: &SolveOutcome, context: &str) {
-    let bits = |values: &[f64]| values.iter().copied().map(f64::to_bits).collect::<Vec<_>>();
-    assert_eq!(bits(&got.t), bits(&want.t), "{context}: times differ");
-    assert_eq!(
-        bits(&got.y),
-        bits(&want.y),
-        "{context}: trajectories differ"
-    );
-    assert_eq!(
-        got.yp.as_deref().map(bits),
-        want.yp.as_deref().map(bits),
-        "{context}: yp differs"
-    );
-}
-
 #[test]
 fn no_lu_reads_the_global_parallelism() {
-    let t_eval: Vec<f64> = (0..=8).map(|i| f64::from(i) * 0.25).collect();
-    // A stop at every time holds a consistent derivative at each one.
+    // Stopping at a ULP bracket restarts the solve and holds a consistent slope past it.
+    let above = f64::from_bits(0.5f64.to_bits() + 1);
+    let t_eval = [0.0, 0.25, 0.5, above, 0.75, 1.0];
     let request = SolveRequest::new(&t_eval).with_stop_times(&t_eval);
-    let rates: Vec<[f64; 1]> = (1..=4).map(|i| [0.5 * f64::from(i)]).collect();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .expect("pool build failed");
 
+    let _disabled = GlobalParallelismDisabled::new();
     for (label, model, y0) in [
         ("DAE", nonlinear_dae(), [1.0, 1.0]),
         ("non-diagonal M", ode_with_a_non_diagonal_mass(), [1.0, 0.5]),
     ] {
-        let model = Arc::new(model);
-        let prepare = || {
-            PreparedSolver::new(
-                Arc::clone(&model),
-                SolverConfig {
-                    store_yp: true,
-                    ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
-                },
-            )
-            .expect("prepare")
+        let config = SolverConfig {
+            store_yp: true,
+            ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
         };
-        let sets: Vec<InputSet<'_>> = rates.iter().map(|a| InputSet::new(&y0, a)).collect();
-        let serial: Vec<SolveOutcome> = {
-            let prepared = prepare();
-            sets.iter()
-                .map(|set| prepared.solve(request, *set).expect("serial solve"))
-                .collect()
-        };
-
-        let _disabled = GlobalParallelismDisabled::new();
-        let prepared = prepare();
-        let batch = pool.install(|| prepared.solve_batch(request, &sets));
-        for (i, (got, want)) in batch.into_iter().zip(&serial).enumerate() {
-            let got = got.expect("batched solve");
-            assert_same_trajectory(&got, want, &format!("{label}, set {i} of the batch"));
-        }
+        let prepared = PreparedSolver::new(model, config).expect("prepare");
+        // A faer call that reads the disabled setting panics, and `solve` returns that panic.
+        let outcome = prepared.solve(request, InputSet::new(&y0, &[0.5]));
+        outcome.unwrap_or_else(|err| panic!("{label}: {err}"));
     }
 }

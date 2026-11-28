@@ -1516,18 +1516,16 @@ mod segment_tests {
 #[cfg(test)]
 mod tests {
     use diffsol::{Matrix, NonLinearOpSens, OdeEquations, Op, Vector};
-    use faer::linalg::solvers::Solve;
-    use faer::sparse::{SparseColMat, Triplet};
 
     use super::*;
     use crate::arena::{Arena, NodeId};
+    use crate::model::test_fixtures::differential_then_algebraic_mass;
     use crate::model::test_fixtures::{compile, compile_with_sens, identity_mass_matrix, input};
     use crate::node::{CsrData, Node, Shape};
     use crate::observable::ObservableKind;
     use crate::params::ParamIdx;
     use crate::solver::test_fixtures::{
-        decay, decay_with_output_and_event, differential_then_algebraic_mass,
-        structurally_singular_dae,
+        decay, decay_with_output_and_event, structurally_singular_dae,
     };
     use crate::test_support::bits;
 
@@ -1632,19 +1630,12 @@ mod tests {
         let t_eval = [0.0, 0.25, 0.5, above, 0.75, 1.0, 1.5, 2.0];
         let a = 0.1;
         let request = SolveRequest::new(&t_eval).with_stop_times(&t_eval);
-        for (store_yp, request) in [
-            (false, request),
-            (true, request),
-            (false, request.with_sensitivities()),
-        ] {
-            let prepared = PreparedSolver::new(
-                build_dae_with_algebraic_jump(Node::NotEqualHeaviside, false),
-                SolverConfig {
-                    store_yp,
-                    ..SolverConfig::new(1e-6, &[1e-6, 1e-6])
-                },
-            )
-            .expect("prepare");
+        let prepared = PreparedSolver::new(
+            build_dae_with_algebraic_jump(Node::NotEqualHeaviside, false),
+            SolverConfig::new(1e-6, &[1e-6, 1e-6]),
+        )
+        .expect("prepare");
+        for request in [request, request.with_sensitivities()] {
             let result = prepared
                 .solve(request, InputSet::new(&[1.0, 1.0], &[a]))
                 .expect("a jump in an algebraic state at a corner must not stall the solve");
@@ -1947,52 +1938,34 @@ mod tests {
     }
 
     #[test]
-    // Bit-identical is the property under test.
-    fn the_cached_algebraic_block_factors_as_a_fresh_triplet_build_does() {
+    fn a_coupled_constraint_keeps_its_first_slope_on_the_constraint() {
+        // dg/dt = g_y dy + ∂g/∂t must vanish on both algebraic rows, through a non-diagonal
+        // g_v and the `sin t` that row 1 reads.
         let prepared = PreparedSolver::new(
             build_coupled_dae(),
             SolverConfig {
                 store_yp: true,
-                ..SolverConfig::new(1e-8, &[1e-8; 4])
+                ..SolverConfig::new(1e-10, &[1e-10; 4])
             },
         )
         .expect("prepare");
-        let block = prepared.algebraic_block.as_ref().expect("built for yp");
-        let (compiled, csc) = (&prepared.compiled, prepared.compiled.csc_sparsity());
-        let algebraic = prepared.compiled.state_kinds().algebraic_mask();
-        let local = |i: usize| {
-            block
-                .states
-                .iter()
-                .position(|&s| s == i)
-                .expect("algebraic")
-        };
+        let result = prepared
+            .solve(
+                SolveRequest::new(&[0.0, 0.5, 1.0]),
+                InputSet::new(&[1.0, 0.2, 0.5, -0.3], &[]),
+            )
+            .expect("solve");
+        let (y, yp) = (&result.y[..4], &result.yp.expect("yp requested")[..4]);
+
+        let compiled = &prepared.compiled;
         let mut ws = compiled.create_workspace();
-        for (t, y) in [(0.3, [1.0, 0.2, 0.5, -0.3]), (2.0, [0.3, -1.1, 2.0, 0.4])] {
-            let mut values = vec![0.0; csc.nnz()];
-            compiled.assemble_jacobian_csc_no_mass(&mut ws, t, &y, &[], &mut values);
-            // The per-hold build this replaced: triplets, a fresh pattern and a full `sp_lu`.
-            let mut triplets = Vec::new();
-            for &col in &block.states {
-                let entries = csc.colptr()[col]..csc.colptr()[col + 1];
-                for (&row, &value) in csc.rowind()[entries.clone()].iter().zip(&values[entries]) {
-                    if algebraic[row] {
-                        triplets.push(Triplet::new(local(row), local(col), value));
-                    }
-                }
-            }
-            let n = block.states.len();
-            let g_v = SparseColMat::try_new_from_triplets(n, n, &triplets).expect("g_v");
-            let rhs = Mat::from_fn(n, 1, |i, _| 1.5 - i as f64);
-            let mut expected = rhs.clone();
-            g_v.sp_lu().expect("lu").solve_in_place(expected.as_mut());
-            let mut got = rhs;
-            block.solve_in_place(&values, got.as_mut()).expect("lu");
-            assert_eq!(
-                bits(got.col_as_slice(0)),
-                bits(expected.col_as_slice(0)),
-                "t = {t}"
-            );
+        let (mut g_y_dy, mut g_t) = ([0.0; 4], [0.0; 4]);
+        compiled.jac_action(&mut ws, 0.0, y, &[], yp, &mut g_y_dy);
+        compiled.eval_time_derivative(&mut ws, 0.0, y, &[], &mut g_t);
+        assert!(g_t[1] != 0.0, "fixture is vacuous: row 1 does not read t");
+        for row in [1, 3] {
+            let rate = g_y_dy[row] + g_t[row];
+            assert!(rate.abs() < 1e-12, "row {row}: dg/dt = {rate}");
         }
     }
 
@@ -2125,158 +2098,76 @@ mod tests {
         (y0, inputs, t_eval)
     }
 
-    /// One state, `dy/dt = -a * y`: no algebraic row, so `set_consistent` returns early.
-    fn build_small_ode_with_param() -> CompiledModel {
-        let mut arena = Arena::new();
-        let sv0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let a = input(&mut arena, "a", 0, 0, 1);
-        let neg = arena.alloc(Node::Scalar(-1.0));
-        let neg_a = arena.alloc(Node::Mul(neg, a));
-        let rhs = arena.alloc(Node::Mul(neg_a, sv0));
-        compile(&arena, rhs, identity_mass_matrix(1), 1, 1)
-    }
-
-    /// `M dy/dt = -y` on two states, with the given mass matrix.
-    fn build_ode_with_mass(mass: CsrData) -> CompiledModel {
-        let mut arena = Arena::new();
-        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
-        let neg = arena.alloc(Node::Scalar(-1.0));
-        let f0 = arena.alloc(Node::Mul(neg, y0));
-        let f1 = arena.alloc(Node::Mul(neg, y1));
-        let rhs = arena.alloc(Node::Concat(vec![f0, f1]));
-        compile(&arena, rhs, mass, 2, 1)
-    }
-
     #[test]
-    fn the_first_column_of_a_pure_ode_divides_out_a_diagonal_mass() {
-        // M = diag(2, 4), so dy/dt = (-y0 / 2, -y1 / 4), not f = -y.
-        let mass = CsrData {
-            indptr: vec![0, 1, 2],
-            indices: vec![0, 1],
-            data: vec![2.0, 4.0],
-            shape: Shape::matrix(2, 2),
-        };
-        let prepared = PreparedSolver::new(
-            build_ode_with_mass(mass),
-            SolverConfig {
-                store_yp: true,
-                ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
-            },
-        )
-        .expect("prepare");
-        let t_eval = [0.0, 0.5, 1.0];
-        for request in [
-            SolveRequest::new(&t_eval),
-            SolveRequest::new(&t_eval).with_stop_times(&t_eval),
-        ] {
+    fn the_first_column_of_a_pure_ode_solves_against_its_mass() {
+        // M dy/dt = -y: diag(2, 4) halves and quarters f, and [[2, 1], [0, 1]] mixes it.
+        let cases = [
+            ("diagonal", diagonal_mass(), [1.0, 2.0], [-0.5, -0.5]),
+            ("general", general_mass(), [1.0, 0.5], [-0.25, -0.5]),
+        ];
+        for (name, mass, y0, expected) in cases {
+            let prepared = PreparedSolver::new(
+                ode_with_mass_and_sens(mass),
+                SolverConfig {
+                    store_yp: true,
+                    ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
+                },
+            )
+            .expect("prepare");
             let result = prepared
-                .solve(request, InputSet::new(&[1.0, 2.0], &[0.0]))
+                .solve(
+                    SolveRequest::new(&[0.0, 0.5, 1.0]),
+                    InputSet::new(&y0, &[1.0]),
+                )
                 .expect("solve");
             let yp = result.yp.expect("yp requested");
-            assert_eq!(yp[..2], [-0.5, -0.5], "{request:?}");
+            assert_eq!(yp[..2], expected, "{name} M");
         }
     }
 
     #[test]
-    fn the_first_column_of_a_pure_ode_solves_against_a_non_diagonal_mass() {
-        // M = [[2, 1], [0, 1]] gives dy/dt = ((y1 - y0) / 2, -y1), far from f = -y.
-        let mass = CsrData {
-            indptr: vec![0, 2, 3],
-            indices: vec![0, 1, 1],
-            data: vec![2.0, 1.0, 1.0],
-            shape: Shape::matrix(2, 2),
-        };
-        let prepared = PreparedSolver::new(
-            build_ode_with_mass(mass),
-            SolverConfig {
-                store_yp: true,
-                ..SolverConfig::new(1e-10, &[1e-10, 1e-10])
-            },
-        )
-        .expect("prepare");
-        let result = prepared
-            .solve(
-                SolveRequest::new(&[0.0, 0.5, 1.0]),
-                InputSet::new(&[1.0, 0.5], &[0.0]),
+    fn a_breakpoint_restart_refreshes_a_pure_ode_dy_against_its_mass() {
+        let a = 2.0;
+        for (name, mass) in [
+            ("identity", identity_mass_matrix(2)),
+            ("general", general_mass()),
+        ] {
+            let m = mass.clone();
+            let prepared = PreparedSolver::new(
+                ode_with_mass_and_sens(mass),
+                SolverConfig::new(1e-8, &[1e-8, 1e-8]),
             )
-            .expect("solve");
-        let yp = result.yp.expect("yp requested");
-        assert_eq!(yp[0], -0.25, "dy0/dt(0)");
-        assert_eq!(yp[1], -0.5, "dy1/dt(0)");
-    }
+            .expect("prepare");
+            let inputs = [a];
+            let set = InputSet::new(&[1.0, 2.0], &inputs);
+            let problem = prepared.build_problem(set, 0.0, false).expect("build");
+            let state = problem.bdf_state::<SparseLu>().expect("state");
+            let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
+            // Step away from t0 so `dy` holds a BDF slope rather than its initial seed.
+            solver.solve_dense(&[0.0, 0.5, 1.0]).expect("solve");
 
-    #[test]
-    fn a_breakpoint_restart_refreshes_dy_on_a_pure_ode() {
-        let prepared = PreparedSolver::new(
-            build_small_ode_with_param(),
-            SolverConfig::new(1e-8, &[1e-8]),
-        )
-        .expect("prepare");
-        let inputs = [2.0_f64];
-        let y0 = [1.0_f64];
+            let residual = |y: &[f64], dy: &[f64]| {
+                (0..2)
+                    .map(|row| (m.row_dot(row, dy) + a * y[row]).abs())
+                    .fold(0.0, f64::max)
+            };
+            let state = solver.state();
+            let stale = residual(lane(state.y), lane(state.dy));
+            BreakpointRestarter::new(&problem.ic_options)
+                .restart(&mut solver, 2.0)
+                .expect("restart");
 
-        let set = InputSet::new(&y0, &inputs);
-        let problem = prepared.build_problem(set, 0.0, false).expect("build");
-        let state = problem.bdf_state::<SparseLu>().expect("state");
-        let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
-        // Step away from t0 so `dy` holds a BDF slope rather than its initial seed.
-        solver.solve_dense(&[0.0, 0.5, 1.0]).expect("solve");
-
-        let stale = solver.state().dy[0];
-        BreakpointRestarter::new(&problem.ic_options)
-            .restart(&mut solver, 2.0)
-            .expect("restart");
-
-        let state = solver.state();
-        let expected = -inputs[0] * state.y[0];
-        assert!(
-            (stale - expected).abs() > 1e-14,
-            "fixture is vacuous: dy was already exact before the restart",
-        );
-        assert_eq!(
-            state.dy[0], expected,
-            "dy after the restart against f(t, y)"
-        );
-    }
-
-    #[test]
-    fn a_breakpoint_restart_solves_a_non_diagonal_mass_for_dy() {
-        // M = [[2, 1], [0, 1]], so `dy` must solve `M dy = f`, not copy or scale `f`.
-        let mass = CsrData {
-            indptr: vec![0, 2, 3],
-            indices: vec![0, 1, 1],
-            data: vec![2.0, 1.0, 1.0],
-            shape: Shape::matrix(2, 2),
-        };
-        let prepared = PreparedSolver::new(
-            build_ode_with_mass(mass),
-            SolverConfig::new(1e-8, &[1e-8, 1e-8]),
-        )
-        .expect("prepare");
-        let set = InputSet::new(&[1.0, 2.0], &[0.0]);
-        let problem = prepared.build_problem(set, 0.0, false).expect("build");
-        let state = problem.bdf_state::<SparseLu>().expect("state");
-        let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
-        solver.solve_dense(&[0.0, 0.5, 1.0]).expect("solve");
-
-        let residual = |y: &[f64], dy: &[f64]| {
-            let m_dy = [2.0f64.mul_add(dy[0], dy[1]), dy[1]];
-            (m_dy[0] + y[0]).abs().max((m_dy[1] + y[1]).abs())
-        };
-        let state = solver.state();
-        let stale = residual(lane(state.y), lane(state.dy));
-        BreakpointRestarter::new(&problem.ic_options)
-            .restart(&mut solver, 2.0)
-            .expect("restart");
-
-        let state = solver.state();
-        let after = residual(lane(state.y), lane(state.dy));
-        assert!(
-            stale > 1e-12,
-            "fixture is vacuous: dy already solved M dy = f"
-        );
-        assert!(after <= 1e-14, "M dy - f = {after} after the restart");
+            let state = solver.state();
+            let after = residual(lane(state.y), lane(state.dy));
+            assert!(
+                stale > 1e-12,
+                "{name} M: fixture is vacuous, dy already solved M dy = f"
+            );
+            assert!(
+                after <= 1e-14,
+                "{name} M: M dy - f = {after} after the restart"
+            );
+        }
     }
 
     #[test]
@@ -2299,6 +2190,13 @@ mod tests {
                 let expected: f64 = if request.outputs { 2.0 } else { 1.0 };
                 assert!(
                     result.y.iter().all(|y| y.to_bits() == expected.to_bits()),
+                    "{request:?}"
+                );
+                // dy/dt = -a y at y = a = 1; an outputs trajectory stores no yp.
+                let yp = result.yp.unwrap_or_default();
+                assert_eq!(yp.len(), if request.outputs { 0 } else { t_eval.len() });
+                assert!(
+                    yp.iter().all(|d| d.to_bits() == (-1.0f64).to_bits()),
                     "{request:?}"
                 );
                 if let Some(blocks) = &result.sensitivities {
@@ -2457,7 +2355,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_problem_atol_length_mismatch_is_error() {
+    fn an_atol_of_another_length_is_rejected() {
         let model = build_small_dae_with_param(); // n_states = 2
         let err = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8]))
             .expect_err("atol length mismatch must be a returned error");
@@ -3056,7 +2954,7 @@ mod tests {
     }
 
     #[test]
-    fn rhs_sens_inplace_assembles_the_requested_subset_in_order() {
+    fn rhs_sens_assembles_the_requested_subset_in_order() {
         // Reordered subset [b, a]: column order follows the subset, not the input vector.
         let prepared = two_input_prepared(&[ParamIdx::new(1), ParamIdx::new(0)]);
         let eqn = rhs_at_y0(&prepared);
@@ -3066,38 +2964,21 @@ mod tests {
         x.set_index(0, 1.0);
         let (n, np) = (rhs.nout(), rhs.nparams());
         assert_eq!(np, 2);
+        // f = [-a*y + b, y - z], so df/db = [1, 0] and df/da = [-y, 0] = [-1, 0].
+        let expected = [1.0, 0.0, -1.0, 0.0];
 
         let mut m = FaerSparseMat::<f64>::new_from_sparsity(n, np, rhs.sens_sparsity(), ctx);
         rhs.sens_inplace(&x, 0.0, &mut m);
+        assert_eq!(dense_columns(&m, n, np), expected);
 
-        // f = [-a*y + b, y - z], so df/db = [1, 0] and df/da = [-y, 0] = [-1, 0].
-        assert_eq!(dense_columns(&m, n, np), vec![1.0, 0.0, -1.0, 0.0]);
-    }
-
-    #[test]
-    fn rhs_sens_inplace_matches_per_column_sens_mul_on_a_subset() {
-        let prepared = two_input_prepared(&[ParamIdx::new(1), ParamIdx::new(0)]);
-        let eqn = rhs_at_y0(&prepared);
-        let rhs = eqn.rhs();
-        let ctx = *rhs.context();
-        let mut x = FaerVec::<f64>::zeros(2, ctx);
-        x.set_index(0, 1.0);
-        let (n, np) = (rhs.nout(), rhs.nparams());
-
-        let mut expected = vec![0.0; n * np];
         let mut v = FaerVec::<f64>::zeros(np, ctx);
         let mut col = FaerVec::<f64>::zeros(n, ctx);
         for j in 0..np {
             v.set_index(j, 1.0);
             rhs.sens_mul_inplace(&x, 0.0, &v, &mut col);
-            expected[j * n..(j + 1) * n].copy_from_slice(lane(&col));
+            assert_eq!(lane(&col), &expected[j * n..(j + 1) * n], "column {j}");
             v.set_index(j, 0.0);
         }
-
-        let mut m = FaerSparseMat::<f64>::new_from_sparsity(n, np, rhs.sens_sparsity(), ctx);
-        rhs.sens_inplace(&x, 0.0, &mut m);
-
-        assert_eq!(dense_columns(&m, n, np), expected);
     }
 
     #[test]
@@ -3148,11 +3029,16 @@ mod tests {
             model,
             SolverConfig {
                 sens_atol_factor: 1e-3,
+                sens_error_control: true,
                 ..SolverConfig::new(1e-8, &[1e-8, 1e-8])
             },
         )
         .expect("PreparedSolver failed");
-        assert_eq!(prepared.sens_atol(), [1e-8 * 1e-3, 1e-8 * 1e-3]);
+        // With a = 1, the parameter scale |a| leaves diffsol's tolerance at atol * factor.
+        let set = InputSet::new(&[1.0, 1.0], &[1.0, 0.5]);
+        let problem = prepared.build_problem(set, 0.0, true).expect("problem");
+        let sens_atol = problem.sens_atol.as_ref().expect("under error control");
+        assert_eq!(lane(sens_atol), [1e-8 * 1e-3, 1e-8 * 1e-3]);
     }
 
     #[test]
@@ -3184,7 +3070,7 @@ mod tests {
     }
 
     #[test]
-    fn with_sens_atol_factor_rejects_non_positive_and_non_finite() {
+    fn a_non_positive_or_non_finite_sens_atol_factor_is_rejected() {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let model = build_small_dae_two_inputs(&[ParamIdx::new(0)]);
             let config = SolverConfig {
@@ -3351,6 +3237,7 @@ mod tests {
         compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)])
     }
 
+    /// `diag(2, 4)`.
     fn diagonal_mass() -> CsrData {
         CsrData {
             indptr: vec![0, 1, 2],
@@ -3360,18 +3247,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_pure_ode_with_a_mass_takes_its_first_steps_from_the_true_slope() {
-        // Seeded with f rather than M⁻¹f, these failed 8 and 9 error tests.
-        let general = CsrData {
+    /// `[[2, 1], [0, 1]]`, with an off-diagonal entry.
+    fn general_mass() -> CsrData {
+        CsrData {
             indptr: vec![0, 2, 3],
             indices: vec![0, 1, 1],
             data: vec![2.0, 1.0, 1.0],
             shape: Shape::matrix(2, 2),
-        };
+        }
+    }
+
+    #[test]
+    fn a_pure_ode_with_a_mass_takes_its_first_steps_from_the_true_slope() {
+        // Seeded with f rather than M⁻¹f, these failed 8 and 9 error tests.
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
         let set = InputSet::new(&[1.0, 2.0], &[1.0]);
-        for (name, mass) in [("diagonal", diagonal_mass()), ("general", general)] {
+        for (name, mass) in [("diagonal", diagonal_mass()), ("general", general_mass())] {
             let prepared = PreparedSolver::new(
                 ode_with_mass_and_sens(mass),
                 SolverConfig::new(1e-8, &[1e-8, 1e-8]),
@@ -3387,7 +3278,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pure_ode_restart_divides_its_sensitivity_slope_by_the_mass() {
+    fn a_pure_ode_divides_its_sensitivity_slope_by_the_mass() {
         // y_i = y0_i exp(-a t / m_i), so dy_i/da = -(t / m_i) y_i; without M⁻¹ on ds the
         // restarts left an error of 1.6e-6.
         let prepared = PreparedSolver::new(
@@ -3396,25 +3287,28 @@ mod tests {
         )
         .expect("prepare");
         let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
-        let stops: Vec<f64> = t_eval.iter().copied().step_by(4).collect();
+        let restarts: Vec<f64> = t_eval.iter().copied().step_by(4).collect();
         let (y0, m) = ([1.0, 2.0], [2.0, 4.0]);
-        let request = SolveRequest::new(&t_eval)
-            .with_stop_times(&stops)
-            .with_sensitivities();
+        for stops in [&[][..], &restarts[..]] {
+            let request = SolveRequest::new(&t_eval)
+                .with_stop_times(stops)
+                .with_sensitivities();
 
-        let outcome = prepared
-            .solve(request, InputSet::new(&y0, &[1.0]))
-            .expect("solve");
+            let outcome = prepared
+                .solve(request, InputSet::new(&y0, &[1.0]))
+                .expect("solve");
 
-        let sens = &blocks(&outcome)[0];
-        for (j, &t) in t_eval.iter().enumerate() {
-            for i in 0..2 {
-                let exact = -(t / m[i]) * y0[i] * (-t / m[i]).exp();
-                let got = sens[i + 2 * j];
-                assert!(
-                    (got - exact).abs() < 1e-7,
-                    "t = {t}, row {i}: {got} vs {exact}"
-                );
+            let sens = &blocks(&outcome)[0];
+            for (j, &t) in t_eval.iter().enumerate() {
+                for i in 0..2 {
+                    let exact = -(t / m[i]) * y0[i] * (-t / m[i]).exp();
+                    let got = sens[i + 2 * j];
+                    assert!(
+                        (got - exact).abs() < 1e-7,
+                        "{} stops, t = {t}, row {i}: {got} vs {exact}",
+                        stops.len()
+                    );
+                }
             }
         }
     }

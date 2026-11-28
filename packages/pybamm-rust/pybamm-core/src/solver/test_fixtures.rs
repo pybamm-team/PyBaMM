@@ -2,20 +2,12 @@
 
 use crate::arena::Arena;
 use crate::model::CompiledModel;
-use crate::model::test_fixtures::{compile, compile_with_sens, identity_mass_matrix, input};
-use crate::node::{CsrData, Node, Shape};
+use crate::model::test_fixtures::{
+    compile, compile_with_sens, differential_then_algebraic_mass, identity_mass_matrix, input,
+};
+use crate::node::Node;
 use crate::observable::ObservableKind;
 use crate::params::ParamIdx;
-
-/// `diag(1, 0)`: a differential state, then an algebraic one.
-pub fn differential_then_algebraic_mass() -> CsrData {
-    CsrData {
-        indptr: vec![0, 1, 1],
-        indices: vec![0],
-        data: vec![1.0],
-        shape: Shape::matrix(2, 2),
-    }
-}
 
 /// `dy/dt = -y` on one state, with no inputs and so no sensitivity parameters.
 pub fn decay() -> CompiledModel {

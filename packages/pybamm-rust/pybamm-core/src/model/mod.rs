@@ -569,20 +569,15 @@ impl std::fmt::Debug for CompiledModel {
 mod tests {
     use super::test_fixtures::{
         algebraic_options, assemble_dense, assemble_dense_no_mass, assert_matrices_match, compile,
-        dense_row_model, doubling_model, element, finite_difference_jacobian, identity_mass_matrix,
-        input, less_cj_on_the_diagonal, try_compile,
+        dense_row_model, differential_then_algebraic_mass, doubling_model, element,
+        finite_difference_jacobian, identity_mass_matrix, input, less_cj_on_the_diagonal,
+        try_compile,
     };
     use super::*;
     use crate::arena::Arena;
     use crate::ir::GraphError;
     use crate::jacobian::tests::banded_nonlinear;
     use crate::node::{Node, Shape};
-
-    /// `diag(1, 0)`: one differential state, then one algebraic.
-    fn differential_then_algebraic_mass() -> CsrData {
-        CsrData::try_new(vec![0, 1, 1], vec![0], vec![1.0], Shape::matrix(2, 2))
-            .expect("diag(1, 0)")
-    }
 
     #[test]
     fn the_time_derivative_follows_the_simplified_rhs() {

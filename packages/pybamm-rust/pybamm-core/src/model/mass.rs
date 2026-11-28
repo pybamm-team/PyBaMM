@@ -201,7 +201,8 @@ impl CompiledModel {
 mod tests {
     use super::super::test_fixtures::{
         assemble_dense, assemble_dense_no_mass, assert_matrices_match, compile, dense_row_model,
-        doubling_model, finite_difference_jacobian, identity_mass_matrix, less_cj_on_the_diagonal,
+        differential_then_algebraic_mass, doubling_model, finite_difference_jacobian,
+        identity_mass_matrix, less_cj_on_the_diagonal,
     };
     use super::*;
     use crate::arena::Arena;
@@ -307,12 +308,7 @@ mod tests {
 
     #[test]
     fn mass_kind_diagonal_selector() {
-        let mass = CsrData {
-            indptr: vec![0, 1, 1],
-            indices: vec![0],
-            data: vec![1.0],
-            shape: Shape::matrix(2, 2),
-        };
+        let mass = differential_then_algebraic_mass();
         assert!(matches!(
             classify_mass_matrix(&mass),
             MassKind::DiagonalSelector
