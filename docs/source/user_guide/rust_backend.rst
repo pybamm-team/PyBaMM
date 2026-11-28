@@ -80,8 +80,8 @@ they are then ``t_interp`` merged with ``t_eval`` and any discontinuity times.
 
 Off-grid reads — ``sol["Voltage [V]"](t)`` at a ``t`` between output points —
 interpolate with cubic Hermite: diffsol stores the state time derivatives at
-every output time by default, though not with ``output_variables`` or above
-4096 output times. Pass ``hermite_interpolation=False`` to drop them and halve
+every output time by default, though not with ``output_variables``. Pass
+``hermite_interpolation=False`` to drop them and halve
 trajectory memory, at the cost of off-grid reads falling back to linear
 interpolation. Without ``t_interp``, IDAKLU's Hermite knots are its internal
 steps, finer than diffsol's output grid. With ``t_interp``, IDAKLU drops its
