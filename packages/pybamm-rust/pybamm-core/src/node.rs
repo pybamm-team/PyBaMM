@@ -220,7 +220,7 @@ impl CsrData {
         self.shape
     }
 
-    /// Transpose into faer's CSC sparsity plus the values in that order.
+    /// The same matrix in faer's column-major form: its CSC sparsity and the values in that order.
     #[cfg(feature = "diffsol")]
     pub(crate) fn to_faer_csc(&self) -> (faer::sparse::SymbolicSparseColMat<usize>, Vec<f64>) {
         use faer::sparse::{SparseRowMatRef, SymbolicSparseRowMatRef};
@@ -234,7 +234,7 @@ impl CsrData {
         );
         SparseRowMatRef::new(symbolic, &self.data)
             .to_col_major()
-            .expect("transposing a CSR matrix fails only to allocate")
+            .expect("converting a CSR matrix to CSC fails only to allocate")
             .into_parts()
     }
 }

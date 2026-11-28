@@ -848,7 +848,7 @@ mod tests {
 
     #[test]
     fn an_output_reading_an_input_registered_after_the_build_is_seeded() {
-        // Inside `n_inputs` but past the build's registrations, which used to size `dp`.
+        // Inside `n_inputs` but past the build's registrations, so `dp` must span every input.
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let k = input(&mut arena, "k", 0, 0, 1);

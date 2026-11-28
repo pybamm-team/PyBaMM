@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_sens_column_on_an_input_not_one_wide_is_rejected() {
-        // A zero-width input was let through, and its derivative came out one row wide.
+        // A zero-width input has no column to differentiate; a wide one has several.
         for width in [3, 0] {
             let mut arena = Arena::new();
             let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "v holds 2 values; the model takes 1")]
     fn a_sens_action_direction_of_another_length_is_refused() {
-        // Silently zipped down to the column count before, dropping the second entry.
+        // A zip would drop the second entry rather than refuse it.
         let (model, y) = build_trailing_param_sens_model();
         let mut out = [0.0; 2];
         let mut ws = model.create_workspace();

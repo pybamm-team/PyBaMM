@@ -91,7 +91,7 @@ pub struct Workspace {
     primal_scratch: Vec<f64>,
     jac_scratch: JacobianScratch,
     sens_scratch: Option<Vec<f64>>,
-    /// The `dF/dt` tape's scratch; empty when the model compiles none.
+    /// The `df/dt` tape's scratch; empty when the model compiles none.
     time_scratch: Vec<f64>,
     output_scratch: ObservableScratch,
     event_scratch: ObservableScratch,
@@ -158,7 +158,7 @@ pub struct CompiledModel {
     sens_lanes: LanePlan,
     /// Registration index of each sensitivity column, in column order.
     sens_param_indices: Vec<ParamIdx>,
-    /// `dF/dt` at fixed states and inputs, on a model with algebraic states whose `F` reads `t`.
+    /// `df/dt` at fixed states and inputs, on a model with algebraic states whose `f` reads `t`.
     time_derivative: Option<CompiledExpr>,
     /// Output variables H(t, y; p) and their tangent tapes.
     outputs: ObservableSet,
@@ -357,7 +357,7 @@ impl CompiledModel {
             .eval_into(&mut ws.primal_scratch, t, y, &[], inputs, output);
     }
 
-    /// Compile `dF/dt` from the simplified `rhs`, if the model has algebraic states and `rhs`
+    /// Compile `df/dt` from the simplified `rhs`, if the model has algebraic states and `rhs`
     /// reads `t`.
     fn compile_time_derivative(&mut self, rhs: DagRef<'_>) {
         let arena = rhs.arena();
@@ -374,7 +374,7 @@ impl CompiledModel {
         self.time_derivative = Some(CompiledExpr::new(derivative.as_ref()));
     }
 
-    /// Evaluate `dF/dt` at fixed states and inputs into `output`: zero when `F` does not read
+    /// Evaluate `df/dt` at fixed states and inputs into `output`: zero when `f` does not read
     /// `t` or the model has no algebraic states.
     pub fn eval_time_derivative(
         &self,

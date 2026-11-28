@@ -1998,7 +1998,7 @@ mod tests {
 
     #[test]
     fn a_time_dependent_constraint_takes_its_first_slope_from_the_time_derivative() {
-        // dy/dt = -a*y with 0 = z - t: only dF/dt gives dz/dt = 1 at t0.
+        // dy/dt = -a*y with 0 = z - t: only df/dt gives dz/dt = 1 at t0.
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let z = arena.alloc(Node::StateVector { start: 1, end: 2 });
