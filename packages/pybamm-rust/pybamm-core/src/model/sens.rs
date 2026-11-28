@@ -1,13 +1,10 @@
 //! Forward sensitivities: the shared `df/dp` tape and its columns.
 
-use crate::arena::DagRef;
+use crate::derivation::{Simplified, Wrt};
 use crate::error::CoreError;
-use crate::eval::{SplitCompiledExpr, TangentInputs};
-use crate::jacobian::tangent_dag;
+use crate::eval::TangentInputs;
 use crate::observable::seed_param_tangent;
 use crate::params::ParamIdx;
-use crate::simplify::simplify_pipeline;
-use crate::tangent::tangent_wrt_params;
 use crate::tangent_batch::{LanePlan, Seeding, unit_param_columns};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
@@ -18,7 +15,7 @@ impl CompiledModel {
     /// Each index must name a registered width-1 parameter; any other slot is not one column.
     pub(super) fn compile_sensitivities(
         &mut self,
-        rhs: DagRef<'_>,
+        rhs: Simplified<'_>,
         sens_param_indices: &[ParamIdx],
     ) -> Result<(), CoreError> {
         if sens_param_indices.is_empty() {
@@ -43,8 +40,7 @@ impl CompiledModel {
             }
         }
 
-        let df_dp = simplify_pipeline(tangent_dag(rhs, tangent_wrt_params));
-        let sens_expr = SplitCompiledExpr::compile(df_dp.as_ref());
+        let sens_expr = rhs.split_tangent_tape(Wrt::Params);
         self.sens_lanes = LanePlan::new(&sens_expr, Seeding::Sparse);
         self.sens_expr = Some(sens_expr);
         self.sens_param_indices = sens_param_indices.to_vec();
@@ -132,7 +128,7 @@ mod tests {
         input,
     };
     use super::*;
-    use crate::arena::Arena;
+    use crate::arena::{Arena, DagRef};
     use crate::model::CompiledModelOptions;
     use crate::node::Node;
     use crate::params::PackedWidth;

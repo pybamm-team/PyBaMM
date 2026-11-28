@@ -409,38 +409,18 @@ thread_local! {
     pub static PIPELINE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Compile-prep pipeline: simplify -> zero propagation -> CSE.
-///
-/// The result is dead-code free: CSE keeps only what the root reaches.
+/// [`simplify_pipeline_tracking`], tracking nothing.
+#[cfg(test)]
 #[must_use]
 pub fn simplify_pipeline(dag: Dag) -> Dag {
     simplify_pipeline_tracking(dag, &mut [])
 }
 
-/// [`simplify_pipeline`] over `roots` together, with each root's node in the result.
+/// Compile-prep pipeline: simplify -> zero propagation -> CSE, keeping each of `tracked` as a
+/// further root and moving it to its node in the result.
 ///
-/// The result's root is the lone root, or a `Concat` of all of them, so what they share is
-/// simplified once. A root stays in the result even where a pass folds the `Concat` away.
-///
-/// # Panics
-/// If `roots` is empty.
-#[must_use]
-pub fn simplify_family(arena: &Arena, roots: &[NodeId]) -> (Dag, Vec<NodeId>) {
-    assert!(!roots.is_empty(), "a family needs at least one root");
-    let (mut family, copies) = copy_reachable(arena, roots);
-    let mut members = roots.to_vec();
-    copies.remap(&mut members);
-    let root = match *members.as_slice() {
-        [lone] => lone,
-        _ => family.alloc(Node::Concat(members.clone())),
-    };
-    let family = simplify_pipeline_tracking(Dag::new(family, root), &mut members);
-    (family, members)
-}
-
-/// [`simplify_pipeline`], keeping each of `tracked` as a further root and moving it to its node
-/// in the result.
-fn simplify_pipeline_tracking(mut dag: Dag, tracked: &mut [NodeId]) -> Dag {
+/// The result is dead-code free: CSE keeps only what the root and `tracked` reach.
+pub fn simplify_pipeline_tracking(mut dag: Dag, tracked: &mut [NodeId]) -> Dag {
     #[cfg(test)]
     PIPELINE_RUNS.with(|runs| runs.set(runs.get() + 1));
     dag.rewrite_in_place(|arena, root| simplify_tracking(arena, root, tracked));
@@ -473,7 +453,6 @@ mod tests {
     use super::*;
     use crate::eval::CompiledExpr;
     use crate::ir::infer_sizes;
-    use crate::zero_propagate::tests::eval;
     use crate::zero_propagate::zero_propagate;
 
     #[test]
@@ -500,55 +479,6 @@ mod tests {
             &simplified.arena()[simplified.root()],
             &pruned.arena()[pruned.root()]
         );
-    }
-
-    #[test]
-    fn a_family_simplifies_each_root_as_the_pipeline_does_alone() {
-        let mut arena = Arena::new();
-        let x = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let y = arena.alloc(Node::StateVector { start: 1, end: 2 });
-        let zero = arena.alloc(Node::Scalar(0.0));
-        let padded = arena.alloc(Node::Add(x, zero));
-        let shared = arena.alloc(Node::Mul(padded, y));
-        let first = arena.alloc(Node::Sin(shared));
-        let second = arena.alloc(Node::Add(shared, x));
-
-        let (family, members) = simplify_family(&arena, &[first, second]);
-        let values = [0.3, -1.2];
-        for (&member, root) in members.iter().zip([first, second]) {
-            let alone = simplify_pipeline(dce(DagRef::new(&arena, root)));
-            let together = eval(DagRef::new(family.arena(), member), &values);
-            let alone = eval(alone.as_ref(), &values);
-            assert!(
-                together
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .eq(alone.iter().map(|v| v.to_bits()))
-            );
-        }
-        let nodes = family.arena().nodes();
-        let products = nodes.iter().filter(|node| matches!(node, Node::Mul(..)));
-        assert_eq!(
-            products.count(),
-            1,
-            "the roots share one simplified product"
-        );
-    }
-
-    #[test]
-    fn a_family_keeps_each_root_where_zero_propagation_folds_the_concat() {
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let cancelled = arena.alloc(Node::Sub(y, y));
-        let zero = arena.alloc(Node::Scalar(0.0));
-        let scaled = arena.alloc(Node::Mul(zero, y));
-
-        let (family, members) = simplify_family(&arena, &[cancelled, scaled]);
-        assert!(!matches!(family.arena()[family.root()], Node::Concat(_)));
-        for member in members {
-            let values = eval(DagRef::new(family.arena(), member), &[1.0, 2.0]);
-            assert!(values.iter().map(|v| v.to_bits()).eq([0.0f64.to_bits(); 2]));
-        }
     }
 
     #[test]
