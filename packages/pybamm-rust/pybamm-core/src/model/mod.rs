@@ -324,7 +324,7 @@ impl CompiledModel {
 
     /// Debug-check that `y` holds `n_states` values and `inputs` the packed input width.
     #[track_caller]
-    pub(crate) fn check_point(&self, y: &[f64], inputs: &[f64]) {
+    fn check_point(&self, y: &[f64], inputs: &[f64]) {
         check_len("y", y.len(), self.n_states);
         check_len("inputs", inputs.len(), self.input_width.get());
     }
@@ -517,7 +517,7 @@ impl CompiledModel {
 
 /// Debug-check that `name` holds exactly `expected` values.
 #[track_caller]
-pub(crate) fn check_len(name: &str, len: usize, expected: usize) {
+fn check_len(name: &str, len: usize, expected: usize) {
     debug_assert!(
         len == expected,
         "{name} holds {len} values; the model takes {expected}"

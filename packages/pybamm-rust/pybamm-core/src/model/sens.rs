@@ -12,65 +12,6 @@ use crate::tangent_batch::{LanePlan, Seeding, unit_param_columns};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
-/// A [`CompiledModel`]'s `df/dp` tape paired with a workspace's sensitivity buffers.
-#[derive(Debug)]
-struct SensModel<'a> {
-    expr: &'a SplitCompiledExpr,
-    /// Registration index of each sensitivity column, in column order.
-    columns: &'a [ParamIdx],
-    scratch: &'a mut [f64],
-    /// The parameter seed vector, in registration space.
-    dp: &'a mut [f64],
-    /// How the columns walk `expr`, and the buffers of its batched walks.
-    lanes: LanePlan,
-    tangent_lanes: &'a mut [f64],
-    seed_lanes: &'a mut Vec<f64>,
-    #[cfg(test)]
-    primal_passes: &'a mut usize,
-}
-
-impl SensModel<'_> {
-    /// Every column at one point, sharing a single primal pass and batched by `lanes`.
-    ///
-    /// Column `i` lands in `output[i * stride..]`; `output` must hold one stride per column.
-    fn all_columns(self, t: f64, y: &[f64], inputs: &[f64], stride: usize, output: &mut [f64]) {
-        assert!(
-            output.len() >= self.columns.len() * stride,
-            "df/dp output holds {} elements but {} columns of {stride} were requested",
-            output.len(),
-            self.columns.len(),
-        );
-        #[cfg(test)]
-        {
-            *self.primal_passes += 1;
-        }
-        let mut primal = self.expr.eval_primal(self.scratch, t, y, &[], inputs);
-        unit_param_columns(
-            &mut primal,
-            self.lanes,
-            self.columns,
-            self.dp,
-            self.tangent_lanes,
-            self.seed_lanes,
-            stride,
-            output,
-        );
-    }
-
-    /// `df/dp @ v`, where `v[i]` weighs sensitivity column `i`.
-    fn action(self, t: f64, y: &[f64], inputs: &[f64], v: &[f64], output: &mut [f64]) {
-        seed_param_tangent(self.dp, self.columns, v);
-        let tangent = TangentInputs {
-            dy: None,
-            dp: Some(self.dp),
-        };
-        let result = self
-            .expr
-            .eval_with_tangent(self.scratch, t, y, &[], inputs, &tangent);
-        output[..result.len()].copy_from_slice(result);
-    }
-}
-
 impl CompiledModel {
     /// Compile the shared `df/dp` tape for the requested sensitivity columns.
     ///
@@ -122,26 +63,8 @@ impl CompiledModel {
         &self.sens_param_indices
     }
 
-    /// This model's sensitivity half paired with `ws`'s buffers.
-    fn sens<'a>(&'a self, ws: &'a mut Workspace) -> SensModel<'a> {
-        let expr = self
-            .sens_expr
-            .as_ref()
-            .expect("this model was compiled without sensitivities");
-        SensModel {
-            expr,
-            columns: &self.sens_param_indices,
-            scratch: ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE),
-            dp: &mut ws.sens_dp_buffer,
-            lanes: self.sens_lanes,
-            tangent_lanes: &mut ws.sens_tangent_lanes,
-            seed_lanes: &mut ws.sens_seed_lanes,
-            #[cfg(test)]
-            primal_passes: &mut ws.sens_primal_passes,
-        }
-    }
-
-    /// Evaluate ∂f/∂p for all configured sensitivity parameters into `output`.
+    /// Evaluate ∂f/∂p for all configured sensitivity parameters into `output`, sharing one
+    /// primal pass.
     ///
     /// Layout: `output[i*n_states + j] = ∂f_j/∂p_i`.
     pub(crate) fn eval_sens_all(
@@ -154,11 +77,25 @@ impl CompiledModel {
     ) {
         self.check_point(y, inputs);
         check_len("output", output.len(), self.n_sens_params() * self.n_states);
-        if self.n_sens_params() == 0 {
+        let Some(expr) = &self.sens_expr else {
             return;
+        };
+        #[cfg(test)]
+        {
+            ws.sens_primal_passes += 1;
         }
-        let n_states = self.n_states;
-        self.sens(ws).all_columns(t, y, inputs, n_states, output);
+        let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
+        let mut primal = expr.eval_primal(scratch, t, y, &[], inputs);
+        unit_param_columns(
+            &mut primal,
+            self.sens_lanes,
+            &self.sens_param_indices,
+            &mut ws.sens_dp_buffer,
+            &mut ws.sens_tangent_lanes,
+            &mut ws.sens_seed_lanes,
+            self.n_states,
+            output,
+        );
     }
 
     /// Compute the sensitivity action `df/dp @ v`, where `v[i]` weighs sensitivity column `i`.
@@ -174,7 +111,17 @@ impl CompiledModel {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.sens_param_indices.len());
         check_len("output", output.len(), self.n_states);
-        self.sens(ws).action(t, y, inputs, v, output);
+        let expr = self
+            .sens_expr
+            .as_ref()
+            .expect("this model was compiled without sensitivities");
+        seed_param_tangent(&mut ws.sens_dp_buffer, &self.sens_param_indices, v);
+        let tangent = TangentInputs {
+            dy: None,
+            dp: Some(&ws.sens_dp_buffer),
+        };
+        let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
+        output.copy_from_slice(expr.eval_with_tangent(scratch, t, y, &[], inputs, &tangent));
     }
 }
 

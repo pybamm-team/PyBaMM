@@ -8,7 +8,7 @@ use crate::eval::CompiledExpr;
 use crate::ir::TypedIr;
 use crate::jacobian::{JacobianData, JacobianScratch};
 
-use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace};
+use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
 /// The compiled algebraic residual `g(t, y)` and `dg/dy_alg`, for consistent initialisation.
 #[derive(Debug)]
@@ -53,6 +53,7 @@ impl AlgebraicBlock {
         inputs: &[f64],
         output: &mut [f64],
     ) {
+        check_len("output", output.len(), self.n_variables());
         self.residual
             .eval_into(&mut Self::scratch(ws).residual, t, y, &[], inputs, output);
     }
@@ -66,6 +67,7 @@ impl AlgebraicBlock {
         inputs: &[f64],
         jac_data: &mut [f64],
     ) {
+        check_len("jac_data", jac_data.len(), self.jac.nnz());
         let jac = &self.jac;
         let scratch = &mut Self::scratch(ws).jac;
         jac.assemble_into(scratch, jac.layout(), t, y, &[], inputs, jac_data);

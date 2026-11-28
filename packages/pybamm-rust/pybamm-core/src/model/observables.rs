@@ -7,7 +7,7 @@ use crate::arena::{Arena, DagRef, NodeId};
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
 use crate::ir::validate;
-use crate::observable::{ObservableKind, ObservableScratch, ObservableSet, seed_param_tangent};
+use crate::observable::{ObservableKind, ObservableScratch, ObservableSet};
 use crate::params::{ParamRegistry, resolve_input_width};
 
 use super::{CompiledModel, Workspace, check_len, verify_state_extent};
@@ -163,18 +163,17 @@ impl CompiledModel {
         set.eval_all(ws.observable_scratch(kind), t, y, y_dot, inputs, output);
     }
 
-    /// Batch-evaluate every output over `k` points: `y_cols` `(n_states, k)`, `out`
+    /// Batch-evaluate every output at the `k` times `ts`: `y_cols` `(n_states, k)`, `out`
     /// `(total_output_len, k)`, both F-contiguous.
     pub(crate) fn eval_outputs_batch(
         &self,
         ws: &mut Workspace,
-        k: usize,
         ts: &[f64],
         y_cols: &[f64],
         inputs: &[f64],
         out: &mut [f64],
     ) {
-        check_len("ts", ts.len(), k);
+        let k = ts.len();
         check_len("y_cols", y_cols.len(), k * self.n_states);
         check_len("inputs", inputs.len(), self.input_width.get());
         check_len("out", out.len(), k * self.total_output_len());
@@ -189,17 +188,11 @@ impl CompiledModel {
         );
     }
 
-    /// Compute `dH/dp · v` over every observable of `kind`, where `v[i]` weighs sensitivity
-    /// column `i`.
-    ///
-    /// # Panics
-    /// Unless `kind` is [`ObservableKind::Outputs`] on a model compiled with sensitivities;
-    /// nothing else carries tangents.
-    #[allow(clippy::too_many_arguments)]
-    pub fn observable_sens_action(
+    /// Compute `dH/dp · v` over the outputs, where `v[i]` weighs sensitivity column `i`.
+    #[cfg(test)]
+    pub(crate) fn output_sens_action(
         &self,
         ws: &mut Workspace,
-        kind: ObservableKind,
         t: f64,
         y: &[f64],
         inputs: &[f64],
@@ -208,23 +201,17 @@ impl CompiledModel {
     ) {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.sens_param_indices.len());
-        check_len("output", output.len(), self.observables(kind).total_len());
-        let (scratch, dp) = ws.observable_tangent(kind);
-        seed_param_tangent(dp, &self.sens_param_indices, v);
-        self.observables(kind)
-            .sens_action(scratch, t, y, inputs, dp, output);
+        check_len("output", output.len(), self.total_output_len());
+        let (scratch, dp) = ws.observable_tangent(ObservableKind::Outputs);
+        crate::observable::seed_param_tangent(dp, &self.sens_param_indices, v);
+        self.outputs.sens_action(scratch, t, y, inputs, dp, output);
     }
 
-    /// Compute dH/dy · v over every observable of `kind`, into `output`.
-    ///
-    /// # Panics
-    /// Unless `kind` is [`ObservableKind::Outputs`] on a model compiled with sensitivities;
-    /// nothing else carries tangents.
-    #[allow(clippy::too_many_arguments)]
-    pub fn observable_jac_action(
+    /// Compute `dH/dy · v` over the outputs.
+    #[cfg(test)]
+    pub(crate) fn output_jac_action(
         &self,
         ws: &mut Workspace,
-        kind: ObservableKind,
         t: f64,
         y: &[f64],
         inputs: &[f64],
@@ -233,9 +220,9 @@ impl CompiledModel {
     ) {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.n_states);
-        check_len("output", output.len(), self.observables(kind).total_len());
-        self.observables(kind)
-            .jac_action(ws.observable_scratch(kind), t, y, inputs, v, output);
+        check_len("output", output.len(), self.total_output_len());
+        let scratch = ws.observable_scratch(ObservableKind::Outputs);
+        self.outputs.jac_action(scratch, t, y, inputs, v, output);
     }
 
     /// Project state sensitivities onto output sensitivities.
@@ -393,15 +380,7 @@ mod tests {
         let (model, y) = build_trailing_param_sens_model();
         let mut ws = model.create_workspace();
         let mut got = vec![0.0; model.total_output_len()];
-        model.observable_sens_action(
-            &mut ws,
-            ObservableKind::Outputs,
-            0.0,
-            &y,
-            &[5.0, 9.0],
-            &[1.0],
-            &mut got,
-        );
+        model.output_sens_action(&mut ws, 0.0, &y, &[5.0, 9.0], &[1.0], &mut got);
         assert!((got[0] - 4.0).abs() < 1e-10, "expected 4, got {}", got[0]);
     }
 
@@ -605,7 +584,6 @@ mod tests {
         // (n_states, k) F-contiguous states, and the k times they pair with.
         let ts = [0.0, 0.5, 1.0];
         let y_cols = [0.7, 1.5, 0.3, -2.0, 1.25, 0.0];
-        let k = ts.len();
 
         let mut expected = [0.0; 6];
         for (lane, &t) in ts.iter().enumerate() {
@@ -628,7 +606,7 @@ mod tests {
         }
 
         let mut batched = [0.0; 6];
-        model.eval_outputs_batch(&mut ws, k, &ts, &y_cols, &[], &mut batched);
+        model.eval_outputs_batch(&mut ws, &ts, &y_cols, &[], &mut batched);
         for (got, want) in batched.iter().zip(&expected) {
             assert_eq!(got.to_bits(), want.to_bits());
         }
@@ -710,8 +688,9 @@ mod tests {
         model
     }
 
-    /// Both tangent actions of `kind` against central finite differences.
-    fn check_observable_actions_against_finite_differences(kind: ObservableKind) {
+    #[test]
+    fn output_actions_match_finite_differences() {
+        let kind = ObservableKind::Outputs;
         let model = build_test_model_with_observable_and_sens(kind, 1.0);
         let mut ws = model.create_workspace();
         let (t, y, inputs) = (0.3, [3.0; 2], [2.0]);
@@ -730,11 +709,11 @@ mod tests {
         };
 
         let mut by_p = vec![0.0; len];
-        model.observable_sens_action(&mut ws, kind, t, &y, &inputs, &[1.0], &mut by_p);
+        model.output_sens_action(&mut ws, t, &y, &inputs, &[1.0], &mut by_p);
         let fd_p = central(&mut ws, (&y, &[2.0 + h]), (&y, &[2.0 - h]));
 
         let mut by_y = vec![0.0; len];
-        model.observable_jac_action(&mut ws, kind, t, &y, &inputs, &[1.0, 0.0], &mut by_y);
+        model.output_jac_action(&mut ws, t, &y, &inputs, &[1.0, 0.0], &mut by_y);
         let fd_y = central(
             &mut ws,
             (&[3.0 + h, 3.0], &inputs),
@@ -742,13 +721,8 @@ mod tests {
         );
 
         for (got, fd) in by_p.iter().zip(&fd_p).chain(by_y.iter().zip(&fd_y)) {
-            assert!((got - fd).abs() < 1e-5, "{kind:?}: got {got}, fd {fd}");
+            assert!((got - fd).abs() < 1e-5, "got {got}, fd {fd}");
         }
-    }
-
-    #[test]
-    fn output_actions_match_finite_differences() {
-        check_observable_actions_against_finite_differences(ObservableKind::Outputs);
     }
 
     #[test]
@@ -787,15 +761,11 @@ mod tests {
         let model = build_test_model_with_observable_and_sens(ObservableKind::Upsampling, 1.0);
         let mut ws = model.create_workspace();
         let mut out = [0.0; 1];
-        model.observable_jac_action(
-            &mut ws,
-            ObservableKind::Upsampling,
-            0.3,
-            &[3.0; 2],
-            &[2.0],
-            &[1.0, 0.0],
-            &mut out,
-        );
+        let kind = ObservableKind::Upsampling;
+        let scratch = ws.observable_scratch(kind);
+        model
+            .observables(kind)
+            .jac_action(scratch, 0.3, &[3.0; 2], &[2.0], &[1.0, 0.0], &mut out);
     }
 
     #[test]
@@ -804,15 +774,11 @@ mod tests {
         let model = build_test_model_with_observable_and_sens(ObservableKind::Events, 1.0);
         let mut ws = model.create_workspace();
         let mut out = [0.0; 1];
-        model.observable_jac_action(
-            &mut ws,
-            ObservableKind::Events,
-            0.3,
-            &[3.0; 2],
-            &[2.0],
-            &[1.0, 0.0],
-            &mut out,
-        );
+        let kind = ObservableKind::Events;
+        let scratch = ws.observable_scratch(kind);
+        model
+            .observables(kind)
+            .jac_action(scratch, 0.3, &[3.0; 2], &[2.0], &[1.0, 0.0], &mut out);
     }
 
     #[test]
@@ -835,11 +801,10 @@ mod tests {
             let mut e_k = vec![0.0; n_s];
             e_k[k] = 1.0;
             let mut sens_term = vec![0.0; n_out];
-            let outputs = ObservableKind::Outputs;
-            model.observable_sens_action(&mut ws, outputs, t, &y, &inputs, &e_k, &mut sens_term);
+            model.output_sens_action(&mut ws, t, &y, &inputs, &e_k, &mut sens_term);
             let mut jac_term = vec![0.0; n_out];
             let direction = &y_sens[k * n_states..(k + 1) * n_states];
-            model.observable_jac_action(&mut ws, outputs, t, &y, &inputs, direction, &mut jac_term);
+            model.output_jac_action(&mut ws, t, &y, &inputs, direction, &mut jac_term);
             for o in 0..n_out {
                 let expected = sens_term[o] + jac_term[o];
                 assert!(
@@ -907,15 +872,7 @@ mod tests {
         let mut ws = model.create_workspace();
         let (y_vals, inputs) = ([3.0, 4.0], [2.0, 5.0]);
         let mut sens = [f64::NAN];
-        model.observable_sens_action(
-            &mut ws,
-            ObservableKind::Outputs,
-            0.0,
-            &y_vals,
-            &inputs,
-            &[1.0],
-            &mut sens,
-        );
+        model.output_sens_action(&mut ws, 0.0, &y_vals, &inputs, &[1.0], &mut sens);
         assert!(sens[0].abs() < 1e-15, "H does not read k, got {}", sens[0]);
 
         // dH/dk + dH/dy . s = 0 + late * s_0.
@@ -935,9 +892,8 @@ mod tests {
             .expect("a valid output");
 
         let mut out = [0.0; 2];
-        model.observable_jac_action(
+        model.output_jac_action(
             &mut model.create_workspace(),
-            ObservableKind::Outputs,
             0.0,
             &[1.0, 2.0],
             &[],

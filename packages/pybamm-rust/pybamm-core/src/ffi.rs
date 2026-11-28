@@ -738,7 +738,6 @@ pub unsafe extern "C" fn pybamm_rust_output_eval_batch(
                 let total = model.total_output_len();
                 model.eval_outputs_batch(
                     ws,
-                    points,
                     borrow_slice(ts, points),
                     borrow_slice(ys, blocks_len(points, n_states)),
                     inputs,

@@ -115,8 +115,7 @@ impl CompiledModel {
         let f = self
             .primal_expr
             .eval(&mut ws.primal_scratch, t, y, &[], inputs);
-        let n = self.n_states;
-        let (rows, yp) = (r[..n].iter_mut().zip(&f[..n]), &yp[..n]);
+        let rows = r.iter_mut().zip(f);
         match &self.mass_kind {
             MassKind::Identity => {
                 for ((r_i, &f_i), &yp_i) in rows.zip(yp) {
@@ -148,22 +147,21 @@ impl CompiledModel {
             self.mass_action(x, y);
             return;
         }
-        let n = self.n_states;
         match &self.mass_kind {
             MassKind::Identity => {
-                for (y_i, &x_i) in y[..n].iter_mut().zip(&x[..n]) {
+                for (y_i, &x_i) in y.iter_mut().zip(x) {
                     *y_i = beta * *y_i + x_i;
                 }
             },
             MassKind::DiagonalSelector => {
                 let mask = self.state_kinds.algebraic_mask();
-                for ((y_i, &x_i), &algebraic) in y[..n].iter_mut().zip(&x[..n]).zip(mask) {
+                for ((y_i, &x_i), &algebraic) in y.iter_mut().zip(x).zip(mask) {
                     let mx = if algebraic { 0.0 } else { x_i };
                     *y_i = beta * *y_i + mx;
                 }
             },
             MassKind::General => {
-                for (row, y_i) in y[..n].iter_mut().enumerate() {
+                for (row, y_i) in y.iter_mut().enumerate() {
                     *y_i = beta * *y_i + self.mass_matrix.row_dot(row, x);
                 }
             },
@@ -174,12 +172,11 @@ impl CompiledModel {
     pub(crate) fn mass_action(&self, x: &[f64], mv: &mut [f64]) {
         check_len("x", x.len(), self.n_states);
         check_len("mv", mv.len(), self.n_states);
-        let n = self.n_states;
         match &self.mass_kind {
-            MassKind::Identity => mv[..n].copy_from_slice(&x[..n]),
+            MassKind::Identity => mv.copy_from_slice(x),
             MassKind::DiagonalSelector => {
                 let mask = self.state_kinds.algebraic_mask();
-                for ((mv_i, &x_i), &algebraic) in mv[..n].iter_mut().zip(&x[..n]).zip(mask) {
+                for ((mv_i, &x_i), &algebraic) in mv.iter_mut().zip(x).zip(mask) {
                     *mv_i = if algebraic { 0.0 } else { x_i };
                 }
             },

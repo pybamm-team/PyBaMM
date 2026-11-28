@@ -863,7 +863,7 @@ impl OutputBatchWindow {
             return;
         }
         let window_out = &mut self.window_out[..self.trajectory.n_rows * k];
-        compiled.eval_outputs_batch(ws, k, &self.staged_t, &self.staged_y, inputs, window_out);
+        compiled.eval_outputs_batch(ws, &self.staged_t, &self.staged_y, inputs, window_out);
         self.trajectory.push_columns(&self.staged_t, window_out);
         self.staged_t.clear();
         self.staged_y.clear();
