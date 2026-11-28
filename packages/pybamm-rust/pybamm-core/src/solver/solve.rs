@@ -576,12 +576,10 @@ impl PreparedSolver {
 
         let run = Run {
             times,
-            inputs: set.inputs,
             with_output,
             started,
         };
-        let ws = &problem.eqn.workspace;
-        let mut recorder = Recorder::new(self, run, ws, false, &solver.state());
+        let mut recorder = Recorder::new(&problem.eqn, run, false, &solver.state());
         let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
             restarter.restart(solver, t_next)
@@ -610,12 +608,10 @@ impl PreparedSolver {
 
         let run = Run {
             times,
-            inputs: set.inputs,
             with_output,
             started,
         };
-        let ws = &problem.eqn.workspace;
-        let mut recorder = Recorder::new(self, run, ws, true, &solver.state());
+        let mut recorder = Recorder::new(&problem.eqn, run, true, &solver.state());
         let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, t_next| {
             restarter.restart_sens(solver, t_next)
@@ -629,7 +625,6 @@ impl PreparedSolver {
 #[derive(Clone, Copy)]
 struct Run<'r> {
     times: TimePlan<'r>,
-    inputs: &'r [f64],
     /// Report output rows rather than states.
     with_output: bool,
     /// When the solve started, for its integration time.
@@ -638,9 +633,8 @@ struct Run<'r> {
 
 /// Reads each output column off the solver and files its rows and sensitivities.
 struct Recorder<'p> {
-    prepared: &'p PreparedSolver,
-    ws: &'p RefCell<Workspace>,
-    inputs: &'p [f64],
+    /// The solve's model, workspace and inputs.
+    eqn: &'p Equations<'p>,
     started: Instant,
     /// The time of the last column filed.
     last_time: Option<f64>,
@@ -700,12 +694,12 @@ impl SensColumns {
 impl<'p> Recorder<'p> {
     /// A recorder for `run`, whose solver starts at `start`.
     fn new(
-        prepared: &'p PreparedSolver,
-        run: Run<'p>,
-        ws: &'p RefCell<Workspace>,
+        eqn: &'p Equations<'p>,
+        run: Run<'_>,
         sensitivities: bool,
         start: &StateRef<'_, FaerVec<f64>>,
     ) -> Self {
+        let prepared = eqn.prepared;
         let n_points = run.times.eval.len();
         let trajectory = prepared.empty_trajectory(n_points, run.with_output, lane(start.y));
         let n_columns = prepared.sens_binding.len();
@@ -727,9 +721,7 @@ impl<'p> Recorder<'p> {
             Rows::States(trajectory)
         };
         Self {
-            prepared,
-            ws,
-            inputs: run.inputs,
+            eqn,
             started: run.started,
             last_time: None,
             y: start.y.clone(),
@@ -744,10 +736,11 @@ impl<'p> Recorder<'p> {
     /// Hold the consistent derivative for a segment starting at `t`, if the solver sits on it.
     fn begin(&mut self, state: &StateRef<'_, FaerVec<f64>>, t: f64) {
         self.held_dy = if self.dy.is_some() && within_round_off(state.t, t) {
-            let mut ws = self.ws.borrow_mut();
+            let eqn = self.eqn;
+            let mut ws = eqn.workspace.borrow_mut();
             let held =
-                self.prepared
-                    .consistent_dy(&mut ws, self.inputs, state, t, &mut self.hold_scratch);
+                eqn.prepared
+                    .consistent_dy(&mut ws, &eqn.params, state, t, &mut self.hold_scratch);
             held.map(|dy| (t, dy))
         } else {
             None
@@ -796,13 +789,14 @@ impl<'p> Recorder<'p> {
             lane_mut(dy).copy_from_slice(&held);
         }
 
-        let (compiled, y) = (&self.prepared.compiled, lane(&self.y));
+        let eqn = self.eqn;
+        let (compiled, y) = (eqn.compiled(), lane(&self.y));
         match &mut self.rows {
             Rows::States(trajectory) => trajectory.push_column(t, y, self.dy.as_ref().map(lane)),
-            Rows::Outputs(window) => window.push(t, y, compiled, self.ws, self.inputs),
+            Rows::Outputs(window) => window.push(t, y, compiled, &eqn.workspace, &eqn.params),
         }
         if let Some(sens) = &mut self.sens {
-            sens.push(compiled, &mut self.ws.borrow_mut(), t, y, self.inputs);
+            sens.push(compiled, &mut eqn.workspace.borrow_mut(), t, y, &eqn.params);
         }
         self.last_time = Some(t);
         Ok(())
@@ -821,9 +815,9 @@ impl<'p> Recorder<'p> {
         let trajectory = match self.rows {
             Rows::States(trajectory) => trajectory,
             Rows::Outputs(window) => window.finish(
-                &self.prepared.compiled,
-                &mut self.ws.borrow_mut(),
-                self.inputs,
+                self.eqn.compiled(),
+                &mut self.eqn.workspace.borrow_mut(),
+                &self.eqn.params,
             ),
         };
         statistics.integration_time_secs = self.started.elapsed().as_secs_f64();
@@ -1883,12 +1877,10 @@ mod tests {
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
         let run = Run {
             times,
-            inputs: set.inputs,
             with_output: false,
             started: Instant::now(),
         };
-        let ws = &problem.eqn.workspace;
-        let mut recorder = Recorder::new(&prepared, run, ws, false, &solver.state());
+        let mut recorder = Recorder::new(&problem.eqn, run, false, &solver.state());
         // Drops the state past the event at y = 0.4, as a jump in an algebraic state can.
         let termination = drive_segments(&mut solver, times, &mut recorder, |solver, _| {
             lane_mut(solver.state_mut().y)[0] = 0.3;
