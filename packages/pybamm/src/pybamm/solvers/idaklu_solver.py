@@ -131,31 +131,6 @@ def _check_klu_pivot_tolerance(value):
         raise pybamm.SolverError(f"klu_pivot_tolerance must be in (0, 1], got {value}")
 
 
-def _csc_bandwidths(colptrs, rowvals) -> tuple[int, int]:
-    """
-    Lower and upper half-bandwidths of a CSC sparsity pattern.
-
-    Parameters
-    ----------
-    colptrs : array-like of int
-        Column pointers of the pattern.
-    rowvals : array-like of int
-        Row index of each structural non-zero.
-
-    Returns
-    -------
-    tuple[int, int]
-        The largest ``row - column`` and ``column - row`` offsets, each at least 0.
-    """
-    colptrs = np.asarray(colptrs, dtype=np.int64)
-    rowvals = np.asarray(rowvals, dtype=np.int64)
-    if rowvals.size == 0:
-        return 0, 0
-    columns = np.repeat(np.arange(colptrs.size - 1), np.diff(colptrs))
-    offsets = rowvals - columns
-    return max(int(offsets.max()), 0), max(int(-offsets.min()), 0)
-
-
 class IDAKLUSolver(pybamm.BaseSolver):
     """
     Solve a discretised model, using sundials with the KLU sparse linear solver.
@@ -600,97 +575,37 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 stacklevel=2,
             )
 
-        colptrs, rowinds = compiled.csc_sparsity_pattern()
-        nnz = compiled.nnz
-        jac_bw_lower, jac_bw_upper = _csc_bandwidths(colptrs, rowinds)
-        # IDA `id` vector (1.0 differential, 0.0 algebraic), from the mass matrix
-        ids = np.asarray(compiled.algebraic_ids(), dtype=np.float64)
-
-        # The sub-block Newton IC needs a standard-form DAE
-        enable_alg_subblock = (
-            self._options.get("newton_mode", "auto") == "auto"
-            and model.is_standard_form_dae
-            and compiled.has_algebraic
+        # One evaluator per parallel solver, all sharing the compiled model's tape
+        rust_evaluators = [compiled.evaluator() for _ in range(options["num_solvers"])]
+        # Each evaluator gives IDAKLU its own model's sizes, patterns and state ids
+        solver = idaklu.create_rust_solver_group(
+            rust_evaluators=rust_evaluators,
+            atol=self._check_atol_type(getattr(model, "atol", self.atol), model),
+            rtol=self.rtol,
+            options=options,
+            # The sub-block Newton IC needs a standard-form DAE
+            algebraic_subblock=(
+                self._options.get("newton_mode", "auto") == "auto"
+                and model.is_standard_form_dae
+            ),
         )
-        if enable_alg_subblock:
-            alg_jac_rows, alg_jac_cols = compiled.algebraic_jacobian_sparsity_pattern()
-            alg_jac_nnz = compiled.algebraic_jacobian_nnz
-            n_alg = compiled.n_algebraic
-            # IDAKLU sizes the sub-block buffers from `ids` and the pattern, Rust from its block
-            n_alg_ids = int(np.count_nonzero(ids <= 0.5))
-            if n_alg != n_alg_ids or not (
-                len(alg_jac_rows) == len(alg_jac_cols) == alg_jac_nnz
-            ):
-                raise pybamm.SolverError(
-                    f"The Rust algebraic block has {n_alg} variables and "
-                    f"{alg_jac_nnz} Jacobian entries, but the mass matrix marks "
-                    f"{n_alg_ids} states algebraic and the pattern holds "
-                    f"{len(alg_jac_rows)} rows and {len(alg_jac_cols)} columns"
-                )
-        else:
-            alg_jac_rows = np.array([], dtype=np.int64)
-            alg_jac_cols = np.array([], dtype=np.int64)
-            alg_jac_nnz = 0
-            n_alg = 0
-
-        atol = self._check_atol_type(getattr(model, "atol", self.atol), model)
-
-        setup = {
+        self._setup = {
+            "solver": solver,
             "rust_model": compiled,
-            # One evaluator per parallel solver, all sharing the compiled model's tape
-            "rust_evaluators": [
-                compiled.evaluator() for _ in range(options["num_solvers"])
-            ],
-            "number_of_states": compiled.n_states,
-            "number_of_inputs": compiled.n_inputs,
-            "number_of_sensitivity_parameters": compiled.n_sens_params,
+            "rust_evaluators": rust_evaluators,
             "sensitivity_names": sensitivity_names,
-            "output_lens": output_lens,
+            "number_of_sensitivity_parameters": compiled.n_sens_params,
             "output_assembly": OutputAssembly.dense(
                 self.output_variables,
                 output_lens,
                 time_integrals=self._time_integral_vars,
             ),
-            "jac_colptrs": np.asarray(colptrs, dtype=np.int64),
-            "jac_rowvals": np.asarray(rowinds, dtype=np.int64),
-            "jac_nnz": nnz,
-            "jac_bandwidth_lower": jac_bw_lower,
-            "jac_bandwidth_upper": jac_bw_upper,
-            "n_alg": n_alg,
-            "alg_jac_rowvals": np.asarray(alg_jac_rows, dtype=np.int64),
-            "alg_jac_colvals": np.asarray(alg_jac_cols, dtype=np.int64),
-            "alg_jac_nnz": alg_jac_nnz,
-            "ids": ids,
-            "atol": atol,
-            # Same keys as the CasADi setup, for `_post_process_solution`
+            # Same keys as the CasADi setup, for `_post_process_solution` and `spy`
             "num_of_events": compiled.n_events,
             "events_read_yp": compiled.events_read_y_dot,
             "upsampling": compiled.upsampling_len > 0,
+            "ids": np.asarray(compiled.algebraic_ids(), dtype=np.float64),
         }
-
-        setup["solver"] = idaklu.create_rust_solver_group(
-            rust_evaluators=setup["rust_evaluators"],
-            number_of_states=setup["number_of_states"],
-            number_of_inputs=setup["number_of_inputs"],
-            number_of_sens_params=setup["number_of_sensitivity_parameters"],
-            number_of_events=setup["num_of_events"],
-            output_lens=setup["output_lens"],
-            jac_colptrs=setup["jac_colptrs"],
-            jac_rowvals=setup["jac_rowvals"],
-            jac_nnz=setup["jac_nnz"],
-            jac_bandwidth_lower=setup["jac_bandwidth_lower"],
-            jac_bandwidth_upper=setup["jac_bandwidth_upper"],
-            n_alg=setup["n_alg"],
-            alg_jac_rowvals=setup["alg_jac_rowvals"],
-            alg_jac_colvals=setup["alg_jac_colvals"],
-            alg_jac_nnz=setup["alg_jac_nnz"],
-            rhs_alg_id=setup["ids"],
-            atol=setup["atol"],
-            rtol=self.rtol,
-            options=options,
-            events_read_yp=setup["events_read_yp"],
-        )
-        self._setup = setup
 
     def set_up(self, model, inputs=None, t_eval=None, ics_only=False):
         if model.convert_to_format not in ("casadi", "rust"):
@@ -1608,13 +1523,15 @@ class IDAKLUSolver(pybamm.BaseSolver):
         if setup is None:
             raise pybamm.SolverError("Solver not set up. Call set_up() first.")
         if "rust_model" in setup:
-            indptr, indices = setup["jac_colptrs"], setup["jac_rowvals"]
-            nnz = setup["jac_nnz"]
+            rust_model = setup["rust_model"]
+            indptr, indices = rust_model.csc_sparsity_pattern()
+            nnz = rust_model.nnz
+            n = rust_model.n_states
         else:
             indptr = setup["jac_times_cjmass_colptrs"]
             indices = setup["jac_times_cjmass_rowvals"]
             nnz = setup["jac_times_cjmass_nnz"]
-        n = setup["number_of_states"]
+            n = setup["number_of_states"]
         data = np.ones(nnz)
         return csc_matrix((data, indices, indptr), shape=(n, n))
 

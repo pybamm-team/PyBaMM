@@ -19,7 +19,6 @@ from scipy.interpolate import CubicHermiteSpline
 from scipy.sparse import csc_matrix
 
 import pybamm
-from pybamm.solvers.idaklu_solver import _csc_bandwidths
 from pybamm.solvers.rust_lowering import RustModelLowering
 from tests import (
     get_broken_input_model,
@@ -1163,13 +1162,25 @@ class TestIDAKLUSolver:
             soln.all_ys[0], soln_banded.all_ys[0], rtol=1e-6, atol=1e-5
         )
 
-    def test_csc_bandwidths(self):
-        # [[a, b, 0], [0, c, 0], [d, 0, e]]: one superdiagonal, two subdiagonals
-        colptrs = [0, 2, 4, 5]
-        rowvals = [0, 2, 0, 1, 2]
-        assert _csc_bandwidths(colptrs, rowvals) == (2, 1)
-        assert _csc_bandwidths([0, 1, 2], [0, 1]) == (0, 0)
-        assert _csc_bandwidths([0, 0, 0], []) == (0, 0)
+    def test_banded_rust_model_takes_its_band_from_the_jacobian(self):
+        # x2 and x3 read the states two before them: two subdiagonals, no superdiagonal,
+        # so a band read the wrong way round would leave those entries out
+        model = pybamm.BaseModel()
+        x = [pybamm.Variable(f"x{i}") for i in range(4)]
+        model.rhs = {x[0]: -x[0], x[1]: -x[1], x[2]: x[0] - x[2], x[3]: x[1] - x[3]}
+        model.initial_conditions = dict.fromkeys(x, pybamm.Scalar(1))
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+
+        options = {"jacobian": "banded", "linear_solver": "SUNLinSol_Band"}
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10, options=options)
+        t_interp = np.linspace(0, 1, 11)
+        solution = solver.solve(model, [0, 1], t_interp=t_interp)
+
+        # x0 = exp(-t), and x2' = exp(-t) - x2 from 1 gives (1 + t) exp(-t)
+        np.testing.assert_allclose(
+            solution.y[2], (1 + solution.t) * np.exp(-solution.t), rtol=1e-6
+        )
 
     @pytest.mark.parametrize(
         ("num_threads", "n_inputs"),
@@ -2582,20 +2593,6 @@ class TestIDAKLUSolver:
         with pytest.raises(pybamm.SolverError, match=r"'Vector event' has shape"):
             pybamm.IDAKLUSolver().solve(model, [0, 1])
 
-    def test_rust_backend_rejects_a_vector_event_past_the_lowering(self, monkeypatch):
-        # IDA sizes its root buffer by the event count, so a vector event would overrun it
-        def lower_without_the_scalar_check(lowering, allow_y_dot):
-            return [lowering.lower(event.expression) for event in lowering.model.events]
-
-        monkeypatch.setattr(
-            RustModelLowering,
-            "_lower_termination_events",
-            lower_without_the_scalar_check,
-        )
-        model = self._rust_model_with_a_vector_event()
-        with pytest.raises(ValueError, match=r"termination event must be scalar"):
-            pybamm.IDAKLUSolver().solve(model, [0, 1])
-
     def test_rust_backend_rejects_a_vector_upsampling_output_past_the_lowering(
         self, monkeypatch
     ):
@@ -2613,177 +2610,96 @@ class TestIDAKLUSolver:
         with pytest.raises(ValueError, match=r"upsampling output has 4 components"):
             solver.solve(model, [0, 1])
 
-    def test_rust_backend_rejects_output_lengths_rust_disagrees_with(self, monkeypatch):
+    @staticmethod
+    def _rust_dae_model():
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        model.rhs = {u: -v}
+        model.algebraic = {v: v - 2 * u}
+        model.initial_conditions = {u: 1, v: 2}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    def test_rust_solver_group_refuses_an_atol_of_another_length(self, monkeypatch):
+        # IDA reads one tolerance per state, at the count the evaluator gives
         idaklu = pybamm.solvers.idaklu_solver.idaklu
 
-        class OneTooLongIdaklu:
+        class ShortAtolIdaklu:
             def __getattr__(self, name):
                 return getattr(idaklu, name)
 
             def create_rust_solver_group(self, **kwargs):
-                kwargs["output_lens"] = [length + 1 for length in kwargs["output_lens"]]
-                return idaklu.create_rust_solver_group(**kwargs)
+                return idaklu.create_rust_solver_group(
+                    **{**kwargs, "atol": kwargs["atol"][:-1]}
+                )
 
-        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", OneTooLongIdaklu())
-        model = self._rust_model_with_a_vector_event()
-        model.events = []
-        solver = pybamm.IDAKLUSolver(output_variables=["v"])
+        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", ShortAtolIdaklu())
         with pytest.raises(
-            ValueError, match=r"output_lens\[0\] is 5 but Rust output variable 0 has 4"
+            ValueError, match=r"atol has length 1 but the Rust model has 2 states\."
         ):
-            solver.solve(model, [0, 1])
+            pybamm.IDAKLUSolver().solve(self._rust_dae_model(), [0, 1])
 
-    @pytest.mark.parametrize(
-        ("count", "rust_count"),
-        [
-            ("number_of_states", 1),
-            ("number_of_inputs", 1),
-            ("jac_nnz", 1),
-            ("number_of_sens_params", 0),
-        ],
-    )
-    def test_rust_backend_rejects_counts_rust_disagrees_with(
-        self, monkeypatch, count, rust_count
-    ):
-        # Rust borrows the buffers C++ sizes from these at its own counts
-        idaklu = pybamm.solvers.idaklu_solver.idaklu
-
-        class OffByOneIdaklu:
-            def __getattr__(self, name):
-                return getattr(idaklu, name)
-
-            def create_rust_solver_group(self, **kwargs):
-                kwargs[count] += 1
-                if count == "number_of_states":
-                    # Lengthen the per-state arrays too, so only the Rust model disagrees
-                    kwargs["atol"] = np.append(kwargs["atol"], kwargs["atol"][-1])
-                    kwargs["rhs_alg_id"] = np.append(kwargs["rhs_alg_id"], 1.0)
-                return idaklu.create_rust_solver_group(**kwargs)
-
-        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", OffByOneIdaklu())
-        with pytest.raises(
-            ValueError,
-            match=rf"{count} is {rust_count + 1} but the Rust model has {rust_count}\.",
-        ):
-            pybamm.IDAKLUSolver().solve(
-                _rust_decay_model(), [0, 1], inputs={"rate": 0.1}
-            )
-
-    @pytest.mark.parametrize(
-        ("tamper", "message"),
-        [
-            ("past_nnz", r"do not fit a 1 x 1 matrix with nnz = 1"),
-            ("row_out_of_range", r"has row 1, outside its 1 rows"),
-        ],
-    )
-    def test_rust_backend_rejects_a_jacobian_pattern_outside_its_matrix(
-        self, monkeypatch, tamper, message
-    ):
-        # The pattern sizes the COO columns IDAKLU writes, so one past nnz would overrun them
-        idaklu = pybamm.solvers.idaklu_solver.idaklu
-
-        class TamperedPatternIdaklu:
-            def __getattr__(self, name):
-                return getattr(idaklu, name)
-
-            def create_rust_solver_group(self, **kwargs):
-                if tamper == "past_nnz":
-                    kwargs["jac_colptrs"] = kwargs["jac_colptrs"] + 1
-                else:
-                    kwargs["jac_rowvals"] = kwargs["jac_rowvals"] + 1
-                return idaklu.create_rust_solver_group(**kwargs)
-
-        monkeypatch.setattr(
-            pybamm.solvers.idaklu_solver, "idaklu", TamperedPatternIdaklu()
-        )
-        with pytest.raises(ValueError, match=message):
-            pybamm.IDAKLUSolver().solve(
-                _rust_decay_model(), [0, 1], inputs={"rate": 0.1}
-            )
-
-    def test_rust_backend_rejects_an_algebraic_block_the_mass_matrix_disagrees_with(
+    def test_rust_solver_group_refuses_evaluators_of_different_models(
         self, monkeypatch
     ):
-        compiled_model = pybamm.rust.CompiledModel
-
-        class OneMoreAlgebraic:
-            def __init__(self, rust_model):
-                self._rust_model = rust_model
-
-            def __getattr__(self, name):
-                return getattr(self._rust_model, name)
-
-            @property
-            def n_algebraic(self):
-                return self._rust_model.n_algebraic + 1
-
-            @staticmethod
-            def from_expr(*args, **kwargs):
-                return OneMoreAlgebraic(compiled_model.from_expr(*args, **kwargs))
-
-        monkeypatch.setattr(pybamm.rust, "CompiledModel", OneMoreAlgebraic)
-        model = pybamm.BaseModel()
-        u = pybamm.Variable("u")
-        v = pybamm.Variable("v")
-        model.rhs = {u: -v}
-        model.algebraic = {v: v - 2 * u}
-        model.initial_conditions = {u: 1, v: 2}
-        model.convert_to_format = "rust"
-        pybamm.Discretisation().process_model(model)
-        with pytest.raises(
-            pybamm.SolverError,
-            match=r"algebraic block has 2 variables .* marks 1 states algebraic",
-        ):
-            pybamm.IDAKLUSolver().solve(model, [0, 1])
-
-    @pytest.mark.parametrize(
-        ("change", "match"),
-        [
-            ({"n_alg": 2}, r"n_alg is 2 but rhs_alg_id marks 1 states algebraic\."),
-            (
-                {"n_alg": 2, "rhs_alg_id": np.zeros(2)},
-                r"n_alg is 2 but the Rust model has 1\.",
-            ),
-            ({"alg_jac_nnz": 2}, r"rows and cols have lengths 1 and 1, but nnz is 2\."),
-            (
-                {
-                    "alg_jac_nnz": 2,
-                    "alg_jac_rowvals": np.array([0, 0]),
-                    "alg_jac_colvals": np.array([0, 1]),
-                },
-                r"alg_jac_nnz is 2 but the Rust model has 1\.",
-            ),
-            (
-                {"alg_jac_colvals": np.array([2])},
-                r"entry 0 at \(0, 2\) lies outside its 1 x 2 matrix",
-            ),
-        ],
-    )
-    def test_rust_backend_rejects_an_algebraic_block_rust_disagrees_with(
-        self, monkeypatch, change, match
-    ):
-        # Rust writes the IC residual and Jacobian at its own sizes into buffers C++ sizes
+        # The group sizes every solver's results from its first evaluator
         idaklu = pybamm.solvers.idaklu_solver.idaklu
+        other = RustModelLowering.of(_rust_decay_model(with_input=False), [])
+        other_evaluator = other.compile_model().evaluator()
 
-        class ChangedIdaklu:
+        class MixedIdaklu:
             def __getattr__(self, name):
                 return getattr(idaklu, name)
 
             def create_rust_solver_group(self, **kwargs):
-                assert (kwargs["n_alg"], kwargs["alg_jac_nnz"]) == (1, 1)
-                return idaklu.create_rust_solver_group(**{**kwargs, **change})
+                first, *_ = kwargs["rust_evaluators"]
+                return idaklu.create_rust_solver_group(
+                    **{**kwargs, "rust_evaluators": [first, other_evaluator]}
+                )
 
-        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", ChangedIdaklu())
+        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", MixedIdaklu())
+        solver = pybamm.IDAKLUSolver(options={"num_threads": 2})
+        with pytest.raises(ValueError, match=r"evaluator 1 differs from evaluator 0\."):
+            solver.solve(self._rust_dae_model(), [0, 1])
+
+    def test_rust_backend_refuses_a_sub_block_over_only_some_algebraic_states(
+        self, monkeypatch
+    ):
+        # IDAKLU sizes the IC sub-block from the mass matrix, and Rust writes the
+        # block's residual into it
+        def lower_only_the_last_state(lowering):
+            model = lowering.model
+            last = list(model.algebraic.values())[-1]
+            return lowering.lower(last), [model.len_rhs_and_alg - 1]
+
+        monkeypatch.setattr(
+            RustModelLowering, "_lower_algebraic_block", lower_only_the_last_state
+        )
         model = pybamm.BaseModel()
-        u = pybamm.Variable("u")
-        v = pybamm.Variable("v")
+        u, v, w = (pybamm.Variable(name) for name in "uvw")
         model.rhs = {u: -v}
-        model.algebraic = {v: v - 2 * u}
-        model.initial_conditions = {u: 1, v: 2}
+        model.algebraic = {v: v - 2 * u, w: w - u}
+        model.initial_conditions = {u: 1, v: 2, w: 1}
         model.convert_to_format = "rust"
         pybamm.Discretisation().process_model(model)
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises(
+            ValueError, match=r"block covers 1 of the 2 states its mass matrix marks"
+        ):
             pybamm.IDAKLUSolver().solve(model, [0, 1])
+
+    def test_rust_jacobian_sparsity_is_the_compiled_pattern(self):
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(self._rust_dae_model())
+        compiled = solver._setup["rust_model"]
+        colptrs, rowvals = compiled.csc_sparsity_pattern()
+
+        sparsity = solver.get_jacobian_sparsity()
+
+        assert sparsity.shape == (compiled.n_states, compiled.n_states)
+        np.testing.assert_array_equal(sparsity.indptr, colptrs)
+        np.testing.assert_array_equal(sparsity.indices, rowvals)
 
     def test_rust_fused_events_parity_with_casadi(self):
         # SPMe has >= 2 termination events, so Rust evaluates them via the fused tape.

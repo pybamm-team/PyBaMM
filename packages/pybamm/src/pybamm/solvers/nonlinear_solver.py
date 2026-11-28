@@ -263,7 +263,7 @@ class NonlinearSolver(pybamm.BaseSolver):
         lowering = RustModelLowering.of(model, inputs_dict)
         rust_model = lowering.compiled or lowering.compile_model()
         len_alg = model.len_rhs_and_alg - len_rhs
-        # C++ sizes the Newton buffers from these, and Rust reads them at its own sizes
+        # Solves split y0 at len_rhs, and C++ gathers at the Rust model's own split
         if (rust_model.n_states, rust_model.n_algebraic) != (
             len_rhs + len_alg,
             len_alg,
@@ -273,22 +273,10 @@ class NonlinearSolver(pybamm.BaseSolver):
                 f"{rust_model.n_algebraic} of them algebraic, but the Newton solver "
                 f"expects {len_rhs + len_alg} and {len_alg}"
             )
-        jac_rows, jac_cols = rust_model.algebraic_jacobian_sparsity_pattern()
-        # Localise global state columns to the n_alg x n_alg Newton system
-        jac_cols = [int(c) - len_rhs for c in np.asarray(jac_cols)]
-        jac_rows = np.asarray(jac_rows).tolist()
-        if any(c < 0 or c >= len_alg for c in jac_cols):
-            raise pybamm.SolverError(
-                "Rust algebraic jacobian has columns outside the algebraic "
-                f"block [0, {len_alg}); cannot localise for the Newton solver"
-            )
 
+        # The evaluator gives the Newton solver its block's split and Jacobian pattern
         _setup = idaklu.StandaloneNewtonSolver(
             rust_evaluator=rust_model.evaluator(),
-            n_rhs=len_rhs,
-            n_alg=len_alg,
-            jac_rows=jac_rows,
-            jac_cols=jac_cols,
             atol=np.full(len_alg, float(self.atol)).tolist(),
             rtol=float(self.rtol),
             step_tol=float(self.step_tol),

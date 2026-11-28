@@ -38,10 +38,13 @@ variables to configure.
 - The table leads with its ABI version and its size. IDAKLU refuses an
   evaluator of another version, or one whose table is shorter than the one it
   reads, before calling anything.
-- Rust reads and writes the C++ buffers at the Rust model's own sizes, so
-  `create_rust_solver_group` checks every count it sizes a buffer from
-  (states, inputs, Jacobian non-zeros, sensitivity parameters, outputs and
-  events) against the model, raising `ValueError` on a mismatch.
+- IDAKLU sizes every buffer Rust reads or writes from the evaluator's own
+  table: its counts, Jacobian pattern, state ids, algebraic block and which
+  events read `yp`. Python hands `create_rust_solver_group` the evaluators,
+  tolerances, options and whether to use the algebraic sub-block for the
+  initial conditions. IDAKLU checks what it cannot read from the table, such
+  as `atol`'s length and a sub-block that covers every algebraic state,
+  raising `ValueError` on a mismatch.
 
 ## Prerequisites
 

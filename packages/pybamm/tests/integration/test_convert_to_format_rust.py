@@ -136,10 +136,6 @@ class TestRustNewton:
         ):
             idaklu.StandaloneNewtonSolver(
                 rust_evaluator=0xDEAD0,
-                n_rhs=0,
-                n_alg=1,
-                jac_rows=[0],
-                jac_cols=[0],
                 atol=[1e-8],
                 rtol=1e-8,
                 step_tol=1e-12,
