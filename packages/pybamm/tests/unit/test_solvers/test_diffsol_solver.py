@@ -253,21 +253,12 @@ class TestDiffsolHermiteInterpolation:
         assert type(earlier["v"]) is type(before)
         np.testing.assert_array_equal(earlier["v"].entries, before.entries)
 
-    @pytest.mark.parametrize(
-        ("points", "stored"), [(4096, True), (4097, False)], ids=["limit", "past"]
-    )
-    def test_a_dense_output_grid_gives_up_the_derivatives(self, points, stored):
-        # Past the limit the chord is already at the integration error floor.
-        t_eval = np.linspace(0, 1, points)
-        sol = self._solve(_decay_model(), t_eval, t_interp=t_eval)
-        assert sol.hermite_interpolation is stored
-        assert (sol.all_yps is not None) is stored
-        np.testing.assert_allclose(sol["v"].data, np.exp(-sol.t), rtol=1e-7)
-
-    def test_a_dense_grid_reads_off_grid_to_the_solver_tolerance(self):
+    def test_a_dense_grid_keeps_the_derivatives(self):
+        # As in IDAKLU, no column count turns cubic reads into linear ones.
         t_check = np.linspace(0.05, 0.95, 41)
         sol = self._solve(_decay_model(), np.linspace(0, 1, 8193))
-        assert not sol.hermite_interpolation
+        assert sol.hermite_interpolation
+        assert sol.all_yps is not None
         np.testing.assert_allclose(sol["v"](t_check), np.exp(-t_check), atol=1e-8)
 
     def test_hermite_observation_is_the_native_processed_variable(self):

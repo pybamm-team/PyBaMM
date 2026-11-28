@@ -92,7 +92,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         if False, PyBaMM first solves for them with ``root_method``.
     hermite_interpolation : bool, optional
         If True (default), store state derivatives for cubic Hermite off-grid reads.
-        Ignored with ``output_variables`` or more than 4096 output points.
+        Ignored with ``output_variables``.
     sens_atol_factor : float, optional
         Multiplier on ``atol`` for the sensitivity tolerance under
         ``sensitivity_error_control`` (default 1.0, the floor :class:`IDAKLUSolver`
