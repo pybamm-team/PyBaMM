@@ -503,11 +503,6 @@ class CompiledModel:
     ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp]]:
         """CSC ``(colptr, rowind)`` for KLU compatibility."""
 
-    def algebraic_jacobian_sparsity_pattern(
-        self,
-    ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp]]:
-        """COO ``(rows, cols)`` of the algebraic jacobian; raises for ODEs."""
-
     def jacobian_stats(self) -> _JacobianStats: ...
     def evaluator(self) -> CapsuleType:
         """A new evaluator for one solver, in a capsule the solver claims and then owns."""
@@ -519,11 +514,7 @@ class CompiledModel:
         """Packed input width."""
 
     @property
-    def has_algebraic(self) -> bool: ...
-    @property
     def n_algebraic(self) -> int: ...
-    @property
-    def algebraic_jacobian_nnz(self) -> int: ...
     @property
     def n_sens_params(self) -> int: ...
     @property

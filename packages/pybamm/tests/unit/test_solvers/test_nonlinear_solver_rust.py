@@ -147,59 +147,89 @@ class TestNonlinearSolverRust:
         ):
             solver._set_up_root_solver_rust(self._input_model(), {"param": 7.0})
 
-    @pytest.mark.parametrize(
-        ("change", "match"),
-        [
-            ({"jac_rows": [0]}, r"rows and cols have lengths 1 and 2, but nnz is 1\."),
-            (
-                {"jac_rows": [0], "jac_cols": [0]},
-                r"alg_jac_nnz is 1 but the Rust model has 2\.",
-            ),
-            (
-                {"jac_cols": [0, 2]},
-                r"entry 1 at \(1, 2\) lies outside its 2 x 2 matrix",
-            ),
-            (
-                {"n_alg": 3, "atol": [1e-6] * 3},
-                r"n_alg is 3 but the Rust model has 2\.",
-            ),
-            ({"n_rhs": 1}, r"n_rhs \+ n_alg is 3 but the Rust model has 2\."),
-            ({"atol": [1e-6]}, r"atol has length 1 but n_alg is 2\."),
-        ],
-    )
-    def test_a_newton_set_up_rust_disagrees_with_is_rejected(self, change, match):
-        # Rust writes the residual and Jacobian at its own sizes into buffers C++ sizes
+    _NEWTON_OPTIONS = {
+        "rtol": 1e-4,
+        "step_tol": 1e-4,
+        "max_iter": 100,
+        "max_backtracks": 5,
+        "eps_newt": 0.33,
+        "use_sparse": True,
+    }
+
+    def test_a_rust_newton_solver_takes_only_atol_s_size_from_python(self):
+        # The evaluator gives the block's size and pattern, so atol is all left to check
         from pybammsolvers import idaklu
 
         from pybamm.solvers.rust_lowering import RustModelLowering
 
         lowering = RustModelLowering.of(self._input_model(n_vars=2), {"param": 7.0})
         rust_model = lowering.compile_model()
-        jac_rows, jac_cols = rust_model.algebraic_jacobian_sparsity_pattern()
-        kwargs = {
-            "n_rhs": 0,
-            "n_alg": 2,
-            "jac_rows": np.asarray(jac_rows).tolist(),
-            "jac_cols": np.asarray(jac_cols).tolist(),
-            "atol": [1e-6] * 2,
-            "rtol": 1e-4,
-            "step_tol": 1e-4,
-            "max_iter": 100,
-            "max_backtracks": 5,
-            "eps_newt": 0.33,
-            "use_sparse": True,
-        }
-        assert (kwargs["jac_rows"], kwargs["jac_cols"]) == ([0, 1], [0, 1])
         # Each solver claims and owns its evaluator, so one cannot serve two
         evaluator = rust_model.evaluator()
-        idaklu.StandaloneNewtonSolver(rust_evaluator=evaluator, **kwargs)
+        idaklu.StandaloneNewtonSolver(
+            rust_evaluator=evaluator, atol=[1e-6] * 2, **self._NEWTON_OPTIONS
+        )
         with pytest.raises(ValueError, match=r"already claimed by a solver"):
-            idaklu.StandaloneNewtonSolver(rust_evaluator=evaluator, **kwargs)
-
-        with pytest.raises(ValueError, match=match):
             idaklu.StandaloneNewtonSolver(
-                rust_evaluator=rust_model.evaluator(), **{**kwargs, **change}
+                rust_evaluator=evaluator, atol=[1e-6] * 2, **self._NEWTON_OPTIONS
             )
+
+        with pytest.raises(
+            ValueError,
+            match=r"atol has length 1 but the Rust model has 2 algebraic states\.",
+        ):
+            idaklu.StandaloneNewtonSolver(
+                rust_evaluator=rust_model.evaluator(),
+                atol=[1e-6],
+                **self._NEWTON_OPTIONS,
+            )
+
+    def test_a_rust_newton_solver_refuses_a_model_without_algebraic_states(self):
+        from pybammsolvers import idaklu
+
+        from pybamm.solvers.rust_lowering import RustModelLowering
+
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = "rust"
+        rust_model = RustModelLowering.of(model, []).compile_model()
+
+        with pytest.raises(ValueError, match=r"has no algebraic block for the Newton"):
+            idaklu.StandaloneNewtonSolver(
+                rust_evaluator=rust_model.evaluator(), atol=[], **self._NEWTON_OPTIONS
+            )
+
+    def test_a_dae_s_algebraic_states_solve_at_its_differential_states(
+        self, monkeypatch
+    ):
+        # Without calc_ic, set-up's Newton solve holds the trailing algebraic state:
+        # v - 2u = 0 at u = 1
+        set_ups = []
+        set_up = pybamm.NonlinearSolver._set_up_root_solver_rust
+
+        def recording_set_up(solver, model, inputs_dict):
+            set_ups.append(model.len_rhs)
+            return set_up(solver, model, inputs_dict)
+
+        monkeypatch.setattr(
+            pybamm.NonlinearSolver, "_set_up_root_solver_rust", recording_set_up
+        )
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        model.rhs = {u: -v}
+        model.algebraic = {v: v - 2 * u}
+        model.initial_conditions = {u: 1, v: 5}
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = "rust"
+
+        solution = pybamm.IDAKLUSolver(options={"calc_ic": False}).solve(model, [0, 1])
+
+        assert set_ups == [1]
+        np.testing.assert_allclose(solution.y[:, 0], [1.0, 2.0], rtol=1e-6)
 
     def test_matches_casadi_newton(self):
         def build():

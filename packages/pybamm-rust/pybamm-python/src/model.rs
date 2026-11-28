@@ -670,44 +670,12 @@ impl CompiledModel {
         PyArray1::from_vec(py, buf)
     }
 
-    /// Whether the model has algebraic sub-block expressions.
-    #[getter]
-    fn has_algebraic(&self) -> bool {
-        self.compiled.algebraic().is_some()
-    }
-
     /// Number of algebraic states in the compiled sub-block, or 0 without one.
     #[getter]
     fn n_algebraic(&self) -> usize {
         self.compiled
             .algebraic()
             .map_or(0, core_model::AlgebraicBlock::n_variables)
-    }
-
-    /// Number of non-zeros in the assembled algebraic Jacobian, or 0 without a block.
-    #[getter]
-    fn algebraic_jacobian_nnz(&self) -> usize {
-        self.compiled
-            .algebraic()
-            .map_or(0, |block| block.jacobian().nnz())
-    }
-
-    /// Get the algebraic Jacobian sparsity pattern as COO `(rows, cols)`.
-    #[allow(clippy::type_complexity)]
-    fn algebraic_jacobian_sparsity_pattern<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyArray1<usize>>, Bound<'py, PyArray1<usize>>)> {
-        let Some(block) = self.compiled.algebraic() else {
-            return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                "Model has no algebraic block",
-            ));
-        };
-        let (rows, cols) = block.jacobian_coo();
-        Ok((
-            PyArray1::from_vec(py, rows.to_vec()),
-            PyArray1::from_vec(py, cols.to_vec()),
-        ))
     }
 
     /// Number of forward-sensitivity parameters configured.

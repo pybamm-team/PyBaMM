@@ -881,22 +881,27 @@ class TestCompiledModelBundle:
         assert model.algebraic_residual is None
         assert model.algebraic_jacobian is None
 
-    def test_algebraic_jacobian_view_is_the_compiled_artifact(self):
+    def test_algebraic_jacobian_view_is_the_algebraic_block_of_df_dy(self):
         model = pybamm.lithium_ion.DFN()
         model.convert_to_format = "rust"
         sim = pybamm.Simulation(model)
         sim.build()
-        sim.solver.set_up(sim.built_model, inputs=[{}])
+        built = sim.built_model
+        sim.solver.set_up(built, inputs=[{}])
         rust_model = sim.solver._setup["rust_model"]
-        assert rust_model.has_algebraic
+        n_rhs, n_algebraic = built.len_rhs, rust_model.n_algebraic
+        assert n_algebraic == built.len_alg > 0
 
         view = rust_model.algebraic_jacobian
-        n_algebraic = rust_model.n_algebraic
         assert view.shape == (n_algebraic, n_algebraic)
-        assert view.nnz == rust_model.algebraic_jacobian_nnz
-        rows, _ = rust_model.algebraic_jacobian_sparsity_pattern()
-        assert sorted(np.asarray(rows).tolist()) == sorted(
-            np.asarray(view.sparsity()[1]).tolist()
+        # The algebraic rows of the residual are g, so their algebraic columns are dg/dy_alg
+        y0 = built.concatenated_initial_conditions.evaluate(0, inputs={}).ravel()
+        full = rust_model.jacobian(0.0, y0, {})
+        np.testing.assert_allclose(
+            view(0.0, y0, {}).toarray(),
+            full[n_rhs:, n_rhs:].toarray(),
+            rtol=1e-12,
+            atol=1e-12,
         )
 
     def test_views_are_cached_objects(self):

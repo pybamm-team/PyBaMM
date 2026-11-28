@@ -219,7 +219,7 @@ int checked_atol_width(const std::vector<sunrealtype>& atol, int n_alg) {
   if (atol.size() != static_cast<size_t>(n_alg)) {
     throw std::invalid_argument(
       "pybammsolvers: atol has length " + std::to_string(atol.size()) +
-      " but n_alg is " + std::to_string(n_alg) + ".");
+      " but the Rust model has " + std::to_string(n_alg) + " algebraic states.");
   }
   return n_alg;
 }
@@ -228,10 +228,6 @@ int checked_atol_width(const std::vector<sunrealtype>& atol, int n_alg) {
 
 StandaloneNewtonSolver::StandaloneNewtonSolver(
   const py::object& rust_evaluator,
-  int n_rhs,
-  int n_alg,
-  const std::vector<expr_int>& jac_rows,
-  const std::vector<expr_int>& jac_cols,
   const std::vector<sunrealtype>& atol,
   sunrealtype rtol,
   sunrealtype step_tol,
@@ -242,11 +238,9 @@ StandaloneNewtonSolver::StandaloneNewtonSolver(
   sunrealtype klu_pivot_tolerance)
   : rust_evaluator_(pybamm_rust_detail::claim_evaluator(rust_evaluator)),
     system_(
-      std::make_unique<RustNewtonResExpression>(borrow(rust_evaluator_), n_rhs, n_alg),
-      std::make_unique<RustNewtonJacExpression>(
-        borrow(rust_evaluator_), n_rhs, n_alg,
-        static_cast<int>(jac_rows.size()), jac_rows, jac_cols),
-      checked_atol_width(atol, n_alg),
+      std::make_unique<RustNewtonResExpression>(borrow(rust_evaluator_)),
+      std::make_unique<RustNewtonJacExpression>(borrow(rust_evaluator_)),
+      checked_atol_width(atol, RustNewtonExpression::block_size(borrow(rust_evaluator_))),
       use_sparse,
       klu_pivot_tolerance),
     solver_(system_, system_.n_vars(), atol.data(), rtol, step_tol,
