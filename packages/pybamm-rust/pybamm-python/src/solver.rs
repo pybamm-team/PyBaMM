@@ -363,12 +363,15 @@ impl PreparedSolver {
         let atol_vec = atol.into_vec(compiled.n_states());
         let options = options.map_or_else(SolverOptions::default, SolverOptions::from);
 
-        let prepared = core_solve::PreparedSolver::new(compiled, rtol, &atol_vec)
-            .and_then(|p| p.with_sens_atol_factor(sens_atol_factor))
-            .and_then(|p| p.with_options(options))
-            .map_err(core_err_to_py)?
-            .with_store_yp(store_yp)
-            .with_sens_error_control(sensitivity_error_control);
+        let config = core_solve::SolverConfig {
+            rtol,
+            atol: atol_vec,
+            sens_atol_factor,
+            sens_error_control: sensitivity_error_control,
+            store_yp,
+            options,
+        };
+        let prepared = core_solve::PreparedSolver::new(compiled, config).map_err(core_err_to_py)?;
 
         Ok(Self { inner: prepared })
     }
