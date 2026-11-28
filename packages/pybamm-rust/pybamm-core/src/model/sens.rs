@@ -152,6 +152,8 @@ impl CompiledModel {
         inputs: &[f64],
         output: &mut [f64],
     ) {
+        self.check_point(y, inputs);
+        check_len("output", output.len(), self.n_sens_params() * self.n_states);
         if self.n_sens_params() == 0 {
             return;
         }
@@ -421,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "tangent length must match")]
+    #[should_panic(expected = "v holds 2 values; the model takes 1")]
     fn a_sens_action_direction_of_another_length_is_refused() {
         // Silently zipped down to the column count before, dropping the second entry.
         let (model, y) = build_trailing_param_sens_model();

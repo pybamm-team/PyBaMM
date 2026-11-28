@@ -155,9 +155,11 @@ impl CompiledModel {
         output: &mut [f64],
     ) {
         let set = self.observables(kind);
+        self.check_point(y, inputs);
         if set.reads_y_dot().contains(&true) {
             check_len("y_dot", y_dot.len(), self.n_states);
         }
+        check_len("output", output.len(), set.total_len());
         set.eval_all(ws.observable_scratch(kind), t, y, y_dot, inputs, output);
     }
 
@@ -172,6 +174,10 @@ impl CompiledModel {
         inputs: &[f64],
         out: &mut [f64],
     ) {
+        check_len("ts", ts.len(), k);
+        check_len("y_cols", y_cols.len(), k * self.n_states);
+        check_len("inputs", inputs.len(), self.input_width.get());
+        check_len("out", out.len(), k * self.total_output_len());
         self.outputs.eval_batch(
             ws.observable_scratch(ObservableKind::Outputs),
             k,
@@ -244,6 +250,10 @@ impl CompiledModel {
         y_sens: &[f64],
         out: &mut [f64],
     ) {
+        let k = self.sens_param_indices.len();
+        self.check_point(y, inputs);
+        check_len("y_sens", y_sens.len(), k * self.n_states);
+        check_len("out", out.len(), k * self.total_output_len());
         let (scratch, dp) = ws.observable_tangent(ObservableKind::Outputs);
         self.outputs.sens_project(
             scratch,

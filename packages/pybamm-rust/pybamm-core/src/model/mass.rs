@@ -44,9 +44,6 @@ impl StateKinds {
     }
 
     /// Write IDA's `id` vector: `1.0` differential, `0.0` algebraic.
-    ///
-    /// # Panics
-    /// If `output` holds fewer values than there are states.
     pub fn write_ida_id(&self, output: &mut [f64]) {
         check_len("output", output.len(), self.algebraic.len());
         for (out, &is_algebraic) in output.iter_mut().zip(&self.algebraic) {
@@ -103,10 +100,6 @@ pub fn classify_mass_matrix(mass: &CsrData) -> MassKind {
 
 impl CompiledModel {
     /// Compute DAE residual r = M*y' - f(t, y).
-    ///
-    /// # Panics
-    /// If `y`, `yp` or `r` holds fewer than `n_states` values, or `inputs` fewer than the
-    /// packed input width.
     pub fn eval_residual(
         &self,
         ws: &mut Workspace,
@@ -149,6 +142,8 @@ impl CompiledModel {
     /// When `beta == 0`, `y` is overwritten without being read, as in BLAS.
     #[cfg(feature = "diffsol")]
     pub(crate) fn mass_gemv(&self, x: &[f64], beta: f64, y: &mut [f64]) {
+        check_len("x", x.len(), self.n_states);
+        check_len("y", y.len(), self.n_states);
         if beta == 0.0 {
             self.mass_action(x, y);
             return;
@@ -177,6 +172,8 @@ impl CompiledModel {
 
     /// Compute mass matrix action: M @ x (no beta term).
     pub(crate) fn mass_action(&self, x: &[f64], mv: &mut [f64]) {
+        check_len("x", x.len(), self.n_states);
+        check_len("mv", mv.len(), self.n_states);
         let n = self.n_states;
         match &self.mass_kind {
             MassKind::Identity => mv[..n].copy_from_slice(&x[..n]),

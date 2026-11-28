@@ -125,6 +125,10 @@ impl Workspace {
 /// A compiled DAE system: primal expression, symbolic Jacobian, mass matrix.
 ///
 /// Immutable and shareable across concurrent solves; scratch lives in a [`Workspace`].
+///
+/// Every evaluation takes slices of exactly the widths the model declares: `n_states` per
+/// state or residual vector, the packed input width for `inputs`, and one such block per
+/// direction or point in a batched call. Debug builds check them.
 pub struct CompiledModel {
     primal_expr: Arc<CompiledExpr>,
     jac: Arc<JacobianData>,
@@ -304,7 +308,7 @@ impl CompiledModel {
         self.input_width
     }
 
-    /// Panic unless `y` covers every state and `inputs` the packed input width.
+    /// Debug-check that `y` holds `n_states` values and `inputs` the packed input width.
     #[track_caller]
     pub(crate) fn check_point(&self, y: &[f64], inputs: &[f64]) {
         check_len("y", y.len(), self.n_states);
@@ -324,10 +328,6 @@ impl CompiledModel {
     }
 
     /// Evaluate f(t, y) into `output`.
-    ///
-    /// # Panics
-    /// If `y` or `output` holds fewer than `n_states` values, or `inputs` fewer than the
-    /// packed input width.
     #[inline]
     pub fn eval_rhs(
         &self,
@@ -353,6 +353,9 @@ impl CompiledModel {
         v: &[f64],
         jv: &mut [f64],
     ) {
+        self.check_point(y, inputs);
+        check_len("v", v.len(), self.n_states);
+        check_len("jv", jv.len(), self.n_states);
         self.jac
             .action_into(&mut ws.jac_scratch, t, y, &[], inputs, v, jv);
     }
@@ -366,6 +369,7 @@ impl CompiledModel {
         y: &[f64],
         inputs: &[f64],
     ) -> JvpAt<'a> {
+        self.check_point(y, inputs);
         self.jac.action_at(&mut ws.jac_scratch, t, y, &[], inputs)
     }
 
@@ -448,6 +452,8 @@ impl CompiledModel {
         inputs: &[f64],
         jac_data: &mut [f64],
     ) {
+        self.check_point(y, inputs);
+        check_len("jac_data", jac_data.len(), self.nnz());
         self.jac.assemble_into(
             &mut ws.jac_scratch,
             &self.jac_layout,
@@ -460,12 +466,12 @@ impl CompiledModel {
     }
 }
 
-/// Panic unless `name` holds at least `needed` values.
+/// Debug-check that `name` holds exactly `expected` values.
 #[track_caller]
-pub(crate) fn check_len(name: &str, len: usize, needed: usize) {
-    assert!(
-        len >= needed,
-        "{name} holds {len} values; the model needs {needed}"
+pub(crate) fn check_len(name: &str, len: usize, expected: usize) {
+    debug_assert!(
+        len == expected,
+        "{name} holds {len} values; the model takes {expected}"
     );
 }
 
