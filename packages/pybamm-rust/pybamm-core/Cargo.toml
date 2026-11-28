@@ -54,6 +54,11 @@ harness = false
 required-features = ["serialize", "diffsol"]
 
 [[bench]]
+name = "solve_paths"
+harness = false
+required-features = ["serialize", "diffsol"]
+
+[[bench]]
 name = "sens_params"
 harness = false
 required-features = ["diffsol"]

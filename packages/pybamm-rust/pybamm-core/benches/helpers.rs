@@ -104,3 +104,104 @@ pub const FIXTURES: &[Fixture] = &[
         bytes: include_bytes!("fixtures/dfn.bin"),
     },
 ];
+
+/// A solvable Chen2020 model driven by an input current, with what a solve of it needs.
+#[cfg(feature = "serialize")]
+#[derive(Debug)]
+pub struct SolveFixture {
+    pub name: &'static str,
+    pub snap: pybamm_core::DagSnapshot,
+    pub mass: CsrData,
+    pub inputs: Vec<f64>,
+    /// The discretised model's initial state, inconsistent in the algebraic states.
+    pub y0: Vec<f64>,
+    /// Times at which the current jumps.
+    pub discontinuities: Vec<f64>,
+}
+
+#[cfg(feature = "serialize")]
+impl SolveFixture {
+    /// Decode a fixture `scripts/snapshot_model_dags.py` wrote to `benches/fixtures/solve`.
+    pub fn new(name: &'static str, bytes: &[u8], metadata: &str) -> Self {
+        let snap = pybamm_core::DagSnapshot::from_bytes(bytes).expect("fixture decodes");
+        let row = |key: &str| -> Vec<&str> {
+            let line = metadata
+                .lines()
+                .find(|line| line.split(' ').next() == Some(key))
+                .unwrap_or_else(|| panic!("{name} metadata has no `{key}` row"));
+            line.split(' ').skip(1).collect()
+        };
+        let floats = |key: &str| -> Vec<f64> {
+            row(key)
+                .iter()
+                .map(|v| v.parse().expect("an f64"))
+                .collect()
+        };
+        let indices = |key: &str| -> Vec<usize> {
+            row(key)
+                .iter()
+                .map(|v| v.parse().expect("an index"))
+                .collect()
+        };
+        let n = snap.n_states;
+        let mass = CsrData::try_new(
+            indices("mass_indptr"),
+            indices("mass_indices"),
+            floats("mass_data"),
+            Shape::matrix(n, n),
+        )
+        .expect("a valid mass matrix");
+        Self {
+            name,
+            mass,
+            inputs: floats("inputs"),
+            y0: floats("y0"),
+            discontinuities: floats("discontinuities"),
+            snap,
+        }
+    }
+
+    /// Compile the model, with `df/dp` for every registered input when `sensitivities`.
+    pub fn compile(&self, sensitivities: bool) -> pybamm_core::CompiledModel {
+        let registry =
+            pybamm_core::ParamRegistry::from_arena(self.snap.dag().arena()).expect("a registry");
+        let columns: Vec<pybamm_core::ParamIdx> = if sensitivities {
+            registry.registered().map(|(idx, _, _)| idx).collect()
+        } else {
+            Vec::new()
+        };
+        pybamm_core::CompiledModel::new(
+            self.snap.dag(),
+            self.mass.clone(),
+            self.snap.n_states,
+            self.snap.packed_input_width,
+            pybamm_core::CompiledModelOptions {
+                sensitivities: &columns,
+                algebraic: None,
+            },
+        )
+        .expect("a valid fixture")
+    }
+}
+
+/// The solve fixtures: SPM and DFN at a constant current, and a DFN whose current steps.
+#[cfg(feature = "serialize")]
+pub fn solve_fixtures() -> [SolveFixture; 3] {
+    [
+        SolveFixture::new(
+            "SPM",
+            include_bytes!("fixtures/solve/spm.bin"),
+            include_str!("fixtures/solve/spm.meta"),
+        ),
+        SolveFixture::new(
+            "DFN",
+            include_bytes!("fixtures/solve/dfn.bin"),
+            include_str!("fixtures/solve/dfn.meta"),
+        ),
+        SolveFixture::new(
+            "DFN-stepped",
+            include_bytes!("fixtures/solve/dfn_stepped.bin"),
+            include_str!("fixtures/solve/dfn_stepped.meta"),
+        ),
+    ]
+}
