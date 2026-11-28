@@ -14,8 +14,8 @@ use diffsol::vector::faer_serial::FaerVec;
 use diffsol::{
     AugmentedOdeSolverMethod, BacktrackingLineSearch, FaerContext, FaerSparseLU,
     InitialConditionSolverOptions, NewtonNonlinearSolver, NoLineSearch, NonLinearOp, OdeBuilder,
-    OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverStopReason, Op,
-    SensEquations, StateRef, StateRefMut, Vector,
+    OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverState,
+    OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector,
 };
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::sparse::linalg::lu::{
@@ -26,7 +26,7 @@ use faer::{Conj, Mat, MatMut, Par, Spec};
 
 use super::equations::Equations;
 use super::options::SolverOptions;
-use super::{FaerSparsity, lane, lane_mut, lanes};
+use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
 use crate::arena::DagRef;
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
@@ -555,6 +555,30 @@ impl PreparedSolver {
         }
     }
 
+    /// Divide a pure ODE's first `dy`, and `ds` with `sensitivities`, by a non-identity `M`,
+    /// then pick the first step from them.
+    ///
+    /// diffsol seeds an ODE's `dy` with `f` and its `ds` with `f_y s + f_p`, never solving
+    /// against `M`.
+    fn seed_ode_slopes(
+        &self,
+        problem: &OdeSolverProblem<Equations<'_>>,
+        state: &mut StateRefMut<'_, FaerVec<f64>>,
+        sensitivities: bool,
+    ) {
+        let Some(mass) = self.ode_mass.as_ref() else {
+            return;
+        };
+        if matches!(mass, OdeMass::Identity) {
+            return;
+        }
+        mass.solve_lanes_in_place(state.dy);
+        if sensitivities {
+            mass.solve_lanes_in_place(state.ds);
+        }
+        state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
+    }
+
     /// Integrate without sensitivities; reports output rows when `with_output` is set.
     fn solve_states(
         &self,
@@ -569,7 +593,8 @@ impl PreparedSolver {
         let set = InputSet::new(set.y0, set.inputs);
         let problem = self.build_problem(set, times.t0(), &self.packed_binding(), false)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
-        let state = problem.bdf_state::<SparseLu>()?;
+        let mut state = problem.bdf_state::<SparseLu>()?;
+        self.seed_ode_slopes(&problem, &mut state.as_mut(), false);
         statistics.ic_time_secs = lap(&mut mark);
         let mut solver = problem.bdf_solver::<SparseLu>(state)?;
         statistics.solver_setup_time_secs = lap(&mut mark);
@@ -601,7 +626,8 @@ impl PreparedSolver {
         let mut statistics = SolverStatistics::default();
         let problem = self.build_problem(set, times.t0(), &self.sens_binding, true)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
-        let state = problem.bdf_state_sens::<SparseLu>()?;
+        let mut state = problem.bdf_state_sens::<SparseLu>()?;
+        self.seed_ode_slopes(&problem, &mut state.as_mut(), true);
         statistics.ic_time_secs = lap(&mut mark);
         let mut solver = problem.bdf_solver_sens::<SparseLu>(state)?;
         statistics.solver_setup_time_secs = lap(&mut mark);
@@ -1032,6 +1058,8 @@ fn lu_solve_in_place(
 
 /// How a pure ODE's `dy/dt` follows from `M dy/dt = f`.
 enum OdeMass {
+    /// `M` is the identity, so `dy/dt` is `f` itself.
+    Identity,
     /// `M` has nothing nonzero off its diagonal.
     Diagonal(Vec<f64>),
     /// `M`'s LU, for an `M` with off-diagonal entries.
@@ -1041,7 +1069,15 @@ enum OdeMass {
 impl OdeMass {
     /// `None` for a non-diagonal `M` that cannot be factored.
     fn new(mass: &CsrData, sparsity: &FaerSparsity, values: &[f64]) -> Option<Self> {
-        mass_diagonal(mass).map(Self::Diagonal).or_else(|| {
+        let identity = |diagonal: &[f64]| diagonal.iter().all(|m| m.to_bits() == 1f64.to_bits());
+        let diagonal = mass_diagonal(mass).map(|diagonal| {
+            if identity(&diagonal) {
+                Self::Identity
+            } else {
+                Self::Diagonal(diagonal)
+            }
+        });
+        diagonal.or_else(|| {
             let mass = SparseColMatRef::new(sparsity.as_ref(), values);
             LuFactors::new(mass).map(|lu| Self::General(Box::new(lu)))
         })
@@ -1050,6 +1086,7 @@ impl OdeMass {
     /// Overwrite `f` with `M⁻¹ f`.
     fn solve_in_place(&self, f: &mut [f64]) {
         match self {
+            Self::Identity => {},
             Self::Diagonal(diagonal) => {
                 for (f, m) in f.iter_mut().zip(diagonal) {
                     *f /= m;
@@ -1059,6 +1096,13 @@ impl OdeMass {
                 let n = f.len();
                 lu.solve_in_place(MatMut::from_column_major_slice_mut(f, n, 1));
             },
+        }
+    }
+
+    /// Overwrite every lane of `v` with `M⁻¹` times it.
+    fn solve_lanes_in_place(&self, v: &mut FaerVec<f64>) {
+        for lane in lanes_mut(v) {
+            self.solve_in_place(lane);
         }
     }
 }
@@ -1219,6 +1263,10 @@ impl<'p> BreakpointRestarter<'p> {
         let problem = solver.problem();
         if let Some((mut state, augmented_eqn)) = solver.state_and_augmented_eqn_mut() {
             state.set_consistent_augmented(problem, augmented_eqn, &mut self.sens_solver)?;
+            // A pure ODE's `ds` comes back as `f_y s + f_p`, without `M⁻¹`.
+            if let Some(mass) = self.ode_mass {
+                mass.solve_lanes_in_place(state.ds);
+            }
         }
         reset_step_size(solver);
         Ok(())
@@ -3471,5 +3519,79 @@ mod tests {
 
         assert!(matches!(err, CoreError::SolverPanic(_)), "{err:?}");
         assert!(err.to_string().contains("factorise"), "{err}");
+    }
+
+    /// `M dy/dt = -a y` on two states, with `df/da` compiled.
+    fn ode_with_mass_and_sens(mass: CsrData) -> CompiledModel {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let a = input(&mut arena, "a", 0, 0, 1);
+        let neg = arena.alloc(Node::Scalar(-1.0));
+        let neg_a = arena.alloc(Node::Mul(neg, a));
+        let rhs = arena.alloc(Node::Mul(neg_a, y));
+        compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)])
+    }
+
+    fn diagonal_mass() -> CsrData {
+        CsrData {
+            indptr: vec![0, 1, 2],
+            indices: vec![0, 1],
+            data: vec![2.0, 4.0],
+            shape: Shape::matrix(2, 2),
+        }
+    }
+
+    #[test]
+    fn a_pure_ode_with_a_mass_takes_its_first_steps_from_the_true_slope() {
+        // Seeded with f rather than M⁻¹f, these failed 8 and 9 error tests.
+        let general = CsrData {
+            indptr: vec![0, 2, 3],
+            indices: vec![0, 1, 1],
+            data: vec![2.0, 1.0, 1.0],
+            shape: Shape::matrix(2, 2),
+        };
+        let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
+        let set = InputSet::new(&[1.0, 2.0], &[1.0]);
+        for (name, mass) in [("diagonal", diagonal_mass()), ("general", general)] {
+            let prepared = PreparedSolver::new(ode_with_mass_and_sens(mass), 1e-8, &[1e-8, 1e-8])
+                .expect("prepare");
+            let plain = SolveRequest::new(&t_eval);
+            for request in [plain, plain.with_sensitivities()] {
+                let outcome = prepared.solve(request, set).expect("solve");
+                let failures = outcome.statistics.solver.number_of_error_test_failures;
+                assert_eq!(failures, 0, "{name} M, {request:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pure_ode_restart_divides_its_sensitivity_slope_by_the_mass() {
+        // y_i = y0_i exp(-a t / m_i), so dy_i/da = -(t / m_i) y_i; without M⁻¹ on ds the
+        // restarts left an error of 1.6e-6.
+        let prepared =
+            PreparedSolver::new(ode_with_mass_and_sens(diagonal_mass()), 1e-8, &[1e-8, 1e-8])
+                .expect("prepare");
+        let t_eval: Vec<f64> = (0..=20).map(|i| f64::from(i) * 0.1).collect();
+        let stops: Vec<f64> = t_eval.iter().copied().step_by(4).collect();
+        let (y0, m) = ([1.0, 2.0], [2.0, 4.0]);
+        let request = SolveRequest::new(&t_eval)
+            .with_stop_times(&stops)
+            .with_sensitivities();
+
+        let outcome = prepared
+            .solve(request, InputSet::new(&y0, &[1.0]))
+            .expect("solve");
+
+        let sens = &blocks(&outcome)[0];
+        for (j, &t) in t_eval.iter().enumerate() {
+            for i in 0..2 {
+                let exact = -(t / m[i]) * y0[i] * (-t / m[i]).exp();
+                let got = sens[i + 2 * j];
+                assert!(
+                    (got - exact).abs() < 1e-7,
+                    "t = {t}, row {i}: {got} vs {exact}"
+                );
+            }
+        }
     }
 }
