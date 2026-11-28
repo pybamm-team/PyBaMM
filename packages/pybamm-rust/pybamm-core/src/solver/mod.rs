@@ -7,9 +7,9 @@ pub mod batch;
 mod equations;
 mod init;
 mod mass;
-mod observable;
 pub mod options;
 mod rhs;
+mod root;
 pub mod solve;
 #[cfg(test)]
 mod test_fixtures;
@@ -259,7 +259,7 @@ mod tests {
                     &mut eqn.workspace.borrow_mut(),
                     0.0,
                     &state,
-                    &eqn.params,
+                    &eqn.inputs,
                     direction,
                     &mut expected,
                 );

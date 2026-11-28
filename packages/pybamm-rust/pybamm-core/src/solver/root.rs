@@ -1,4 +1,4 @@
-//! Observable operator: the model's events as diffsol's `root` function.
+//! Root operator: the model's events as diffsol's `root` function.
 
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::vector::faer_serial::FaerVec;
@@ -10,12 +10,9 @@ use crate::observable::ObservableKind;
 
 /// The concatenated events as `H(t, y; p)`.
 #[derive(Debug)]
-pub struct ObservableOp<'a>(pub(super) &'a Equations<'a>);
+pub struct RootOp<'a>(pub(super) &'a Equations<'a>);
 
-/// The only family a solve hands diffsol.
-const KIND: ObservableKind = ObservableKind::Events;
-
-impl Op for ObservableOp<'_> {
+impl Op for RootOp<'_> {
     type T = f64;
     type V = FaerVec<f64>;
     type M = FaerSparseMat<f64>;
@@ -26,7 +23,7 @@ impl Op for ObservableOp<'_> {
     }
     /// The events' concatenated length.
     fn nout(&self) -> usize {
-        self.0.compiled().observables(KIND).total_len()
+        self.0.compiled().total_event_len()
     }
     fn nparams(&self) -> usize {
         self.0.binding.len()
@@ -36,13 +33,14 @@ impl Op for ObservableOp<'_> {
     }
 }
 
-impl NonLinearOp for ObservableOp<'_> {
+impl NonLinearOp for RootOp<'_> {
     fn call_inplace(&self, x: &FaerVec<f64>, t: f64, y: &mut FaerVec<f64>) {
         let eqn = self.0;
         let mut ws = eqn.workspace.borrow_mut();
         // diffsol gives no y_dot; PreparedSolver::new refuses events that read it
+        let (events, inputs) = (ObservableKind::Events, &eqn.inputs);
         eqn.compiled()
-            .eval_observables(&mut ws, KIND, t, lane(x), &[], &eqn.params, lane_mut(y));
+            .eval_observables(&mut ws, events, t, lane(x), &[], inputs, lane_mut(y));
     }
 }
 
@@ -50,7 +48,7 @@ impl NonLinearOp for ObservableOp<'_> {
 const NO_EVENT_TANGENTS: &str =
     "diffsol differentiates events only to apply a reset, and no solve sets one";
 
-impl NonLinearOpJacobian for ObservableOp<'_> {
+impl NonLinearOpJacobian for RootOp<'_> {
     fn jac_mul_inplace(
         &self,
         _x: &FaerVec<f64>,
@@ -62,7 +60,7 @@ impl NonLinearOpJacobian for ObservableOp<'_> {
     }
 }
 
-impl NonLinearOpSens for ObservableOp<'_> {
+impl NonLinearOpSens for RootOp<'_> {
     fn sens_mul_inplace(
         &self,
         _x: &FaerVec<f64>,

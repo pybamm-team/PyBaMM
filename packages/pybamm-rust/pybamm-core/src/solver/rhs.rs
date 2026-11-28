@@ -40,7 +40,7 @@ impl NonLinearOp for RhsOp<'_> {
         let eqn = self.0;
         let mut ws = eqn.workspace.borrow_mut();
         eqn.compiled()
-            .eval_rhs(&mut ws, t, lane(x), &eqn.params, lane_mut(y));
+            .eval_rhs(&mut ws, t, lane(x), &eqn.inputs, lane_mut(y));
     }
 }
 
@@ -55,7 +55,7 @@ impl NonLinearOpJacobian for RhsOp<'_> {
         let eqn = self.0;
         let mut ws = eqn.workspace.borrow_mut();
         eqn.compiled()
-            .jac_action_at(&mut ws, t, lane(x), &eqn.params)
+            .jac_action_at(&mut ws, t, lane(x), &eqn.inputs)
             .apply_lanes(lanes(v), lanes_mut(y));
     }
 
@@ -66,13 +66,13 @@ impl NonLinearOpJacobian for RhsOp<'_> {
             &mut ws,
             t,
             lane(x),
-            &eqn.params,
+            &eqn.inputs,
             values_mut(y),
         );
     }
 
     fn jacobian_sparsity(&self) -> Option<<FaerSparseMat<f64> as Matrix>::Sparsity> {
-        Some(self.0.jac_sparsity().clone())
+        Some(self.0.prepared.jac_sparsity().clone())
     }
 }
 
@@ -81,7 +81,7 @@ impl NonLinearOpSens for RhsOp<'_> {
         let eqn = self.0;
         let mut ws = eqn.workspace.borrow_mut();
         eqn.compiled()
-            .sens_action(&mut ws, t, lane(x), &eqn.params, lane(v), lane_mut(y));
+            .sens_action(&mut ws, t, lane(x), &eqn.inputs, lane(v), lane_mut(y));
     }
 
     /// Batched `df/dp`: one primal pass, then a tangent-only sweep per column.
@@ -91,7 +91,7 @@ impl NonLinearOpSens for RhsOp<'_> {
         let eqn = self.0;
         let mut ws = eqn.workspace.borrow_mut();
         eqn.compiled()
-            .eval_sens_all(&mut ws, t, lane(x), &eqn.params, values_mut(y));
+            .eval_sens_all(&mut ws, t, lane(x), &eqn.inputs, values_mut(y));
     }
 
     /// Dense pattern for `df/dp`: every state may depend on every parameter.

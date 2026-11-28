@@ -9,7 +9,7 @@ use super::solve::{InputSet, PreparedSolver, SolveOutcome, SolveRequest};
 use crate::error::CoreError;
 
 impl PreparedSolver {
-    /// Solve one trajectory per input set, concurrently, each factorising serially.
+    /// Solve one trajectory per input set, concurrently.
     ///
     /// A set that fails keeps its own `Err` at its own index.
     pub fn solve_batch(

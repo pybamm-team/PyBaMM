@@ -1,7 +1,4 @@
 //! Mass matrix operator over the constant CSR `M`.
-//!
-//! A zero *column* `i` makes state `i` algebraic. diffsol's init partition tests the diagonal
-//! instead, which disagrees only on a zero diagonal beside an off-diagonal non-zero.
 
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::vector::faer_serial::FaerVec;
@@ -45,10 +42,10 @@ impl LinearOp for MassOp<'_> {
 
     /// Copy M's precomputed values into `y`, which uses this operator's `sparsity`.
     fn matrix_inplace(&self, _t: f64, y: &mut FaerSparseMat<f64>) {
-        values_mut(y).copy_from_slice(self.0.mass_csc_values());
+        values_mut(y).copy_from_slice(self.0.prepared.mass_csc_values());
     }
 
     fn sparsity(&self) -> Option<<FaerSparseMat<f64> as Matrix>::Sparsity> {
-        Some(self.0.mass_sparsity().clone())
+        Some(self.0.prepared.mass_sparsity().clone())
     }
 }

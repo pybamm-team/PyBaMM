@@ -7,6 +7,8 @@ use super::{CompiledModel, Workspace, check_len};
 /// Which states a mass matrix makes differential and which algebraic.
 ///
 /// State `i` is algebraic iff column `i` stores no non-zero, as `M y'` reads `y'_i` only there.
+/// diffsol's init partition tests the diagonal instead, which disagrees only on a zero diagonal
+/// beside an off-diagonal non-zero.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StateKinds {
     algebraic: Vec<bool>,

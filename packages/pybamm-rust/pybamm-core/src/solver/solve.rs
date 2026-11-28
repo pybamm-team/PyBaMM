@@ -343,7 +343,7 @@ impl PreparedSolver {
         Equations {
             prepared: self,
             workspace: RefCell::new(self.compiled.create_workspace()),
-            params: set.inputs.to_vec(),
+            inputs: set.inputs.to_vec(),
             binding,
             y0: set.y0.to_vec(),
             y0_sens: set.y0_sens.to_vec(),
@@ -793,7 +793,7 @@ impl OutputBatchWindow {
         let ws = &mut eqn.workspace.borrow_mut();
         let (t, y) = (&self.staged_t, &self.staged_y);
         eqn.compiled()
-            .eval_outputs_batch(ws, t, y, &eqn.params, window_out);
+            .eval_outputs_batch(ws, t, y, &eqn.inputs, window_out);
         self.trajectory.push_columns(&self.staged_t, window_out);
         self.staged_t.clear();
         self.staged_y.clear();
@@ -837,7 +837,7 @@ impl OutputSensBuffers {
         let ws = &mut eqn.workspace.borrow_mut();
         let (state_sens, output_sens) = (&self.state_sens, &mut self.output_sens);
         eqn.compiled()
-            .output_sens_project(ws, t, y, &eqn.params, state_sens, output_sens);
+            .output_sens_project(ws, t, y, &eqn.inputs, state_sens, output_sens);
     }
 
     /// The sensitivity columns from the last [`Self::project`], one per parameter.
@@ -1151,7 +1151,7 @@ fn consistent_dy(eqn: &Equations<'_>, state: &StateRef<'_, FaerVec<f64>>) -> Opt
     }
     let block = prepared.algebraic_block.as_ref()?;
     let compiled = eqn.compiled();
-    let (t, y, inputs) = (state.t, lane(state.y), eqn.params.as_slice());
+    let (t, y, inputs) = (state.t, lane(state.y), eqn.inputs.as_slice());
     let ws = &mut eqn.workspace.borrow_mut();
     let mut du = dy.clone();
     for &i in &block.states {
