@@ -203,7 +203,7 @@ pub struct PreparedSolver {
     /// How a pure ODE reads `dy/dt` off `f`; `None` on a DAE.
     ode_mass: Option<OdeMass>,
     /// `g_v`'s layout, built once [`Self::with_store_yp`] needs it on a DAE.
-    algebraic_block: Option<AlgebraicBlock>,
+    algebraic_block: Option<AlgebraicJacobianBlock>,
     jac_sparsity: FaerSparsity,
     mass_sparsity: FaerSparsity,
     /// M's values in `mass_sparsity` order.
@@ -383,7 +383,8 @@ impl PreparedSolver {
         self.store_yp = store_yp;
         let has_algebraic = self.compiled.state_kinds().n_algebraic() > 0;
         if store_yp && has_algebraic && self.algebraic_block.is_none() {
-            let block = AlgebraicBlock::new(self.compiled.csc_sparsity(), self.algebraic_states());
+            let block =
+                AlgebraicJacobianBlock::new(self.compiled.csc_sparsity(), self.algebraic_states());
             self.algebraic_block = Some(block);
         }
         self
@@ -1083,7 +1084,7 @@ fn mass_diagonal(mass: &CsrData) -> Option<Vec<f64>> {
 }
 
 /// The Jacobian's algebraic block `g_v`, laid out once for every held derivative.
-struct AlgebraicBlock {
+struct AlgebraicJacobianBlock {
     /// The algebraic states, ascending: `g_v`'s rows and columns in order.
     states: Vec<usize>,
     /// Where each `g_v` entry sits in the Jacobian's CSC values, in `g_v`'s CSC order.
@@ -1093,7 +1094,7 @@ struct AlgebraicBlock {
     symbolic_lu: Option<SymbolicLu<usize>>,
 }
 
-impl AlgebraicBlock {
+impl AlgebraicJacobianBlock {
     /// The algebraic rows and columns of the Jacobian `csc`, and where their entries sit in it.
     fn new(csc: &CscPattern, algebraic: &[bool]) -> Self {
         let states: Vec<usize> = (0..algebraic.len()).filter(|&i| algebraic[i]).collect();
