@@ -417,25 +417,6 @@ impl PreparedSolver {
             .collect()
     }
 
-    /// An empty trajectory over `n_points` columns of states, or of outputs when `with_output`.
-    fn empty_trajectory(
-        &self,
-        n_points: usize,
-        with_output: bool,
-        y_start: &[f64],
-    ) -> DenseTrajectory {
-        // Output mode never stores yp: its trajectory holds outputs, not states.
-        let store_yp = self.config.store_yp && !with_output;
-        let n_rows = if with_output {
-            self.n_outputs()
-        } else {
-            self.n_states()
-        };
-        let mut trajectory = DenseTrajectory::with_capacity(n_rows, n_points, store_yp);
-        trajectory.y_start = y_start.to_vec();
-        trajectory
-    }
-
     /// Validate caller-supplied solve arguments against the model dimensions.
     fn validate_args(&self, y0: &[f64], inputs: &[f64]) -> Result<(), CoreError> {
         if y0.len() != self.n_states() {
@@ -567,6 +548,8 @@ impl PreparedSolver {
 struct Recorder<'p> {
     /// The solve's model, workspace and inputs.
     eqn: &'p Equations<'p>,
+    /// The state after the initial-condition solve.
+    y_start: Vec<f64>,
     /// The time of the last column filed.
     last_time: Option<f64>,
     /// The column being read: the state, and `dy` when the trajectory stores `yp`.
@@ -601,16 +584,9 @@ struct SensColumns {
 
 impl SensColumns {
     /// File the sensitivities of the column at `(t, y)`, read into `self.lanes`.
-    fn push(
-        &mut self,
-        compiled: &CompiledModel,
-        ws: &mut Workspace,
-        t: f64,
-        y: &[f64],
-        inputs: &[f64],
-    ) {
+    fn push(&mut self, eqn: &Equations<'_>, t: f64, y: &[f64]) {
         if let Some(outputs) = &mut self.outputs {
-            outputs.project(compiled, ws, t, y, inputs, &self.lanes);
+            outputs.project(eqn, t, y, &self.lanes);
             for (block, column) in self.blocks.iter_mut().zip(outputs.sens_columns()) {
                 block.extend_from_slice(column);
             }
@@ -633,18 +609,25 @@ impl<'p> Recorder<'p> {
         start: &StateRef<'_, FaerVec<f64>>,
     ) -> Self {
         let prepared = eqn.prepared;
-        let trajectory = prepared.empty_trajectory(n_points, with_output, lane(start.y));
+        // Output mode never stores yp: its trajectory holds outputs, not states.
+        let store_yp = prepared.config.store_yp && !with_output;
+        let n_rows = if with_output {
+            prepared.n_outputs()
+        } else {
+            prepared.n_states()
+        };
+        let trajectory = DenseTrajectory::with_capacity(n_rows, n_points, store_yp);
         let n_columns = prepared.sens_binding.len();
         let sens = sensitivities.then(|| SensColumns {
             lanes: start.s.clone(),
             // One reservation per block: `vec![v; n]` would clone away all but one.
             blocks: (0..n_columns)
-                .map(|_| Vec::with_capacity(trajectory.n_rows * n_points))
+                .map(|_| Vec::with_capacity(n_rows * n_points))
                 .collect(),
             start: sens_blocks(start.s),
             outputs: with_output.then(|| OutputSensBuffers::new(prepared, n_columns)),
         });
-        let dy = trajectory.stores_yp().then(|| start.dy.clone());
+        let dy = store_yp.then(|| start.dy.clone());
         let rows = if with_output {
             Rows::Outputs(OutputBatchWindow::new(prepared.n_states(), trajectory))
         } else {
@@ -652,6 +635,7 @@ impl<'p> Recorder<'p> {
         };
         Self {
             eqn,
+            y_start: lane(start.y).to_vec(),
             last_time: None,
             y: start.y.clone(),
             dy,
@@ -718,14 +702,13 @@ impl<'p> Recorder<'p> {
             lane_mut(dy).copy_from_slice(&held);
         }
 
-        let eqn = self.eqn;
-        let (compiled, y) = (eqn.compiled(), lane(&self.y));
+        let y = lane(&self.y);
         match &mut self.rows {
             Rows::States(trajectory) => trajectory.push_column(t, y, self.dy.as_ref().map(lane)),
-            Rows::Outputs(window) => window.push(t, y, compiled, &eqn.workspace, &eqn.params),
+            Rows::Outputs(window) => window.push(self.eqn, t, y),
         }
         if let Some(sens) = &mut self.sens {
-            sens.push(compiled, &mut eqn.workspace.borrow_mut(), t, y, &eqn.params);
+            sens.push(self.eqn, t, y);
         }
         self.last_time = Some(t);
         Ok(())
@@ -740,24 +723,36 @@ impl<'p> Recorder<'p> {
         end: &StateRef<'_, FaerVec<f64>>,
         statistics: SolverStatistics,
     ) -> SolveOutcome {
-        let rows_are_outputs = matches!(self.rows, Rows::Outputs(_));
-        let trajectory = match self.rows {
-            Rows::States(trajectory) => trajectory,
-            Rows::Outputs(window) => window.finish(
-                self.eqn.compiled(),
-                &mut self.eqn.workspace.borrow_mut(),
-                &self.eqn.params,
-            ),
+        let (trajectory, rows_are_outputs) = match self.rows {
+            Rows::States(trajectory) => (trajectory, false),
+            Rows::Outputs(window) => (window.finish(self.eqn), true),
         };
-        let mut outcome =
-            trajectory.into_outcome(termination, lane(end.y), rows_are_outputs, statistics);
-        if let Some(sens) = self.sens {
+        // The full state where the trajectory ends: at a root, and on outputs, where it is the
+        // caller's only state.
+        let at_root = matches!(termination, Termination::Event { .. });
+        let y_event = (at_root || rows_are_outputs).then(|| lane(end.y).to_vec());
+        let (sensitivities, y_start_sens, y_event_sens) = match self.sens {
             // Read where y_event was, so the two describe the same point.
-            outcome.y_event_sens = outcome.y_event.is_some().then(|| sens_blocks(end.s));
-            outcome.sensitivities = Some(sens.blocks);
-            outcome.y_start_sens = Some(sens.start);
+            Some(sens) => (
+                Some(sens.blocks),
+                Some(sens.start),
+                y_event.is_some().then(|| sens_blocks(end.s)),
+            ),
+            None => (None, None, None),
+        };
+        SolveOutcome {
+            t: trajectory.t,
+            y: trajectory.y,
+            n_rows: trajectory.n_rows,
+            yp: trajectory.yp,
+            sensitivities,
+            y_event,
+            termination,
+            y_start: self.y_start,
+            y_start_sens,
+            y_event_sens,
+            statistics,
         }
-        outcome
     }
 }
 
@@ -785,41 +780,32 @@ impl OutputBatchWindow {
     }
 
     /// Stage the state `y`, all `n_states` of it, at `t`; evaluates the window once it is full.
-    fn push(
-        &mut self,
-        t: f64,
-        y: &[f64],
-        compiled: &CompiledModel,
-        ws: &RefCell<Workspace>,
-        inputs: &[f64],
-    ) {
+    fn push(&mut self, eqn: &Equations<'_>, t: f64, y: &[f64]) {
         self.staged_t.push(t);
         self.staged_y.extend_from_slice(y);
         if self.staged_t.len() == OUTPUT_BATCH_LANES {
-            self.flush(compiled, &mut ws.borrow_mut(), inputs);
+            self.flush(eqn);
         }
     }
 
-    fn flush(&mut self, compiled: &CompiledModel, ws: &mut Workspace, inputs: &[f64]) {
+    fn flush(&mut self, eqn: &Equations<'_>) {
         let k = self.staged_t.len();
         if k == 0 {
             return;
         }
         let window_out = &mut self.window_out[..self.trajectory.n_rows * k];
-        compiled.eval_outputs_batch(ws, &self.staged_t, &self.staged_y, inputs, window_out);
+        let ws = &mut eqn.workspace.borrow_mut();
+        let (t, y) = (&self.staged_t, &self.staged_y);
+        eqn.compiled()
+            .eval_outputs_batch(ws, t, y, &eqn.params, window_out);
         self.trajectory.push_columns(&self.staged_t, window_out);
         self.staged_t.clear();
         self.staged_y.clear();
     }
 
     /// Flush the last, partial window and hand back the filled trajectory.
-    fn finish(
-        mut self,
-        compiled: &CompiledModel,
-        ws: &mut Workspace,
-        inputs: &[f64],
-    ) -> DenseTrajectory {
-        self.flush(compiled, ws, inputs);
+    fn finish(mut self, eqn: &Equations<'_>) -> DenseTrajectory {
+        self.flush(eqn);
         self.trajectory
     }
 }
@@ -844,15 +830,7 @@ impl OutputSensBuffers {
     }
 
     /// Project `S`, held in `sens_lanes`, onto the outputs at `(t, y)`.
-    fn project(
-        &mut self,
-        compiled: &CompiledModel,
-        ws: &mut Workspace,
-        t: f64,
-        y: &[f64],
-        inputs: &[f64],
-        sens_lanes: &FaerVec<f64>,
-    ) {
+    fn project(&mut self, eqn: &Equations<'_>, t: f64, y: &[f64], sens_lanes: &FaerVec<f64>) {
         for (block, lane) in self
             .state_sens
             .chunks_exact_mut(y.len())
@@ -860,7 +838,10 @@ impl OutputSensBuffers {
         {
             block.copy_from_slice(lane);
         }
-        compiled.output_sens_project(ws, t, y, inputs, &self.state_sens, &mut self.output_sens);
+        let ws = &mut eqn.workspace.borrow_mut();
+        let (state_sens, output_sens) = (&self.state_sens, &mut self.output_sens);
+        eqn.compiled()
+            .output_sens_project(ws, t, y, &eqn.params, state_sens, output_sens);
     }
 
     /// The sensitivity columns from the last [`Self::project`], one per parameter.
@@ -1475,7 +1456,6 @@ struct DenseTrajectory {
     yp: Option<Vec<f64>>,
     /// Trajectory width: states, or outputs on the output paths.
     n_rows: usize,
-    y_start: Vec<f64>,
 }
 
 impl DenseTrajectory {
@@ -1485,34 +1465,6 @@ impl DenseTrajectory {
             y: Vec::with_capacity(n_rows * n_points),
             yp: store_yp.then(|| Vec::with_capacity(n_rows * n_points)),
             n_rows,
-            y_start: Vec::new(),
-        }
-    }
-
-    /// Package the trajectory as the outcome of a solve that ended as `termination` says.
-    ///
-    /// `final_state` is the full state where the trajectory ends. It is reported at a root,
-    /// and always when the rows are outputs, as then it is the caller's only state.
-    fn into_outcome(
-        self,
-        termination: Termination,
-        final_state: &[f64],
-        rows_are_outputs: bool,
-        statistics: SolverStatistics,
-    ) -> SolveOutcome {
-        let at_root = matches!(termination, Termination::Event { .. });
-        SolveOutcome {
-            n_rows: self.n_rows,
-            t: self.t,
-            y: self.y,
-            yp: self.yp,
-            sensitivities: None,
-            y_event: (at_root || rows_are_outputs).then(|| final_state.to_vec()),
-            termination,
-            y_start: self.y_start,
-            y_start_sens: None,
-            y_event_sens: None,
-            statistics,
         }
     }
 
@@ -1541,10 +1493,6 @@ impl DenseTrajectory {
         debug_assert!(self.yp.is_none(), "a column block carries no yp");
         self.t.extend_from_slice(t);
         self.y.extend_from_slice(y);
-    }
-
-    const fn stores_yp(&self) -> bool {
-        self.yp.is_some()
     }
 }
 
