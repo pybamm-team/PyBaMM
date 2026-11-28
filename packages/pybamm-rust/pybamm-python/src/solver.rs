@@ -11,10 +11,10 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use pybamm_core::CoreError;
 use pybamm_core::solver::SolverOptions;
 use pybamm_core::solver::batch::check_batch_widths;
 use pybamm_core::solver::solve as core_solve;
-use pybamm_core::{CoreError, DagRef};
 
 use crate::errors::core_err_to_py;
 use crate::model::CompiledModel;
@@ -350,9 +350,7 @@ impl PreparedSolver {
     // Keep `sens_atol_factor` equal to `core_solve::DEFAULT_SENS_ATOL_FACTOR`; a
     // path default renders as `...` in `__text_signature__`, which stubtest rejects.
     #[pyo3(signature = (model, rtol=1e-4, atol=PyAtol::Uniform(1e-6), sens_atol_factor=1.0, options=None, store_yp=false, *, sensitivity_error_control=false))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
-        py: Python<'_>,
         model: &CompiledModel,
         rtol: f64,
         atol: PyAtol<'_>,
@@ -365,22 +363,12 @@ impl PreparedSolver {
         let atol_vec = atol.into_vec(compiled.n_states());
         let options = options.map_or_else(SolverOptions::default, SolverOptions::from);
 
-        let mut prepared = core_solve::PreparedSolver::new(compiled, rtol, &atol_vec)
+        let prepared = core_solve::PreparedSolver::new(compiled, rtol, &atol_vec)
             .and_then(|p| p.with_sens_atol_factor(sens_atol_factor))
             .and_then(|p| p.with_options(options))
             .map_err(core_err_to_py)?
             .with_store_yp(store_yp)
             .with_sens_error_control(sensitivity_error_control);
-        // Only stored slopes read dF/dt, so other solves never compile it.
-        if store_yp {
-            let graph = model
-                .graph
-                .try_borrow(py)
-                .map_err(|_| PyValueError::new_err("PreparedSolver: graph borrow conflict"))?;
-            prepared = prepared
-                .with_time_derivative(DagRef::new(graph.arena(), model.rhs_root))
-                .map_err(core_err_to_py)?;
-        }
 
         Ok(Self { inner: prepared })
     }
