@@ -79,17 +79,24 @@ impl ConstantOpSens for InitOp<'_> {
 mod tests {
     use super::*;
     use crate::arena::Arena;
-    use crate::model::test_fixtures::{compile, identity_mass_matrix};
+    use crate::model::test_fixtures::{compile_with_sens, identity_mass_matrix, input};
     use crate::node::Node;
+    use crate::params::ParamIdx;
     use crate::solver::solve::{InputSet, PreparedSolver, SolverConfig};
     use diffsol::{Context, Matrix, OdeEquations, Vector};
 
-    /// Run `test` on the init operator of three states over two packed inputs, seeded with `y0_sens`.
+    /// Run `test` on the init operator of three states and two sensitivity parameters, seeded
+    /// with `y0_sens`.
     fn with_init_op(y0_sens: &[f64], test: impl FnOnce(&InitOp<'_>)) {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 3 });
-        let rhs = arena.alloc(Node::Neg(y));
-        let model = compile(&arena, rhs, identity_mass_matrix(3), 3, 2);
+        let a = input(&mut arena, "a", 0, 0, 1);
+        let b = input(&mut arena, "b", 1, 1, 1);
+        let ab = arena.alloc(Node::Mul(a, b));
+        let scaled = arena.alloc(Node::Mul(ab, y));
+        let rhs = arena.alloc(Node::Neg(scaled));
+        let params = [ParamIdx::new(0), ParamIdx::new(1)];
+        let model = compile_with_sens(&arena, rhs, identity_mass_matrix(3), 3, 2, &params);
         let prepared =
             PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8; 3])).expect("prepare");
         let set = InputSet::new(&[0.0; 3], &[0.0; 2]).with_sens_seed(y0_sens);

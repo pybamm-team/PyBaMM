@@ -332,46 +332,45 @@ impl PreparedSolver {
         self.compiled.total_output_len()
     }
 
-    /// The plain path's binding: the packed input array itself.
-    fn packed_binding(&self) -> ParamBinding {
-        ParamBinding::packed_inputs(self.compiled.input_width())
-    }
-
-    fn build_eqn(&self, set: InputSet<'_>, binding: &ParamBinding) -> Equations<'_> {
+    fn build_eqn(&self, set: InputSet<'_>, binding: ParamBinding) -> Equations<'_> {
         let mut context = FaerContext::default();
         context.par = LU_PAR;
         Equations {
             prepared: self,
             workspace: RefCell::new(self.compiled.create_workspace()),
             params: set.inputs.to_vec(),
-            binding: binding.clone(),
+            binding,
             y0: set.y0.to_vec(),
             y0_sens: set.y0_sens.to_vec(),
             context,
         }
     }
 
-    /// One solve's equations over the packed inputs, built as a solve builds them.
+    /// One solve's equations, built as a solve with sensitivities builds them.
     #[cfg(test)]
     pub(crate) fn test_equations(&self, set: InputSet<'_>) -> Equations<'_> {
-        self.build_eqn(set, &self.packed_binding())
+        self.build_eqn(set, self.sens_binding.clone())
     }
 
-    /// One solve's diffsol problem, owning its workspace, over `binding`'s parameter vector.
+    /// One solve's diffsol problem, owning its workspace.
     ///
-    /// With `sensitivities` and [`SolverConfig::sens_error_control`], the sensitivities are under
-    /// error control, scaled by `|p_j|`.
+    /// With `sensitivities`, diffsol's parameter vector is the sensitivity subset, under error
+    /// control and scaled by `|p_j|` with [`SolverConfig::sens_error_control`]. Without, it is
+    /// empty and the `dy0/dp` seed is dropped.
     fn build_problem(
         &self,
         set: InputSet<'_>,
         t0: f64,
-        binding: &ParamBinding,
         sensitivities: bool,
     ) -> Result<OdeSolverProblem<Equations<'_>>, CoreError> {
-        let eqn = self.build_eqn(set, binding);
-        // The ops report the binding's width, so p narrows with it.
+        let (set, binding) = if sensitivities {
+            (set, self.sens_binding.clone())
+        } else {
+            (InputSet::new(set.y0, set.inputs), ParamBinding::default())
+        };
         let mut p = vec![0.0; binding.len()];
         binding.gather_from(set.inputs, &mut p);
+        let eqn = self.build_eqn(set, binding);
         let mut builder = OdeBuilder::<FaerSparseMat<f64>>::new()
             .rtol(self.config.rtol)
             .atol(self.config.atol.clone());
@@ -548,9 +547,7 @@ impl PreparedSolver {
         let started = Instant::now();
         let mut mark = started;
         let mut statistics = SolverStatistics::default();
-        // Nothing here reads a `dy0/dp` seed.
-        let set = InputSet::new(set.y0, set.inputs);
-        let problem = self.build_problem(set, times.t0(), &self.packed_binding(), false)?;
+        let problem = self.build_problem(set, times.t0(), false)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
         let mut state = problem.bdf_state::<SparseLu>()?;
         self.seed_ode_slopes(&problem, &mut state.as_mut(), false);
@@ -583,7 +580,7 @@ impl PreparedSolver {
         let started = Instant::now();
         let mut mark = started;
         let mut statistics = SolverStatistics::default();
-        let problem = self.build_problem(set, times.t0(), &self.sens_binding, true)?;
+        let problem = self.build_problem(set, times.t0(), true)?;
         statistics.problem_setup_time_secs = lap(&mut mark);
         let mut state = problem.bdf_state_sens::<SparseLu>()?;
         self.seed_ode_slopes(&problem, &mut state.as_mut(), true);
@@ -1876,9 +1873,7 @@ mod tests {
         let t_eval = [0.0, 0.25, 0.5, 0.75, 1.0];
         let times = TimePlan::new(&t_eval, &[0.5]).expect("sorted grid");
         let set = InputSet::new(&[1.0], &[1.0]);
-        let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false)
-            .expect("problem");
+        let problem = prepared.build_problem(set, 0.0, false).expect("problem");
         let state = problem.bdf_state::<SparseLu>().expect("IC");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
         let run = Run {
@@ -2360,9 +2355,7 @@ mod tests {
         let y0 = [1.0_f64];
 
         let set = InputSet::new(&y0, &inputs);
-        let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false)
-            .expect("build");
+        let problem = prepared.build_problem(set, 0.0, false).expect("build");
         let state = problem.bdf_state::<SparseLu>().expect("state");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
         // Step away from t0 so `dy` holds a BDF slope rather than its initial seed.
@@ -2400,9 +2393,7 @@ mod tests {
         )
         .expect("prepare");
         let set = InputSet::new(&[1.0, 2.0], &[0.0]);
-        let problem = prepared
-            .build_problem(set, 0.0, &prepared.packed_binding(), false)
-            .expect("build");
+        let problem = prepared.build_problem(set, 0.0, false).expect("build");
         let state = problem.bdf_state::<SparseLu>().expect("state");
         let mut solver = problem.bdf_solver::<SparseLu>(state).expect("solver");
         solver.solve_dense(&[0.0, 0.5, 1.0]).expect("solve");
@@ -3190,10 +3181,7 @@ mod tests {
 
     /// The equations of `prepared` at `y0` over its sensitivity subset.
     fn rhs_at_y0(prepared: &PreparedSolver) -> Equations<'_> {
-        prepared.build_eqn(
-            InputSet::new(&[1.0, 0.0], &[1.0, 0.5]),
-            &prepared.sens_binding,
-        )
+        prepared.test_equations(InputSet::new(&[1.0, 0.0], &[1.0, 0.5]))
     }
 
     fn dense_columns(m: &FaerSparseMat<f64>, n: usize, ncols: usize) -> Vec<f64> {

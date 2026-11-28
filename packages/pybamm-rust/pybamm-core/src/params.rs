@@ -320,36 +320,18 @@ pub const fn resolve_input_width(
     }
 }
 
-/// What a solve's parameter vector stands for.
+/// What a solve's parameter vector stands for: one entry per differentiated parameter, in
+/// sensitivity-column order, each at its offset in the packed input array.
 ///
-/// Either the packed input array itself, or one entry per differentiated parameter.
+/// The default binds nothing, for a solve without sensitivities.
 #[cfg(feature = "diffsol")]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ParamBinding {
-    kind: Binding,
-}
-
-#[cfg(feature = "diffsol")]
-#[derive(Clone, Debug)]
-enum Binding {
-    PackedInputs {
-        width: PackedWidth,
-    },
-    /// Where each sensitivity column's parameter sits in the packed input array.
-    Sensitivities {
-        packed_offsets: Arc<[InputOffset]>,
-    },
+    packed_offsets: Arc<[InputOffset]>,
 }
 
 #[cfg(feature = "diffsol")]
 impl ParamBinding {
-    /// The vector is the packed input array itself.
-    pub const fn packed_inputs(width: PackedWidth) -> Self {
-        Self {
-            kind: Binding::PackedInputs { width },
-        }
-    }
-
     /// One entry per differentiated parameter, in sensitivity-column order.
     ///
     /// # Panics
@@ -369,17 +351,12 @@ impl ParamBinding {
                     .offset
             })
             .collect();
-        Self {
-            kind: Binding::Sensitivities { packed_offsets },
-        }
+        Self { packed_offsets }
     }
 
     /// How many entries the parameter vector carries.
     pub fn len(&self) -> usize {
-        match &self.kind {
-            Binding::PackedInputs { width } => width.get(),
-            Binding::Sensitivities { packed_offsets } => packed_offsets.len(),
-        }
+        self.packed_offsets.len()
     }
 
     /// Whether the parameter vector carries no entries.
@@ -393,13 +370,8 @@ impl ParamBinding {
     /// If `values` does not hold [`len`](Self::len) entries, or `inputs` is too short for them.
     pub fn splice_into(&self, inputs: &mut [f64], values: &[f64]) {
         self.check_vector(values.len());
-        match &self.kind {
-            Binding::PackedInputs { .. } => inputs.copy_from_slice(values),
-            Binding::Sensitivities { packed_offsets } => {
-                for (&offset, &value) in packed_offsets.iter().zip(values) {
-                    inputs[offset.index()] = value;
-                }
-            },
+        for (&offset, &value) in self.packed_offsets.iter().zip(values) {
+            inputs[offset.index()] = value;
         }
     }
 
@@ -409,13 +381,8 @@ impl ParamBinding {
     /// If `values` does not hold [`len`](Self::len) entries, or `inputs` is too short for them.
     pub fn gather_from(&self, inputs: &[f64], values: &mut [f64]) {
         self.check_vector(values.len());
-        match &self.kind {
-            Binding::PackedInputs { .. } => values.copy_from_slice(inputs),
-            Binding::Sensitivities { packed_offsets } => {
-                for (dst, &offset) in values.iter_mut().zip(packed_offsets.iter()) {
-                    *dst = inputs[offset.index()];
-                }
-            },
+        for (dst, &offset) in values.iter_mut().zip(self.packed_offsets.iter()) {
+            *dst = inputs[offset.index()];
         }
     }
 
@@ -764,17 +731,6 @@ mod tests {
         let mut values = vec![0.0];
         binding.gather_from(&inputs, &mut values);
         assert_eq!(values, vec![9.0]);
-    }
-
-    #[test]
-    #[cfg(feature = "diffsol")]
-    fn a_packed_binding_is_the_whole_input_array() {
-        let binding = ParamBinding::packed_inputs(PackedWidth::new(4));
-        assert_eq!(binding.len(), 4);
-
-        let mut inputs = vec![0.0; 4];
-        binding.splice_into(&mut inputs, &[1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(inputs, vec![1.0, 2.0, 3.0, 4.0]);
     }
 
     #[test]

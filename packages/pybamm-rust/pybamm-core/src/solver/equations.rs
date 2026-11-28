@@ -25,7 +25,7 @@ pub struct Equations<'p> {
     /// Borrowed per call by the operator views.
     pub(super) workspace: RefCell<Workspace>,
     pub(super) params: Vec<f64>,
-    /// The packed inputs, or one differentiated parameter per entry on the sens path.
+    /// The inputs diffsol's parameter vector covers: the sensitivity subset, or none.
     pub(super) binding: ParamBinding,
     pub(super) y0: Vec<f64>,
     /// `dy0/dp`, column-major `n_states x binding.len()`; empty means zero.
