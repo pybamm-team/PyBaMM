@@ -41,7 +41,7 @@ use crate::tangent::derivative_wrt_time;
 /// Sparse LU used by every Newton iteration.
 type SparseLu = FaerSparseLU<f64>;
 
-/// Default multiplier on differential-state `atol` for the sensitivity `atol` floor.
+/// Default multiplier on `atol` for the sensitivity `atol` floor.
 ///
 /// 1.0 matches IDAS's `IDASensEEtolerances`: `atol / |p_j|`, with `sens_rtol = rtol`.
 pub const DEFAULT_SENS_ATOL_FACTOR: f64 = 1.0;
@@ -214,7 +214,7 @@ pub struct PreparedSolver {
     atol: Vec<f64>,
     /// Puts the sensitivities under error control; off, they do not shape the steps.
     sens_error_control: bool,
-    /// Multiplier applied to `atol` on differential states only, under sensitivity error control.
+    /// Multiplier applied to `atol` for the sensitivities, under sensitivity error control.
     sens_atol_factor: f64,
     options: SolverOptions,
     store_yp: bool,
@@ -356,7 +356,7 @@ impl PreparedSolver {
         self
     }
 
-    /// Set the multiplier on differential-state `atol` for the sensitivity tolerance floor.
+    /// Set the multiplier on `atol` for the sensitivity tolerance floor.
     ///
     /// Only a solve under [`Self::with_sens_error_control`] reads it.
     pub fn with_sens_atol_factor(mut self, factor: f64) -> Result<Self, CoreError> {
@@ -431,19 +431,10 @@ impl PreparedSolver {
     }
 
     /// Per-state sensitivity absolute tolerance.
-    ///
-    /// Algebraic states keep the state `atol`: tightening them fails DAE sensitivity solves.
     fn sens_atol(&self) -> Vec<f64> {
         self.atol
             .iter()
-            .zip(self.algebraic_states())
-            .map(|(a, is_algebraic)| {
-                if *is_algebraic {
-                    *a
-                } else {
-                    a * self.sens_atol_factor
-                }
-            })
+            .map(|a| a * self.sens_atol_factor)
             .collect()
     }
 
@@ -3358,19 +3349,13 @@ mod tests {
     }
 
     #[test]
-    fn sens_atol_tightens_only_differential_states() {
+    fn sens_atol_tightens_differential_and_algebraic_states_alike() {
         let model = build_small_dae_two_inputs(&[ParamIdx::new(0)]);
         let prepared = PreparedSolver::new(model, 1e-8, &[1e-8, 1e-8])
             .expect("PreparedSolver failed")
             .with_sens_atol_factor(1e-3)
             .expect("factor rejected");
-        let sens_atol = prepared.sens_atol();
-        assert!(
-            (sens_atol[0] / 1e-11 - 1.0).abs() < 2e-15,
-            "differential row was not tightened: {}",
-            sens_atol[0]
-        );
-        assert_eq!(sens_atol[1], 1e-8, "algebraic row must keep the state atol");
+        assert_eq!(prepared.sens_atol(), [1e-8 * 1e-3, 1e-8 * 1e-3]);
     }
 
     #[test]
