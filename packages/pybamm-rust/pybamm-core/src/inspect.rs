@@ -132,8 +132,8 @@ pub fn summarise(arena: &Arena, roots: &[NodeId]) -> Vec<NodeSummary> {
 
 /// Every node's value at one point, in [`summarise`] order.
 ///
-/// Node `i` holds `values[indptr[i]..indptr[i + 1]]`; a constant matrix, which only a
-/// matrix product reads, holds nothing.
+/// Node `i` holds `values[indptr[i]..indptr[i + 1]]`. That span is empty for a zero-width
+/// vector, and for a constant matrix, which only a matrix product reads ([`is_matrix`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeValues {
     pub ids: Vec<NodeId>,
@@ -342,7 +342,7 @@ fn instruction_detail(instr: &Instruction, ir: &TypedIr) -> String {
 }
 
 /// Whether `node` is a constant matrix, which has no vector value of its own.
-fn is_matrix(node: &Node) -> bool {
+pub fn is_matrix(node: &Node) -> bool {
     match node {
         Node::SparseMatrix(_) => true,
         Node::Array(array) => array.shape.cols > 1,
