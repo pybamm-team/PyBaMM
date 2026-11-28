@@ -592,14 +592,14 @@ class TestRustSolverGuards:
     )
     def test_process_refuses_what_a_rust_model_does_not_convert(self, option, match):
         from pybamm.solvers.base_solver import BaseSolver, process
-        from pybamm.solvers.rust_lowering import RustModelLowering
 
         model = _toy_dae("rust")
         model.calculate_sensitivities = ["a"]
         vars_ = BaseSolver._get_vars_for_processing(model, {"a": 0.5})
+        nodes = vars_["lowering"].graph.n_nodes
         with pytest.raises(pybamm.SolverError, match=match):
             process(model.concatenated_rhs, "RHS", vars_, **{option: True})
-        assert RustModelLowering.current(model) is None
+        assert vars_["lowering"].graph.n_nodes == nodes
 
     def test_return_jacp_stacked_without_sensitivities_compiles(self):
         # Output variables always pass return_jacp_stacked, with or without sensitivities

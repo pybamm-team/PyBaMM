@@ -269,15 +269,17 @@ class BaseSolver:
         """The name and expression of the variable to upsample, or None for none."""
         return None
 
-    def _set_up_rust_model(self, model: pybamm.BaseModel, inputs: dict) -> None:
+    def _set_up_rust_model(
+        self, model: pybamm.BaseModel, lowering: RustModelLowering
+    ) -> None:
         """Compile the model's ``CompiledModel`` and set this solver up over it.
 
         Parameters
         ----------
         model : :class:`pybamm.BaseModel`
             The discretised model, with ``convert_to_format='rust'``.
-        inputs : dict
-            Input values, whose key order sets how the inputs are stacked.
+        lowering : :class:`pybamm.solvers.rust_lowering.RustModelLowering`
+            The model's lowering.
 
         Raises
         ------
@@ -286,15 +288,16 @@ class BaseSolver:
         """
         if model.calculate_sensitivities:
             validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
-        compiled = RustModelLowering.of(model, inputs).compile_model(
+        compiled = lowering.compile_model(
             sensitivities=model.calculate_sensitivities,
             output_variables=self.output_variables,
             time_integral_vars=self._time_integral_vars,
             upsampling=self._upsampling_variable(model),
             allow_y_dot_events=self.supports_state_derivative_events,
         )
-        self._bind_rust_evaluators(model, compiled)
+        # Bound last, so a model the integrator refuses keeps its evaluators
         self._prepare_integrator(model, compiled)
+        self._bind_rust_evaluators(model, compiled)
 
     def _bind_rust_evaluators(
         self, model: pybamm.BaseModel, compiled: CompiledModel
@@ -369,7 +372,7 @@ class BaseSolver:
         terminate_events: list,
         casadi_switch_events: list,
     ) -> None:
-        """Convert the right-hand side, algebraic equations and both together, each apart.
+        """Convert the right-hand side, the algebraic equations and their concatenation.
 
         Parameters
         ----------
@@ -500,8 +503,8 @@ class BaseSolver:
         vars_for_processing = self._get_vars_for_processing(model, inputs[0])
         initial_vars = vars_for_processing
         if model.convert_to_format == "rust":
-            # They change from solve to solve, so a graph of their own keeps the
-            # model's from growing
+            # Initial conditions are replaced between solves; a graph per set-up
+            # keeps the model's graph from growing with each one
             initial_vars = {
                 **vars_for_processing,
                 "lowering": RustModelLowering(model, inputs[0]),
@@ -550,23 +553,21 @@ class BaseSolver:
         model.discontinuity_periods_eval = discontinuity_periods
         model.t_discon_constant_symbols = t_discon_constant_symbols
 
-        rust = model.convert_to_format == "rust"
-        if rust:
-            self._set_up_rust_model(model, inputs[0])
-        else:
-            self._set_up_part_evaluators(
-                model, vars_for_processing, terminate_events, casadi_switch_events
-            )
-
-        # if output_variables specified then convert functions to casadi
-        # expressions for evaluation within the respective solver
         self.computed_var_fcns = {}
         self.computed_dvar_dy_fcns = {}
         self.computed_dvar_dp_fcns = {}
-        # Rust outputs are compiled into the CompiledModel instead
-        output_variables = [] if rust else self.output_variables
-        function_names = BaseSolver._wrangle_names(output_variables)
-        for key in output_variables:
+        if model.convert_to_format == "rust":
+            # Its output variables are compiled into the CompiledModel
+            self._set_up_rust_model(model, vars_for_processing["lowering"])
+            pybamm.logger.info("Finish solver set-up")
+            return
+
+        self._set_up_part_evaluators(
+            model, vars_for_processing, terminate_events, casadi_switch_events
+        )
+        # Convert any output variables for evaluation within the solver
+        function_names = BaseSolver._wrangle_names(self.output_variables)
+        for key in self.output_variables:
             processed_time_integral = self._time_integral_vars.get(key)
             if processed_time_integral is None:
                 var = model.get_processed_variable_or_event(key)
@@ -742,7 +743,7 @@ class BaseSolver:
         }
 
         if model.convert_to_format == "rust":
-            vars_for_processing.update({"input_names": list(inputs.keys())})
+            vars_for_processing["lowering"] = RustModelLowering.of(model, inputs)
             return vars_for_processing
 
         elif model.convert_to_format != "casadi":
@@ -2717,8 +2718,8 @@ def process(
         returns Jacobian function wrt the stacked sensitivity parameters instead
         of jacp
     use_state_derivatives: bool, optional
-        whether the CasADi or Rust functions take the state derivatives, `y_dot`,
-        as a fourth input. Default is False
+        whether the CasADi functions take the state derivatives, `y_dot`, as a
+        fourth input; a Rust model refuses it. Default is False
 
     Returns
     -------
@@ -2793,9 +2794,7 @@ def process(
                 "Use the per-parameter tuple returned by jacp instead."
             )
         report(f"Converting {name} to Rust")
-        lowering = vars_for_processing.get("lowering") or RustModelLowering.of(
-            model, vars_for_processing["input_names"]
-        )
+        lowering = vars_for_processing["lowering"]
         cf = lowering.function(symbol, name)
         func = RustEvaluator(cf, "func")
         # Derived from the function on its first call
@@ -2806,12 +2805,13 @@ def process(
                 f"Calculating sensitivities for {name} with respect "
                 f"to parameters {model.calculate_sensitivities} using Rust"
             )
-            sens_indices = [
-                cast(int, lowering.graph.input_index(p))
-                for p in model.calculate_sensitivities
-                if p in lowering.input_name_order
-            ]
-            jacp = RustEvaluator(cf, "jacp", sens_indices=sens_indices)
+            jacp = RustEvaluator(
+                cf,
+                "jacp",
+                sens_indices=lowering.sensitivity_indices(
+                    model.calculate_sensitivities
+                ),
+            )
         else:
             jacp = None
 

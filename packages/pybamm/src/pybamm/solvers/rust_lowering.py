@@ -27,38 +27,25 @@ _Y_DOT_REQUIRED = (
 )
 
 
-def _reject_y_dot(function: CompiledFunction) -> None:
-    """Refuse a compiled function that reads the state derivatives, ``y_dot``.
+def _reject_y_dot(symbol: pybamm.Symbol) -> None:
+    """Refuse ``symbol`` if it reads the state derivatives, ``y_dot``.
 
     Raises
     ------
     :class:`pybamm.ModelError`
-        If ``function`` reads ``y_dot``, as the CasADi conversion does without it.
-    """
-    if function.uses_y_dot:
-        raise pybamm.ModelError(_Y_DOT_REQUIRED)
-
-
-def _reject_y_dot_symbol(symbol: pybamm.Symbol) -> None:
-    """Refuse a solver output reading ``y_dot`` with CasADi's error.
-
-    The compiled model would refuse it too, but with a message of its own.
-
-    Raises
-    ------
-    :class:`pybamm.ModelError`
-        If ``symbol`` contains a time derivative of a state.
+        If ``symbol`` contains a time derivative of a state, as the CasADi
+        conversion does without ``y_dot``.
     """
     if symbol.has_symbol_of_classes(pybamm.StateVectorDot):
         raise pybamm.ModelError(_Y_DOT_REQUIRED)
 
 
-def _flat_size(symbol: pybamm.Symbol) -> int:
-    """The number of values ``symbol`` evaluates to, from a shape-only walk.
+def _shape(symbol: pybamm.Symbol) -> tuple[int, ...]:
+    """The shape of ``symbol``, from a shape-only walk.
 
     ``Symbol.shape`` would evaluate the whole expression numerically.
     """
-    return int(np.prod(np.shape(symbol.evaluate_for_shape())))
+    return np.shape(symbol.evaluate_for_shape())
 
 
 def residual_symbol(model: pybamm.BaseModel) -> pybamm.Symbol:
@@ -204,13 +191,12 @@ class RustModelLowering:
         :class:`pybamm.ModelError`
             If it reads the state derivatives, ``y_dot``.
         """
-        function = self.graph.compile(
+        _reject_y_dot(symbol)
+        return self.graph.compile(
             self.lower(symbol),
             name=name,
             n_states=self.n_states if n_states is None else n_states,
         )
-        _reject_y_dot(function)
-        return function
 
     def outputs_function(
         self, symbols: dict[str, pybamm.Symbol], *, n_states: int | None = None
@@ -222,12 +208,12 @@ class RustModelLowering:
         :class:`pybamm.ModelError`
             If any of them reads the state derivatives, ``y_dot``.
         """
-        function = self.graph.compile_outputs(
+        for symbol in symbols.values():
+            _reject_y_dot(symbol)
+        return self.graph.compile_outputs(
             {name: self.lower(symbol) for name, symbol in symbols.items()},
             n_states=self.n_states if n_states is None else n_states,
         )
-        _reject_y_dot(function)
-        return function
 
     def compile_model(
         self,
@@ -276,7 +262,7 @@ class RustModelLowering:
 
         residual = self.lower(residual_symbol(self.model))
         algebraic_expr, algebraic_indices = self._lower_algebraic_block()
-        sens_param_indices = self._sensitivity_indices(list(sensitivities or []))
+        sens_param_indices = self.sensitivity_indices(sensitivities or [])
         output_exprs = self._lower_outputs(output_variables, time_integral_vars or {})
         upsampling_expr = (
             None if upsampling is None else self._lower_upsampling(*upsampling)
@@ -308,14 +294,25 @@ class RustModelLowering:
         expr = self.lower(model.concatenated_algebraic)
         return expr, list(range(model.len_rhs, model.len_rhs_and_alg))
 
-    def _sensitivity_indices(self, sensitivity_names: list[str]) -> list[int]:
+    def sensitivity_indices(self, sensitivity_names: Iterable[str]) -> list[int]:
         """Map sensitivity names to graph input indices.
+
+        Parameters
+        ----------
+        sensitivity_names : iterable of str
+            Inputs to differentiate with respect to.
+
+        Returns
+        -------
+        list of int
+            The graph input index of each name, in order.
 
         Raises
         ------
-        pybamm.SolverError
+        :class:`pybamm.SolverError`
             If a name is not one of the inputs this lowering was built with.
         """
+        sensitivity_names = list(sensitivity_names)
         unknown = [
             name for name in sensitivity_names if name not in self.input_name_order
         ]
@@ -354,7 +351,7 @@ class RustModelLowering:
                     "read back from a Solution. Request a scalar component with "
                     "pybamm.Component instead."
                 )
-            _reject_y_dot_symbol(symbol)
+            _reject_y_dot(symbol)
             exprs.append(self.lower(symbol))
         return exprs
 
@@ -368,11 +365,11 @@ class RustModelLowering:
         pybamm.ModelError
             If ``symbol`` reads the state derivatives, ``y_dot``.
         """
-        if _flat_size(symbol) != 1:
+        if np.prod(_shape(symbol)) != 1:
             raise pybamm.SolverError(
                 f"upsampling_tolerance needs a scalar variable, got '{name}'"
             )
-        _reject_y_dot_symbol(symbol)
+        _reject_y_dot(symbol)
         return self.lower(symbol)
 
     def _lower_termination_events(self, allow_y_dot: bool) -> list[Expr]:
@@ -392,8 +389,7 @@ class RustModelLowering:
             if event.event_type == pybamm.EventType.TERMINATION
         ]
         for event in events:
-            # A shape-only walk: Symbol.shape would evaluate every event numerically
-            shape = np.shape(event.expression.evaluate_for_shape())
+            shape = _shape(event.expression)
             if np.prod(shape) != 1:
                 raise pybamm.SolverError(
                     f"Termination event '{event.name}' has shape "
@@ -401,7 +397,7 @@ class RustModelLowering:
                     "Reduce it with pybamm.min or pybamm.max."
                 )
             if not allow_y_dot:
-                _reject_y_dot_symbol(event.expression)
+                _reject_y_dot(event.expression)
         return [self.lower(event.expression) for event in events]
 
     def _mass_matrix_csr(

@@ -401,21 +401,14 @@ class IDAKLUSolver(pybamm.BaseSolver):
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
 
-    def _validate_rust_compatibility(self, model) -> dict:
-        """Check ``model`` against the Rust backend and return its solver options.
+    def _rust_options(self) -> dict:
+        """The solver options for the Rust backend.
 
         Returns
         -------
         dict
             A copy of the options, with ``num_solvers`` set to ``num_threads``.
-
-        Raises
-        ------
-        pybamm.SolverError
-            If the model does not use the Jacobian.
         """
-        if not model.use_jacobian:
-            raise pybamm.SolverError("KLU requires the Jacobian")
         if self._options["compile"]:
             pybamm.logger.warning(
                 "options['compile'] has no effect with convert_to_format='rust', "
@@ -583,6 +576,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
     def _check_and_prepare_model_inplace(self, model):
         super()._check_and_prepare_model_inplace(model)
+        if not model.use_jacobian:
+            raise pybamm.SolverError("KLU requires the Jacobian")
         # IDA needs a state to integrate; its C++ set-up would crash without one
         if model.len_rhs_and_alg == 0:
             raise pybamm.SolverError(
@@ -592,7 +587,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
     def _prepare_integrator(self, model, compiled):
         """Set up the IDA solver group over the model's ``CompiledModel``."""
-        options = self._validate_rust_compatibility(model)
+        options = self._rust_options()
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
 
@@ -640,7 +635,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         atol = self._check_atol_type(getattr(model, "atol", self.atol), model)
 
-        self._setup = {
+        setup = {
             "rust_model": compiled,
             # One evaluator per parallel solver, all sharing the compiled model's tape
             "rust_evaluators": [
@@ -673,28 +668,29 @@ class IDAKLUSolver(pybamm.BaseSolver):
             "upsampling": compiled.upsampling_len > 0,
         }
 
-        self._setup["solver"] = idaklu.create_rust_solver_group(
-            rust_evaluators=self._setup["rust_evaluators"],
-            number_of_states=self._setup["number_of_states"],
-            number_of_inputs=self._setup["number_of_inputs"],
-            number_of_sens_params=self._setup["number_of_sensitivity_parameters"],
-            number_of_events=self._setup["num_of_events"],
-            output_lens=self._setup["output_lens"],
-            jac_colptrs=self._setup["jac_colptrs"],
-            jac_rowvals=self._setup["jac_rowvals"],
-            jac_nnz=self._setup["jac_nnz"],
-            jac_bandwidth_lower=self._setup["jac_bandwidth_lower"],
-            jac_bandwidth_upper=self._setup["jac_bandwidth_upper"],
-            n_alg=self._setup["n_alg"],
-            alg_jac_rowvals=self._setup["alg_jac_rowvals"],
-            alg_jac_colvals=self._setup["alg_jac_colvals"],
-            alg_jac_nnz=self._setup["alg_jac_nnz"],
-            rhs_alg_id=self._setup["ids"],
-            atol=self._setup["atol"],
+        setup["solver"] = idaklu.create_rust_solver_group(
+            rust_evaluators=setup["rust_evaluators"],
+            number_of_states=setup["number_of_states"],
+            number_of_inputs=setup["number_of_inputs"],
+            number_of_sens_params=setup["number_of_sensitivity_parameters"],
+            number_of_events=setup["num_of_events"],
+            output_lens=setup["output_lens"],
+            jac_colptrs=setup["jac_colptrs"],
+            jac_rowvals=setup["jac_rowvals"],
+            jac_nnz=setup["jac_nnz"],
+            jac_bandwidth_lower=setup["jac_bandwidth_lower"],
+            jac_bandwidth_upper=setup["jac_bandwidth_upper"],
+            n_alg=setup["n_alg"],
+            alg_jac_rowvals=setup["alg_jac_rowvals"],
+            alg_jac_colvals=setup["alg_jac_colvals"],
+            alg_jac_nnz=setup["alg_jac_nnz"],
+            rhs_alg_id=setup["ids"],
+            atol=setup["atol"],
             rtol=self.rtol,
             options=options,
-            events_read_yp=self._setup["events_read_yp"],
+            events_read_yp=setup["events_read_yp"],
         )
+        self._setup = setup
 
     def set_up(self, model, inputs=None, t_eval=None, ics_only=False):
         if model.convert_to_format not in ("casadi", "rust"):
@@ -725,21 +721,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             y0 = y0.full()
         y0 = y0.flatten()
 
-        if model.convert_to_format != "casadi":
-            msg = "The python-idaklu solver has been deprecated."
-            warnings.warn(msg, DeprecationWarning, stacklevel=2)
-            raise pybamm.SolverError(
-                f"Unsupported option for convert_to_format={model.convert_to_format}"
-            )
-
         mass_matrix = model.mass_matrix.entries
 
         # construct residuals function by binding inputs
         # TODO: do we need densify here?
         rhs_algebraic = model.rhs_algebraic_eval
-
-        if not model.use_jacobian:
-            raise pybamm.SolverError("KLU requires the Jacobian")
 
         # need to provide jacobian_rhs_alg - cj * mass_matrix
         t_casadi = casadi.MX.sym("t")
