@@ -94,7 +94,7 @@ pub struct SolveOutcome {
     /// Rows in `y`, and in each sensitivity block.
     pub n_rows: usize,
     /// Row time derivatives in `y`'s layout: only on a state trajectory with
-    /// [`PreparedSolver::with_store_yp`] set and at most `MAX_HERMITE_COLUMNS` columns.
+    /// [`PreparedSolver::with_store_yp`] set.
     pub yp: Option<Vec<f64>>,
     /// One block per sensitivity parameter in `y`'s layout and request order.
     /// On an outputs request each block is the full `dg/dp + dg/dy · y_s`.
@@ -421,11 +421,6 @@ impl PreparedSolver {
         Ok(self)
     }
 
-    /// Whether a solve reporting `n_columns` columns stores `yp` alongside `y`.
-    const fn store_yp(&self, n_columns: usize) -> bool {
-        self.store_yp && n_columns <= MAX_HERMITE_COLUMNS
-    }
-
     fn algebraic_states(&self) -> &[bool] {
         self.compiled.state_kinds().algebraic_mask()
     }
@@ -463,7 +458,7 @@ impl PreparedSolver {
         y_start: &[f64],
     ) -> DenseTrajectory {
         // Output mode never stores yp: its trajectory holds outputs, not states.
-        let store_yp = self.store_yp(n_points) && !with_output;
+        let store_yp = self.store_yp && !with_output;
         let n_rows = if with_output {
             self.n_outputs()
         } else {
@@ -1520,9 +1515,6 @@ fn segment_ranges(t_eval: &[f64], t_stop: &[f64]) -> Vec<Range<usize>> {
     ranges.push(start..t_eval.len());
     ranges
 }
-
-/// Output columns above which a solve gives up storing `yp`.
-const MAX_HERMITE_COLUMNS: usize = 4096;
 
 /// A column-major trajectory accumulated one output column at a time.
 struct DenseTrajectory {
@@ -3095,31 +3087,6 @@ mod tests {
                     >= statistics.ic_time_secs + statistics.solver_setup_time_secs,
                 "{request:?} reported less time than the phases it contains",
             );
-        }
-    }
-
-    fn grid(n: usize) -> Vec<f64> {
-        assert!(n > 1, "a grid needs at least two columns");
-        let last = (n - 1) as f64;
-        (0..n).map(|i| i as f64 / last).collect()
-    }
-
-    #[test]
-    fn yp_is_stored_up_to_the_hermite_column_limit_on_every_state_path() {
-        let prepared = build_small_dae_prepared_with_sens().with_store_yp(true);
-        let (y0, inputs, _) = small_dae_setup();
-        let (at, past) = (grid(MAX_HERMITE_COLUMNS), grid(MAX_HERMITE_COLUMNS + 1));
-        for (request, stores_yp) in [
-            (SolveRequest::new(&at), true),
-            (SolveRequest::new(&past), false),
-            (SolveRequest::new(&past).with_sensitivities(), false),
-        ] {
-            let result = prepared
-                .solve(request, InputSet::new(&y0, &inputs))
-                .expect("solve");
-            let columns = request.t_eval.len();
-            assert_eq!(result.t.len(), columns, "every column is still reported");
-            assert_eq!(result.yp.is_some(), stores_yp, "{columns} columns");
         }
     }
 
