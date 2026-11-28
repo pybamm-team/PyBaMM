@@ -36,8 +36,9 @@ use crate::params::ParamBinding;
 /// Sparse LU used by every Newton iteration.
 type SparseLu = FaerSparseLU<f64>;
 
-/// The parallelism of every sparse LU a solve runs: serial, and explicit rather than faer's
-/// global setting, which a host may disable.
+/// The parallelism of every sparse LU a solve runs, and through diffsol's context of its sparse
+/// and dense products: serial, and explicit rather than faer's global setting, which a host may
+/// disable.
 const LU_PAR: Par = Par::Seq;
 
 /// Default multiplier on `atol` for the sensitivity `atol` floor.
@@ -246,7 +247,8 @@ impl SolverConfig {
 pub struct PreparedSolver {
     compiled: Arc<CompiledModel>,
     config: SolverConfig,
-    /// How a pure ODE reads `dy/dt` off `f`; `None` on a DAE.
+    /// How a pure ODE reads `dy/dt` off `f`; `None` on a DAE, or for a non-diagonal `M` that
+    /// cannot be factored.
     ode_mass: Option<OdeMass>,
     /// `g_v`'s layout, on a DAE that stores `yp`.
     algebraic_block: Option<AlgebraicJacobianBlock>,
@@ -283,15 +285,18 @@ impl PreparedSolver {
 
         let mass = compiled.mass_matrix();
         let (mass_sparsity, mass_csc_values) = mass.to_faer_csc();
-        let ode_mass = (compiled.state_kinds().n_algebraic() == 0)
+        let state_kinds = compiled.state_kinds();
+        let is_dae = state_kinds.n_algebraic() > 0;
+        let ode_mass = (!is_dae)
             .then(|| OdeMass::new(mass, &mass_sparsity, &mass_csc_values))
+            .flatten();
+        let algebraic_block = (config.store_yp && is_dae)
+            .then(|| {
+                AlgebraicJacobianBlock::new(compiled.csc_sparsity(), state_kinds.algebraic_mask())
+            })
             .flatten();
         let sens_binding =
             ParamBinding::sensitivities(compiled.params(), compiled.sens_param_indices());
-        let state_kinds = compiled.state_kinds();
-        let algebraic_block = (config.store_yp && state_kinds.n_algebraic() > 0).then(|| {
-            AlgebraicJacobianBlock::new(compiled.csc_sparsity(), state_kinds.algebraic_mask())
-        });
 
         Ok(Self {
             jac_sparsity: compiled.csc_sparsity().into(),
@@ -438,8 +443,9 @@ impl PreparedSolver {
         Ok(())
     }
 
-    /// Validate the caller-supplied `dy0/dp` seed: empty, or column-major `n_states x k`.
-    fn validate_y0_sens(&self, y0_sens: &[f64]) -> Result<(), CoreError> {
+    /// Refuse sensitivities on a model compiled without any, or a `dy0/dp` seed that is neither
+    /// empty nor column-major `n_states x k`.
+    fn validate_sensitivities(&self, y0_sens: &[f64]) -> Result<(), CoreError> {
         if self.sens_binding.is_empty() {
             return Err(CoreError::NoSensitivityParams);
         }
@@ -477,7 +483,7 @@ impl PreparedSolver {
         let times = TimePlan::new(request.t_eval, request.t_stop)?;
         self.validate_args(set.y0, set.inputs)?;
         if request.sensitivities {
-            self.validate_y0_sens(set.y0_sens)?;
+            self.validate_sensitivities(set.y0_sens)?;
         }
         if request.outputs {
             self.validate_has_outputs()?;
@@ -496,7 +502,7 @@ impl PreparedSolver {
         };
         self.seed_ode_slopes(&problem, &mut state.as_mut(), sensitivities);
         statistics.ic_time_secs = lap(&mut mark);
-        let mut restarter = BreakpointRestarter::new(self, &problem.ic_options);
+        let mut restarter = BreakpointRestarter::new(&problem.ic_options);
         let outcome = if sensitivities {
             let solver = problem.bdf_solver_sens::<SparseLu>(state)?;
             statistics.solver_setup_time_secs = lap(&mut mark);
@@ -536,7 +542,7 @@ impl PreparedSolver {
         if sensitivities {
             mass.solve_lanes_in_place(state.ds);
         }
-        state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
+        reset_step_size(problem, state);
     }
 }
 
@@ -612,15 +618,15 @@ impl<'p> Recorder<'p> {
             prepared.n_states()
         };
         let trajectory = DenseTrajectory::with_capacity(n_rows, n_points, store_yp);
-        let n_columns = prepared.sens_binding.len();
+        let n_params = prepared.sens_binding.len();
         let sens = sensitivities.then(|| SensColumns {
             lanes: start.s.clone(),
             // One reservation per block: `vec![v; n]` would clone away all but one.
-            blocks: (0..n_columns)
+            blocks: (0..n_params)
                 .map(|_| Vec::with_capacity(n_rows * n_points))
                 .collect(),
             start: sens_blocks(start.s),
-            outputs: with_output.then(|| OutputSensBuffers::new(prepared, n_columns)),
+            outputs: with_output.then(|| OutputSensBuffers::new(prepared, n_params)),
         });
         let dy = store_yp.then(|| start.dy.clone());
         let rows = if with_output {
@@ -810,12 +816,12 @@ struct OutputSensBuffers {
 }
 
 impl OutputSensBuffers {
-    fn new(prepared: &PreparedSolver, n_columns: usize) -> Self {
+    fn new(prepared: &PreparedSolver, n_params: usize) -> Self {
         let n_outputs = prepared.n_outputs();
         Self {
             n_outputs,
-            state_sens: vec![0.0; prepared.n_states() * n_columns],
-            output_sens: vec![0.0; n_outputs * n_columns],
+            state_sens: vec![0.0; prepared.n_states() * n_params],
+            output_sens: vec![0.0; n_outputs * n_params],
         }
     }
 
@@ -1003,13 +1009,14 @@ struct AlgebraicJacobianBlock {
     /// Where each `g_v` entry sits in the Jacobian's CSC values, in `g_v`'s CSC order.
     slots: Vec<usize>,
     pattern: SymbolicSparseColMat<usize>,
-    /// `None` when `g_v` is structurally singular.
-    symbolic_lu: Option<SymbolicLu<usize>>,
+    symbolic_lu: SymbolicLu<usize>,
 }
 
 impl AlgebraicJacobianBlock {
     /// The algebraic rows and columns of the Jacobian `csc`, and where their entries sit in it.
-    fn new(csc: &CscPattern, algebraic: &[bool]) -> Self {
+    ///
+    /// `None` only if faer can't analyse `g_v`, which fails on index overflow or memory alone.
+    fn new(csc: &CscPattern, algebraic: &[bool]) -> Option<Self> {
         let states: Vec<usize> = (0..algebraic.len()).filter(|&i| algebraic[i]).collect();
         let mut local = vec![usize::MAX; algebraic.len()];
         for (k, &i) in states.iter().enumerate() {
@@ -1028,20 +1035,21 @@ impl AlgebraicJacobianBlock {
         }
         let n = states.len();
         let pattern = SymbolicSparseColMat::new_checked(n, n, col_ptr, None, row_idx);
-        let symbolic_lu = factorize_symbolic_lu(pattern.as_ref(), LuSymbolicParams::default()).ok();
-        Self {
+        let symbolic_lu =
+            factorize_symbolic_lu(pattern.as_ref(), LuSymbolicParams::default()).ok()?;
+        Some(Self {
             states,
             slots,
             pattern,
             symbolic_lu,
-        }
+        })
     }
 
     /// Overwrite `rhs` with `g_v⁻¹ rhs`, `g_v` read out of the full Jacobian's CSC `values`.
     ///
     /// `None`, leaving `rhs` untouched, when `g_v` is singular.
     fn solve_in_place(&self, values: &[f64], rhs: MatMut<'_, f64>) -> Option<()> {
-        let symbolic = self.symbolic_lu.as_ref()?;
+        let symbolic = &self.symbolic_lu;
         let g_v: Vec<f64> = self.slots.iter().map(|&slot| values[slot]).collect();
         let g_v = SparseColMatRef::new(self.pattern.as_ref(), &g_v);
         let numeric = factor_numeric(symbolic, g_v)?;
@@ -1065,44 +1073,26 @@ fn ic_newton(options: &InitialConditionSolverOptions<f64>) -> IcNewton {
     NewtonNonlinearSolver::new(SparseLu::default(), line_search)
 }
 
-/// Newton solvers and buffers reused by every breakpoint restart in one solve.
+/// The Newton solvers every breakpoint restart in one solve reuses.
 ///
 /// Only the state solve is line-searched; the sensitivity system is linear, so its
 /// undamped step is already exact.
-struct BreakpointRestarter<'p> {
+struct BreakpointRestarter {
     root_solver: IcNewton,
     sens_solver: NewtonNonlinearSolver<FaerSparseMat<f64>, SparseLu, NoLineSearch>,
-    /// M for a pure ODE, whose `dy` `set_consistent` leaves alone; `None` for a DAE, which it
-    /// makes consistent itself.
-    ode_mass: Option<&'p OdeMass>,
 }
 
-impl<'p> BreakpointRestarter<'p> {
-    fn new(prepared: &'p PreparedSolver, ic_options: &InitialConditionSolverOptions<f64>) -> Self {
+impl BreakpointRestarter {
+    fn new(ic_options: &InitialConditionSolverOptions<f64>) -> Self {
         Self {
             root_solver: ic_newton(ic_options),
             sens_solver: NewtonNonlinearSolver::new(SparseLu::default(), NoLineSearch),
-            ode_mass: prepared.ode_mass.as_ref(),
         }
     }
 
-    /// Rebuild `dy` from `M dy = f(t, y)` when nothing else will.
-    ///
-    /// diffsol's `set_consistent` skips an ODE, leaving `dy` at the pre-discontinuity slope.
-    fn refresh_ode_dy(
-        &self,
-        problem: &OdeSolverProblem<Equations<'_>>,
-        state: &mut StateRefMut<'_, FaerVec<f64>>,
-    ) {
-        let Some(mass) = self.ode_mass else {
-            return;
-        };
-        problem.eqn.rhs().call_inplace(state.y, *state.t, state.dy);
-        mass.solve_in_place(lane_mut(state.dy));
-    }
-
-    /// Move onto the far side of the corner at `t_next` and make `y` and `dy` consistent.
-    fn make_consistent<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
+    /// Restart the integrator at a breakpoint, as IDAKLU's `HandleBreakpoint` does: move onto
+    /// the far side of the corner at `t_next`, make `y` and `dy` consistent, and pick a step.
+    fn restart<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         &mut self,
         solver: &mut S,
         t_next: f64,
@@ -1111,18 +1101,12 @@ impl<'p> BreakpointRestarter<'p> {
         let mut state = solver.state_mut();
         cross_corner(&mut state, t_next);
         state.set_consistent(problem, &mut self.root_solver)?;
-        self.refresh_ode_dy(problem, &mut state);
-        Ok(())
-    }
-
-    /// Restart the integrator at a breakpoint, as IDAKLU's `HandleBreakpoint` does.
-    fn restart<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
-        &mut self,
-        solver: &mut S,
-        t_next: f64,
-    ) -> Result<(), CoreError> {
-        self.make_consistent(solver, t_next)?;
-        reset_step_size(solver);
+        // set_consistent skips a pure ODE, leaving `dy` at the pre-discontinuity slope.
+        if let Some(mass) = &problem.eqn.prepared.ode_mass {
+            problem.eqn.rhs().call_inplace(state.y, *state.t, state.dy);
+            mass.solve_in_place(lane_mut(state.dy));
+        }
+        reset_step_size(problem, &mut state);
         Ok(())
     }
 
@@ -1131,27 +1115,27 @@ impl<'p> BreakpointRestarter<'p> {
     where
         S: AugmentedOdeSolverMethod<'a, Equations<'a>, SensEquations<'a, Equations<'a>>>,
     {
-        self.make_consistent(solver, t_next)?;
+        self.restart(solver, t_next)?;
         // Reads the y and dy just made consistent, so it has to follow them.
         let problem = solver.problem();
         if let Some((mut state, augmented_eqn)) = solver.state_and_augmented_eqn_mut() {
             state.set_consistent_augmented(problem, augmented_eqn, &mut self.sens_solver)?;
             // A pure ODE's `ds` comes back as `f_y s + f_p`, without `M⁻¹`.
-            if let Some(mass) = self.ode_mass {
+            if let Some(mass) = &problem.eqn.prepared.ode_mass {
                 mass.solve_lanes_in_place(state.ds);
             }
         }
-        reset_step_size(solver);
         Ok(())
     }
 }
 
-/// Pick a fresh first-order step size, as diffsol does after its own IC solve.
-fn reset_step_size<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) {
-    let problem = solver.problem();
-    solver
-        .state_mut()
-        .set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
+/// Pick a fresh first-order step size from `state`'s `y` and `dy`, as diffsol does after its
+/// own IC solve.
+fn reset_step_size(
+    problem: &OdeSolverProblem<Equations<'_>>,
+    state: &mut StateRefMut<'_, FaerVec<f64>>,
+) {
+    state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
 }
 
 /// `dy` at `state` made consistent, or `None` to keep the interpolated slope.
@@ -1229,10 +1213,6 @@ impl<'a> TimePlan<'a> {
     const fn t0(&self) -> f64 {
         self.eval[0]
     }
-
-    fn segments(&self) -> Vec<Range<usize>> {
-        segment_ranges(self.eval, self.stop)
-    }
 }
 
 /// Where one output column's values come from.
@@ -1280,7 +1260,7 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
 ) -> Result<Termination, CoreError> {
     let t_eval = times.eval;
     let mut col = 0;
-    for (i, range) in times.segments().into_iter().enumerate() {
+    for (i, range) in segment_ranges(t_eval, times.stop).into_iter().enumerate() {
         let last = range.end - 1;
         if i > 0 {
             // The far side of the ULP-bracketed corner, where the new branch is evaluable.
@@ -2244,7 +2224,7 @@ mod tests {
         solver.solve_dense(&[0.0, 0.5, 1.0]).expect("solve");
 
         let stale = solver.state().dy[0];
-        BreakpointRestarter::new(&prepared, &problem.ic_options)
+        BreakpointRestarter::new(&problem.ic_options)
             .restart(&mut solver, 2.0)
             .expect("restart");
 
@@ -2286,7 +2266,7 @@ mod tests {
         };
         let state = solver.state();
         let stale = residual(lane(state.y), lane(state.dy));
-        BreakpointRestarter::new(&prepared, &problem.ic_options)
+        BreakpointRestarter::new(&problem.ic_options)
             .restart(&mut solver, 2.0)
             .expect("restart");
 
