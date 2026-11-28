@@ -249,6 +249,10 @@ class TestReadsAfterACurrentStep:
         grid = np.union1d(np.linspace(0, 2700, 100), reads)
         reference = self._solve(t_interp=grid, rtol=1e-10, atol=1e-12)
 
-        error = solution["Voltage [V]"](reads) - reference["Voltage [V]"](reads)
         # 2.4 mV with the consistent algebraic slope; 54.5 mV with diffsol's own
-        assert np.max(np.abs(error)) < 4e-3
+        np.testing.assert_allclose(
+            solution["Voltage [V]"](reads),
+            reference["Voltage [V]"](reads),
+            rtol=0,
+            atol=4e-3,
+        )
