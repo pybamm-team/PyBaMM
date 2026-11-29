@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
 
-use pybamm_core::{DiffTarget, JacobianData, JacobianScratch};
+use pybamm_core::{JacobianData, JacobianScratch, Wrt};
 
 use crate::arrays::RealVector;
 use crate::errors::InvalidInputError;
@@ -146,8 +146,8 @@ impl CompiledJacobian {
     #[getter]
     fn wrt(&self) -> &'static str {
         match self.data.wrt() {
-            DiffTarget::States => "y",
-            DiffTarget::Params => "p",
+            Wrt::States => "y",
+            Wrt::Params => "p",
         }
     }
 

@@ -2076,6 +2076,7 @@ mod tests {
     use super::*;
     use crate::eval::CompiledExpr;
     use crate::node::{ArrayData, Shape};
+    use crate::tangent::{Wrt, tangent_wrt};
 
     #[test]
     #[should_panic(expected = "outside a branch block reads buffer element")]
@@ -2462,7 +2463,7 @@ mod tests {
         let first = arena.alloc(Node::MatMul(matrix, y));
         let second = arena.alloc(Node::MatMul(matrix, sin_y));
         let sum = arena.alloc(Node::Add(first, second));
-        let tangent = crate::tangent::tangent_wrt_states(&mut arena, sum);
+        let tangent = tangent_wrt(&mut arena, sum, Wrt::States);
         let root = arena.alloc(Node::Concat(vec![sum, tangent]));
 
         let compiled = CompiledExpr::new(DagRef::new(&arena, root));
@@ -2669,7 +2670,7 @@ mod tests {
             x = arena.alloc(Node::Sin(x));
         }
         let mut tangent = Dag::new(arena, x);
-        tangent.rewrite_in_place(crate::tangent::tangent_wrt_states);
+        tangent.rewrite_in_place(|arena, node| tangent_wrt(arena, node, Wrt::States));
         let (ir, split) = TypedIr::from_dag_split_eval(tangent.as_ref());
         assert_eq!(ir.buffer_size() - split.primal_buffer_size, 8);
 

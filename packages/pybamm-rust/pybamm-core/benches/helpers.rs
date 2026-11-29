@@ -2,7 +2,16 @@
 #![allow(dead_code)]
 
 use pybamm_core::node::{CsrData, Shape};
-use pybamm_core::{Arena, DagRef, Node, NodeId, TypedIr, infer_sizes};
+use pybamm_core::{
+    Arena, DagRef, Node, NodeId, SimplifiedRoots, TypedIr, ValidatedRoots, infer_sizes,
+};
+
+/// `root` of `arena` validated and simplified, as a model's roots are.
+pub fn simplified(arena: &Arena, root: NodeId) -> SimplifiedRoots {
+    ValidatedRoots::new(arena, &[root])
+        .expect("a valid root")
+        .simplify()
+}
 
 pub fn build_coupled(arena: &mut Arena, n_states: usize) -> NodeId {
     let mut terms = Vec::new();

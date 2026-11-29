@@ -760,11 +760,11 @@ fn classify_node(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::derivation::tangent_graph;
+    use crate::derivation::tangent_of_unsimplified;
     use crate::eval::{SplitCompiledExpr, TangentInputs};
     use crate::node::{ArrayData, CsrData, Shape};
     use crate::sparsity::detect_sparsity_per_output;
-    use crate::tangent::tangent_wrt_states;
+    use crate::tangent::Wrt;
 
     fn classify_states(
         arena: &Arena,
@@ -772,7 +772,7 @@ mod tests {
         n_rows: usize,
         n_states: usize,
     ) -> (CsrPattern, Vec<bool>, Vec<(usize, f64)>) {
-        let tangent = tangent_graph(DagRef::new(arena, root), tangent_wrt_states);
+        let tangent = tangent_of_unsimplified(DagRef::new(arena, root), Wrt::States);
         let pattern = detect_sparsity_per_output(DagRef::new(arena, root), n_rows, n_states);
         let (varying, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
         (pattern, varying, entries)
@@ -928,7 +928,7 @@ mod tests {
     /// Assert every folded entry of `root`'s Jacobian equals the tangent sweep bit for bit.
     fn assert_folds_match_the_tape(arena: &Arena, root: NodeId, y_values: &[f64]) {
         let n = y_values.len();
-        let tangent = tangent_graph(DagRef::new(arena, root), tangent_wrt_states);
+        let tangent = tangent_of_unsimplified(DagRef::new(arena, root), Wrt::States);
         let pattern = detect_sparsity_per_output(DagRef::new(arena, root), n, n);
         let (_, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
 

@@ -185,7 +185,7 @@ impl CompiledModel {
         };
         Py::new(
             py,
-            CompiledFunction::from_shared(py, expr, self.graph.clone_ref(py), root, metadata)?,
+            CompiledFunction::from_shared(expr, self.graph.clone_ref(py), root, metadata),
         )
     }
 

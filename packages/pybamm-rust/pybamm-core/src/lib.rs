@@ -46,7 +46,7 @@ mod zero_propagate;
 pub mod solver;
 
 pub use arena::{Arena, Dag, DagRef, NodeId, ReadExtents, resolve_state_count};
-pub use derivation::{Simplified, SimplifiedRoots, ValidatedRoots, Wrt};
+pub use derivation::{Simplified, SimplifiedRoots, ValidatedRoots};
 pub use error::CoreError;
 pub use eval::{CompiledExpr, SplitCompiledExpr, TangentInputs};
 pub use eval_batch::BatchEvalError;
@@ -64,5 +64,5 @@ pub use simplify::{cse, dce, simplify};
 #[cfg(feature = "serialize")]
 pub use snapshot::DagSnapshot;
 pub use sparsity::{CsrPattern, detect_sparsity_per_output};
-pub use tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states};
+pub use tangent::{Wrt, tangent_wrt};
 pub use zero_propagate::zero_propagate;

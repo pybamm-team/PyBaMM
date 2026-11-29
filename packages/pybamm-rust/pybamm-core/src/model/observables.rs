@@ -298,6 +298,23 @@ mod tests {
         assert_eq!(out, [3.0, 6.0]);
     }
 
+    /// An event's `y_dot` read that simplifying drops leaves a tape a solve can run.
+    #[test]
+    fn an_event_reads_y_dot_only_if_its_tape_does() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let rhs = arena.alloc(Node::Neg(y));
+        let y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 1 });
+        let zero = arena.alloc(Node::Scalar(0.0));
+        let dropped = arena.alloc(Node::Mul(zero, y_dot));
+        let event = arena.alloc(Node::Add(y, dropped));
+        let events = [event];
+        let options = observing(ObservableKind::Events, &events);
+        let model = try_compile_with(&arena, rhs, identity_mass_matrix(1), 1, 0, options)
+            .expect("an event may read y_dot");
+        assert_eq!(model.events_read_y_dot(), [false]);
+    }
+
     #[test]
     fn an_output_past_the_declared_state_count_is_rejected() {
         let mut arena = Arena::new();

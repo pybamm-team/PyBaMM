@@ -12,7 +12,7 @@ use crate::ir::{
 };
 use crate::node::{InterpolantData, NdInterpolantData};
 use crate::products::{CsrProduct, DenseProduct};
-use crate::tangent::DiffTarget;
+use crate::tangent::Wrt;
 use crate::tangent_batch;
 
 /// `match $op`, expanding `$body` in each arm with `$f` bound to that arm's function.
@@ -614,13 +614,13 @@ pub struct TangentInputs<'a> {
 impl<'a> TangentInputs<'a> {
     /// `seed` as the tangent of whichever of the states or parameters `wrt` names.
     #[inline]
-    pub const fn along(wrt: DiffTarget, seed: &'a [f64]) -> Self {
+    pub const fn along(wrt: Wrt, seed: &'a [f64]) -> Self {
         match wrt {
-            DiffTarget::States => Self {
+            Wrt::States => Self {
                 dy: Some(seed),
                 dp: None,
             },
-            DiffTarget::Params => Self {
+            Wrt::Params => Self {
                 dy: None,
                 dp: Some(seed),
             },

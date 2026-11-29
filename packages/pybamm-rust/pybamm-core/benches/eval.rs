@@ -4,12 +4,12 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use helpers::{build_coupled, identity_mass_matrix};
+#[cfg(feature = "serialize")]
+use pybamm_core::DagSnapshot;
 use pybamm_core::{
     Arena, CompiledExpr, CompiledModel, CompiledModelOptions, DagRef, Node, NodeId, PackedWidth,
-    SplitCompiledExpr, TangentInputs, simplify, tangent_wrt_states,
+    SplitCompiledExpr, TangentInputs, Wrt, simplify, tangent_wrt,
 };
-#[cfg(feature = "serialize")]
-use pybamm_core::{DagSnapshot, ValidatedRoots};
 
 fn build_simple_expression(arena: &mut Arena, n_states: usize) -> NodeId {
     let y = arena.alloc(Node::StateVector {
@@ -58,7 +58,7 @@ fn bench_jvp(c: &mut Criterion) {
     for n in [50, 100, 200, 500, 1000, 2000] {
         let mut arena = Arena::new();
         let root = build_coupled(&mut arena, n);
-        let jvp_root = tangent_wrt_states(&mut arena, root);
+        let jvp_root = tangent_wrt(&mut arena, root, Wrt::States);
         let dag = DagRef::new(&arena, jvp_root);
         let y: Vec<f64> = (0..n).map(|i| (i as f64) * 0.01).collect();
         let seeds: Vec<Vec<f64>> = (0..DIRECTIONS)
@@ -127,12 +127,12 @@ fn bench_jacobian_symbolic(c: &mut Criterion) {
             b.iter(|| {
                 let mut a = Arena::new();
                 let r = build_simple_expression(&mut a, black_box(n));
-                let jac = tangent_wrt_states(&mut a, r);
+                let jac = tangent_wrt(&mut a, r, Wrt::States);
                 let _jac = simplify(&mut a, jac);
             });
         });
 
-        let jac_root = tangent_wrt_states(&mut arena, root);
+        let jac_root = tangent_wrt(&mut arena, root, Wrt::States);
         let jac_root = simplify(&mut arena, jac_root);
         let expr = CompiledExpr::new(DagRef::new(&arena, jac_root));
         let mut scratch = vec![0.0; expr.scratch_len()];
@@ -205,9 +205,8 @@ fn bench_real_model_eval(c: &mut Criterion) {
     for fixture in helpers::FIXTURES {
         let snap = DagSnapshot::from_bytes(fixture.bytes).expect("fixture decodes");
         // The rhs tape the solvers run, compiled as `CompiledModel::new` compiles it.
-        let rhs =
-            ValidatedRoots::new(snap.dag().arena(), &[snap.dag().root()]).expect("a valid fixture");
-        let compiled = rhs.simplify().root(0).primal();
+        let rhs = helpers::simplified(snap.dag().arena(), snap.dag().root());
+        let compiled = rhs.root(0).primal();
         let mut scratch = vec![0.0; compiled.scratch_len()];
         let (y, inputs) = helpers::fixture_state(snap.n_states, snap.packed_input_width.get());
 

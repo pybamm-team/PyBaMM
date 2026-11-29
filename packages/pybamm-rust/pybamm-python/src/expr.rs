@@ -871,7 +871,6 @@ impl ExprGraph {
                 InvalidInputError::new_err("compile_outputs requires at least one output").into(),
             );
         }
-        slf.get().read(py)?.check_supported(ids.iter().copied())?;
         crate::compiled_function::CompiledFunction::build_outputs(
             py, slf, names, ids, name, n_states,
         )

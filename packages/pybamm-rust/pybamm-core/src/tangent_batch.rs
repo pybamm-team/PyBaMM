@@ -530,7 +530,7 @@ pub mod tests {
     use super::*;
     use crate::arena::{Arena, DagRef, NodeId};
     use crate::node::Node;
-    use crate::tangent::{tangent_wrt_params, tangent_wrt_states};
+    use crate::tangent::{Wrt, tangent_wrt};
 
     /// `[sum_i p_i * y0, sum_i exp(p_i * y1), p0 * sin(p1 * y0)]` over `n_params` parameters.
     pub fn parametric_rhs(arena: &mut Arena, n_params: usize) -> NodeId {
@@ -570,8 +570,8 @@ pub mod tests {
     fn a_tape_seeding_states_and_parameters_does_not_batch() {
         let mut arena = Arena::new();
         let root = parametric_rhs(&mut arena, 2);
-        let by_states = tangent_wrt_states(&mut arena, root);
-        let by_params = tangent_wrt_params(&mut arena, root);
+        let by_states = tangent_wrt(&mut arena, root, Wrt::States);
+        let by_params = tangent_wrt(&mut arena, root, Wrt::Params);
         let both = arena.alloc(Node::Add(by_states, by_params));
         let expr = SplitCompiledExpr::compile(DagRef::new(&arena, both));
         assert!(!expr.is_batchable());

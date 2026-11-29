@@ -12,8 +12,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
 
 use pybamm_core::{
-    BatchEvalError, CompiledExpr, DiffTarget, JacobianData, NodeId, ReadExtents, TangentInputs,
-    ValidatedRoots, infer_sizes,
+    BatchEvalError, CompiledExpr, JacobianData, NodeId, TangentInputs, ValidatedRoots, Wrt,
 };
 
 use crate::arrays::{RealMatrix, RealOutput, RealVector, column_major};
@@ -134,8 +133,7 @@ impl CompiledFunction {
         let g = graph.get().read(py)?;
         // A reachable copy, so simplifying leaves the retained graph untouched.
         let source = ValidatedRoots::new(g.arena(), &[root])?;
-        // Scan before simplifying, which can shrink the reachable state extent.
-        let reads = ReadExtents::scan(g.arena(), root);
+        let (reads, output_len) = (source.reads(0), source.output_len(0));
         let n_states = resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
         let params = g.registry_at(vp_len, &reads)?;
         drop(g);
@@ -144,7 +142,7 @@ impl CompiledFunction {
             params,
             n_states,
             uses_y_dot: reads.y_dot.is_some(),
-            output_len: expr.output_len(),
+            output_len,
             name,
         };
         Ok(Self {
@@ -173,37 +171,27 @@ impl CompiledFunction {
         let (root, lens) = {
             let mut g = graph.get().write(py)?;
             // Checked before the concat exists, so a refused call leaves the graph as it was.
-            let reads = ReadExtents::scan_all(g.arena(), ids.iter().copied());
+            let outputs = ValidatedRoots::new(g.arena(), &ids)?;
+            let reads = outputs.reads_any();
             resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
+            let lens = (0..ids.len()).map(|index| outputs.output_len(index));
             // Kept in the graph, which `_rebuild` and the derivatives compile from.
-            let root = g.concat_of(&ids);
-            // The concat tape only reports the total length; one size pass covers every output.
-            let sizes = infer_sizes(g.arena(), &g.arena().topological_order(root));
-            drop(g);
-            (root, ids.iter().map(|id| sizes[id.index()]).collect())
+            (g.concat_of(&ids), lens.collect())
         };
         let mut this = Self::build(py, graph, root, name, n_states_override, None)?;
         this.layout = Some(OutputLayout::new(names, lens, this.metadata.output_len)?);
         Ok(this)
     }
 
-    /// A view sharing an already compiled `expr`, described by `metadata`, whose state extent
-    /// must fit in `metadata.n_states`.
+    /// A view sharing `expr`, which a model compiled from `root` over `metadata.n_states`
+    /// states once it refused a root reading past them.
     pub(crate) fn from_shared(
-        py: Python<'_>,
         expr: Arc<CompiledExpr>,
         graph: Py<ExprGraph>,
         root: NodeId,
         metadata: FunctionMetadata,
-    ) -> PyResult<Self> {
-        let reads = ReadExtents::scan(graph.get().read(py)?.arena(), root);
-        // Bundle views carry the full system width, which must cover what the root reads.
-        resolve_n_states(
-            reads.n_states(),
-            Some(metadata.n_states),
-            metadata.name.as_deref(),
-        )?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             expr,
             metadata,
             pool: ScratchPool::default(),
@@ -214,7 +202,7 @@ impl CompiledFunction {
             tangent_p: PyOnceLock::new(),
             jac_y: PyOnceLock::new(),
             jac_p: PyOnceLock::new(),
-        })
+        }
     }
 
     /// Evaluate at one point into `out`, after checking every argument's length.
@@ -253,14 +241,14 @@ impl CompiledFunction {
     }
 
     /// The tangent tape and scratch pool for `wrt`, derived on first use.
-    fn tangent_entry(&self, py: Python<'_>, wrt: DiffTarget) -> PyResult<&TangentEntry> {
+    fn tangent_entry(&self, py: Python<'_>, wrt: Wrt) -> PyResult<&TangentEntry> {
         let cell = match wrt {
-            DiffTarget::States => &self.tangent_y,
-            DiffTarget::Params => &self.tangent_p,
+            Wrt::States => &self.tangent_y,
+            Wrt::Params => &self.tangent_p,
         };
         cell.get_or_try_init(py, || {
             let source = self.source(py)?;
-            let expr = py.detach(|| source.simplify().root(0).tangent_tape(wrt.into()));
+            let expr = py.detach(|| source.simplify().root(0).tangent_tape(wrt));
             Ok(TangentEntry {
                 expr,
                 pool: ScratchPool::default(),
@@ -279,11 +267,11 @@ impl CompiledFunction {
         Ok(ValidatedRoots::new(g.arena(), &[self.root])?)
     }
 
-    /// `wrt` as a differentiation target: `"y"` or `"p"`.
-    fn diff_target(&self, wrt: &str) -> PyResult<DiffTarget> {
+    /// `wrt` as what a derivative is taken with respect to: `"y"` or `"p"`.
+    fn parse_wrt(&self, wrt: &str) -> PyResult<Wrt> {
         match wrt {
-            "y" => Ok(DiffTarget::States),
-            "p" => Ok(DiffTarget::Params),
+            "y" => Ok(Wrt::States),
+            "p" => Ok(Wrt::Params),
             other => Err(InvalidInputError::new_err(format!(
                 "{}: wrt must be 'y' or 'p', got {other:?}",
                 self.metadata.display_name()
@@ -483,9 +471,9 @@ impl CompiledFunction {
             self.metadata.check_vp(vp.len())?;
         }
 
-        let ty = self.tangent_entry(py, DiffTarget::States)?;
+        let ty = self.tangent_entry(py, Wrt::States)?;
         let tp = vp
-            .map(|_| self.tangent_entry(py, DiffTarget::Params))
+            .map(|_| self.tangent_entry(py, Wrt::Params))
             .transpose()?;
         let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
         let out = release::detach_if_long(py, slots, || {
@@ -523,23 +511,21 @@ impl CompiledFunction {
     #[pyo3(signature = (wrt = "y"))]
     fn jacobian(&self, py: Python<'_>, wrt: &str) -> PyResult<Py<CompiledJacobian>> {
         self.metadata.reject_y_dot("jacobian")?;
-        let wrt = self.diff_target(wrt)?;
+        let wrt = self.parse_wrt(wrt)?;
         let cell = match wrt {
-            DiffTarget::States => &self.jac_y,
-            DiffTarget::Params => &self.jac_p,
+            Wrt::States => &self.jac_y,
+            Wrt::Params => &self.jac_p,
         };
         cell.get_or_try_init(py, || {
             let source = self.source(py)?;
-            let n_rows = self.metadata.output_len;
             let data = py.detach(|| {
                 let roots = source.simplify();
-                let simplified = roots.root(0).dag();
                 match wrt {
-                    DiffTarget::States => {
-                        JacobianData::new_wrt_states(simplified, n_rows, self.metadata.n_states)
+                    Wrt::States => {
+                        JacobianData::new_wrt_states(roots.root(0), self.metadata.n_states)
                     },
-                    DiffTarget::Params => {
-                        JacobianData::new_wrt_params(simplified, n_rows, self.metadata.vp_len())
+                    Wrt::Params => {
+                        JacobianData::new_wrt_params(roots.root(0), self.metadata.vp_len())
                     },
                 }
             });
@@ -615,9 +601,9 @@ impl CompiledFunction {
         }
         let (y_cols, vy_cols) = (y_traj.columns(), vy_traj.columns());
 
-        let ty = self.tangent_entry(py, DiffTarget::States)?;
+        let ty = self.tangent_entry(py, Wrt::States)?;
         let tp = vp
-            .map(|_| self.tangent_entry(py, DiffTarget::Params))
+            .map(|_| self.tangent_entry(py, Wrt::Params))
             .transpose()?;
 
         let out_len = self.metadata.output_len;

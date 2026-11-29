@@ -11,7 +11,7 @@ use pybamm_core::inspect::{
     EvalPoint, Stage, StagedGraph, is_matrix, node_values, summarise, summarise_tape,
 };
 use pybamm_core::ir::Slot;
-use pybamm_core::tangent::DiffTarget;
+use pybamm_core::tangent::Wrt;
 use pybamm_core::{NodeId, ReadExtents, TangentInputs};
 
 use crate::arrays::RealVector;
@@ -22,8 +22,8 @@ use crate::expr::check_lengths;
 const STAGES: [(&str, Stage); 4] = [
     ("built", Stage::Built),
     ("simplified", Stage::Simplified),
-    ("jvp_y", Stage::Tangent(DiffTarget::States)),
-    ("jvp_p", Stage::Tangent(DiffTarget::Params)),
+    ("jvp_y", Stage::Tangent(Wrt::States)),
+    ("jvp_p", Stage::Tangent(Wrt::Params)),
 ];
 
 /// The stage `name` names.
