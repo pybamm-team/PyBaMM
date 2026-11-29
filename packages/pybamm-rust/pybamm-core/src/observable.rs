@@ -7,6 +7,7 @@ use crate::eval::CompiledExpr;
 use crate::params::ParamIdx;
 use crate::tangent::Wrt;
 use crate::tangent_sweep::{Seeding, SweepLanes, TangentSweep};
+use crate::trajectory::{Points, TrajectoryScratch, TrajectoryTape};
 
 /// Which family of observables a caller means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +161,7 @@ impl ObservableSet {
             .unwrap_or(0);
         ObservableScratch {
             tape: vec![0.0; tape_len],
-            batch: Vec::new(),
+            trajectory: TrajectoryScratch::default(),
             lanes: SweepLanes::default(),
         }
     }
@@ -177,61 +178,50 @@ impl ObservableSet {
         inputs: &[f64],
         out: &mut [f64],
     ) {
-        let mut offset = 0;
-        for (expr, len) in self.primal_tapes() {
+        if let Some(expr) = self.primal() {
             let result = expr.eval(&mut scratch.tape, t, y, y_dot, inputs);
-            out[offset..offset + len].copy_from_slice(&result[..len]);
-            offset += len;
+            out[..self.total_len].copy_from_slice(&result[..self.total_len]);
         }
     }
 
-    /// Batch-evaluate the whole family over `k` trajectory points.
+    /// Evaluate the whole family at every point into `out`, `(total_len, points.len())`
+    /// column-major, matching one `eval_all` per point bitwise.
     ///
-    /// `y_cols` is `(n_states, k)` and `out` `(total_len, k)`, both F-contiguous.
-    /// Results match `k` `eval_all` calls bitwise.
-    #[allow(clippy::too_many_arguments)]
+    /// # Panics
+    /// On a family that reads `y_dot`.
     pub fn eval_batch(
         &self,
         scratch: &mut ObservableScratch,
-        k: usize,
-        ts: &[f64],
-        y_cols: &[f64],
-        n_states: usize,
+        points: Points<'_>,
         inputs: &[f64],
         out: &mut [f64],
     ) {
-        let ObservableScratch { tape, batch, .. } = scratch;
-        let y_cols = &y_cols[..k * n_states];
-        let n_total = self.total_len;
-        let mut offset = 0;
-        for (expr, len) in self.primal_tapes() {
-            let needed = expr.scratch_len() * k;
-            if batch.len() < needed {
-                batch.resize(needed, 0.0);
-            }
-            match expr.eval_batch(&mut batch[..needed], k, ts, y_cols, n_states, inputs) {
-                Ok(result) => scatter_lane_minor(result, k, n_total, offset, len, out),
-                Err(_) => {
-                    for lane in 0..k {
-                        let y = &y_cols[lane * n_states..(lane + 1) * n_states];
-                        let result = expr.eval(tape, ts[lane], y, &[], inputs);
-                        out[lane * n_total + offset..lane * n_total + offset + len]
-                            .copy_from_slice(&result[..len]);
-                    }
-                },
-            }
-            offset += len;
+        if let Some(tape) = self.trajectory() {
+            tape.eval(&mut scratch.trajectory, points, inputs, out);
         }
     }
 
-    /// The tapes that evaluate the family, each with its output length: the fused tape alone,
-    /// or one per item in root order.
-    fn primal_tapes(&self) -> impl Iterator<Item = (&CompiledExpr, usize)> {
-        let fused = self.fused.as_ref().map(|expr| (expr, self.total_len));
-        let items: &[Arc<CompiledExpr>] = if fused.is_some() { &[] } else { &self.items };
-        fused
-            .into_iter()
-            .chain(items.iter().map(|expr| (&**expr, expr.output_len())))
+    /// Points each walk of [`eval_batch`](Self::eval_batch) carries.
+    ///
+    /// # Panics
+    /// On a family that reads `y_dot`.
+    #[cfg(feature = "diffsol")]
+    pub fn batch_lanes(&self) -> usize {
+        self.trajectory().map_or(1, TrajectoryTape::lanes)
+    }
+
+    /// The one tape that evaluates the family: the fused tape, or the only item's.
+    fn primal(&self) -> Option<&CompiledExpr> {
+        self.fused
+            .as_ref()
+            .or_else(|| self.items.first().map(|expr| &**expr))
+    }
+
+    /// [`primal`](Self::primal) walking several points at once.
+    fn trajectory(&self) -> Option<TrajectoryTape<'_>> {
+        let refused = "a family evaluated along a trajectory reads no y_dot";
+        self.primal()
+            .map(|expr| TrajectoryTape::new(expr).expect(refused))
     }
 
     /// Compute `dH/dp . v` into `out`; `dp` is `v` scattered to registration indices.
@@ -319,30 +309,13 @@ impl ObservableSet {
     }
 }
 
-/// Scatter lane-minor `result[row * k + lane]` into rows `offset..offset + len` of
-/// F-contiguous `out`.
-fn scatter_lane_minor(
-    result: &[f64],
-    k: usize,
-    n_total: usize,
-    offset: usize,
-    len: usize,
-    out: &mut [f64],
-) {
-    for row in 0..len {
-        for (lane, &v) in result[row * k..(row + 1) * k].iter().enumerate() {
-            out[lane * n_total + offset + row] = v;
-        }
-    }
-}
-
 /// Per-solve mutable buffers for one [`ObservableSet`]; concurrent evaluations need one each.
 #[derive(Debug, Default)]
 pub struct ObservableScratch {
     /// Sized for the family's widest tape; each evaluation runs one whole tape, so all share it.
     tape: Vec<f64>,
-    /// Lane-scaled buffer for [`ObservableSet::eval_batch`], grown on demand.
-    batch: Vec<f64>,
+    /// Working space for [`ObservableSet::eval_batch`].
+    trajectory: TrajectoryScratch,
     /// Lane-minor buffers of the batched `dH/dp` and `dH/dy` walks.
     lanes: SweepLanes,
 }
@@ -352,7 +325,7 @@ impl ObservableScratch {
     /// Overwrite every buffer with `value`, as an unwound call could leave them.
     pub fn poison(&mut self, value: f64) {
         self.tape.fill(value);
-        crate::test_support::poison_grown(&mut self.batch, value);
+        self.trajectory.poison(value);
         self.lanes.poison(value);
     }
 }
@@ -914,20 +887,6 @@ mod tests {
     }
 
     #[test]
-    fn eval_batch_reads_only_the_states_it_is_told_of() {
-        // Trailing values past `k * n_states` used to shift the batched path's lanes.
-        let (_arena, set) = build_pair();
-        let mut scratch = set.create_scratch();
-        let (ts, inputs) = ([0.0, 1.0], [7.0]);
-        let exact = [3.0, 5.0, 1.0, 2.0];
-        let padded = [3.0, 5.0, 1.0, 2.0, -4.0, 0.5];
-        let (mut want, mut got) = ([0.0; 4], [0.0; 4]);
-        set.eval_batch(&mut scratch, 2, &ts, &exact, 2, &inputs, &mut want);
-        set.eval_batch(&mut scratch, 2, &ts, &padded, 2, &inputs, &mut got);
-        assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits));
-    }
-
-    #[test]
     fn eval_batch_matches_a_loop_of_eval_all() {
         let (_arena, set) = build_pair();
         let mut scratch = set.create_scratch();
@@ -936,7 +895,8 @@ mod tests {
         let y_cols = [3.0, 5.0, 1.0, 2.0, -4.0, 0.5];
 
         let mut batched = [0.0; 6];
-        set.eval_batch(&mut scratch, 3, &ts, &y_cols, 2, &inputs, &mut batched);
+        let points = Points::new(&ts, &y_cols, 2);
+        set.eval_batch(&mut scratch, points, &inputs, &mut batched);
 
         for lane in 0..3 {
             let mut expected = [0.0; 2];
