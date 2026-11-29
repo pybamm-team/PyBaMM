@@ -162,12 +162,6 @@ pub enum CoreError {
     #[error("input parameter index {index} leaves no room below u32::MAX")]
     ParamIndexRange { index: usize },
 
-    /// An observable's graph puts a parameter the model registered at another packed slot.
-    #[error(
-        "input parameter index {index} sits at another packed slot in the observables' graph than in the model's"
-    )]
-    ObservableParamSlot { index: usize },
-
     #[error("algebraic variable index {index} is out of range for n_states={n_states}")]
     AlgebraicVariableIndex { index: usize, n_states: usize },
 

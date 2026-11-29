@@ -14,7 +14,7 @@ pub(crate) mod test_fixtures;
 
 use std::sync::Arc;
 
-use crate::arena::{DagRef, NodeId, ReadExtents, resolve_state_count};
+use crate::arena::{Arena, DagRef, NodeId, ReadExtents, resolve_state_count};
 use crate::derivation::{Simplified, ValidatedRoots, Wrt};
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
@@ -26,9 +26,10 @@ use crate::sparsity::CsrPattern;
 use crate::tangent_sweep::{SweepLanes, TangentSweep};
 
 pub use algebraic::AlgebraicBlock;
-use algebraic::AlgebraicScratch;
+use algebraic::{AlgebraicScratch, verify_algebraic_block};
 pub use mass::StateKinds;
 use mass::{MassKind, classify_mass_matrix};
+use sens::{compile_sensitivities, verify_sensitivities};
 
 /// Compile-time Jacobian-assembly statistics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,12 +71,20 @@ pub struct AlgebraicBlockSpec<'a> {
 }
 
 /// Optional artifacts to compile with a model; the default asks for none.
+///
+/// Every root is a node of the rhs's arena.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CompiledModelOptions<'a> {
     /// Registration indices to compile `df/dp` for, in sensitivity column order.
     pub sensitivities: &'a [ParamIdx],
     /// An algebraic sub-block to compile for consistent initialisation.
     pub algebraic: Option<AlgebraicBlockSpec<'a>>,
+    /// Output variables `H(t, y; p)`; with sensitivities, they also compile `dH/dy` and `dH/dp`.
+    pub outputs: &'a [NodeId],
+    /// Event functions `g(t, y, y_dot; p)`, the only roots that may read `y_dot`.
+    pub events: &'a [NodeId],
+    /// The upsampling output `u(t, y; p)`, which places output times.
+    pub upsampling: Option<NodeId>,
 }
 
 /// Panic message for a [`Workspace`] handed to a model other than the one that created it.
@@ -140,8 +149,6 @@ pub struct CompiledModel {
     input_width: PackedWidth,
     /// Registration-index space: where each parameter sits in `inputs`.
     params: ParamRegistry,
-    /// Registration extent the tangent tapes index `dp` by, widened by later observables.
-    param_extent: usize,
     /// `jac`'s entries on the merged CSC, which also carries the mass pattern's slots.
     jac_layout: JacobianLayout,
     mass_to_csc_map: Vec<usize>,
@@ -154,7 +161,7 @@ pub struct CompiledModel {
     time_derivative: Option<CompiledExpr>,
     /// Output variables H(t, y; p) and their tangent tapes.
     outputs: ObservableSet,
-    /// Event functions g(t, y; p), fused into one tape when there are two or more.
+    /// Event functions `g(t, y, y_dot; p)`, fused into one tape when there are two or more.
     events: ObservableSet,
     /// The upsampling output u(t, y; p), with no tangent tapes.
     upsampling: ObservableSet,
@@ -165,10 +172,12 @@ impl CompiledModel {
     /// Compile `M y' = f(t, y; p)` with `rhs` as `f`, plus what `options` asks for.
     ///
     /// `rhs` and any algebraic residual are simplified together, once, and every tape, Jacobian
-    /// and `df/dp` derives from that graph, so they agree with each other.
+    /// and `df/dp` derives from that graph, so they agree with each other. Each observable
+    /// family is simplified the same way, apart.
     ///
-    /// Refuses a graph [`validate`](crate::validate) rejects, declared sizes below what the
-    /// graph reads, a mass matrix that is not a canonical `n_states x n_states` CSR, and
+    /// Refuses, before anything compiles: a graph [`validate`](crate::validate) rejects,
+    /// declared sizes below what the graph reads, `y_dot` read outside an event, an `rhs` not
+    /// `n_states` long, a mass matrix that is not a canonical `n_states x n_states` CSR, and
     /// sensitivity or algebraic specs the model cannot honour.
     pub fn new(
         rhs: DagRef<'_>,
@@ -177,14 +186,21 @@ impl CompiledModel {
         input_width: PackedWidth,
         options: CompiledModelOptions<'_>,
     ) -> Result<Self, CoreError> {
+        let arena = rhs.arena();
         let residual = options.algebraic.as_ref().map(|spec| spec.residual);
         // The algebraic residual mostly reuses the rhs's nodes, so both simplify in one pass.
-        let roots: Vec<NodeId> = std::iter::once(rhs.root()).chain(residual).collect();
-        let roots = ValidatedRoots::new(rhs.arena(), &roots)?;
-        let params = verify_widths(rhs, n_states, input_width)?;
-        if let Some(residual) = residual {
-            verify_state_extent(DagRef::new(rhs.arena(), residual), n_states, false)?;
-        }
+        let model_roots: Vec<NodeId> = std::iter::once(rhs.root()).chain(residual).collect();
+        let upsampling = options.upsampling.as_slice();
+        let [roots, outputs, events, upsampling_roots] = ValidatedRoots::families(
+            arena,
+            [&model_roots, options.outputs, options.events, upsampling],
+        )?;
+        let without_y_dot = model_roots.iter().chain(options.outputs).chain(upsampling);
+        verify_state_extent(arena, without_y_dot, n_states, false)?;
+        verify_state_extent(arena, options.events, n_states, true)?;
+        // Whole-arena, so `inputs` and `dp` span an input only an observable reads.
+        let params = ParamRegistry::from_arena(arena)?;
+        resolve_input_width(Some(input_width), params.packed_width())?;
         let mass_shape = mass_matrix.shape();
         if mass_shape.rows != n_states || mass_shape.cols != n_states {
             return Err(CoreError::MassMatrixShape {
@@ -193,71 +209,69 @@ impl CompiledModel {
                 n_states,
             });
         }
-        // Up front, so a mass row whose column indices repeat or are unsorted fails before the
-        // Jacobian build; the CSR/CSC slot maps need them strictly ascending.
+        // The CSR/CSC slot maps need each mass row's column indices strictly ascending.
         let mass_sparsity = CsrPattern::try_from(&mass_matrix)?;
-        let roots = roots.simplify();
-        let simplified = roots.root(0);
-        let primal_expr = simplified.primal();
-        let n_outputs = primal_expr.output_len();
-        if n_outputs != n_states {
+        if roots.output_len(0) != n_states {
             return Err(CoreError::ResidualLength {
-                got: n_outputs,
+                got: roots.output_len(0),
                 n_states,
             });
         }
+        verify_sensitivities(&params, options.sensitivities)?;
+        let state_kinds = StateKinds::from_mass_matrix(&mass_matrix);
+        if let Some(spec) = options.algebraic {
+            let n_rows = roots.output_len(1);
+            verify_algebraic_block(&state_kinds, n_states, n_rows, spec.variable_indices)?;
+        }
 
+        let roots = roots.simplify();
+        let simplified = roots.root(0);
+        let primal_expr = simplified.primal();
+        debug_assert_eq!(
+            primal_expr.output_len(),
+            n_states,
+            "simplifying kept f's width"
+        );
         let jac = Arc::new(JacobianData::new_wrt_states(
             simplified.dag(),
-            n_outputs,
+            n_states,
             n_states,
         ));
-
         let mut sparsity = jac.sparsity().clone();
         sparsity.merge_with(&mass_sparsity);
-
         let csc_sparsity = CscPattern::from(&sparsity);
         let mass_to_csc_map = csc_sparsity.slots_of(&mass_sparsity);
         let jac_layout = jac.layout_in(&csc_sparsity);
+        let sens = compile_sensitivities(simplified, options.sensitivities);
+        let time_derivative = Self::compile_time_derivative(simplified, &state_kinds);
+        let algebraic = options
+            .algebraic
+            .map(|spec| AlgebraicBlock::compile(roots.root(1), n_states, spec.variable_indices));
+        // Output sensitivities need `dH/dy` and `dH/dp`; events only locate roots and the
+        // upsampling output only places output times, so they get none.
+        let outputs = ObservableSet::compile(outputs, sens.is_some());
 
-        let primal_expr = Arc::new(primal_expr);
-        let state_kinds = StateKinds::from_mass_matrix(&mass_matrix);
-        let mass_kind = classify_mass_matrix(&mass_matrix);
-
-        let mut model = Self {
-            primal_expr,
+        Ok(Self {
+            primal_expr: Arc::new(primal_expr),
             jac,
+            mass_kind: classify_mass_matrix(&mass_matrix),
             mass_matrix,
-            mass_kind,
             sparsity,
             csc_sparsity,
             n_states,
             input_width,
-            param_extent: params.index_extent(),
             params,
             jac_layout,
             mass_to_csc_map,
             state_kinds,
-            sens: None,
-            sens_param_indices: Vec::new(),
-            time_derivative: None,
-            outputs: ObservableSet::default(),
-            events: ObservableSet::default(),
-            upsampling: ObservableSet::default(),
-            algebraic: None,
-        };
-        model.compile_sensitivities(simplified, options.sensitivities)?;
-        model.compile_time_derivative(simplified);
-        if let Some(spec) = options.algebraic {
-            model.compile_algebraic_block(roots.root(1), spec.variable_indices)?;
-        }
-        Ok(model)
-    }
-
-    /// Whether `df/dp` was compiled, and with it the outputs' tangent tapes.
-    #[inline]
-    const fn has_sensitivities(&self) -> bool {
-        self.sens.is_some()
+            sens,
+            sens_param_indices: options.sensitivities.to_vec(),
+            time_derivative,
+            outputs,
+            events: ObservableSet::compile(events, false),
+            upsampling: ObservableSet::compile(upsampling_roots, false),
+            algebraic,
+        })
     }
 
     /// Allocate a fresh [`Workspace`] sized for this model's expressions.
@@ -278,7 +292,7 @@ impl CompiledModel {
             upsampling_scratch: self.upsampling.create_scratch(),
             algebraic: self.algebraic.as_ref().map(AlgebraicScratch::new),
             // `dp` is indexed by `ParamIdx`: registration extent, not packed width.
-            sens_dp_buffer: vec![0.0; self.param_extent.max(1)],
+            sens_dp_buffer: vec![0.0; self.params.index_extent().max(1)],
             sens_lanes: SweepLanes::default(),
             #[cfg(test)]
             sens_primal_passes: 0,
@@ -342,9 +356,11 @@ impl CompiledModel {
             .eval_into(&mut ws.primal_scratch, t, y, &[], inputs, output);
     }
 
-    /// Compile `df/dt` from the simplified `rhs`, if the model has algebraic states and `rhs`
-    /// reads `t`.
-    fn compile_time_derivative(&mut self, rhs: Simplified<'_>) {
+    /// `df/dt` from the simplified `rhs`, if the model has algebraic states and `rhs` reads `t`.
+    fn compile_time_derivative(
+        rhs: Simplified<'_>,
+        state_kinds: &StateKinds,
+    ) -> Option<CompiledExpr> {
         let (arena, root) = (rhs.dag().arena(), rhs.dag().root());
         let reads_time = || {
             arena
@@ -352,10 +368,7 @@ impl CompiledModel {
                 .iter()
                 .any(|&id| matches!(arena[id], Node::Time))
         };
-        if self.state_kinds.n_algebraic() == 0 || !reads_time() {
-            return;
-        }
-        self.time_derivative = Some(rhs.tangent_tape(Wrt::Time));
+        (state_kinds.n_algebraic() > 0 && reads_time()).then(|| rhs.tangent_tape(Wrt::Time))
     }
 
     /// Evaluate `df/dt` at fixed states and inputs into `output`: zero when `f` does not read
@@ -508,33 +521,22 @@ fn check_len(name: &str, len: usize, expected: usize) {
     );
 }
 
-/// Refuse an expression that reads more of `y` or `y_dot` than `n_states` declares, or reads
-/// `y_dot` at all unless `allow_y_dot`.
+/// Refuse roots that read more of `y` or `y_dot` than `n_states` declares, or read `y_dot` at
+/// all unless `allow_y_dot`.
 ///
-/// Scans only what `dag`'s root reaches, so discarded wider expressions in the arena are ignored.
-fn verify_state_extent(
-    dag: DagRef<'_>,
+/// Scans only what the roots reach, so discarded wider expressions in the arena are ignored.
+fn verify_state_extent<'a>(
+    arena: &Arena,
+    roots: impl IntoIterator<Item = &'a NodeId>,
     n_states: usize,
     allow_y_dot: bool,
 ) -> Result<(), CoreError> {
-    let extents = ReadExtents::scan(dag.arena(), dag.root());
+    let extents = ReadExtents::scan_all(arena, roots.into_iter().copied());
     if extents.y_dot.is_some() && !allow_y_dot {
         return Err(CoreError::StateDotRead);
     }
     resolve_state_count(Some(n_states), extents.n_states())?;
     Ok(())
-}
-
-/// Refuse declared widths below what the graph reads, returning the arena's parameters.
-fn verify_widths(
-    rhs: DagRef<'_>,
-    n_states: usize,
-    input_width: PackedWidth,
-) -> Result<ParamRegistry, CoreError> {
-    verify_state_extent(rhs, n_states, false)?;
-    let registry = ParamRegistry::from_arena(rhs.arena())?;
-    resolve_input_width(Some(input_width), registry.packed_width())?;
-    Ok(registry)
 }
 
 impl std::fmt::Debug for CompiledModel {
@@ -555,13 +557,13 @@ mod tests {
         algebraic_options, assemble_dense, assemble_dense_no_mass, assert_matrices_match, compile,
         compile_with, dense_row_model, differential_then_algebraic_mass, doubling_model, element,
         finite_difference_jacobian, identity_mass_matrix, input, less_cj_on_the_diagonal,
-        try_compile,
+        try_compile, try_compile_with,
     };
     use super::*;
-    use crate::arena::Arena;
     use crate::ir::GraphError;
     use crate::jacobian::tests::banded_nonlinear;
     use crate::node::{Node, Shape};
+    use crate::simplify::PIPELINE_RUNS;
 
     #[test]
     fn the_time_derivative_follows_the_simplified_rhs() {
@@ -1192,6 +1194,80 @@ mod tests {
             ),
             "unexpected error: {err}"
         );
+    }
+
+    /// Simplifying is the first compile step, so a refusal that ran no pipeline compiled nothing.
+    #[test]
+    fn every_refusal_comes_before_anything_compiles() {
+        type Refusal<'a> = (
+            &'a str,
+            NodeId,
+            CompiledModelOptions<'a>,
+            fn(&CoreError) -> bool,
+        );
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let k = input(&mut arena, "k", 0, 0, 1);
+        let rhs = arena.alloc(Node::Mul(k, y));
+        let short = element(&mut arena, y, 0);
+        let y1 = element(&mut arena, y, 1);
+        let unsupported = arena.alloc(Node::MatMul(y, y));
+        let outputs = [y1, unsupported];
+        let unregistered = [ParamIdx::new(3)];
+        let refusals: [Refusal<'_>; 5] = [
+            (
+                "an unsupported output",
+                rhs,
+                CompiledModelOptions {
+                    outputs: &outputs,
+                    ..CompiledModelOptions::default()
+                },
+                |err| matches!(err, CoreError::Graph(GraphError::Unsupported(_))),
+            ),
+            (
+                "a short rhs",
+                short,
+                CompiledModelOptions::default(),
+                |err| matches!(err, CoreError::ResidualLength { got: 1, .. }),
+            ),
+            (
+                "an unregistered sensitivity",
+                rhs,
+                CompiledModelOptions {
+                    sensitivities: &unregistered,
+                    ..CompiledModelOptions::default()
+                },
+                |err| matches!(err, CoreError::SensParamIndex { index: 3, .. }),
+            ),
+            (
+                "a differential algebraic variable",
+                rhs,
+                algebraic_options(y1, &[0]),
+                |err| matches!(err, CoreError::AlgebraicVariableDifferential { index: 0 }),
+            ),
+            (
+                "a non-square algebraic block",
+                rhs,
+                algebraic_options(y, &[1]),
+                |err| {
+                    matches!(
+                        err,
+                        CoreError::AlgebraicBlockNotSquare {
+                            rows: 2,
+                            columns: 1
+                        }
+                    )
+                },
+            ),
+        ];
+        for (label, root, options, expected) in refusals {
+            PIPELINE_RUNS.with(|runs| runs.set(0));
+            let mass = differential_then_algebraic_mass();
+            let err = try_compile_with(&arena, root, mass, 2, 1, options).expect_err(label);
+            assert!(expected(&err), "{label}: unexpected error: {err}");
+            let runs = PIPELINE_RUNS.with(std::cell::Cell::get);
+            assert_eq!(runs, 0, "{label} was refused only after compiling");
+        }
     }
 
     #[test]
