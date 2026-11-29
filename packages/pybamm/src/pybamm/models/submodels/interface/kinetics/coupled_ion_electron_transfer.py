@@ -44,14 +44,6 @@ class CoupledIonElectronTransfer(BaseKinetics):
     def __init__(
         self, param, domain, reaction, options, phase="primary", x_average=False
     ):
-        if reaction == "lithium metal plating":
-            raise pybamm.OptionError(
-                "Coupled ion-electron transfer kinetics need a host lattice, so "
-                "they cannot be used for the lithium metal electrode of a half-cell. "
-                "Set 'intercalation kinetics' per electrode instead, e.g. "
-                "('Marcus-Hush-Chidsey', 'coupled ion-electron transfer') for a "
-                "positive working electrode"
-            )
         if reaction != "lithium-ion main":
             raise pybamm.OptionError(
                 "Coupled ion-electron transfer kinetics are only implemented for "
