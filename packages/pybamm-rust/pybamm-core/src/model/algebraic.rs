@@ -212,10 +212,7 @@ mod tests {
             .algebraic()
             .expect("the fixture compiles an algebraic block");
         let jac = block.jacobian();
-        assert!(
-            JacobianScratch::new(jac).lane_width() > 1,
-            "the algebraic fixture must batch"
-        );
+        assert!(jac.lane_width() > 1, "the algebraic fixture must batch");
 
         let y: Vec<f64> = (0..n).map(|i| (i as f64).mul_add(0.037, 0.41)).collect();
         let mut batched = vec![f64::NAN; jac.nnz()];

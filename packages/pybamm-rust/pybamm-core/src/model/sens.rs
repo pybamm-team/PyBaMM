@@ -1,11 +1,12 @@
 //! Forward sensitivities: the shared `df/dp` tape and its columns.
 
+use std::sync::Arc;
+
 use crate::derivation::{Simplified, Wrt};
 use crate::error::CoreError;
-use crate::eval::TangentInputs;
 use crate::observable::seed_param_tangent;
 use crate::params::ParamIdx;
-use crate::tangent_batch::{LanePlan, Seeding, unit_param_columns};
+use crate::tangent_sweep::{Seeding, TangentSweep};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
@@ -40,9 +41,8 @@ impl CompiledModel {
             }
         }
 
-        let sens_expr = rhs.split_tangent_tape(Wrt::Params);
-        self.sens_lanes = LanePlan::new(&sens_expr, Seeding::Sparse);
-        self.sens_expr = Some(sens_expr);
+        let tape = Arc::new(rhs.split_tangent_tape(Wrt::Params));
+        self.sens = Some(TangentSweep::new(tape, Seeding::Units));
         self.sens_param_indices = sens_param_indices.to_vec();
         Ok(())
     }
@@ -73,7 +73,7 @@ impl CompiledModel {
     ) {
         self.check_point(y, inputs);
         check_len("output", output.len(), self.n_sens_params() * self.n_states);
-        let Some(expr) = &self.sens_expr else {
+        let Some(sens) = &self.sens else {
             return;
         };
         #[cfg(test)]
@@ -81,16 +81,13 @@ impl CompiledModel {
             ws.sens_primal_passes += 1;
         }
         let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
-        let mut primal = expr.eval_primal(scratch, t, y, &[], inputs);
-        unit_param_columns(
-            &mut primal,
-            self.sens_lanes,
-            &self.sens_param_indices,
+        let (params, n_states) = (&self.sens_param_indices, self.n_states);
+        sens.at(scratch, t, y, &[], inputs).walk_units(
+            &mut ws.sens_lanes,
             &mut ws.sens_dp_buffer,
-            &mut ws.sens_tangent_lanes,
-            &mut ws.sens_seed_lanes,
-            self.n_states,
-            output,
+            params.len(),
+            |k| [params[k].index()],
+            |k, column| column.copy_to(&mut output[k * n_states..]),
         );
     }
 
@@ -107,17 +104,13 @@ impl CompiledModel {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.sens_param_indices.len());
         check_len("output", output.len(), self.n_states);
-        let expr = self
-            .sens_expr
+        let sens = self
+            .sens
             .as_ref()
             .expect("this model was compiled without sensitivities");
         seed_param_tangent(&mut ws.sens_dp_buffer, &self.sens_param_indices, v);
-        let tangent = TangentInputs {
-            dy: None,
-            dp: Some(&ws.sens_dp_buffer),
-        };
         let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
-        output.copy_from_slice(expr.eval_with_tangent(scratch, t, y, &[], inputs, &tangent));
+        output.copy_from_slice(sens.eval_along(scratch, t, y, &[], inputs, &ws.sens_dp_buffer));
     }
 }
 
