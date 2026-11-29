@@ -58,16 +58,27 @@ pub fn slot_stats(arena: &Arena, root: NodeId) -> (usize, usize, f64) {
 /// The fixture's model, with an identity mass matrix when it carries none.
 #[cfg(feature = "serialize")]
 pub fn compile_fixture(snap: &pybamm_core::DagSnapshot) -> pybamm_core::CompiledModel {
+    let options = pybamm_core::CompiledModelOptions::default();
+    compile_fixture_in(snap, snap.dag().arena(), options)
+}
+
+/// [`compile_fixture`] from `arena`, a copy of the snapshot's that may add `options`' roots.
+#[cfg(feature = "serialize")]
+pub fn compile_fixture_in(
+    snap: &pybamm_core::DagSnapshot,
+    arena: &Arena,
+    options: pybamm_core::CompiledModelOptions<'_>,
+) -> pybamm_core::CompiledModel {
     let mass = snap
         .mass_matrix
         .clone()
         .unwrap_or_else(|| identity_mass_matrix(snap.n_states));
     pybamm_core::CompiledModel::new(
-        snap.dag(),
+        DagRef::new(arena, snap.dag().root()),
         mass,
         snap.n_states,
         snap.packed_input_width,
-        pybamm_core::CompiledModelOptions::default(),
+        options,
     )
     .expect("a valid fixture")
 }
@@ -163,21 +174,34 @@ impl SolveFixture {
 
     /// Compile the model, with `df/dp` for every registered input when `sensitivities`.
     pub fn compile(&self, sensitivities: bool) -> pybamm_core::CompiledModel {
-        let registry =
-            pybamm_core::ParamRegistry::from_arena(self.snap.dag().arena()).expect("a registry");
+        self.compile_observed(sensitivities, self.snap.dag().arena(), &[], &[])
+    }
+
+    /// [`Self::compile`] from `arena`, a copy of the snapshot's that adds `outputs` and
+    /// `events`.
+    pub fn compile_observed(
+        &self,
+        sensitivities: bool,
+        arena: &Arena,
+        outputs: &[NodeId],
+        events: &[NodeId],
+    ) -> pybamm_core::CompiledModel {
+        let registry = pybamm_core::ParamRegistry::from_arena(arena).expect("a registry");
         let columns: Vec<pybamm_core::ParamIdx> = if sensitivities {
             registry.registered().map(|(idx, _, _)| idx).collect()
         } else {
             Vec::new()
         };
         pybamm_core::CompiledModel::new(
-            self.snap.dag(),
+            DagRef::new(arena, self.snap.dag().root()),
             self.mass.clone(),
             self.snap.n_states,
             self.snap.packed_input_width,
             pybamm_core::CompiledModelOptions {
                 sensitivities: &columns,
-                algebraic: None,
+                outputs,
+                events,
+                ..pybamm_core::CompiledModelOptions::default()
             },
         )
         .expect("a valid fixture")

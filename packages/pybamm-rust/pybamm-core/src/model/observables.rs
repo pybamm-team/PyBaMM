@@ -3,14 +3,10 @@
 
 use std::sync::Arc;
 
-use crate::arena::{Arena, DagRef, NodeId};
-use crate::derivation::ValidatedRoots;
-use crate::error::CoreError;
 use crate::eval::CompiledExpr;
 use crate::observable::{ObservableKind, ObservableScratch, ObservableSet};
-use crate::params::{ParamRegistry, resolve_input_width};
 
-use super::{CompiledModel, Workspace, check_len, verify_state_extent};
+use super::{CompiledModel, Workspace, check_len};
 
 impl Workspace {
     /// The `kind` observables' buffers and the parameter-tangent buffer, borrowed together.
@@ -31,48 +27,6 @@ impl Workspace {
 }
 
 impl CompiledModel {
-    /// Compile `roots` as this model's observables of `kind`, replacing any set before.
-    ///
-    /// Every root is validated and checked against the declared states and inputs before any
-    /// compiles; only events may read `y_dot`. The roots are simplified together once, and
-    /// their tapes and tangents derive from that graph, so they agree with each other. Two or
-    /// more also fuse into one tape, so shared subexpressions run once.
-    pub fn set_observables(
-        &mut self,
-        kind: ObservableKind,
-        arena: &Arena,
-        roots: &[NodeId],
-    ) -> Result<(), CoreError> {
-        let validated = ValidatedRoots::new(arena, roots)?;
-        let allow_y_dot = kind == ObservableKind::Events;
-        for &root in roots {
-            verify_state_extent(DagRef::new(arena, root), self.n_states, allow_y_dot)?;
-        }
-        // Whole-arena, as for the rhs; a parameter registered since the build widens `dp`.
-        let registry = ParamRegistry::from_arena(arena)?;
-        resolve_input_width(Some(self.input_width), registry.packed_width())?;
-        if let Some((index, ..)) = self
-            .params
-            .registered()
-            .find(|&(index, _, slot)| registry.slot(index) != Some(slot))
-        {
-            return Err(CoreError::ObservableParamSlot {
-                index: index.index(),
-            });
-        }
-        // Output sensitivities need `dH/dy` and `dH/dp`; events only locate roots and the
-        // upsampling output only places output times, so they get none.
-        let with_tangents = kind == ObservableKind::Outputs && self.has_sensitivities();
-        let set = ObservableSet::compile(validated, with_tangents);
-        self.param_extent = self.param_extent.max(registry.index_extent());
-        match kind {
-            ObservableKind::Outputs => self.outputs = set,
-            ObservableKind::Events => self.events = set,
-            ObservableKind::Upsampling => self.upsampling = set,
-        }
-        Ok(())
-    }
-
     /// The observables of `kind`: their tapes, layout and scratch sizing.
     #[inline]
     pub(crate) const fn observables(&self, kind: ObservableKind) -> &ObservableSet {
@@ -83,7 +37,7 @@ impl CompiledModel {
         }
     }
 
-    /// Each observable of `kind`'s compiled tape, in the order they were set.
+    /// Each observable of `kind`'s compiled tape, in the order they were given.
     pub fn observable_exprs(
         &self,
         kind: ObservableKind,
@@ -118,7 +72,7 @@ impl CompiledModel {
         self.events.total_len()
     }
 
-    /// Whether each event's tape reads `y_dot`, in the order the events were set.
+    /// Whether each event's tape reads `y_dot`, in the order the events were given.
     #[inline]
     pub fn events_read_y_dot(&self) -> &[bool] {
         self.events.reads_y_dot()
@@ -134,7 +88,7 @@ impl CompiledModel {
             .flat_map(|(i, &reads)| std::iter::repeat_n(reads, self.events.len_at(i)))
     }
 
-    /// Length of the upsampling observables concatenated: 0 until they are set.
+    /// Length of the upsampling output: 0 without one.
     #[inline]
     pub const fn upsampling_len(&self) -> usize {
         self.upsampling.total_len()
@@ -258,11 +212,14 @@ impl CompiledModel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::CompiledModelOptions;
     use super::super::test_fixtures::{
-        build_trailing_param_sens_model, compile, compile_with_sens, element, identity_mass_matrix,
-        input,
+        build_trailing_param_sens_model, compile, compile_with, compile_with_sens, element,
+        identity_mass_matrix, input, observing, try_compile_with,
     };
     use super::*;
+    use crate::arena::{Arena, NodeId};
+    use crate::error::CoreError;
     use crate::node::Node;
     use crate::params::ParamIdx;
 
@@ -272,22 +229,22 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let rhs = arena.alloc(Node::Neg(y));
         let unsupported = arena.alloc(Node::MatMul(y, y));
+        // A valid root beside the refused one, except for the lone upsampling output.
+        let mixed = [y, unsupported];
 
-        let mut model = compile(&arena, rhs, identity_mass_matrix(1), 1, 0);
-        for kind in [
-            ObservableKind::Outputs,
-            ObservableKind::Events,
-            ObservableKind::Upsampling,
+        for (kind, roots) in [
+            (ObservableKind::Outputs, &mixed[..]),
+            (ObservableKind::Events, &mixed[..]),
+            (ObservableKind::Upsampling, &mixed[1..]),
         ] {
-            let err = model
-                .set_observables(kind, &arena, &[y, unsupported])
+            let mass = identity_mass_matrix(1);
+            let err = try_compile_with(&arena, rhs, mass, 1, 0, observing(kind, roots))
                 .expect_err("an unsupported observable must be refused, not lowered");
             assert!(
                 matches!(err, CoreError::Graph(_)),
                 "unexpected error: {err}"
             );
         }
-        assert_eq!(model.n_outputs(), 0, "no root of a refused set compiles");
     }
 
     #[test]
@@ -299,19 +256,19 @@ mod tests {
         let y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 2 });
         let y_dot1 = element(&mut arena, y_dot, 1);
         let wide_y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 8 });
+        let try_observe = |kind, roots: &[NodeId]| {
+            let options = observing(kind, roots);
+            try_compile_with(&arena, rhs, identity_mass_matrix(2), 2, 0, options)
+        };
 
-        let mut model = compile(&arena, rhs, identity_mass_matrix(2), 2, 0);
         for kind in [ObservableKind::Outputs, ObservableKind::Upsampling] {
-            let err = model
-                .set_observables(kind, &arena, &[y_dot1])
-                .expect_err("only events are given y_dot");
+            let err = try_observe(kind, &[y_dot1]).expect_err("only events are given y_dot");
             assert!(
                 matches!(err, CoreError::StateDotRead),
                 "unexpected error: {err}"
             );
         }
-        let err = model
-            .set_observables(ObservableKind::Events, &arena, &[wide_y_dot])
+        let err = try_observe(ObservableKind::Events, &[wide_y_dot])
             .expect_err("an event reading y_dot past n_states must be refused");
         assert!(
             matches!(
@@ -324,13 +281,11 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        model
-            .set_observables(ObservableKind::Events, &arena, &[y0, y_dot1])
-            .expect("events may read y_dot");
+        let events = ObservableKind::Events;
+        let model = try_observe(events, &[y0, y_dot1]).expect("events may read y_dot");
         assert_eq!(model.events_read_y_dot(), [false, true]);
         let mut ws = model.create_workspace();
         let mut out = [0.0; 2];
-        let events = ObservableKind::Events;
         model.eval_observables(
             &mut ws,
             events,
@@ -349,10 +304,12 @@ mod tests {
         let narrow = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let rhs = arena.alloc(Node::Neg(narrow));
         let wide = arena.alloc(Node::StateVector { start: 0, end: 8 });
+        let try_observe = |kind, roots: &[NodeId]| {
+            let options = observing(kind, roots);
+            try_compile_with(&arena, rhs, identity_mass_matrix(2), 2, 0, options)
+        };
 
-        let mut model = compile(&arena, rhs, identity_mass_matrix(2), 2, 0);
-        let err = model
-            .set_observables(ObservableKind::Outputs, &arena, &[narrow, wide])
+        let err = try_observe(ObservableKind::Outputs, &[narrow, wide])
             .expect_err("an output past n_states must be refused");
         assert!(
             matches!(
@@ -364,12 +321,8 @@ mod tests {
             ),
             "unexpected error: {err}"
         );
-        assert_eq!(model.n_outputs(), 0, "no root of a refused set compiles");
-
-        let events = model.set_observables(ObservableKind::Events, &arena, &[wide]);
-        assert!(events.is_err());
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[narrow])
+        assert!(try_observe(ObservableKind::Events, &[wide]).is_err());
+        let model = try_observe(ObservableKind::Outputs, &[narrow])
             .expect("an output inside n_states is accepted");
         assert_eq!(model.n_outputs(), 1);
     }
@@ -397,20 +350,20 @@ mod tests {
     }
 
     #[test]
-    fn set_outputs_compile_and_evaluate() {
+    fn outputs_compile_and_evaluate() {
         let mut arena = Arena::new();
         let y_full = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let y0 = element(&mut arena, y_full, 0);
         let two = arena.alloc(Node::Scalar(2.0));
         let var0 = arena.alloc(Node::Mul(two, y0));
 
-        let mut model = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
-        assert_eq!((model.n_outputs(), model.n_events()), (0, 0));
-        assert_eq!((model.total_output_len(), model.total_event_len()), (0, 0));
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[var0])
-            .expect("a valid output");
+        let plain = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
+        assert_eq!((plain.n_outputs(), plain.n_events()), (0, 0));
+        assert_eq!((plain.total_output_len(), plain.total_event_len()), (0, 0));
 
+        let outputs = [var0];
+        let options = observing(ObservableKind::Outputs, &outputs);
+        let model = compile_with(&arena, y_full, identity_mass_matrix(2), 2, 0, options);
         assert_eq!(model.n_outputs(), 1);
         assert_eq!(model.output_len_at(0), 1);
 
@@ -436,17 +389,12 @@ mod tests {
         let rhs = arena.alloc(Node::Mul(k, y_full));
         let y0 = element(&mut arena, y_full, 0);
 
-        let mut model = compile_with_sens(
-            &arena,
-            rhs,
-            identity_mass_matrix(2),
-            2,
-            1,
-            &[ParamIdx::new(0)],
-        );
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[y0])
-            .expect("a valid output");
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[y0],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, 1, options);
 
         assert_eq!(model.n_sens_params(), 1);
         assert_eq!(model.n_outputs(), 1);
@@ -475,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn set_events_compile_and_evaluate() {
+    fn events_compile_and_evaluate() {
         let mut arena = Arena::new();
         let y_full = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let y0 = element(&mut arena, y_full, 0);
@@ -484,15 +432,16 @@ mod tests {
         let thresh1 = arena.alloc(Node::Scalar(1.0));
         let event0 = arena.alloc(Node::Sub(y0, thresh0));
         let event1 = arena.alloc(Node::Sub(y1, thresh1));
+        let events = ObservableKind::Events;
+        let observe = |roots: &[NodeId]| {
+            let options = observing(events, roots);
+            compile_with(&arena, y_full, identity_mass_matrix(2), 2, 0, options)
+        };
 
-        let mut model = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(ObservableKind::Events, &arena, &[event0])
-            .expect("a valid event");
+        let model = observe(&[event0]);
         assert_eq!(model.n_events(), 1);
         assert_eq!(model.total_event_len(), 1);
 
-        let events = ObservableKind::Events;
         let mut ws = model.create_workspace();
         let mut out = [0.0; 1];
         for (y, want) in [([0.7, 1.0], 0.2), ([0.5, 1.0], 0.0), ([0.3, 1.0], -0.2)] {
@@ -500,9 +449,7 @@ mod tests {
             assert!((out[0] - want).abs() < 1e-12, "{y:?}: got {}", out[0]);
         }
 
-        model
-            .set_observables(events, &arena, &[event0, event1])
-            .expect("valid events");
+        let model = observe(&[event0, event1]);
         assert_eq!((model.n_events(), model.total_event_len()), (2, 2));
         let mut ws = model.create_workspace();
         let mut out = [0.0; 2];
@@ -521,13 +468,12 @@ mod tests {
         let thresh = arena.alloc(Node::Scalar(0.5));
         let event_expr = arena.alloc(Node::Sub(y0, thresh));
 
-        let mut model = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[output_expr])
-            .expect("a valid output");
-        model
-            .set_observables(ObservableKind::Events, &arena, &[event_expr])
-            .expect("a valid event");
+        let options = CompiledModelOptions {
+            outputs: &[output_expr],
+            events: &[event_expr],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, y_full, identity_mass_matrix(2), 2, 0, options);
 
         assert_eq!(model.n_outputs(), 1);
         assert_eq!(model.n_events(), 1);
@@ -572,11 +518,13 @@ mod tests {
         let two = arena.alloc(Node::Scalar(2.0));
         let second = arena.alloc(Node::Mul(shared, two));
 
-        let mut model = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
+        let options = CompiledModelOptions {
+            outputs: &[first, second],
+            events: &[first, second],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, y_full, identity_mass_matrix(2), 2, 0, options);
         for kind in [ObservableKind::Outputs, ObservableKind::Events] {
-            model
-                .set_observables(kind, &arena, &[first, second])
-                .expect("valid observables");
             assert!(model.observables(kind).fused_expr().is_some());
         }
         assert_eq!(model.total_output_len(), 2);
@@ -620,10 +568,9 @@ mod tests {
         let half = arena.alloc(Node::Scalar(0.5));
         let event0 = arena.alloc(Node::Sub(y0, half));
 
-        let mut model = compile(&arena, y_full, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(ObservableKind::Events, &arena, &[event0])
-            .expect("a valid event");
+        let events = [event0];
+        let options = observing(ObservableKind::Events, &events);
+        let model = compile_with(&arena, y_full, identity_mass_matrix(2), 2, 0, options);
 
         assert!(
             model
@@ -631,31 +578,6 @@ mod tests {
                 .fused_expr()
                 .is_none()
         );
-    }
-
-    #[test]
-    fn an_observable_from_a_graph_that_places_a_parameter_elsewhere_is_rejected() {
-        // `k` is index 0 at offset 0 in the model, but at offset 1 in the observable's graph.
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let k = input(&mut arena, "k", 0, 0, 1);
-        let rhs = arena.alloc(Node::Mul(k, y));
-        let mut model = compile(&arena, rhs, identity_mass_matrix(2), 2, 2);
-
-        let mut foreign = Arena::new();
-        let y = foreign.alloc(Node::StateVector { start: 0, end: 2 });
-        let _first = input(&mut foreign, "first", 1, 0, 1);
-        let k = input(&mut foreign, "k", 0, 1, 1);
-        let output = foreign.alloc(Node::Mul(k, y));
-
-        let err = model
-            .set_observables(ObservableKind::Outputs, &foreign, &[output])
-            .expect_err("the observable reads k from another packed slot");
-        assert!(
-            matches!(err, CoreError::ObservableParamSlot { index: 0 }),
-            "unexpected error: {err}"
-        );
-        assert_eq!(model.n_outputs(), 0);
     }
 
     /// `f(y) = k * y` with `H = k * y[0]^2 - offset`, as `kind`, and sensitivities on `k`.
@@ -674,18 +596,12 @@ mod tests {
         let ky0_sq = arena.alloc(Node::Mul(k, y0_sq));
         let observable = arena.alloc(Node::Sub(ky0_sq, offset));
 
-        let mut model = compile_with_sens(
-            &arena,
-            rhs,
-            identity_mass_matrix(2),
-            2,
-            1,
-            &[ParamIdx::new(0)],
-        );
-        model
-            .set_observables(kind, &arena, &[observable])
-            .expect("a valid observable");
-        model
+        let observables = [observable];
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            ..observing(kind, &observables)
+        };
+        compile_with(&arena, rhs, identity_mass_matrix(2), 2, 1, options)
     }
 
     #[test]
@@ -726,25 +642,23 @@ mod tests {
     }
 
     #[test]
-    fn set_upsampling_compiles_and_evaluates() {
+    fn the_upsampling_output_compiles_and_evaluates() {
         let mut arena = Arena::new();
         let y_full = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let k = input(&mut arena, "k", 0, 0, 1);
         let y1 = element(&mut arena, y_full, 1);
         let scaled = arena.alloc(Node::Mul(k, y1));
+        let sens = [ParamIdx::new(0)];
 
-        let mut model = compile_with_sens(
-            &arena,
-            y_full,
-            identity_mass_matrix(2),
-            2,
-            1,
-            &[ParamIdx::new(0)],
-        );
-        assert_eq!(model.upsampling_len(), 0);
-        model
-            .set_observables(ObservableKind::Upsampling, &arena, &[scaled])
-            .expect("a valid upsampling output");
+        let plain = compile_with_sens(&arena, y_full, identity_mass_matrix(2), 2, 1, &sens);
+        assert_eq!(plain.upsampling_len(), 0);
+
+        let options = CompiledModelOptions {
+            sensitivities: &sens,
+            upsampling: Some(scaled),
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, y_full, identity_mass_matrix(2), 2, 1, options);
         assert_eq!(model.upsampling_len(), 1);
         assert_eq!((model.n_outputs(), model.n_events()), (0, 0));
 
@@ -818,56 +732,22 @@ mod tests {
     }
 
     #[test]
-    fn an_output_reading_an_input_past_the_declared_width_is_rejected() {
-        // Registered after the build and past `n_inputs`: evaluating it would over-read `inputs`.
+    fn an_output_reading_an_input_the_rhs_does_not_is_seeded() {
+        // `late` sits past every input the rhs reads, so `dp` must span the whole arena's.
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let k = input(&mut arena, "k", 0, 0, 1);
         let rhs = arena.alloc(Node::Mul(k, y));
-        let mut model = compile(&arena, rhs, identity_mass_matrix(2), 2, 1);
-
-        let late = input(&mut arena, "late", 1, 1, 1);
-        let observable = arena.alloc(Node::Mul(late, y));
-        let err = model
-            .set_observables(ObservableKind::Outputs, &arena, &[observable])
-            .expect_err("an input past n_inputs must be refused");
-        assert!(
-            matches!(
-                err,
-                CoreError::InputWidthTooSmall {
-                    declared: 1,
-                    extent: 2
-                }
-            ),
-            "unexpected error: {err}"
-        );
-        assert_eq!(model.n_outputs(), 0, "the rejected output was not compiled");
-        let events = model.set_observables(ObservableKind::Events, &arena, &[observable]);
-        assert!(events.is_err());
-    }
-
-    #[test]
-    fn an_output_reading_an_input_registered_after_the_build_is_seeded() {
-        // Inside `n_inputs` but past the build's registrations, so `dp` must span every input.
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let k = input(&mut arena, "k", 0, 0, 1);
-        let rhs = arena.alloc(Node::Mul(k, y));
-        let mut model = compile_with_sens(
-            &arena,
-            rhs,
-            identity_mass_matrix(2),
-            2,
-            2,
-            &[ParamIdx::new(0)],
-        );
-
         let late = input(&mut arena, "late", 1, 1, 1);
         let y0 = element(&mut arena, y, 0);
         let output = arena.alloc(Node::Mul(late, y0));
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[output])
-            .expect("an input inside n_inputs is accepted");
+
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[output],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, 2, options);
 
         let mut ws = model.create_workspace();
         let (y_vals, inputs) = ([3.0, 4.0], [2.0, 5.0]);
@@ -886,10 +766,9 @@ mod tests {
     fn observables_skip_their_tangent_tapes_without_sensitivities() {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let mut model = compile(&arena, y, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[y])
-            .expect("a valid output");
+        let outputs = [y];
+        let options = observing(ObservableKind::Outputs, &outputs);
+        let model = compile_with(&arena, y, identity_mass_matrix(2), 2, 0, options);
 
         let mut out = [0.0; 2];
         model.output_jac_action(

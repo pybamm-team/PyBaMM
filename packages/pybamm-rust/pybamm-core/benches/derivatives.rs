@@ -12,7 +12,7 @@ use pybamm_core::ffi::{
 };
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, CsrData, DagRef, DagSnapshot, InterpolantData,
-    JacobianData, JacobianScratch, Node, NodeId, ObservableKind, PackedWidth, ParamIdx, Shape,
+    JacobianData, JacobianScratch, Node, NodeId, PackedWidth, ParamIdx, Shape,
 };
 
 /// Sensitivity parameters the output benches differentiate by.
@@ -89,21 +89,19 @@ fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (FfiEvaluator, usize
     let sens: Vec<ParamIdx> = (0..N_SENS)
         .map(|i| ParamIdx::new(u32::try_from(i).expect("few parameters")))
         .collect();
-    let mut model = CompiledModel::new(
+    let roots = outputs(&mut arena, rhs, &params, n, edge);
+    let model = CompiledModel::new(
         DagRef::new(&arena, rhs),
         helpers::identity_mass_matrix(n),
         n,
         PackedWidth::new(N_SENS),
         CompiledModelOptions {
             sensitivities: &sens,
-            algebraic: None,
+            outputs: &roots,
+            ..CompiledModelOptions::default()
         },
     )
     .expect("a valid fixture");
-    let roots = outputs(&mut arena, rhs, &params, n, edge);
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &roots)
-        .expect("valid outputs");
     let n_out = model.total_output_len();
     (FfiEvaluator::new(Arc::new(model)), n_out)
 }
