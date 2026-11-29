@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::eval::{PrimalCache, SplitCompiledExpr, TangentInputs};
 use crate::ir::Instruction;
-use crate::tangent::DiffTarget;
+use crate::tangent::Wrt;
 use crate::tangent_batch::{MAX_LANES, SUPPORTED_LANES, seed_loads, tangent_scratch_len};
 
 /// Scratch ceiling for one batched tangent region.
@@ -38,7 +38,7 @@ pub enum Seeding {
 pub struct TangentSweep {
     tape: Arc<SplitCompiledExpr>,
     /// Whether the tape's seeds stand for states or parameters, as its loads say.
-    wrt: DiffTarget,
+    wrt: Wrt,
     plan: LanePlan,
     /// The state ranges the tape loads, ascending and merged: the only seeds a batched
     /// [`SweepAt::walk_directions`] transposes.
@@ -79,9 +79,9 @@ impl TangentSweep {
             (true, true) => {
                 panic!("a tape loading state and parameter seeds has no one seed space")
             },
-            (false, true) => DiffTarget::Params,
-            // A tape that loads no seed reads none, so either target serves.
-            _ => DiffTarget::States,
+            (false, true) => Wrt::Params,
+            // A tape that loads no seed reads none, so either seed space serves.
+            _ => Wrt::States,
         };
         let loaded = state_seed_ranges(&tape);
         Self {
@@ -261,7 +261,7 @@ impl SweepAt<'_> {
     ) {
         let Self { sweep, primal } = self;
         assert!(
-            matches!(sweep.wrt, DiffTarget::States),
+            matches!(sweep.wrt, Wrt::States),
             "a dense direction seeds states, but this tape loads parameter seeds"
         );
         let SweepLanes {
@@ -580,10 +580,10 @@ fn walk_costs(expr: &SplitCompiledExpr) -> (usize, [usize; 2]) {
 mod tests {
     use super::*;
     use crate::arena::{Arena, DagRef, NodeId};
-    use crate::derivation::{ValidatedRoots, Wrt};
+    use crate::derivation::ValidatedRoots;
     use crate::node::{Node, Ordinate};
     use crate::params::ParamIdx;
-    use crate::tangent::{tangent_wrt_params, tangent_wrt_states};
+    use crate::tangent::{Wrt, tangent_wrt};
     use crate::tangent_batch::tests::parametric_rhs;
     use crate::test_support::bits;
 
@@ -645,7 +645,7 @@ mod tests {
         for (column, param) in got.chunks_exact(n_out).zip(params) {
             unit.fill(0.0);
             unit[param.index()] = 1.0;
-            let want = primal.eval_tangent(&TangentInputs::along(DiffTarget::Params, &unit));
+            let want = primal.eval_tangent(&TangentInputs::along(Wrt::Params, &unit));
             assert_eq!(
                 bits(column),
                 bits(want),
@@ -786,8 +786,7 @@ mod tests {
                 .chunks_exact(y.len())
                 .zip(got.chunks_exact(n_out))
             {
-                let want =
-                    primal.eval_tangent(&TangentInputs::along(DiffTarget::States, direction));
+                let want = primal.eval_tangent(&TangentInputs::along(Wrt::States, direction));
                 assert_eq!(bits(column), bits(want), "{n_directions} directions");
             }
         }
@@ -842,8 +841,8 @@ mod tests {
         let tape = tangent_tape(&arena, root, Wrt::States);
         let plan = LanePlan::from_min_seeds(&tape, [Some(9), Some(4)]);
         assert_eq!(walks(plan, 15), [8, 4, 1, 1, 1]);
-        let by_states = tangent_wrt_states(&mut arena, root);
-        let by_params = tangent_wrt_params(&mut arena, root);
+        let by_states = tangent_wrt(&mut arena, root, Wrt::States);
+        let by_params = tangent_wrt(&mut arena, root, Wrt::Params);
         let both = arena.alloc(Node::Add(by_states, by_params));
         let unbatchable = SplitCompiledExpr::compile(DagRef::new(&arena, both));
         let plan = LanePlan::from_min_seeds(&unbatchable, [Some(1), Some(1)]);
@@ -855,8 +854,8 @@ mod tests {
     fn a_tape_loading_state_and_parameter_seeds_is_refused() {
         let mut arena = Arena::new();
         let root = parametric_rhs(&mut arena, 2);
-        let by_states = tangent_wrt_states(&mut arena, root);
-        let by_params = tangent_wrt_params(&mut arena, root);
+        let by_states = tangent_wrt(&mut arena, root, Wrt::States);
+        let by_params = tangent_wrt(&mut arena, root, Wrt::Params);
         let both = arena.alloc(Node::Add(by_states, by_params));
         let tape = Arc::new(SplitCompiledExpr::compile(DagRef::new(&arena, both)));
         let _ = TangentSweep::new(tape, Seeding::Units);

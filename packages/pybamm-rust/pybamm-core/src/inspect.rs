@@ -15,7 +15,7 @@ use crate::ir::{
 };
 use crate::node::Node;
 use crate::simplify::copy_reachable;
-use crate::tangent::DiffTarget;
+use crate::tangent::Wrt;
 
 /// A form a graph takes on its way to a compiled tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub enum Stage {
     Simplified,
     /// The Jacobian-vector product of the simplified graph, simplified again, as the
     /// Jacobian assembly compiles it.
-    Tangent(DiffTarget),
+    Tangent(Wrt),
 }
 
 /// A graph at one [`Stage`], holding only what its roots and tracked nodes reach.
@@ -63,9 +63,9 @@ pub fn stage(
     let (arena, members) = match stage {
         Stage::Built => validated.into_parts(),
         Stage::Simplified => validated.simplify().into_parts(),
-        Stage::Tangent(target) => {
+        Stage::Tangent(wrt) => {
             let keep: Vec<usize> = (roots.len()..all.len()).collect();
-            let (arena, mut nodes) = validated.simplify().tangents_keeping(target.into(), &keep);
+            let (arena, mut nodes) = validated.simplify().tangents_keeping(wrt, &keep);
             // Put the tracked nodes ahead of their tangents.
             nodes[roots.len()..].rotate_right(tracked.len());
             (arena, nodes)
@@ -537,13 +537,8 @@ mod tests {
     #[test]
     fn tangent_stage_differentiates_each_root() {
         let (arena, root, square) = foldable();
-        let tangent = stage(
-            &arena,
-            &[root],
-            &[square],
-            Stage::Tangent(DiffTarget::States),
-        )
-        .expect("valid roots");
+        let tangent =
+            stage(&arena, &[root], &[square], Stage::Tangent(Wrt::States)).expect("valid roots");
         let nodes = summarise(&tangent.arena, &tangent.roots);
         assert!(nodes.iter().any(|node| node.kind == "TangentStateVector"));
         let extents = crate::ReadExtents::scan_all(&tangent.arena, tangent.roots.clone());
@@ -592,13 +587,8 @@ mod tests {
     #[test]
     fn split_tape_marks_its_tangent_section() {
         let (arena, root, square) = foldable();
-        let tangent = stage(
-            &arena,
-            &[root],
-            &[square],
-            Stage::Tangent(DiffTarget::States),
-        )
-        .expect("valid roots");
+        let tangent =
+            stage(&arena, &[root], &[square], Stage::Tangent(Wrt::States)).expect("valid roots");
         let tape = summarise_tape(&tangent.arena, tangent.roots[0], true);
         let start = tape.tangent_start.unwrap();
         assert!(
@@ -619,7 +609,6 @@ mod tests {
     #[test]
     fn stages_compile_the_tapes_a_model_runs() {
         use crate::DagSnapshot;
-        use crate::derivation::Wrt;
 
         let bytes = include_bytes!("../benches/fixtures/dfn.bin");
         let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
@@ -650,8 +639,8 @@ mod tests {
             format!("{:?}", primal.ir().instructions())
         );
 
-        let staged = stage(arena, &roots, &tracked, Stage::Tangent(DiffTarget::States))
-            .expect("valid roots");
+        let staged =
+            stage(arena, &roots, &tracked, Stage::Tangent(Wrt::States)).expect("valid roots");
         let view = tape_of(&staged, true);
         assert_eq!(
             format!("{:?}", view.ir.instructions()),
@@ -665,11 +654,7 @@ mod tests {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::state_vector(0, 2).unwrap());
         let product = arena.alloc(Node::MatMul(y, y));
-        for which in [
-            Stage::Built,
-            Stage::Simplified,
-            Stage::Tangent(DiffTarget::Params),
-        ] {
+        for which in [Stage::Built, Stage::Simplified, Stage::Tangent(Wrt::Params)] {
             assert!(matches!(
                 stage(&arena, &[y], &[product], which),
                 Err(GraphError::Unsupported(_))

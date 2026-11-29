@@ -14,8 +14,8 @@ pub(crate) mod test_fixtures;
 
 use std::sync::Arc;
 
-use crate::arena::{Arena, DagRef, NodeId, ReadExtents, resolve_state_count};
-use crate::derivation::{Simplified, ValidatedRoots, Wrt};
+use crate::arena::{DagRef, NodeId, ReadExtents, resolve_state_count};
+use crate::derivation::{Simplified, ValidatedRoots};
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
 use crate::jacobian::{CscPattern, JacobianData, JacobianLayout, JacobianScratch, JvpAt};
@@ -195,9 +195,13 @@ impl CompiledModel {
             arena,
             [&model_roots, options.outputs, options.events, upsampling],
         )?;
-        let without_y_dot = model_roots.iter().chain(options.outputs).chain(upsampling);
-        verify_state_extent(arena, without_y_dot, n_states, false)?;
-        verify_state_extent(arena, options.events, n_states, true)?;
+        let without_y_dot = [&outputs, &upsampling_roots]
+            .into_iter()
+            .fold(roots.reads_any(), |reads, family| {
+                reads.union(family.reads_any())
+            });
+        verify_state_extent(without_y_dot, n_states, false)?;
+        verify_state_extent(events.reads_any(), n_states, true)?;
         // Whole-arena, so `inputs` and `dp` span an input only an observable reads.
         let params = ParamRegistry::from_arena(arena)?;
         resolve_input_width(Some(input_width), params.packed_width())?;
@@ -227,16 +231,7 @@ impl CompiledModel {
         let roots = roots.simplify();
         let simplified = roots.root(0);
         let primal_expr = simplified.primal();
-        debug_assert_eq!(
-            primal_expr.output_len(),
-            n_states,
-            "simplifying kept f's width"
-        );
-        let jac = Arc::new(JacobianData::new_wrt_states(
-            simplified.dag(),
-            n_states,
-            n_states,
-        ));
+        let jac = Arc::new(JacobianData::new_wrt_states(simplified, n_states));
         let mut sparsity = jac.sparsity().clone();
         sparsity.merge_with(&mass_sparsity);
         let csc_sparsity = CscPattern::from(&sparsity);
@@ -368,7 +363,7 @@ impl CompiledModel {
                 .iter()
                 .any(|&id| matches!(arena[id], Node::Time))
         };
-        (state_kinds.n_algebraic() > 0 && reads_time()).then(|| rhs.tangent_tape(Wrt::Time))
+        (state_kinds.n_algebraic() > 0 && reads_time()).then(|| rhs.time_derivative_tape())
     }
 
     /// Evaluate `df/dt` at fixed states and inputs into `output`: zero when `f` does not read
@@ -521,21 +516,17 @@ fn check_len(name: &str, len: usize, expected: usize) {
     );
 }
 
-/// Refuse roots that read more of `y` or `y_dot` than `n_states` declares, or read `y_dot` at
-/// all unless `allow_y_dot`.
-///
-/// Scans only what the roots reach, so discarded wider expressions in the arena are ignored.
-fn verify_state_extent<'a>(
-    arena: &Arena,
-    roots: impl IntoIterator<Item = &'a NodeId>,
+/// Refuse roots whose `reads` run past `n_states` in `y` or `y_dot`, or reach `y_dot` at all
+/// unless `allow_y_dot`.
+fn verify_state_extent(
+    reads: ReadExtents,
     n_states: usize,
     allow_y_dot: bool,
 ) -> Result<(), CoreError> {
-    let extents = ReadExtents::scan_all(arena, roots.into_iter().copied());
-    if extents.y_dot.is_some() && !allow_y_dot {
+    if reads.y_dot.is_some() && !allow_y_dot {
         return Err(CoreError::StateDotRead);
     }
-    resolve_state_count(Some(n_states), extents.n_states())?;
+    resolve_state_count(Some(n_states), reads.n_states())?;
     Ok(())
 }
 
@@ -560,6 +551,7 @@ mod tests {
         try_compile, try_compile_with,
     };
     use super::*;
+    use crate::arena::Arena;
     use crate::ir::GraphError;
     use crate::jacobian::tests::banded_nonlinear;
     use crate::node::{Node, Shape};

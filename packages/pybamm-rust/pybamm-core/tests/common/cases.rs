@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, Dag, DagRef, Node, NodeId, Ordinate, SimplifiedRoots, TypedIr,
-    ValidatedRoots, Wrt, tangent_wrt_states,
+    ValidatedRoots, Wrt, tangent_wrt,
 };
 
 #[derive(Clone, Debug)]
@@ -58,13 +58,13 @@ impl TangentCase {
         simplified_roots(&self.arena, self.root)
     }
 
-    /// The case's state tangent as a model derives it, then as `tangent_wrt_states` builds it,
+    /// The case's state tangent as a model derives it, then as `tangent_wrt` builds it,
     /// unsimplified, with shapes simplification would fold away.
     #[allow(dead_code)]
     pub fn state_tangents(&self) -> [Dag; 2] {
         let production = self.simplified_roots().root(0).tangent(Wrt::States);
         let mut raw = self.arena.clone();
-        let root = tangent_wrt_states(&mut raw, self.root);
+        let root = tangent_wrt(&mut raw, self.root, Wrt::States);
         [production, Dag::new(raw, root)]
     }
 }

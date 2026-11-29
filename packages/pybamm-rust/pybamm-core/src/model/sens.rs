@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::derivation::{Simplified, Wrt};
+use crate::derivation::Simplified;
 use crate::error::CoreError;
 use crate::observable::seed_param_tangent;
 use crate::params::{ParamIdx, ParamRegistry};
+use crate::tangent::Wrt;
 use crate::tangent_sweep::{Seeding, TangentSweep};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};

@@ -13,7 +13,7 @@ use common::numeric_eq::assert_bitwise_eq;
 use proptest::prelude::*;
 use pybamm_core::ir::Instruction;
 use pybamm_core::tangent_sweep::{SweepLanes, TangentSweep};
-use pybamm_core::{Arena, ArrayData, DiffTarget, Node, Shape, SplitCompiledExpr, TangentInputs};
+use pybamm_core::{Arena, ArrayData, Node, Shape, SplitCompiledExpr, TangentInputs, Wrt};
 
 /// Directions each plan walks, enough for every plan below to switch width.
 const N_DIRECTIONS: usize = 15;
@@ -112,7 +112,7 @@ fn scalar_sweeps(
     seeds
         .iter()
         .map(|seed| {
-            let tangent = TangentInputs::along(DiffTarget::States, seed);
+            let tangent = TangentInputs::along(Wrt::States, seed);
             primal.eval_tangent(&tangent).to_vec()
         })
         .collect()

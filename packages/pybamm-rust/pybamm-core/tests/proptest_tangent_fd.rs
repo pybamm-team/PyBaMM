@@ -8,7 +8,7 @@ use common::cases::{
 };
 use common::numeric_eq::assert_close;
 use proptest::prelude::*;
-use pybamm_core::{Arena, DagRef, Node, SplitCompiledExpr, TangentInputs, Wrt, tangent_wrt_states};
+use pybamm_core::{Arena, DagRef, Node, SplitCompiledExpr, TangentInputs, Wrt, tangent_wrt};
 
 const FD_STEP: f64 = 1e-5;
 /// Deep smooth compositions amplify FD truncation to ~1e-4 relative.
@@ -26,7 +26,7 @@ fn check_ad_matches_fd(case: &TangentCase) {
 
     // The AD oracle must not depend on the rewrite pipeline.
     let mut ad_arena = case.arena.clone();
-    let tangent_root = tangent_wrt_states(&mut ad_arena, case.root);
+    let tangent_root = tangent_wrt(&mut ad_arena, case.root, Wrt::States);
 
     for seed in &case.seeds {
         let compiled = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
@@ -76,7 +76,7 @@ fn check_ad_matches_fd(case: &TangentCase) {
 /// direction.
 fn check_optimized_matches_unoptimized(case: &TangentCase) {
     let mut unopt_arena = case.arena.clone();
-    let unopt_root = tangent_wrt_states(&mut unopt_arena, case.root);
+    let unopt_root = tangent_wrt(&mut unopt_arena, case.root, Wrt::States);
     let compiled_opt = case
         .simplified_roots()
         .root(0)
@@ -167,7 +167,7 @@ fn ad_exact_on_stiff_double_exponential() {
     let root = arena.alloc(Node::Sub(sub1, neg2));
 
     let y = [0.0, -1.074_148_380_395_331_3];
-    let tangent_root = tangent_wrt_states(&mut arena, root);
+    let tangent_root = tangent_wrt(&mut arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
     let mut s = vec![0.0; compiled.scratch_len()];
     let mut cache = compiled.eval_primal(&mut s, 0.0, &y, &[], &[]);

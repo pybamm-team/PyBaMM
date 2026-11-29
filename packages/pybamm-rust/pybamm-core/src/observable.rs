@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::arena::ReadExtents;
-use crate::derivation::{Simplified, ValidatedRoots, Wrt};
+use crate::derivation::{Simplified, ValidatedRoots};
 use crate::eval::CompiledExpr;
 use crate::params::ParamIdx;
+use crate::tangent::Wrt;
 use crate::tangent_sweep::{Seeding, SweepLanes, TangentSweep};
 
 /// Which family of observables a caller means.
@@ -89,15 +89,13 @@ impl ObservableSet {
             .roots()
             .map(|root| Arc::new(root.primal()))
             .collect();
+        // By the tape: a solve refuses an event that reads `y_dot`, so a dropped read must not count.
         let reads_y_dot = simplified
             .roots()
-            .map(|root| {
-                let dag = root.dag();
-                ReadExtents::scan(dag.arena(), dag.root()).y_dot.is_some()
-            })
+            .map(|root| root.primal_reads().y_dot.is_some())
             .collect();
         Self {
-            total_len: items.iter().map(|expr| expr.output_len()).sum(),
+            total_len: simplified.fused().output_len(),
             fused: (items.len() > 1).then(|| simplified.fused().primal()),
             tangents: with_tangents.then(|| ObservableTangents::compile(simplified.fused())),
             items,
