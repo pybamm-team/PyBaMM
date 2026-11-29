@@ -279,25 +279,6 @@ impl FunctionMetadata {
         Ok(())
     }
 
-    /// Reject knot times too few, not finite, or not strictly increasing, to
-    /// Hermite-interpolate within.
-    pub(crate) fn check_knots(&self, ts: &[f64]) -> PyResult<()> {
-        if ts.len() < 2 {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: need >= 2 knots for Hermite interpolation, got {}",
-                self.display_name(),
-                ts.len()
-            )));
-        }
-        if !ts.iter().all(|t| t.is_finite()) || !ts.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: knot times must be finite and strictly increasing",
-                self.display_name()
-            )));
-        }
-        Ok(())
-    }
-
     /// Reject `y_dot`-using expressions where `y_dot` is empty, which would panic.
     pub(crate) fn reject_y_dot(&self, op: &str) -> PyResult<()> {
         if self.uses_y_dot {

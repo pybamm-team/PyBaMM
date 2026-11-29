@@ -25,6 +25,53 @@ pub enum BatchEvalError {
     StateDotUnsupported,
 }
 
+/// What refuses a walk of several points over `instructions` anywhere on the tape, branch
+/// blocks included: the first `y_dot` read or tangent load.
+pub fn batch_refusal(instructions: &[Instruction]) -> Option<BatchEvalError> {
+    instructions.iter().find_map(refusal)
+}
+
+/// What refuses `instruction` in [`eval_batch_instructions`], which must refuse the same set.
+///
+/// Exhaustive, so a new instruction is classified here as it is there.
+const fn refusal(instruction: &Instruction) -> Option<BatchEvalError> {
+    match instruction {
+        Instruction::LoadStateVectorDot { .. } => Some(BatchEvalError::StateDotUnsupported),
+        Instruction::LoadTangentState { .. }
+        | Instruction::LoadTangentParameter { .. }
+        | Instruction::InputInterp1DLinearTangent { .. } => {
+            Some(BatchEvalError::NonPrimalInstruction)
+        },
+        Instruction::LoadScalar { .. }
+        | Instruction::LoadTime { .. }
+        | Instruction::LoadArray { .. }
+        | Instruction::FillZero { .. }
+        | Instruction::LoadStateVector { .. }
+        | Instruction::LoadInputParameter { .. }
+        | Instruction::Binary { .. }
+        | Instruction::Unary { .. }
+        | Instruction::MaxReduce { .. }
+        | Instruction::MinReduce { .. }
+        | Instruction::ReduceArgSelect { .. }
+        | Instruction::Index { .. }
+        | Instruction::Concat { .. }
+        | Instruction::MatMul { .. }
+        | Instruction::DenseMatMul { .. }
+        | Instruction::Interp1DLinear { .. }
+        | Instruction::Interp1DLinearDeriv { .. }
+        | Instruction::InputInterp1DLinear { .. }
+        | Instruction::InputInterp1DLinearDeriv { .. }
+        | Instruction::ExprInterp1DLinear { .. }
+        | Instruction::ExprInterp1DLinearDeriv { .. }
+        | Instruction::Interp1DCubic { .. }
+        | Instruction::Interp1DCubicDeriv { .. }
+        | Instruction::InterpNd { .. }
+        | Instruction::InterpNdPartial { .. }
+        | Instruction::Conditional { .. }
+        | Instruction::Dispatch { .. } => None,
+    }
+}
+
 /// Apply a binary broadcast op over `k` lanes with a monomorphic closure.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
@@ -496,7 +543,8 @@ fn eval_batch_instructions(
 }
 
 impl CompiledExpr {
-    /// Evaluate the tape for `k` lanes (time points) at once.
+    /// Evaluate the tape for `k` lanes (time points) at once: the kernel under
+    /// [`TrajectoryTape`](crate::trajectory::TrajectoryTape), which picks `k` and the layout.
     ///
     /// `scratch` needs `scratch_len() * k` elements; `y_cols` is the `(n_states, k)`
     /// column-major state matrix. Returns the root slot lane-minor (element `e`, lane

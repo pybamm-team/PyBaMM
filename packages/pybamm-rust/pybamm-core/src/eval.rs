@@ -6,6 +6,7 @@
 use crate::accumulate::dispatch;
 use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
+use crate::eval_batch::{BatchEvalError, batch_refusal};
 use crate::ir::ids::{BufSlot, InterpSourceIdx, NdInterpolantIdx};
 use crate::ir::{
     BinaryOp, BroadcastKind, ConstPool, Instruction, Slot, SplitEvalInfo, TypedIr, UnaryOp,
@@ -1017,6 +1018,8 @@ fn eval_instructions(
 #[derive(Debug, Clone)]
 pub struct CompiledExpr {
     ir: TypedIr,
+    /// What refuses a walk of several points anywhere on the tape, if anything does.
+    batch_refusal: Option<BatchEvalError>,
 }
 
 impl CompiledExpr {
@@ -1036,14 +1039,22 @@ impl CompiledExpr {
     }
 
     /// Wrap a pre-built `TypedIr`.
-    pub const fn from_ir(ir: TypedIr) -> Self {
-        Self { ir }
+    pub fn from_ir(ir: TypedIr) -> Self {
+        let batch_refusal = batch_refusal(ir.instructions());
+        Self { ir, batch_refusal }
     }
 
     /// Reference to the underlying `TypedIr`.
     #[inline]
     pub const fn ir(&self) -> &TypedIr {
         &self.ir
+    }
+
+    /// What refuses a walk of several points anywhere on the tape, branch blocks included, or
+    /// `None` when any points can share one.
+    #[inline]
+    pub(crate) const fn batch_refusal(&self) -> Option<BatchEvalError> {
+        self.batch_refusal
     }
 
     /// Length of the scratch buffer this expression needs for evaluation.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::eval::CompiledExpr;
 use crate::observable::{ObservableKind, ObservableScratch, ObservableSet};
+use crate::trajectory::Points;
 
 use super::{CompiledModel, Workspace, check_len};
 
@@ -133,13 +134,17 @@ impl CompiledModel {
         check_len("out", out.len(), k * self.total_output_len());
         self.outputs.eval_batch(
             ws.observable_scratch(ObservableKind::Outputs),
-            k,
-            ts,
-            y_cols,
-            self.n_states,
+            Points::new(ts, y_cols, self.n_states),
             inputs,
             out,
         );
+    }
+
+    /// Points each walk of [`eval_outputs_batch`](Self::eval_outputs_batch) carries, so a
+    /// caller staging them one at a time hands over whole walks.
+    #[cfg(feature = "diffsol")]
+    pub(crate) fn output_batch_lanes(&self) -> usize {
+        self.outputs.batch_lanes()
     }
 
     /// Compute `dH/dp · v` over the outputs, where `v[i]` weighs sensitivity column `i`.
