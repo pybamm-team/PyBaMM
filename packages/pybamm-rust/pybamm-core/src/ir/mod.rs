@@ -1345,6 +1345,14 @@ pub enum GraphError {
 /// A node kind only the rewrite passes build is invalid here: the reads a forged tangent
 /// load makes are not part of the extents callers check their buffers against.
 pub fn validate(arena: &Arena, roots: impl IntoIterator<Item = NodeId>) -> Result<(), GraphError> {
+    validate_widths(arena, roots).map(drop)
+}
+
+/// [`validate`], returning the width of every node the roots reach.
+pub(crate) fn validate_widths(
+    arena: &Arena,
+    roots: impl IntoIterator<Item = NodeId>,
+) -> Result<NodeWidths, GraphError> {
     let mut widths = NodeWidths::new(arena.len());
     let mut invalid = None;
     for node_id in arena.topological_order_of(roots) {
@@ -1365,7 +1373,7 @@ pub fn validate(arena: &Arena, roots: impl IntoIterator<Item = NodeId>) -> Resul
             invalid = Some(message);
         }
     }
-    invalid.map_or(Ok(()), |message| Err(GraphError::Invalid(message)))
+    invalid.map_or(Ok(widths), |message| Err(GraphError::Invalid(message)))
 }
 
 /// Refuse a node kind only the rewrite passes build.
@@ -1694,7 +1702,7 @@ impl NodeWidths {
     }
 
     /// `id`'s width, which must already be measured.
-    fn measured(&self, id: NodeId) -> usize {
+    pub(crate) fn measured(&self, id: NodeId) -> usize {
         *self
             .0
             .get(id)

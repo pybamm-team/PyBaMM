@@ -7,7 +7,7 @@
 
 use crate::arena::{Arena, Dag, DagRef, NodeId};
 use crate::eval::{CompiledExpr, SplitCompiledExpr};
-use crate::ir::{GraphError, validate};
+use crate::ir::{GraphError, validate_widths};
 use crate::node::Node;
 use crate::simplify::{copy_reachable, simplify_pipeline_tracking};
 use crate::tangent::{DiffTarget, derivative_wrt_time, tangent_wrt_params, tangent_wrt_states};
@@ -49,19 +49,43 @@ pub struct ValidatedRoots {
     arena: Arena,
     /// Each root's node in `arena`, in the order the roots were given.
     roots: Vec<NodeId>,
+    /// Each root's width, in the same order.
+    output_lens: Vec<usize>,
 }
 
 impl ValidatedRoots {
     /// Validate `roots` of `arena`, then copy what they reach.
     pub fn new(arena: &Arena, roots: &[NodeId]) -> Result<Self, GraphError> {
-        validate(arena, roots.iter().copied())?;
-        let (copy, moved) = copy_reachable(arena, roots);
-        let mut copied = roots.to_vec();
-        moved.remap(&mut copied);
-        Ok(Self {
-            arena: copy,
-            roots: copied,
-        })
+        let [validated] = Self::families(arena, [roots])?;
+        Ok(validated)
+    }
+
+    /// Validate every family's roots of `arena` in one walk, then copy what each family
+    /// reaches on its own, so each simplifies apart from the others.
+    pub fn families<const N: usize>(
+        arena: &Arena,
+        families: [&[NodeId]; N],
+    ) -> Result<[Self; N], GraphError> {
+        let widths = validate_widths(
+            arena,
+            families.iter().flat_map(|roots| roots.iter().copied()),
+        )?;
+        Ok(families.map(|roots| {
+            let (copy, moved) = copy_reachable(arena, roots);
+            let mut copied = roots.to_vec();
+            moved.remap(&mut copied);
+            Self {
+                arena: copy,
+                roots: copied,
+                output_lens: roots.iter().map(|&root| widths.measured(root)).collect(),
+            }
+        }))
+    }
+
+    /// The width of root `index`: the rows its tape writes.
+    #[inline]
+    pub fn output_len(&self, index: usize) -> usize {
+        self.output_lens[index]
     }
 
     /// Whether there are no roots.
@@ -79,6 +103,7 @@ impl ValidatedRoots {
         let Self {
             mut arena,
             mut roots,
+            ..
         } = self;
         let fused = match *roots.as_slice() {
             [] => panic!("simplifying needs at least one root"),
@@ -295,6 +320,29 @@ mod tests {
                 .expect("no roots")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn families_validate_together_and_copy_apart() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let sin = arena.alloc(Node::Sin(y));
+        let exp = arena.alloc(Node::Exp(y));
+        let head = arena.alloc(Node::Index {
+            child: sin,
+            start: 0,
+            end: 1,
+        });
+        let product = arena.alloc(Node::MatMul(y, y));
+
+        let refused = ValidatedRoots::families(&arena, [&[sin][..], &[], &[exp, product]]);
+        assert!(matches!(refused, Err(GraphError::Unsupported(_))));
+
+        // Each family copies only what its own roots reach, and knows each root's width.
+        let families = ValidatedRoots::families(&arena, [&[sin][..], &[], &[exp, head]])
+            .expect("valid families");
+        let copied = families.map(|family| (family.arena.len(), family.output_lens));
+        assert_eq!(copied, [(2, vec![2]), (0, vec![]), (4, vec![2, 1])]);
     }
 
     /// `exp(y0 * 1) * p + sin(y1)` and `exp(y0) * 2`, sharing `exp(y0)` once simplified.

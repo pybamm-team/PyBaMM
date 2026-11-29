@@ -5,48 +5,52 @@ use std::sync::Arc;
 use crate::derivation::{Simplified, Wrt};
 use crate::error::CoreError;
 use crate::observable::seed_param_tangent;
-use crate::params::ParamIdx;
+use crate::params::{ParamIdx, ParamRegistry};
 use crate::tangent_sweep::{Seeding, TangentSweep};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
-impl CompiledModel {
-    /// Compile the shared `df/dp` tape for the requested sensitivity columns.
-    ///
-    /// Each index must name a registered width-1 parameter; any other slot is not one column.
-    pub(super) fn compile_sensitivities(
-        &mut self,
-        rhs: Simplified<'_>,
-        sens_param_indices: &[ParamIdx],
-    ) -> Result<(), CoreError> {
-        if sens_param_indices.is_empty() {
-            return Ok(());
+/// Refuse sensitivity columns that are not distinct, registered, width-1 parameters.
+///
+/// Any other slot is not one column, and a repeat would turn the subset scatter into an
+/// accumulate.
+pub(super) fn verify_sensitivities(
+    params: &ParamRegistry,
+    sens_param_indices: &[ParamIdx],
+) -> Result<(), CoreError> {
+    let mut seen = vec![false; params.index_extent()];
+    for &idx in sens_param_indices {
+        let Some(slot) = params.slot(idx) else {
+            return Err(CoreError::SensParamIndex {
+                index: idx.index(),
+                n_registered: params.n_registered(),
+            });
+        };
+        if slot.width.get() != 1 {
+            return Err(CoreError::SensParamVector {
+                index: idx.index(),
+                width: slot.width.index(),
+            });
         }
-        let mut seen = vec![false; self.params.index_extent()];
-        for &idx in sens_param_indices {
-            let Some(slot) = self.params.slot(idx) else {
-                return Err(CoreError::SensParamIndex {
-                    index: idx.index(),
-                    n_registered: self.params.n_registered(),
-                });
-            };
-            if slot.width.get() != 1 {
-                return Err(CoreError::SensParamVector {
-                    index: idx.index(),
-                    width: slot.width.index(),
-                });
-            }
-            if std::mem::replace(&mut seen[idx.index()], true) {
-                return Err(CoreError::SensParamRepeated { index: idx.index() });
-            }
+        if std::mem::replace(&mut seen[idx.index()], true) {
+            return Err(CoreError::SensParamRepeated { index: idx.index() });
         }
-
-        let tape = Arc::new(rhs.split_tangent_tape(Wrt::Params));
-        self.sens = Some(TangentSweep::new(tape, Seeding::Units));
-        self.sens_param_indices = sens_param_indices.to_vec();
-        Ok(())
     }
+    Ok(())
+}
 
+/// The shared `df/dp` tape, or `None` without sensitivity columns.
+pub(super) fn compile_sensitivities(
+    rhs: Simplified<'_>,
+    sens_param_indices: &[ParamIdx],
+) -> Option<TangentSweep> {
+    (!sens_param_indices.is_empty()).then(|| {
+        let tape = Arc::new(rhs.split_tangent_tape(Wrt::Params));
+        TangentSweep::new(tape, Seeding::Units)
+    })
+}
+
+impl CompiledModel {
     /// Number of sensitivity columns; zero without sensitivities.
     #[inline]
     pub const fn n_sens_params(&self) -> usize {
@@ -176,7 +180,7 @@ mod tests {
 
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(2)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
@@ -210,7 +214,7 @@ mod tests {
 
             let options = CompiledModelOptions {
                 sensitivities: &[ParamIdx::new(0)],
-                algebraic: None,
+                ..CompiledModelOptions::default()
             };
             let err = CompiledModel::new(
                 DagRef::new(&arena, rhs),
@@ -236,7 +240,7 @@ mod tests {
         let rhs = arena.alloc(Node::Mul(a, y));
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(0), ParamIdx::new(0)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
