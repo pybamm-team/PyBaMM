@@ -36,7 +36,8 @@ mod simplify;
 mod snapshot;
 mod sparsity;
 pub mod tangent;
-pub mod tangent_batch;
+mod tangent_batch;
+pub mod tangent_sweep;
 #[cfg(test)]
 mod test_support;
 mod zero_propagate;

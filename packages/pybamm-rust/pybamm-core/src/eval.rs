@@ -12,6 +12,7 @@ use crate::ir::{
 };
 use crate::node::{InterpolantData, NdInterpolantData};
 use crate::products::{CsrProduct, DenseProduct};
+use crate::tangent::DiffTarget;
 use crate::tangent_batch;
 
 /// `match $op`, expanding `$body` in each arm with `$f` bound to that arm's function.
@@ -610,6 +611,23 @@ pub struct TangentInputs<'a> {
     pub dp: Option<&'a [f64]>,
 }
 
+impl<'a> TangentInputs<'a> {
+    /// `seed` as the tangent of whichever of the states or parameters `wrt` names.
+    #[inline]
+    pub const fn along(wrt: DiffTarget, seed: &'a [f64]) -> Self {
+        match wrt {
+            DiffTarget::States => Self {
+                dy: Some(seed),
+                dp: None,
+            },
+            DiffTarget::Params => Self {
+                dy: None,
+                dp: Some(seed),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PrimalEvalInputs<'a> {
     t: f64,
@@ -1156,7 +1174,8 @@ impl SplitCompiledExpr {
         }
     }
 
-    /// Whether [`PrimalCache::eval_tangent_batch`] can sweep this tape.
+    /// Whether every tangent-section instruction has a batched form, so a
+    /// [`TangentSweep`](crate::tangent_sweep::TangentSweep) can walk several directions at once.
     #[inline]
     pub const fn is_batchable(&self) -> bool {
         self.batchable
@@ -1258,7 +1277,7 @@ impl PrimalCache<'_> {
     /// If `lanes` is not 8 or 4, the tape is not
     /// [`is_batchable`](SplitCompiledExpr::is_batchable), or `tangent` is shorter than
     /// [`tangent_scratch_len`](tangent_batch::tangent_scratch_len).
-    pub fn eval_tangent_batch<'t>(
+    pub(crate) fn eval_tangent_batch<'t>(
         &self,
         lanes: usize,
         tangent: &'t mut [f64],

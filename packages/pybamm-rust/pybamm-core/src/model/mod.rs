@@ -17,13 +17,13 @@ use std::sync::Arc;
 use crate::arena::{DagRef, NodeId, ReadExtents, resolve_state_count};
 use crate::derivation::{Simplified, ValidatedRoots, Wrt};
 use crate::error::CoreError;
-use crate::eval::{CompiledExpr, SplitCompiledExpr};
+use crate::eval::CompiledExpr;
 use crate::jacobian::{CscPattern, JacobianData, JacobianLayout, JacobianScratch, JvpAt};
 use crate::node::{CsrData, Node};
 use crate::observable::{ObservableScratch, ObservableSet};
 use crate::params::{PackedWidth, ParamIdx, ParamRegistry, resolve_input_width};
 use crate::sparsity::CsrPattern;
-use crate::tangent_batch::{self, LanePlan};
+use crate::tangent_sweep::{SweepLanes, TangentSweep};
 
 pub use algebraic::AlgebraicBlock;
 use algebraic::AlgebraicScratch;
@@ -94,10 +94,8 @@ pub struct Workspace {
     upsampling_scratch: ObservableScratch,
     algebraic: Option<AlgebraicScratch>,
     sens_dp_buffer: Vec<f64>,
-    /// Lane-minor tangent region of the batched `df/dp` walks; empty when they never batch.
-    sens_tangent_lanes: Vec<f64>,
-    /// Lane-minor `df/dp` seeds, grown on demand.
-    sens_seed_lanes: Vec<f64>,
+    /// Lane-minor buffers of the batched `df/dp` walks.
+    sens_lanes: SweepLanes,
     #[cfg(test)]
     pub(crate) sens_primal_passes: usize,
 }
@@ -119,8 +117,7 @@ impl Workspace {
             scratch.poison(value);
         }
         self.sens_dp_buffer.fill(value);
-        self.sens_tangent_lanes.fill(value);
-        crate::jacobian::poison_grown(&mut self.sens_seed_lanes, value);
+        self.sens_lanes.poison(value);
     }
 }
 
@@ -149,9 +146,8 @@ pub struct CompiledModel {
     jac_layout: JacobianLayout,
     mass_to_csc_map: Vec<usize>,
     state_kinds: StateKinds,
-    sens_expr: Option<SplitCompiledExpr>,
-    /// How `df/dp`'s columns walk `sens_expr`.
-    sens_lanes: LanePlan,
+    /// `df/dp`, walked by its columns' unit parameter seeds.
+    sens: Option<TangentSweep>,
     /// Registration index of each sensitivity column, in column order.
     sens_param_indices: Vec<ParamIdx>,
     /// `df/dt` at fixed states and inputs, on a model with algebraic states whose `f` reads `t`.
@@ -242,8 +238,7 @@ impl CompiledModel {
             jac_layout,
             mass_to_csc_map,
             state_kinds,
-            sens_expr: None,
-            sens_lanes: LanePlan::SCALAR,
+            sens: None,
             sens_param_indices: Vec::new(),
             time_derivative: None,
             outputs: ObservableSet::default(),
@@ -262,7 +257,7 @@ impl CompiledModel {
     /// Whether `df/dp` was compiled, and with it the outputs' tangent tapes.
     #[inline]
     const fn has_sensitivities(&self) -> bool {
-        self.sens_expr.is_some()
+        self.sens.is_some()
     }
 
     /// Allocate a fresh [`Workspace`] sized for this model's expressions.
@@ -270,7 +265,10 @@ impl CompiledModel {
         Workspace {
             primal_scratch: vec![0.0; self.primal_expr.scratch_len()],
             jac_scratch: JacobianScratch::new(&self.jac),
-            sens_scratch: self.sens_expr.as_ref().map(|e| vec![0.0; e.scratch_len()]),
+            sens_scratch: self
+                .sens
+                .as_ref()
+                .map(|sens| vec![0.0; sens.tape().scratch_len()]),
             time_scratch: self
                 .time_derivative
                 .as_ref()
@@ -281,14 +279,7 @@ impl CompiledModel {
             algebraic: self.algebraic.as_ref().map(AlgebraicScratch::new),
             // `dp` is indexed by `ParamIdx`: registration extent, not packed width.
             sens_dp_buffer: vec![0.0; self.param_extent.max(1)],
-            sens_tangent_lanes: self
-                .sens_expr
-                .as_ref()
-                .filter(|_| self.sens_lanes.widest() > 1)
-                .map_or_else(Vec::new, |expr| {
-                    vec![0.0; tangent_batch::tangent_scratch_len(expr, self.sens_lanes.widest())]
-                }),
-            sens_seed_lanes: Vec::new(),
+            sens_lanes: SweepLanes::default(),
             #[cfg(test)]
             sens_primal_passes: 0,
         }
