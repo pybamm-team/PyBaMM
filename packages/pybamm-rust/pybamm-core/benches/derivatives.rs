@@ -191,13 +191,13 @@ fn bench_dense_block(c: &mut Criterion) {
     for n in [200, 1000] {
         for (label, interpolated) in [("tanh", false), ("interpolant", true)] {
             let (arena, root) = dense_block(n, interpolated);
-            let n_rows = n + 16;
+            let rhs = helpers::simplified(&arena, root);
             let y: Vec<f64> = (0..n).map(|i| 0.5 + i as f64 / n as f64).collect();
             group.bench_with_input(BenchmarkId::new(format!("build_{label}"), n), &n, |b, _| {
-                b.iter(|| JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n));
+                b.iter(|| JacobianData::new_wrt_states(rhs.root(0), n));
             });
 
-            let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+            let jac = JacobianData::new_wrt_states(rhs.root(0), n);
             let layout = jac.layout();
             let mut scratch = JacobianScratch::new(&jac);
             let mut out = vec![0.0; layout.n_slots()];
@@ -260,7 +260,7 @@ fn bench_colour_sweep(c: &mut Criterion) {
     for n in [20, 200, 2000] {
         for (k, below, above) in [(3, 1, 1), (5, 2, 2), (6, 2, 3), (7, 3, 3)] {
             let (arena, root) = band(n, below, above);
-            let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n - below - above, n);
+            let jac = JacobianData::new_wrt_states(helpers::simplified(&arena, root).root(0), n);
             assert_eq!(jac.n_colors(), k, "the band must need {k} colours");
             let layout = jac.layout();
             let mut scratch = JacobianScratch::new(&jac);

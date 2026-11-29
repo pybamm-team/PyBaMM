@@ -152,7 +152,7 @@ pub mod tests {
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{ArrayData, CsrData, Shape};
     use crate::simplify::simplify_pipeline;
-    use crate::tangent::{tangent_wrt_params, tangent_wrt_states};
+    use crate::tangent::{Wrt, tangent_wrt};
 
     fn array(data: Vec<f64>, shape: Shape) -> Node {
         Node::Array(Box::new(
@@ -278,7 +278,7 @@ pub mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let expr = arena.alloc(Node::Mul(coeff, y));
 
-        let tangent = tangent_wrt_states(&mut arena, expr);
+        let tangent = tangent_wrt(&mut arena, expr, Wrt::States);
         let folded = zero_propagate(DagRef::new(&arena, tangent));
         let compiled = CompiledExpr::new(folded.as_ref());
         let mut s_compiled = vec![0.0; compiled.scratch_len()];
@@ -352,7 +352,7 @@ pub mod tests {
         let root = arena.alloc(Node::Div(log, y));
 
         let mut tangent = Dag::new(arena, root);
-        tangent.rewrite_in_place(tangent_wrt_params);
+        tangent.rewrite_in_place(|arena, node| tangent_wrt(arena, node, Wrt::Params));
         let folded = simplify_pipeline(tangent);
         assert_eq!(folded.arena().nodes(), [Node::ZeroVector { len: 3 }]);
     }

@@ -110,18 +110,13 @@ impl AlgebraicBlock {
         n_states: usize,
         variable_indices: &[usize],
     ) -> Self {
-        let residual_expr = residual.primal();
-        let n_rows = residual_expr.output_len();
-        debug_assert_eq!(n_rows, variable_indices.len(), "simplifying kept g's width");
-        let jac = Arc::new(JacobianData::new_wrt_state_subset(
-            residual.dag(),
-            n_rows,
-            n_states,
-            variable_indices,
-        ));
         Self {
-            residual: Arc::new(residual_expr),
-            jac,
+            residual: Arc::new(residual.primal()),
+            jac: Arc::new(JacobianData::new_wrt_state_subset(
+                residual,
+                n_states,
+                variable_indices,
+            )),
         }
     }
 }

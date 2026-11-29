@@ -116,10 +116,9 @@ fn check_constants_match_the_tape(case: &Case) -> usize {
     let n_states = case.y.len();
     let simplified = simplified_roots(&case.arena, case.root);
     let primal = simplified.root(0);
-    let n_rows = primal.primal().output_len();
 
     let tangent = primal.tangent(Wrt::States);
-    let pattern = detect_sparsity_per_output(primal.dag(), n_rows, n_states);
+    let pattern = detect_sparsity_per_output(primal.dag(), primal.output_len(), n_states);
     let (varying, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
 
     assert_eq!(
@@ -157,9 +156,8 @@ fn check_split_assembly_matches_unsplit(case: &Case) {
     let n_states = case.y.len();
     let simplified = simplified_roots(&case.arena, case.root);
     let primal = simplified.root(0);
-    let n_rows = primal.primal().output_len();
-    let split = JacobianData::new_wrt_states(primal.dag(), n_rows, n_states);
-    let reference = JacobianData::new_wrt_states_sweeping_constants(primal.dag(), n_rows, n_states);
+    let split = JacobianData::new_wrt_states(primal, n_states);
+    let reference = JacobianData::new_wrt_states_sweeping_constants(primal, n_states);
 
     let buffers = |jac: &JacobianData| {
         (
