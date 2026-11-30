@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,8 +22,8 @@ class ProcessedVariableTimeIntegral:
 
     A continuous integral applies the trapezoidal rule over the solution times; a
     discrete sum adds its summand at its discrete times within the solution's span.
-    A discrete sum leaves out its discrete times after the solution ends, such as
-    at an early event, and :meth:`warn_times_after_end` logs how many.
+    The variable may be an expression of the integral, such as ``2 * integral``,
+    and must be 0D or vary in one spatial dimension.
 
     Parameters
     ----------
@@ -40,7 +41,8 @@ class ProcessedVariableTimeIntegral:
         The variable as an expression of the integral, which it reads as a state
         vector. None if the variable is the integral itself.
     post_sum : :class:`casadi.Function`, optional
-        ``post_sum_node`` converted to CasADi, taking the stacked inputs.
+        Deprecated and ignored, as ``post_sum_node`` is evaluated directly; it
+        will be removed in 27.2.
     """
 
     method: Literal["discrete", "continuous"]
@@ -49,6 +51,16 @@ class ProcessedVariableTimeIntegral:
     discrete_times: npt.NDArray[np.float64] | None
     post_sum_node: pybamm.Symbol | None = None
     post_sum: casadi.Function | None = None
+
+    def __post_init__(self):
+        if self.post_sum is not None:
+            warnings.warn(
+                "The `post_sum` argument of `ProcessedVariableTimeIntegral` is "
+                "deprecated and ignored, as `post_sum_node` is evaluated directly; "
+                "it will be removed in 27.2.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
 
     def _sum_over_time(self, entries, t_pts) -> np.ndarray:
         """Sum or integrate time-major ``entries`` over the time points."""
@@ -91,7 +103,7 @@ class ProcessedVariableTimeIntegral:
 
     def sample_indices(
         self, t_pts: npt.NDArray[np.float64]
-    ) -> npt.NDArray[np.intp] | None:
+    ) -> npt.NDArray[np.intp] | slice | None:
         """
         The indices of the solution times the integrand is sampled at.
 
@@ -102,18 +114,46 @@ class ProcessedVariableTimeIntegral:
 
         Returns
         -------
-        numpy.ndarray or None
-            Every index for a continuous integral. For a discrete sum, one index
-            per :meth:`sample_times`, or None if one of them is not in ``t_pts``.
+        numpy.ndarray, slice or None
+            ``slice(None)``, every time, for a continuous integral. For a discrete
+            sum, one index per :meth:`sample_times`, or None if one of them is not
+            in ``t_pts``.
         """
         if self.method == "continuous":
-            return np.arange(len(t_pts))
+            return slice(None)
         nearest, matched = _nearest_times(t_pts, self.sample_times(t_pts))
         return nearest if np.all(matched) else None
 
+    def missing_times_message(
+        self, var_name: str, t_pts: npt.NDArray[np.float64]
+    ) -> str:
+        """
+        Why a discrete sum cannot be read when ``t_pts`` misses its discrete times.
+
+        Parameters
+        ----------
+        var_name : str
+            The name of the variable.
+        t_pts : numpy.ndarray
+            The solution (or output) times, ascending.
+
+        Returns
+        -------
+        str
+        """
+        times = self.sample_times(t_pts)
+        missing = times[~_nearest_times(t_pts, times)[1]]
+        return (
+            f'Discrete-time-sum variable "{var_name}": {len(missing)} of its '
+            f"discrete times (first: {missing[:3]}) are not solution times. Its "
+            "sensitivities, and its value without Hermite interpolation data (as "
+            "with `t_interp` or `output_variables`), need them to be. Include the "
+            "discrete times in `t_interp` (or `t_eval`)."
+        )
+
     def checked_sample_indices(
-        self, var_name: str, t_pts: npt.NDArray[np.float64], reason: str
-    ) -> npt.NDArray[np.intp]:
+        self, var_name: str, t_pts: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.intp] | slice:
         """
         As :meth:`sample_indices`, but raise if a discrete time is not in ``t_pts``.
 
@@ -123,14 +163,10 @@ class ProcessedVariableTimeIntegral:
             The name of the variable.
         t_pts : numpy.ndarray
             The solution (or output) times, ascending.
-        reason : str
-            Why the summand cannot be interpolated to discrete times not in
-            ``t_pts``.
 
         Returns
         -------
-        numpy.ndarray
-            One index per sample time.
+        numpy.ndarray or slice
 
         Raises
         ------
@@ -139,21 +175,60 @@ class ProcessedVariableTimeIntegral:
         """
         indices = self.sample_indices(t_pts)
         if indices is None:
-            times = self.sample_times(t_pts)
-            missing = times[~_nearest_times(t_pts, times)[1]]
-            raise pybamm.SolverError(
-                f'Discrete-time-sum variable "{var_name}": {len(missing)} of its '
-                f"discrete times (first: {missing[:3]}) are not solution times, and "
-                f"{reason}. Include the discrete times in `t_interp` (or `t_eval`)."
-            )
+            raise pybamm.SolverError(self.missing_times_message(var_name, t_pts))
         return indices
+
+    @property
+    def joinable(self) -> bool:
+        """Whether values over solution segments add up: not for an expression."""
+        return self.post_sum_node is None
+
+    def start_term_mask(
+        self, t: npt.NDArray[np.float64], t_start: float
+    ) -> npt.NDArray[np.bool_] | None:
+        """
+        Which of a discrete sum's sample times are the solution's first time.
+
+        Parameters
+        ----------
+        t : numpy.ndarray
+            The sample times.
+        t_start : float
+            The solution's first time.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            None unless this is a :attr:`joinable` discrete sum.
+        """
+        if self.method != "discrete" or not self.joinable:
+            return None
+        return self.same_time(t, t_start)
+
+    @staticmethod
+    def same_time(t: npt.ArrayLike, t_reference: float) -> npt.NDArray[np.bool_]:
+        """
+        Which of ``t`` are ``t_reference``, to the tolerance discrete times match to.
+
+        Parameters
+        ----------
+        t : array-like
+            The times to compare.
+        t_reference : float
+            The time to compare them with.
+
+        Returns
+        -------
+        numpy.ndarray
+        """
+        return np.isclose(t, t_reference, rtol=_TIME_RTOL, atol=_TIME_ATOL)
 
     def warn_times_after_end(self, var_name: str, t_end: float) -> None:
         """
         Log a warning if a discrete sum has discrete times after ``t_end``.
 
-        The sum leaves these times out, so a solution that ends early, such as at
-        an event, sums fewer terms.
+        The sum leaves these times out, so a solution that ends before them,
+        such as at an event, sums fewer terms.
 
         Parameters
         ----------
@@ -204,11 +279,7 @@ class ProcessedVariableTimeIntegral:
         t_eval = np.asarray(t_eval, dtype=float)
         t_interp = np.asarray(t_interp, dtype=float)
         t_interp = t_interp[(t_interp >= t_eval[0]) & (t_interp <= t_eval[-1])]
-        self.checked_sample_indices(
-            var_name,
-            np.union1d(t_eval, t_interp),
-            "an output_variables solve keeps no states to interpolate",
-        )
+        self.checked_sample_indices(var_name, np.union1d(t_eval, t_interp))
 
     def initial_condition_value(self, inputs: dict) -> npt.NDArray[np.float64]:
         """
@@ -254,16 +325,35 @@ class ProcessedVariableTimeIntegral:
             size = self.initial_condition_value(inputs).size
             n_params = sum(_input_size(inputs[name]) for name in sensitivity_names)
             return np.zeros((size, n_params))
-        p_casadi, p_stacked, p_values = _symbolic_inputs(inputs, sensitivity_names)
-        initial_condition_casadi = initial_condition.to_casadi(
-            casadi.MX.sym("t"), casadi.MX.sym("y", 0), inputs={**inputs, **p_casadi}
+        jacobian = self._initial_condition_jacobian(
+            initial_condition, inputs, tuple(sensitivity_names)
         )
-        jacobian = casadi.Function(
-            "dinitial_condition_dp",
-            [p_stacked],
-            [casadi.jacobian(initial_condition_casadi, p_stacked)],
-        )
-        return jacobian(p_values).full()
+        inputs_stacked = pybamm.solvers.base_solver.flatten_inputs(inputs)
+        return jacobian(inputs_stacked).full()
+
+    def _initial_condition_jacobian(
+        self,
+        initial_condition: pybamm.Symbol,
+        inputs: dict,
+        sensitivity_names: tuple[str, ...],
+    ) -> casadi.Function:
+        """``initial_condition``'s Jacobian, of the stacked inputs, cached by layout."""
+        layout = tuple((name, _input_size(value)) for name, value in inputs.items())
+        # Not a dataclass field, so equality and older pickles are unaffected
+        cache = self.__dict__.setdefault("_initial_condition_jacobians", {})
+        key = (layout, sensitivity_names)
+        if key not in cache:
+            symbols = {name: casadi.MX.sym(name, size) for name, size in layout}
+            expression = initial_condition.to_casadi(
+                casadi.MX.sym("t"), casadi.MX.sym("y", 0), inputs=symbols
+            )
+            parameters = casadi.vertcat(*(symbols[name] for name in sensitivity_names))
+            cache[key] = casadi.Function(
+                "dinitial_condition_dp",
+                [casadi.vertcat(*symbols.values())],
+                [casadi.jacobian(expression, parameters)],
+            )
+        return cache[key]
 
     def postfix_sum(self, entries, t_pts, inputs) -> np.ndarray:
         """
@@ -309,14 +399,9 @@ class ProcessedVariableTimeIntegral:
         the_integral = self.postfix_sum(entries, t_pts, inputs)
         if self.post_sum_node is None:
             return the_integral
-        if self.post_sum is None:
-            return np.asarray(
-                self.post_sum_node.evaluate(
-                    0.0, the_integral[:, np.newaxis], None, inputs
-                )
-            ).reshape(-1)
-        inputs_stacked = pybamm.solvers.base_solver.flatten_inputs(inputs)
-        return self.post_sum(0.0, the_integral, inputs_stacked).full().reshape(-1)
+        return np.asarray(
+            self.post_sum_node.evaluate(0.0, the_integral[:, np.newaxis], None, inputs)
+        ).reshape(-1)
 
     def postfix_sensitivities(
         self,
@@ -350,7 +435,7 @@ class ProcessedVariableTimeIntegral:
         Returns
         -------
         np.ndarray
-            The sensitivities of the postfix value, of shape ``(n_entries, n_p)``.
+            The sensitivities of the postfix value, of shape ``(n_values, n_p)``.
         """
         n_params = np.shape(sensitivities)[-1]
         sensitivities = self._time_major(sensitivities, len(t_pts), (n_params,))
@@ -407,31 +492,54 @@ class ProcessedVariableTimeIntegral:
         return var.create_copy(new_children)
 
     @staticmethod
-    def _check_supported(
+    def find_sum_node(
         var: pybamm.Symbol,
-        sum_node: pybamm.ExplicitTimeIntegral | pybamm.DiscreteTimeSum,
-    ) -> None:
-        """Raise unless ``sum_node``'s integrand is 0D or 1D and ``var`` keeps its shape."""
-        integrand = sum_node.child
-        shape = integrand.shape
-        mesh = integrand.mesh
+    ) -> pybamm.ExplicitTimeIntegral | pybamm.DiscreteTimeSum | None:
+        """
+        The time integral or discrete sum node in ``var``.
+
+        Parameters
+        ----------
+        var : :class:`pybamm.Symbol`
+            The variable's expression.
+
+        Returns
+        -------
+        :class:`pybamm.ExplicitTimeIntegral`, :class:`pybamm.DiscreteTimeSum` or None
+            None if ``var`` has none.
+
+        Raises
+        ------
+        ValueError
+            If ``var`` has more than one.
+        """
+        sum_node = None
+        for symbol in var.pre_order():
+            if isinstance(symbol, pybamm.ExplicitTimeIntegral | pybamm.DiscreteTimeSum):
+                if sum_node is not None:
+                    raise ValueError(
+                        "More than one time integral node found in the variable"
+                        f" {var.name}. Only one time integral node is allowed."
+                    )
+                sum_node = symbol
+        return sum_node
+
+    @staticmethod
+    def _check_supported(var: pybamm.Symbol) -> None:
+        """Raise unless ``var`` is 0D or varies in one spatial dimension."""
+        shape = var.shape
+        mesh = var.mesh
         is_0d = len(shape) == 0 or shape[0] == 1
-        is_1d = isinstance(mesh, pybamm.SubMesh1D) and integrand.size in (
+        is_1d = isinstance(mesh, pybamm.SubMesh1D) and var.size in (
             mesh.npts,
             mesh.npts + 1,
         )
         if not (is_0d or is_1d):
-            domains = {level: d for level, d in integrand.domains.items() if d}
+            domains = {level: d for level, d in var.domains.items() if d}
             raise NotImplementedError(
-                "Time integrals are only supported for integrands that are 0D or "
-                "vary in one spatial dimension, not one of shape "
-                f"{shape} on domains {domains}."
-            )
-        if var.size != sum_node.size:
-            raise NotImplementedError(
-                "An expression of a time integral must keep the integral's shape "
-                f"{sum_node.shape}, not change it to {var.shape}; apply the "
-                "reduction to the integrand instead."
+                "A variable holding a time integral must be 0D or vary in one "
+                f"spatial dimension, not have shape {shape} on domains {domains}. "
+                "Reduce the integrand, or the integral, to fewer dimensions."
             )
 
     @staticmethod
@@ -439,18 +547,10 @@ class ProcessedVariableTimeIntegral:
         var: pybamm.Symbol,
         nstates: int,
     ) -> ProcessedVariableTimeIntegral | None:
-        sum_node = None
-        for symbol in var.pre_order():
-            if isinstance(symbol, pybamm.ExplicitTimeIntegral | pybamm.DiscreteTimeSum):
-                if sum_node is None:
-                    sum_node = symbol
-                else:
-                    raise ValueError(
-                        "More than one time integral node found in the variable"
-                        f" {var.name}. Only one time integral node is allowed."
-                    )
+        sum_node = ProcessedVariableTimeIntegral.find_sum_node(var)
         if sum_node is None:
             return None
+        ProcessedVariableTimeIntegral._check_supported(var)
         if sum_node == var:
             post_sum_node = None
         else:
@@ -458,7 +558,6 @@ class ProcessedVariableTimeIntegral:
             post_sum_node = ProcessedVariableTimeIntegral.to_post_sum_expr(
                 var, sum_node, sum_y_len
             )
-        ProcessedVariableTimeIntegral._check_supported(var, sum_node)
         if isinstance(sum_node, pybamm.DiscreteTimeSum):
             return ProcessedVariableTimeIntegral(
                 method="discrete",
@@ -467,25 +566,24 @@ class ProcessedVariableTimeIntegral:
                 initial_condition=0.0,
                 discrete_times=sum_node.sum_times,
             )
-        elif isinstance(sum_node, pybamm.ExplicitTimeIntegral):
-            # Kept symbolic: it may depend on inputs, which change between solves
-            return ProcessedVariableTimeIntegral(
-                method="continuous",
-                post_sum_node=post_sum_node,
-                sum_node=sum_node,
-                initial_condition=sum_node.initial_condition,
-                discrete_times=None,
-            )
-        else:
-            raise ValueError("Unsupported variable type")  # pragma: no cover
+        # Kept symbolic: it may depend on inputs, which change between solves
+        return ProcessedVariableTimeIntegral(
+            method="continuous",
+            post_sum_node=post_sum_node,
+            sum_node=sum_node,
+            initial_condition=sum_node.initial_condition,
+            discrete_times=None,
+        )
 
 
 def _nearest_times(t_pts, times):
     """The index of the nearest of ``t_pts`` to each of ``times``, and if it matches."""
     upper = np.clip(np.searchsorted(t_pts, times), 0, len(t_pts) - 1)
     lower = np.clip(upper - 1, 0, len(t_pts) - 1)
+    # A tie, as at a discontinuity stopped and restarted one ulp either side,
+    # takes the earlier time, the side `t > t_switch` gives at t_switch
     nearest = np.where(
-        np.abs(t_pts[lower] - times) < np.abs(t_pts[upper] - times), lower, upper
+        np.abs(t_pts[lower] - times) <= np.abs(t_pts[upper] - times), lower, upper
     )
     matched = np.isclose(t_pts[nearest], times, rtol=_TIME_RTOL, atol=_TIME_ATOL)
     return nearest, matched

@@ -38,7 +38,7 @@ class ObserverCache:
     """
 
     def __init__(self):
-        # Key -> (leaf, the expression it evaluates, time integral or None)
+        # Key -> (leaf, time integral or None)
         self._casadi_leaves: dict[str, tuple] = {}
 
     @classmethod
@@ -61,9 +61,7 @@ class ObserverCache:
         var_pybamm: pybamm.Symbol,
         inputs: dict,
         ys_shape: tuple[int, ...],
-    ) -> tuple[
-        casadi.Function, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None
-    ]:
+    ) -> tuple[casadi.Function, pybamm.ProcessedVariableTimeIntegral | None]:
         """One segment's CasADi leaf for ``var_pybamm``, converted on first use.
 
         Parameters
@@ -82,12 +80,15 @@ class ObserverCache:
         Returns
         -------
         tuple
-            The CasADi function, the expression it evaluates (a time integral's
-            integrand) and the time integral, or None.
+            The CasADi function, which evaluates a time integral's integrand,
+            and the time integral, or None.
         """
         entry = self._casadi_leaves.get(key)
         if entry is None:
-            entry = solution._convert_to_casadi(var_pybamm, inputs, ys_shape)
+            casadi_fn, _, time_integral = solution._convert_to_casadi(
+                var_pybamm, inputs, ys_shape
+            )
+            entry = (casadi_fn, time_integral)
             self._casadi_leaves[key] = entry
         return entry
 
@@ -127,7 +128,9 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
                 for k, component in enumerate(var_pybamm.components)
             ]
         else:
-            vars_casadi[i], vars_pybamm[i], time_integral = cache.casadi_leaf(
+            # The variable keeps its own expression; a time integral's leaf
+            # evaluates its integrand
+            vars_casadi[i], time_integral = cache.casadi_leaf(
                 solution, name, var_pybamm, inputs, ys.shape
             )
     return pybamm.process_variable(
@@ -212,14 +215,16 @@ class OutputAssembly:
         sensitivity_names : list of str, optional
             Sensitivity-parameter names, in ``sensitivities``' column order.
 
-        A discrete-sum variable whose times are not all output times raises a
-        :class:`pybamm.SolverError` when read.
-
         Raises
         ------
         :class:`pybamm.SolverError`
             If the payload does not match this layout, or if sensitivities were
             requested for a variable whose CasADi rows are sparse.
+
+        Notes
+        -----
+        A discrete-sum variable whose discrete times are not all output times is
+        attached, and raises a :class:`pybamm.SolverError` when read.
         """
         data = self._checked_rows(data)
         if sensitivities is not None:
@@ -236,28 +241,21 @@ class OutputAssembly:
                 dense = np.zeros((entries.shape[0], sparsity.numel()))
                 dense[:, sparsity.find()] = entries
                 entries = dense
-            values = entries
-            indices = None
-            unreadable = None
+            block = None if sensitivities is None else sensitivities[:, rows, :]
+            values, indices, read_error, first_term = entries, None, None, None
             if time_integral is not None:
                 # These rows are the integrand's trajectory, not the variable's.
-                try:
-                    indices = time_integral.checked_sample_indices(
-                        name,
-                        solution.t,
-                        "an output_variables solve keeps no states to interpolate",
-                    )
-                except pybamm.SolverError as error:
-                    # Raise on read, as a step keeps the solve's other variables
-                    unreadable = str(error)
+                indices = time_integral.sample_indices(solution.t)
+                if indices is None:
+                    message = time_integral.missing_times_message(name, solution.t)
+                    read_error = (pybamm.SolverError, message)
                     values = np.zeros(0)
                 else:
-                    # A segment that reached its final time leaves later times to
-                    # the next
-                    if solution.termination != "final time":
-                        time_integral.warn_times_after_end(name, solution.t[-1])
                     values = time_integral.postfix(
                         entries[indices], solution.t[indices], solution.all_inputs[0]
+                    )
+                    first_term = self._first_term(
+                        time_integral, entries, block, solution.t, indices
                     )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
@@ -265,21 +263,33 @@ class OutputAssembly:
                 [values],
                 solution,
                 time_integral=time_integral,
+                name=name,
+                read_error=read_error,
+                first_term=first_term,
             )
-            variable._unreadable_message = unreadable
             variable._sensitivities = (
                 {}
-                if sensitivities is None or unreadable is not None
+                if block is None or read_error is not None
                 else self._variable_sensitivities(
-                    name,
-                    entries,
-                    sensitivities[:, rows, :],
-                    solution,
-                    sensitivity_names,
-                    indices,
+                    name, entries, block, solution, sensitivity_names, indices
                 )
             )
             solution._variables[name] = variable
+
+    @staticmethod
+    def _first_term(time_integral, entries, block, t, indices):
+        """
+        A joinable discrete sum's term at its first time, zero if it has none
+        there, and that term's ``"all"`` sensitivities; None for any other time
+        integral.
+        """
+        at_start = time_integral.start_term_mask(t[indices], t[0])
+        if at_start is None:
+            return None
+        value = entries[indices][at_start].sum(axis=0)
+        if block is None:
+            return value, None
+        return value, block[indices][at_start].sum(axis=0)
 
     def _checked_rows(self, data: npt.ArrayLike) -> np.ndarray:
         """``data`` as a ``(n_t, n_rows)`` array, or a complaint about its width."""

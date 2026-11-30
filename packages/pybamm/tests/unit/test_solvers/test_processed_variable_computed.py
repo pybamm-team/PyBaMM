@@ -9,6 +9,7 @@
 import pickle
 import typing
 from functools import cache
+from unittest import mock
 
 import casadi
 import numpy as np
@@ -212,8 +213,8 @@ _NOT_COMPUTABLE = {
 }
 
 
-# A DiscreteTimeSum, or a function of a time integral, has no value over joined segments
-_NOT_JOINABLE = {"Squared voltage integral [V2.s2]", "Voltage sum of squares [V2]"}
+# A function of a time integral has no value over joined segments
+_NOT_JOINABLE = {"Squared voltage integral [V2.s2]"}
 
 
 @cache
@@ -703,6 +704,137 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(combined.entries, [4.0])
         np.testing.assert_allclose(combined.sensitivities["a"], [2.0])
 
+    @staticmethod
+    def _solve_decaying_sum(t_eval, output_variables, y0=2.0):
+        """
+        Solve dy/dt = -k y from y = y0 at t_eval[0], with the sum of y at the data
+        times 0, 1, 2 and 3 within ``t_eval``.
+        """
+        data_times = np.array([0.0, 1.0, 2.0, 3.0])
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("k") * y}
+        model.initial_conditions = {y: pybamm.InputParameter("y0")}
+        data = pybamm.DiscreteTimeData(data_times, np.zeros_like(data_times), "data")
+        model.variables = {"Sum": pybamm.DiscreteTimeSum(y + data)}
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=["Sum"] if output_variables else None,
+        )
+        in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+        return solver.solve(
+            model,
+            t_eval,
+            inputs={"k": 0.3, "y0": y0},
+            t_interp=data_times[in_span],
+            calculate_sensitivities=True,
+        )
+
+    @pytest.mark.parametrize(
+        ("first_output_variables", "later_output_variables"),
+        [(True, True), (False, True), (True, False)],
+        ids=["computed", "full-state-first", "full-state-later"],
+    )
+    # The later solve restarts y at another y0, so every segment's first and last
+    # terms differ, and counting either side's term twice or not at all shows
+    @pytest.mark.parametrize(
+        ("t_later", "relative_times", "y0s"),
+        [
+            ([1, 3], [0, 1, 1, 2], [2, 2, 3, 3]),
+            ([2, 3], [0, 1, 0, 1], [2, 2, 3, 3]),
+        ],
+        ids=["shared-boundary", "gap"],
+    )
+    def test_discrete_time_sum_update_counts_a_shared_time_once(
+        self,
+        t_later,
+        relative_times,
+        y0s,
+        first_output_variables,
+        later_output_variables,
+    ):
+        first = self._solve_decaying_sum([0, 1], first_output_variables)
+        later = self._solve_decaying_sum(t_later, later_output_variables, y0=3.0)
+
+        combined = (first + later)["Sum"]
+
+        # y = y0 exp(-k t) since each solve's start, at each data time once; on the
+        # shared boundary that is the first solve's value
+        relative_times = np.array(relative_times)
+        decay = np.exp(-0.3 * relative_times)
+        terms = np.array(y0s) * decay
+        np.testing.assert_allclose(combined.entries, [np.sum(terms)], rtol=1e-7)
+        np.testing.assert_allclose(
+            combined.sensitivities["k"], [np.sum(-relative_times * terms)], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            combined.sensitivities["y0"], [np.sum(decay)], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize(
+        ("t_later", "joins"), [([1, 3], False), ([2, 3], True)], ids=["shared", "gap"]
+    )
+    def test_discrete_time_sum_pickled_by_v26_11_update(self, t_later, joins):
+        first = self._solve_decaying_sum([0, 1], True)
+        later = self._solve_decaying_sum(t_later, True)
+        # 26.11 pickled the variable without its first term
+        old = later["Sum"].__getstate__()
+        del old["_first_term"]
+        restored = pybamm.ProcessedVariableComputed.__new__(
+            pybamm.ProcessedVariableComputed
+        )
+        restored.__setstate__(old)
+
+        combined = first["Sum"].update(restored, first + later)
+
+        if joins:
+            # Over a gap there is no shared term to count once
+            np.testing.assert_allclose(
+                combined.entries, (first + later)["Sum"].entries, rtol=1e-12
+            )
+        else:
+            with pytest.raises(NotImplementedError, match=r"keeps no record"):
+                combined.entries
+
+    def test_as_computed_reuses_the_sensitivities(self):
+        variable = self._solve_decaying_sum([1, 3], False)["Sum"]
+        variable.sensitivities
+        observe = pybamm.solvers.variable_observer.CasadiObserver.sensitivities
+
+        with mock.patch.object(
+            pybamm.solvers.variable_observer.CasadiObserver,
+            "sensitivities",
+            autospec=True,
+            side_effect=observe,
+        ) as spy:
+            computed = variable.as_computed()
+
+        # The first term's sensitivities come from the first computation
+        assert spy.call_count == 0
+        np.testing.assert_allclose(computed._first_term[0], [2.0])
+        np.testing.assert_allclose(computed._first_term[1], [[0.0, 1.0]], atol=1e-12)
+
+    def test_expression_of_discrete_time_sum_update_raises_on_read(self):
+        data_times = np.array([0.0, 1.0, 2.0])
+
+        def solve(t_eval):
+            model = pybamm.BaseModel()
+            y = pybamm.Variable("y")
+            model.rhs = {y: 0 * y}
+            model.initial_conditions = {y: 1}
+            data = pybamm.DiscreteTimeData(
+                data_times, np.zeros_like(data_times), "data"
+            )
+            model.variables = {"Twice sum": 2 * pybamm.DiscreteTimeSum(y + data)}
+            solver = pybamm.IDAKLUSolver(output_variables=["Twice sum"])
+            return solver.solve(model, t_eval, t_interp=np.asarray(t_eval, float))
+
+        combined = (solve([0, 1]) + solve([1, 2]))["Twice sum"]
+
+        with pytest.raises(NotImplementedError, match=r"expression of one"):
+            combined.entries
+
     def test_processed_variable_2D_x_r(self):
         var = pybamm.Variable(
             "var",
@@ -1014,7 +1146,7 @@ class TestProcessedVariableComputed:
 
         joined = (first + later_computed)[name]
         if name in _NOT_JOINABLE:
-            with pytest.raises(NotImplementedError, match=r"ExplicitTimeIntegral"):
+            with pytest.raises(NotImplementedError, match=r"expression of one"):
                 joined.entries
             return
 
@@ -1072,6 +1204,21 @@ class TestProcessedVariableComputed:
         restored = pickle.loads(pickled)
         np.testing.assert_array_equal(restored([0.25, 0.5]), expected)
 
+    def test_variable_pickled_by_v26_11_after_a_failed_join_raises_on_read(self):
+        variable = self._build_0D_var()
+        state = variable.__getstate__()
+        # 26.10 and 26.11 flagged a join with no value instead of storing an error
+        del state["_read_error"]
+        state["_unjoinable"] = True
+        restored = pybamm.ProcessedVariableComputed.__new__(
+            pybamm.ProcessedVariableComputed
+        )
+        restored.__setstate__(state)
+
+        assert "_unjoinable" not in vars(restored)
+        with pytest.raises(NotImplementedError, match=r"joins solution segments"):
+            restored.entries
+
     @pytest.mark.parametrize("read_before_pickling", [False, True])
     def test_variable_pickled_by_v26_9_reads_and_joins(self, read_before_pickling):
         sim = pybamm.Simulation(
@@ -1085,7 +1232,13 @@ class TestProcessedVariableComputed:
             variable.entries
         loaded = pickle.loads(pickle.dumps(variable))
         # v26.9 pickled the variable without these; v26.10 also lacks _interp_args
-        for name in ("time_integral", "_unjoinable", "_interp_args"):
+        for name in (
+            "time_integral",
+            "_name",
+            "_read_error",
+            "_first_term",
+            "_interp_args",
+        ):
             delattr(loaded, name)
         np.testing.assert_array_equal(loaded.entries, variable.entries)
         np.testing.assert_array_equal(loaded(t=300.0), variable(t=300.0))

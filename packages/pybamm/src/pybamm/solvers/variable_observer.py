@@ -66,8 +66,8 @@ class VariableObserver(ABC):
     Implementations read only these attributes of the ``variable`` handed to
     them: ``all_ts``, ``all_ys``, ``all_yps``, ``all_inputs``,
     ``all_inputs_stacked``, ``t_pts``, ``hermite_interpolation``,
-    ``time_integral``, ``base_variables``, ``sensitivity_names``,
-    ``all_solution_sensitivities``, ``_name`` and ``_shape``.
+    ``sensitivity_names``, ``all_solution_sensitivities``, ``_leaf_expressions``
+    and ``_leaf_shape``.
     """
 
     #: Derived caches: built on demand, never pickled (see __getstate__).
@@ -109,7 +109,7 @@ class VariableObserver(ABC):
     def observe_raw(
         self, variable: pybamm.ProcessedVariable
     ) -> npt.NDArray[np.float64]:
-        """Evaluate on the solution's own time points, shaped by ``_shape``."""
+        """Evaluate on the solution's own time points, shaped by ``_leaf_shape``."""
 
     @abstractmethod
     def observe_hermite(
@@ -121,7 +121,7 @@ class VariableObserver(ABC):
     def sensitivities(
         self, variable: pybamm.ProcessedVariable
     ) -> dict[str, npt.NDArray[np.float64]]:
-        """``{"all": (N, n_p), param: (N,)}`` forward sensitivities of the variable."""
+        """``{"all": (N, n_p), param: (N,)}`` forward sensitivities of the leaves."""
 
 
 class CasadiObserver(VariableObserver):
@@ -186,24 +186,24 @@ class CasadiObserver(VariableObserver):
             variable, t, full_range=True
         )
         return idaklu.observe(
-            ts, ys, inputs, funcs, is_f_contiguous, variable._shape(t)
+            ts, ys, inputs, funcs, is_f_contiguous, variable._leaf_shape(t)
         )
 
     def observe_hermite(self, variable, t):
         pybamm.logger.debug("Observing and Hermite interpolating the variable")
         ts, ys, yps, funcs, inputs, _ = self._setup(variable, t, full_range=False)
         return idaklu.observe_hermite_interp(
-            t, ts, ys, yps, inputs, funcs, variable._shape(t)
+            t, ts, ys, yps, inputs, funcs, variable._leaf_shape(t)
         )
 
     def sensitivities(self, variable):
         sensitivity_names = variable.sensitivity_names
         all_S_var = []
-        for ts, ys, inputs, base_variable, dy_dp in zip(
+        for ts, ys, inputs, expression, dy_dp in zip(
             variable.all_ts,
             variable.all_ys,
             variable.all_inputs,
-            variable.base_variables,
+            variable._leaf_expressions,
             variable.all_solution_sensitivities["all"],
             strict=True,
         ):
@@ -226,7 +226,7 @@ class CasadiObserver(VariableObserver):
             # Symbolic for the sensitivity inputs only; the others keep their values
             inputs_for_casadi = {**inputs, **p_casadi}
 
-            var_casadi = base_variable.to_casadi(
+            var_casadi = expression.to_casadi(
                 t_casadi, y_casadi, inputs=inputs_for_casadi
             )
             dvar_dy = casadi.jacobian(var_casadi, y_casadi)
@@ -255,29 +255,7 @@ class CasadiObserver(VariableObserver):
 
             all_S_var.append(S_var)
 
-        S_var = np.vstack(all_S_var)
-        time_integral = variable.time_integral
-        if time_integral is not None:
-            # The value sums over every segment at once, so its sensitivity must too
-            t_pts = variable.t_pts
-            indices = time_integral.checked_sample_indices(
-                variable._name,
-                t_pts,
-                "the solution's sensitivities cannot be interpolated",
-            )
-            n_params = S_var.shape[1]
-            # Rows are time-major: one block of the variable's entries per time
-            S_var = S_var.reshape(len(t_pts), -1, n_params)[indices]
-            integrand = np.moveaxis(self.observe_raw(variable), -1, 0)[indices]
-            S_var = time_integral.postfix_sensitivities(
-                variable._name,
-                integrand,
-                t_pts[indices],
-                variable.all_inputs[0],
-                sensitivity_names,
-                S_var.reshape(-1, n_params),
-            )
-        return pack_sensitivity_dict(S_var, sensitivity_names)
+        return pack_sensitivity_dict(np.vstack(all_S_var), sensitivity_names)
 
 
 def as_observer(leaves: VariableObserver | list) -> VariableObserver:
