@@ -496,7 +496,8 @@ def _check_electrode_compatibility(options: pybamm.FuzzyDict) -> None:
                     "set its 'particle phases' to '2'."
                 )
     if working_electrode == "positive":
-        for option, (_, intercalation_values) in _INTERCALATION_ONLY.items():
+        for option, values in _INTERCALATION_ONLY.items():
+            lithium_metal_value, intercalation_values = values
             value = resolve_option(
                 option, options[option], "negative", working_electrode=working_electrode
             )
@@ -505,7 +506,8 @@ def _check_electrode_compatibility(options: pybamm.FuzzyDict) -> None:
                     f"Option '{option}' at negative is '{value}', which needs an "
                     "intercalation electrode, so it cannot be used for the lithium "
                     "metal electrode of a half cell. Give a scalar value, which "
-                    "applies to the working electrode only."
+                    "applies to the working electrode only, or a tuple such as "
+                    f"('{lithium_metal_value}', '{value}')."
                 )
     for domain in active_electrodes(working_electrode):
         number_of_phases = int(
@@ -827,9 +829,9 @@ class BatteryModelOptions(pybamm.FuzzyDict):
                 (default), "current sigmoid", "one-state hysteresis", "one-state differential capacity hysteresis", or "MSMR".
                 If "MSMR" then the "particle" option must also be "MSMR".
                 A 2-tuple can be provided for different behaviour in negative
-                and positive electrodes. In a half cell, a scalar value applies to
-                the working electrode only; the lithium metal electrode uses
-                "single".
+                and positive electrodes. In a half cell, a scalar value other than
+                "single" applies to the working electrode only; the lithium metal
+                electrode uses "single".
             * "operating mode" : str
                 Sets the operating mode for the model. This determines how the current
                 is set. Can be:
