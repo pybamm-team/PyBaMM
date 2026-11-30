@@ -510,7 +510,6 @@ class BaseSolver:
                 "lowering": RustModelLowering(model, inputs[0]),
             }
 
-        # Process initial conditions
         initial_conditions, _, jacp_ic, _ = process(
             model.concatenated_initial_conditions,
             "initial_conditions",
@@ -520,7 +519,6 @@ class BaseSolver:
         model.initial_conditions_eval = initial_conditions
         model.jacp_initial_conditions_eval = jacp_ic
 
-        # set initial conditions
         self._set_initial_conditions(model, 0.0, inputs)
 
         if ics_only:
