@@ -43,6 +43,7 @@ PRINT_OPTIONS_OUTPUT = """\
 'electrolyte conductivity': 'default' (possible: ['default', 'full', 'leading order', 'composite', 'integrated'])
 'exchange-current density': 'single' (possible: ['single', 'current sigmoid'])
 'heat of mixing': 'false' (possible: ['false', 'true'])
+'heat source': 'full' (possible: ['full', 'bernardi'])
 'hydrolysis': 'false' (possible: ['false', 'true'])
 'intercalation kinetics': 'symmetric Butler-Volmer' (possible: ['symmetric Butler-Volmer', 'asymmetric Butler-Volmer', 'linear', 'Marcus', 'Marcus-Hush-Chidsey', 'coupled ion-electron transfer', 'MSMR'])
 'interface utilisation': 'full' (possible: ['full', 'constant', 'current-driven'])
@@ -213,6 +214,16 @@ class TestBaseBatteryModel:
             pybamm.OptionError, match=r"is not recognized in option 'current collector'"
         ):
             pybamm.BaseBatteryModel({"current collector": "bad current collector"})
+        with pytest.raises(pybamm.OptionError, match=r"'bernardi' requires"):
+            pybamm.BaseBatteryModel({"heat source": "bernardi"})
+        with pytest.raises(NotImplementedError, match=r"particle phases"):
+            pybamm.BaseBatteryModel(
+                {
+                    "thermal": "lumped",
+                    "heat source": "bernardi",
+                    "particle phases": ("1", "2"),
+                }
+            )
         with pytest.raises(pybamm.OptionError, match=r"thermal"):
             pybamm.BaseBatteryModel({"thermal": "bad thermal"})
         with pytest.raises(pybamm.OptionError, match=r"cell geometry"):

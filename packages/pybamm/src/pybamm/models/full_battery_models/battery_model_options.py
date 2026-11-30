@@ -595,6 +595,7 @@ UNVERSIONED_CONFIG_OPTIONS = frozenset(
         "electrolyte conductivity",
         "exchange-current density",
         "heat of mixing",
+        "heat source",
         "hydrolysis",
         "intercalation kinetics",
         "interface utilisation",
@@ -740,6 +741,13 @@ class BatteryModelOptions(pybamm.FuzzyDict):
                 Sets the model for the exchange-current density. Can be "single"
                 (default) or "current sigmoid". A 2-tuple can be provided for different
                 behaviour in negative and positive electrodes.
+            * "heat source" : str
+                How the lumped thermal model computes its heat source. Can be
+                "full" (default), which sums the resolved Ohmic, reaction,
+                reversible, mixing and hysteresis terms, or "bernardi", which uses
+                the whole-cell energy balance of Bernardi et al. (1985),
+                Q = I(U - V) - I T dU/dT, with U and dU/dT at the bulk
+                stoichiometries. "bernardi" requires the "lumped" thermal model.
             * "hydrolysis" : str
                 Whether to include hydrolysis in the model. Only implemented for
                 lead-acid models. Can be "false" (default) or "true". If "true", then
@@ -959,6 +967,7 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             ],
             "exchange-current density": ["single", "current sigmoid"],
             "heat of mixing": ["false", "true"],
+            "heat source": ["full", "bernardi"],
             "hydrolysis": ["false", "true"],
             "intercalation kinetics": [
                 "symmetric Butler-Volmer",
@@ -1065,6 +1074,7 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             "electrolyte conductivity": "default",
             "exchange-current density": "single",
             "heat of mixing": "false",
+            "heat source": "full",
             "hydrolysis": "false",
             "intercalation kinetics": "symmetric Butler-Volmer",
             "interface utilisation": "full",
@@ -1321,6 +1331,20 @@ class BatteryModelOptions(pybamm.FuzzyDict):
                 "lumped surface temperature model only compatible with isothermal "
                 "or lumped thermal model"
             )
+        if options["heat source"] == "bernardi":
+            if options["thermal"] != "lumped":
+                raise pybamm.OptionError(
+                    "'heat source' 'bernardi' requires the 'lumped' thermal model"
+                )
+            if any(
+                resolve_option("particle phases", options["particle phases"], domain)
+                != "1"
+                for domain in active_electrodes(options["working electrode"])
+            ):
+                raise NotImplementedError(
+                    "'heat source' 'bernardi' does not yet support multiple "
+                    "particle phases"
+                )
         super().__init__(options.items())
 
     @property

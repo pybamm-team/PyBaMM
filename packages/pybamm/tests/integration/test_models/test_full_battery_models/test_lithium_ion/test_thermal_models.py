@@ -554,3 +554,71 @@ class TestThermal:
         expected = np.trapezoid(current[R_c] ** 2 * R_c, t)
         assert extra_heat > 0
         np.testing.assert_allclose(extra_heat, expected, rtol=1e-2)
+
+    def test_bernardi_heat_source_energy_balance(self):
+        """
+        With no entropic change, the Bernardi heat I(U - V) over a discharge and a
+        long rest must equal the resolved Ohmic, reaction and mixing heat: the
+        difference during discharge is the energy held in concentration gradients,
+        which the rest releases as heat of mixing
+        """
+        options = {
+            "thermal": "lumped",
+            "heat source": "bernardi",
+            "heat of mixing": "true",
+        }
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update(
+            {
+                "Negative electrode OCP entropic change [V.K-1]": 0,
+                "Positive electrode OCP entropic change [V.K-1]": 0,
+            }
+        )
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C for 30 minutes", "Rest for 10 hours"]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(options),
+            parameter_values=parameter_values,
+            experiment=experiment,
+            solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
+        )
+        solution = sim.solve()
+        t = solution.t
+
+        bernardi = np.trapezoid(solution["Total heating [W]"].entries, t)
+        heat_of_mixing = np.trapezoid(solution["Heat of mixing [W]"].entries, t)
+        resolved = (
+            np.trapezoid(
+                solution["Ohmic heating [W]"].entries
+                + solution["Irreversible electrochemical heating [W]"].entries,
+                t,
+            )
+            + heat_of_mixing
+        )
+        np.testing.assert_allclose(bernardi, resolved, rtol=1e-2)
+        # without the heat of mixing the balance fails, so the check has teeth
+        assert abs(bernardi - (resolved - heat_of_mixing)) > 0.2 * bernardi
+
+    def test_bernardi_reversible_heat_matches_resolved(self):
+        """
+        With fast particle diffusion the surface and bulk stoichiometries coincide,
+        so the Bernardi and resolved reversible heats integrate to the same
+        """
+        parameter_values = pybamm.ParameterValues("ORegan2022")
+        for domain in ["Negative", "Positive"]:
+            name = f"{domain} particle diffusivity [m2.s-1]"
+            diffusivity = parameter_values[name]
+            parameter_values[name] = lambda sto, T, D=diffusivity: 100 * D(sto, T)
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM({"thermal": "lumped", "heat source": "bernardi"}),
+            parameter_values=parameter_values,
+            experiment=pybamm.Experiment(["Discharge at C/20 for 10 hours"]),
+        )
+        solution = sim.solve()
+        t = solution.t
+        np.testing.assert_allclose(
+            np.trapezoid(solution["Bernardi reversible heating [W]"].entries, t),
+            np.trapezoid(solution["Reversible heating [W]"].entries, t),
+            rtol=2e-2,
+        )

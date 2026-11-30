@@ -25,6 +25,8 @@ class Lumped(BaseThermal):
     def __init__(self, param, options=None, x_average=False):
         super().__init__(param, options=options, x_average=x_average)
         pybamm.citations.register("Timms2021")
+        if self.options["heat source"] == "bernardi":
+            pybamm.citations.register("Bernardi1985")
 
     def get_fundamental_variables(self):
         T_vol_av = pybamm.Variable(
@@ -48,6 +50,8 @@ class Lumped(BaseThermal):
 
     def get_coupled_variables(self, variables):
         variables.update(self._get_standard_coupled_variables(variables))
+        if self.options["heat source"] == "bernardi":
+            variables.update(self._get_bernardi_heating_variables(variables))
 
         T_vol_av = variables["Volume-averaged cell temperature [K]"]
         T_surf = variables["Surface temperature [K]"]
@@ -87,6 +91,54 @@ class Lumped(BaseThermal):
             # The surface is at ambient, so heat reaching it leaves the cell
             variables["Surface to environment heat flux [W]"] = Q_core_surface_W
         return variables
+
+    def _get_bernardi_heating_variables(self, variables):
+        """
+        Whole-cell heat source of :footcite:t:`Bernardi1985`,
+        Q = I(U - V) - I T dU/dT, with U and dU/dT at the bulk stoichiometries.
+        Replaces the total heating variables; the resolved terms are kept.
+        """
+        I = variables["Current [A]"]
+        V = variables["Voltage [V]"]
+        T = variables["Volume-averaged cell temperature [K]"]
+        U_p = variables["Positive electrode bulk open-circuit potential [V]"]
+        U_n = variables["Negative electrode bulk open-circuit potential [V]"]
+        sto_p = variables["Positive electrode stoichiometry"]
+        dUdT = self.param.p.prim.dUdT(sto_p)
+        if self.options.electrode_types["negative"] == "porous":
+            sto_n = variables["Negative electrode stoichiometry"]
+            dUdT = dUdT - self.param.n.prim.dUdT(sto_n)
+
+        Q_irr_W = I * (U_p - U_n - V)
+        Q_rev_W = -I * T * dUdT
+        # bulk quantities can be broadcast over the current collector
+        if Q_irr_W.domain:
+            Q_irr_W = self._yz_average(Q_irr_W)
+        if Q_rev_W.domain:
+            Q_rev_W = self._yz_average(Q_rev_W)
+        Q_W = Q_irr_W + Q_rev_W
+
+        V_cell = self.param.V_cell
+        Q_vol_av = Q_W / V_cell
+        Q_Wm2 = Q_W / (
+            self.param.n_electrodes_parallel * self.param.L_y * self.param.L_z
+        )
+        Q_av = pybamm.PrimaryBroadcast(Q_Wm2 / self.param.L, "current collector")
+        Q = pybamm.concatenation(
+            *[
+                pybamm.PrimaryBroadcast(Q_av, domain)
+                for domain in self.options.whole_cell_domains
+            ]
+        )
+        return {
+            "Bernardi irreversible heating [W]": Q_irr_W,
+            "Bernardi reversible heating [W]": Q_rev_W,
+            "Total heating [W.m-3]": Q,
+            "X-averaged total heating [W.m-3]": Q_av,
+            "Volume-averaged total heating [W.m-3]": Q_vol_av,
+            "Total heating per unit electrode-pair area [W.m-2]": Q_Wm2,
+            "Total heating [W]": Q_W,
+        }
 
     def set_rhs(self, variables):
         T_vol_av = variables["Volume-averaged cell temperature [K]"]
