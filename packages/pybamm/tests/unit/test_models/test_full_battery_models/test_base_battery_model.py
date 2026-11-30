@@ -417,15 +417,6 @@ class TestBaseBatteryModel:
                 }
             )
 
-        # thermal heat of mixing
-        with pytest.raises(NotImplementedError, match=r"Heat of mixing"):
-            pybamm.BaseBatteryModel(
-                {
-                    "heat of mixing": "true",
-                    "particle size": "distribution",
-                }
-            )
-
         # surface thermal model
         with pytest.raises(pybamm.OptionError, match=r"surface temperature"):
             pybamm.BaseBatteryModel(
@@ -971,7 +962,6 @@ class TestElectrodeCompatibility:
     @pytest.mark.parametrize(
         ("options", "error", "match"),
         [
-            ({"heat of mixing": "true"}, NotImplementedError, "Heat of mixing"),
             ({"thermal": "x-full"}, NotImplementedError, "X-full thermal"),
         ],
     )

@@ -24,6 +24,8 @@ class BaseThermal(pybamm.BaseSubModel):
             "use lumped thermal capacity", "false"
         )
         self.x_average = x_average
+        # boundary conditions for the OCPs whose gradients the heat of mixing takes
+        self._heat_of_mixing_bcs = {}
 
         if self.options["heat of mixing"] == "true":
             pybamm.citations.register("Richardson2021")
@@ -142,6 +144,15 @@ class BaseThermal(pybamm.BaseSubModel):
         Q_rxn_p, Q_rev_p, Q_hys_p = 0, 0, 0
         T_p = variables["Positive electrode temperature [K]"]
         for phase, ocp_option in zip(phase_names, ocp_options, strict=False):
+            if self._is_size_distribution("positive", phase):
+                q_rxn, q_rev, q_hys = self._size_distribution_heating(
+                    variables, "positive", phase, ocp_option
+                )
+                Q_rxn_p += q_rxn
+                Q_rxn_p += self._side_reaction_heating(variables, "positive", phase)
+                Q_rev_p += q_rev
+                Q_hys_p += q_hys
+                continue
             a_j_p = variables[
                 f"Positive electrode {phase}volumetric interfacial current density [A.m-3]"
             ]
@@ -209,6 +220,15 @@ class BaseThermal(pybamm.BaseSubModel):
             T_n = variables["Negative electrode temperature [K]"]
             Q_rxn_n, Q_rev_n, Q_hys_n = 0, 0, 0
             for phase, ocp_option in zip(phase_names, ocp_options, strict=False):
+                if self._is_size_distribution("negative", phase):
+                    q_rxn, q_rev, q_hys = self._size_distribution_heating(
+                        variables, "negative", phase, ocp_option
+                    )
+                    Q_rxn_n += q_rxn
+                    Q_rxn_n += self._side_reaction_heating(variables, "negative", phase)
+                    Q_rev_n += q_rev
+                    Q_hys_n += q_hys
+                    continue
                 a_j_n = variables[
                     f"Negative electrode {phase}volumetric interfacial current density [A.m-3]"
                 ]
@@ -431,6 +451,70 @@ class BaseThermal(pybamm.BaseSubModel):
                 Q_s_cp = self.param.p.sigma_cc * pybamm.grad_squared(phi_s_cp)
         return Q_s_cn, Q_s_cp
 
+    def _is_size_distribution(self, domain, phase_name):
+        phase = phase_name.strip() or "primary"
+        domain_options = getattr(self.options, domain)
+        return getattr(domain_options, phase)["particle size"] == "distribution"
+
+    def _size_distribution_heating(self, variables, domain, phase_name, ocp_option):
+        """
+        Reaction, reversible and hysteresis heating for a particle-size distribution,
+        integrating the size-dependent current, OCP and entropic change against the
+        area-weighted distribution rather than multiplying their size averages
+        """
+        Domain = domain.capitalize()
+        phase_param = self.param.domain_params[domain].phase_params[
+            phase_name.strip() or "primary"
+        ]
+        size_domain = [f"{domain} {phase_name}particle size"]
+        a = variables[
+            f"{Domain} electrode {phase_name}surface area to volume ratio [m-1]"
+        ]
+        f_a = variables[
+            f"{phase_param.phase_prefactor}{Domain} area-weighted {phase_name}"
+            "particle-size distribution [m-1]"
+        ]
+        j = variables[
+            f"{Domain} electrode {phase_name}interfacial current density "
+            "distribution [A.m-2]"
+        ]
+        U = variables[
+            f"{Domain} electrode {phase_name}open-circuit potential distribution [V]"
+        ]
+        sto_surf = variables[
+            f"{Domain} {phase_name}particle surface stoichiometry distribution"
+        ]
+        delta_phi = pybamm.PrimaryBroadcast(
+            variables[f"{Domain} electrode surface potential difference [V]"],
+            size_domain,
+        )
+        T = pybamm.PrimaryBroadcast(
+            variables[f"{Domain} electrode temperature [K]"], size_domain
+        )
+        dUdT = phase_param.dUdT(sto_surf)
+        if ocp_option == "single":
+            V_hys = 0
+        else:
+            U_eq = variables[
+                f"{Domain} electrode {phase_name}equilibrium open-circuit potential "
+                "distribution [V]"
+            ]
+            if U_eq.domains["secondary"] != [f"{domain} electrode"]:
+                U_eq = pybamm.SecondaryBroadcast(U_eq, [f"{domain} electrode"])
+            V_hys = U - U_eq
+
+        def size_integral(q):
+            integrand = a * f_a * j * q
+            R = pybamm.SpatialVariable("R", domains=integrand.domains)
+            return pybamm.Integral(integrand, R)
+
+        # delta_phi - U is the kinetic and SEI film loss, as eta_r - eta_sei for a
+        # single size
+        Q_rxn = size_integral(delta_phi - U)
+        Q_rev = size_integral(T * dUdT)
+        Q_hys = size_integral(V_hys) if ocp_option != "single" else 0 * Q_rxn
+        return Q_rxn, Q_rev, Q_hys
+
     def _side_reaction_heating(self, variables, domain, phase_name):
         """
         Irreversible heating from SEI growth and lithium plating in a porous
@@ -477,32 +561,102 @@ class BaseThermal(pybamm.BaseSubModel):
         a = variables[
             f"{Domain} electrode {phase_name}surface area to volume ratio [m-1]"
         ]
+        if phase_options["particle size"] == "distribution":
+            return self._phase_heat_of_mixing_distribution(
+                variables, domain, phase_name, phase_param, a
+            )
         R = variables[f"{Domain} {phase_name}particle radius [m]"]
         N = a / (4 * np.pi * R**2)
-        # the diffusivity the particle flux actually uses, including any current
-        # sigmoid or stress-induced diffusion, so the dissipation matches the flux
         prefix = f"X-averaged {domain}" if self.x_average else Domain
         c = variables[f"{prefix} {phase_name}particle concentration [mol.m-3]"]
         T = variables[f"{prefix} electrode temperature [K]"]
-        D = variables[f"{prefix} {phase_name}particle effective diffusivity [m2.s-1]"]
+        N_s = variables[f"{prefix} {phase_name}particle flux [mol.m-2.s-1]"]
         T_part = pybamm.PrimaryBroadcast(T, [f"{domain} {phase_name}particle"])
         U_eq = phase_param.U(c / phase_param.c_max, T_part)
         if phase_options["particle"] in ["quadratic profile", "quartic profile"]:
-            # c is a polynomial in r on the nodes, so D (dc/dr)^2 dU/dc = -N dU/dr
-            # with the closed-form flux N; a finite-volume gradient doesn't apply
-            N_s = variables[f"{prefix} {phase_name}particle flux [mol.m-2.s-1]"]
+            # c is a polynomial in r on the nodes, so take dU/dr in closed form; a
+            # finite-volume gradient doesn't apply
             r = pybamm.SpatialVariable(
                 f"r_{domain[0]}", domains=c.domains, coord_sys="spherical polar"
             )
             integrand_r = -N_s * U_eq.diff(r)
         else:
-            dc_dr2 = pybamm.inner(pybamm.grad(c), pybamm.grad(c))
-            integrand_r = D * dc_dr2 * U_eq.diff(c)
+            U_surf = phase_param.U(pybamm.surf(c) / phase_param.c_max, T)
+            integrand_r = self._flux_form_mixing_integrand(N_s, U_eq, U_surf)
         integration_variable_r = [
             pybamm.SpatialVariable("r", domain=integrand_r.domain)
         ]
         integral_r = pybamm.Integral(integrand_r, integration_variable_r)
         return -F * N * integral_r
+
+    def _phase_heat_of_mixing_distribution(
+        self, variables, domain, phase_name, phase_param, a
+    ):
+        """
+        Heat of mixing for a particle-size distribution. Every size shares one
+        particle mesh r in [0, R_typ], so a particle of radius R is the mesh scaled
+        by s = R / R_typ and dissipates s times the mesh integral. Sizes are
+        weighted by their number density a f_a(R) / (4 pi R^2).
+        """
+        Domain = domain.capitalize()
+        F = pybamm.constants.F.value
+        prefactor = phase_param.phase_prefactor
+        if self.x_average:
+            c = variables[
+                f"X-averaged {domain} {phase_name}particle concentration "
+                "distribution [mol.m-3]"
+            ]
+            T = variables[f"X-averaged {domain} electrode temperature [K]"]
+            R = variables[f"X-averaged {domain} {phase_name}particle sizes [m]"]
+            f_a = variables[
+                f"X-averaged {domain} area-weighted {phase_name}particle-size "
+                "distribution [m-1]"
+            ]
+        else:
+            c = variables[
+                f"{Domain} {phase_name}particle concentration distribution [mol.m-3]"
+            ]
+            T = variables[f"{Domain} electrode temperature [K]"]
+            R = variables[f"{prefactor}{Domain} {phase_name}particle sizes [m]"]
+            f_a = variables[
+                f"{prefactor}{Domain} area-weighted {phase_name}particle-size "
+                "distribution [m-1]"
+            ]
+        flux_prefix = f"X-averaged {domain}" if self.x_average else Domain
+        N_s = variables[
+            f"{flux_prefix} {phase_name}particle flux distribution [mol.m-2.s-1]"
+        ]
+        T_size = pybamm.PrimaryBroadcast(T, [f"{domain} {phase_name}particle size"])
+        T_part = pybamm.PrimaryBroadcast(T_size, [f"{domain} {phase_name}particle"])
+        U_eq = phase_param.U(c / phase_param.c_max, T_part)
+        U_surf = phase_param.U(pybamm.surf(c) / phase_param.c_max, T_size)
+        integrand_r = self._flux_form_mixing_integrand(N_s, U_eq, U_surf)
+        integral_r = pybamm.Integral(
+            integrand_r, [pybamm.SpatialVariable("r", domain=integrand_r.domain)]
+        )
+        integrand_R = f_a / (4 * np.pi * R**2) * (R / phase_param.R_typ) * integral_r
+        integral_R = pybamm.Integral(
+            integrand_R, [pybamm.SpatialVariable("R", domains=integrand_R.domains)]
+        )
+        if self.x_average:
+            integral_R = pybamm.PrimaryBroadcast(integral_R, [f"{domain} electrode"])
+        return -F * a * integral_R
+
+    def _flux_form_mixing_integrand(self, N_s, U_eq, U_surf):
+        """
+        Dissipation density D (dc/dr)^2 dU/dc written as -N . grad(U). The surface
+        gradient of c is the flux divided by the diffusivity extrapolated to the
+        surface, which can pass through zero, whereas N is finite there and the last
+        half-cell sees U drop to U(c_surf), the OCP the reaction heat uses
+        """
+        self._heat_of_mixing_bcs[U_eq] = {
+            "left": (pybamm.Scalar(0), "Neumann"),
+            "right": (U_surf, "Dirichlet"),
+        }
+        return -pybamm.inner(N_s, pybamm.grad(U_eq))
+
+    def set_boundary_conditions(self, variables):
+        self.boundary_conditions.update(self._heat_of_mixing_bcs)
 
     def _electrode_heat_of_mixing(self, variables, domain):
         """Sum the heat of mixing over the particle phases of one electrode."""
