@@ -125,10 +125,6 @@ impl ExprGraph {
         exprs.iter().map(|e| e.get().node_id_in(slf)).collect()
     }
 
-    pub(crate) const fn params(&self) -> &ParamRegistry {
-        &self.params
-    }
-
     /// The arena as it stood when it held `n_nodes` nodes, which is a prefix of it, since
     /// nodes are only ever appended.
     pub(crate) fn arena_at(&self, n_nodes: usize) -> PyResult<Cow<'_, Arena>> {

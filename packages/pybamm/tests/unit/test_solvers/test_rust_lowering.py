@@ -91,7 +91,7 @@ class TestInputRegistration:
             lowering.lower(pybamm.InputParameter("other") * pybamm.t)
 
         assert lowering.graph.input_index("other") is None
-        assert lowering.n_inputs == 0
+        assert lowering.graph.n_inputs() == 0
 
 
 class TestCompileModel:

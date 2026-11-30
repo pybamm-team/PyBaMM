@@ -46,7 +46,6 @@ class TestRustCompiledModelOutputs:
             mass_data,
             mass_indptr,
             mass_indices,
-            n_inputs=1,
             output_exprs=[output_expr],
         )
 

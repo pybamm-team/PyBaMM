@@ -349,7 +349,6 @@ class TestCompiledModelWidthValidation:
                     data,
                     indptr,
                     indices,
-                    n_inputs=4,
                     sens_param_indices=[bad],
                 )
 
@@ -357,7 +356,7 @@ class TestCompiledModelWidthValidation:
         g, rhs = self._graph_with_a_vector_input()
         data, indptr, indices = _identity_mass(2)
         model = CompiledModel.from_expr(
-            g, rhs, data, indptr, indices, n_inputs=4, sens_param_indices=[1]
+            g, rhs, data, indptr, indices, sens_param_indices=[1]
         )
         assert model.n_sens_params == 1
 
@@ -366,7 +365,7 @@ class TestCompiledModelWidthValidation:
         data, indptr, indices = _identity_mass(2)
         with pytest.raises(ValueError, match=r"names an input of width 3"):
             CompiledModel.from_expr(
-                g, rhs, data, indptr, indices, n_inputs=4, sens_param_indices=[0]
+                g, rhs, data, indptr, indices, sens_param_indices=[0]
             )
 
     def test_repeated_sens_index_raises(self):
@@ -374,18 +373,19 @@ class TestCompiledModelWidthValidation:
         data, indptr, indices = _identity_mass(2)
         with pytest.raises(ValueError, match=r"more than once"):
             CompiledModel.from_expr(
-                g, rhs, data, indptr, indices, n_inputs=4, sens_param_indices=[1, 1]
+                g, rhs, data, indptr, indices, sens_param_indices=[1, 1]
             )
 
-    def test_under_declared_n_inputs_raises(self):
-        # "wide" is registered but never read: the residual alone would accept 1.
+    def test_a_model_takes_every_input_the_graph_registers(self):
+        # "wide" is registered but never read, and still takes its packed slots.
         g = ExprGraph()
         y = g.state_vector(0, 2)
         k = g.input_parameter("k")
         g.input_parameter("wide", 3)
         data, indptr, indices = _identity_mass(2)
-        with pytest.raises(ValueError, match=r"n_inputs=1 is below the packed width 4"):
-            CompiledModel.from_expr(g, g.mul(k, y), data, indptr, indices, n_inputs=1)
+        model = CompiledModel.from_expr(g, g.mul(k, y), data, indptr, indices)
+        assert model.n_inputs == 4
+        assert model.rhs.input_names == ("k", "wide")
 
     def test_a_rhs_reading_y_dot_raises(self):
         g = ExprGraph()
@@ -393,14 +393,6 @@ class TestCompiledModelWidthValidation:
         data, indptr, indices = _identity_mass(2)
         with pytest.raises(ValueError, match=r"reads y_dot"):
             CompiledModel.from_expr(g, rhs, data, indptr, indices)
-
-    def test_omitted_n_inputs_adopts_the_registered_width(self):
-        g, rhs = self._graph_with_a_vector_input()
-        data, indptr, indices = _identity_mass(2)
-        model = CompiledModel.from_expr(g, rhs, data, indptr, indices)
-        assert model.n_inputs == 4
-        wider = CompiledModel.from_expr(g, rhs, data, indptr, indices, n_inputs=6)
-        assert wider.n_inputs == 6
 
     def test_n_states_below_the_residual_extent_raises(self):
         # n_states is inferred from the mass matrix, so a 2x2 mass declares 2.

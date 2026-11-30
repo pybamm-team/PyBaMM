@@ -340,7 +340,6 @@ class CompiledFunction:
         vp_len: int,
         output_names: list[str] | None = None,
         output_lens: list[int] | None = None,
-        input_width: int | None = None,
     ) -> CompiledFunction: ...
     def __reduce__(
         self,
@@ -354,7 +353,6 @@ class CompiledFunction:
             int,
             list[str] | None,
             list[int] | None,
-            int | None,
         ],
     ]: ...
 
@@ -390,7 +388,6 @@ class CompiledModel:
         mass_data: _FloatArray,
         mass_indptr: npt.NDArray[np.int64],
         mass_indices: npt.NDArray[np.int64],
-        n_inputs: int | None = None,
         sens_param_indices: Sequence[int] = ...,
         output_exprs: Sequence[Expr] = ...,
         algebraic_expr: Expr | None = None,
@@ -410,7 +407,6 @@ class CompiledModel:
         algebraic_root: int | None,
         algebraic_variable_indices: Sequence[int],
         mass: tuple[Sequence[float], Sequence[int], Sequence[int]],
-        n_inputs: int,
         n_nodes: int,
         sens_param_indices: Sequence[int],
     ) -> CompiledModel:
@@ -432,7 +428,6 @@ class CompiledModel:
             int | None,
             list[int],
             tuple[list[float], list[int], list[int]],
-            int,
             int,
             list[int],
         ],

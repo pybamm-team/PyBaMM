@@ -15,8 +15,6 @@ use pybamm_core::ParamRegistry;
 pub struct FunctionMetadata {
     /// The graph's input registry when compiled: names, registration indices and packed slots.
     pub(crate) params: ParamRegistry,
-    /// Length of the packed `p`: the registry's packed width, or a compiled model's wider one.
-    pub(crate) input_width: usize,
     pub(crate) n_states: usize,
     pub(crate) uses_y_dot: bool,
     pub(crate) output_len: usize,
@@ -32,6 +30,11 @@ impl FunctionMetadata {
     /// gaps included, so not the packed width.
     pub(crate) const fn vp_len(&self) -> usize {
         self.params.index_extent()
+    }
+
+    /// Length of the packed `p`: the registry's packed width.
+    pub(crate) const fn input_width(&self) -> usize {
+        self.params.packed_width().get()
     }
 
     /// Write input `name`'s values into its packed `slot`, from a real number or any array-like
@@ -107,7 +110,7 @@ impl FunctionMetadata {
         let py = inputs.py();
         // A dict is read without `__missing__`, so a defaultdict cannot invent a missing input.
         let dict = inputs.cast::<PyDict>().ok();
-        let mut packed = vec![0.0; self.input_width];
+        let mut packed = vec![0.0; self.input_width()];
         for (_, name, slot) in self.params.registered() {
             let value = match dict {
                 Some(dict) => dict.get_item(name)?,
@@ -188,11 +191,11 @@ impl FunctionMetadata {
     }
 
     pub(crate) fn check_p(&self, len: usize) -> PyResult<()> {
-        if len != self.input_width {
+        if len != self.input_width() {
             return Err(PyValueError::new_err(format!(
                 "{}: expected {} input values ({} parameters), got {}",
                 self.display_name(),
-                self.input_width,
+                self.input_width(),
                 self.params.n_registered(),
                 len
             )));

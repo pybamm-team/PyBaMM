@@ -139,11 +139,6 @@ class RustModelLowering:
         return getattr(model, "_rust_lowering", None)
 
     @property
-    def n_inputs(self) -> int:
-        """Packed width of the inputs, as stacked in :attr:`input_name_order`."""
-        return self.graph.n_inputs()
-
-    @property
     def n_states(self) -> int:
         """The model's number of states."""
         return self.model.len_rhs_and_alg
@@ -275,7 +270,6 @@ class RustModelLowering:
             data,
             indptr,
             indices,
-            n_inputs=self.n_inputs,
             sens_param_indices=sens_param_indices,
             output_exprs=output_exprs,
             algebraic_expr=algebraic_expr,

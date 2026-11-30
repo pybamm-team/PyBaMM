@@ -18,12 +18,11 @@ use pyo3::types::{PyMapping, PySlice, PyTuple};
 
 use pybamm_core::{
     Arena, BatchEvalError, CompiledExpr, Dag, DagRef, DiffTarget, JacobianData, NodeId,
-    PackedWidth, ReadExtents, TangentInputs, dce, infer_sizes, resolve_input_width,
-    simplify_pipeline, tangent_wrt_params, tangent_wrt_states,
+    ReadExtents, TangentInputs, dce, infer_sizes, simplify_pipeline, tangent_wrt_params,
+    tangent_wrt_states,
 };
 
 use crate::arrays;
-use crate::errors::core_err_to_py;
 use crate::expr::ExprGraph;
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
@@ -47,7 +46,6 @@ type RebuildArgs = (
     usize,
     Option<Vec<String>>,
     Option<Vec<usize>>,
-    Option<usize>,
 );
 
 /// Which rows of a multi-output tape belong to which declared name.
@@ -151,7 +149,6 @@ impl CompiledFunction {
         drop(g);
         let expr = py.detach(|| CompiledExpr::new(simplify_pipeline(dag).as_ref()));
         let metadata = FunctionMetadata {
-            input_width: params.packed_width().get(),
             params,
             n_states,
             uses_y_dot: reads.y_dot.is_some(),
@@ -776,9 +773,8 @@ impl CompiledFunction {
 
     /// Rebuild from the retained `(graph, root)` (pickle protocol).
     ///
-    /// `n_states` is re-pinned exactly so a user-widened system round-trips, the inputs are
-    /// cut back to the `vp_len` registration indices the function was compiled with, and
-    /// `input_width` keeps a compiled model's view as wide as its model.
+    /// `n_states` is re-pinned exactly so a user-widened system round-trips, and the inputs are
+    /// cut back to the `vp_len` registration indices the function was compiled with.
     #[staticmethod]
     #[pyo3(
         name = "_rebuild",
@@ -790,7 +786,6 @@ impl CompiledFunction {
             vp_len,
             output_names = None,
             output_lens = None,
-            input_width = None,
         )
     )]
     #[allow(clippy::too_many_arguments)]
@@ -803,7 +798,6 @@ impl CompiledFunction {
         vp_len: usize,
         output_names: Option<Vec<String>>,
         output_lens: Option<Vec<usize>>,
-        input_width: Option<usize>,
     ) -> PyResult<Self> {
         let root = {
             let g = graph
@@ -814,11 +808,6 @@ impl CompiledFunction {
             root
         };
         let mut this = Self::build(py, graph, root, name, n_states, Some(vp_len))?;
-        let packed_width = this.metadata.params.packed_width();
-        this.metadata.input_width =
-            resolve_input_width(input_width.map(PackedWidth::new), packed_width)
-                .map_err(core_err_to_py)?
-                .get();
         this.layout = match (output_names, output_lens) {
             (Some(names), Some(lens)) => {
                 Some(OutputLayout::new(names, lens, this.metadata.output_len)?)
@@ -853,7 +842,6 @@ impl CompiledFunction {
                 this.vp_len(),
                 output_names,
                 output_lens,
-                Some(this.metadata.input_width),
             ),
         ))
     }

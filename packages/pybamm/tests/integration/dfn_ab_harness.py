@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 import pybamm
+from pybamm.solvers.rust_lowering import residual_symbol
 
 
 @dataclass
@@ -15,7 +16,6 @@ class DFNAB:
     """Matched CasADi/Rust DFN pair; `p` holds inputs in declaration order."""
 
     n_states: int
-    n_inputs: int
     npts: int
     y0: np.ndarray
     inputs_dict: dict[str, float]
@@ -73,7 +73,6 @@ def build_dfn_ab(
     sim.solver.set_up(built, inputs=inputs_dict)
 
     n_states = built.len_rhs_and_alg
-    n_inputs = len(inputs_dict)
     inputs_array = np.array(
         [float(inputs_dict[k]) for k in inputs_dict], dtype=np.float64
     )
@@ -81,15 +80,9 @@ def build_dfn_ab(
         -1
     )
 
-    # Convert the same Symbol `_set_up_rust` would, bypassing the solver wrapper.
-    if built.len_alg > 0:
-        full_sym = pybamm.numpy_concatenation(
-            built.concatenated_rhs, built.concatenated_algebraic
-        )
-    else:
-        full_sym = built.concatenated_rhs
+    # The residual a solver's set-up lowers, lowered here without a solver
     graph = ExprGraph()
-    rhs_expr = full_sym.to_rust(graph, {})
+    rhs_expr = residual_symbol(built).to_rust(graph, {})
 
     mass = built.mass_matrix.entries  # scipy CSR
     rust_model = CompiledModel.from_expr(
@@ -98,14 +91,12 @@ def build_dfn_ab(
         mass.data.astype(np.float64),
         mass.indptr.astype(np.int64),
         mass.indices.astype(np.int64),
-        n_inputs=n_inputs,
     )
 
     csc_colptrs, csc_rowinds = rust_model.csc_sparsity_pattern()
 
     return DFNAB(
         n_states=n_states,
-        n_inputs=n_inputs,
         npts=npts,
         y0=y0,
         inputs_dict=inputs_dict,

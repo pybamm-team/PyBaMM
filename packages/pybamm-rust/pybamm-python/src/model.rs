@@ -11,7 +11,7 @@ use pyo3::types::{PyCapsule, PyDict};
 
 use pybamm_core::model as core_model;
 use pybamm_core::{
-    CompiledExpr, CsrData, DagRef, ModelEvaluator, NodeId, ObservableKind, PackedWidth, ParamIdx,
+    CompiledExpr, CsrData, DagRef, ModelEvaluator, NodeId, ObservableKind, ParamIdx, ParamRegistry,
     Shape,
 };
 
@@ -33,7 +33,6 @@ type RebuildArgs = (
     Option<u32>,
     Vec<usize>,
     MassCsr<usize>,
-    usize,
     usize,
     Vec<usize>,
 );
@@ -205,7 +204,6 @@ impl CompiledModel {
     fn view_metadata(&self, output_len: usize, name: String) -> FunctionMetadata {
         FunctionMetadata {
             params: self.compiled.params().clone(),
-            input_width: self.compiled.input_width().get(),
             n_states: self.compiled.n_states(),
             // Only events may read y_dot, and their views say so themselves.
             uses_y_dot: false,
@@ -227,7 +225,6 @@ impl CompiledModel {
         mass_data: Vec<f64>,
         mass_indptr: &[i64],
         mass_indices: &[i64],
-        n_inputs: Option<usize>,
         n_nodes: Option<usize>,
         sens_param_indices: Vec<usize>,
     ) -> PyResult<Self> {
@@ -270,9 +267,10 @@ impl CompiledModel {
                 root.raw()
             )));
         }
-        // `CompiledModel::new` refuses a width below the inputs `arena` registers, and it and
-        // `set_observables` validate every root they lower.
-        let input_width = n_inputs.map_or_else(|| g.params().packed_width(), PackedWidth::new);
+        // A model takes every input the graph had registered when it compiled
+        let input_width = ParamRegistry::from_arena(&arena)
+            .map_err(core_err_to_py)?
+            .packed_width();
 
         let options = core_model::CompiledModelOptions {
             sensitivities: &sens_param_indices,
@@ -329,7 +327,7 @@ impl CompiledModel {
 impl CompiledModel {
     /// Create a compiled model from an expression graph and a CSR mass matrix.
     ///
-    /// `n_inputs` defaults to the graph's registered packed width; a smaller one is refused.
+    /// It takes every input the graph has registered, packed in registration order.
     #[staticmethod]
     #[pyo3(signature = (
         graph,
@@ -337,7 +335,6 @@ impl CompiledModel {
         mass_data,
         mass_indptr,
         mass_indices,
-        n_inputs = None,
         sens_param_indices = vec![],
         output_exprs = vec![],
         algebraic_expr = None,
@@ -353,7 +350,6 @@ impl CompiledModel {
         mass_data: PyReadonlyArray1<'_, f64>,
         mass_indptr: PyReadonlyArray1<'_, i64>,
         mass_indices: PyReadonlyArray1<'_, i64>,
-        n_inputs: Option<usize>,
         sens_param_indices: Vec<usize>,
         output_exprs: Vec<PyRef<'_, Expr>>,
         algebraic_expr: Option<&Expr>,
@@ -392,7 +388,6 @@ impl CompiledModel {
             mass_data,
             mass_indptr,
             mass_indices,
-            n_inputs,
             None,
             sens_param_indices,
         )
@@ -415,7 +410,6 @@ impl CompiledModel {
         algebraic_root: Option<u32>,
         algebraic_variable_indices: Vec<usize>,
         mass: MassCsr<i64>,
-        n_inputs: usize,
         n_nodes: usize,
         sens_param_indices: Vec<usize>,
     ) -> PyResult<Self> {
@@ -448,7 +442,6 @@ impl CompiledModel {
             mass_data,
             &mass_indptr,
             &mass_indices,
-            Some(n_inputs),
             Some(n_nodes),
             sens_param_indices,
         )
@@ -483,7 +476,6 @@ impl CompiledModel {
                     mass.indptr().to_vec(),
                     mass.indices().to_vec(),
                 ),
-                this.compiled.input_width().get(),
                 this.n_nodes,
                 this.compiled
                     .sens_param_indices()
