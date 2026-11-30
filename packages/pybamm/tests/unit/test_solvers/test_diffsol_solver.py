@@ -19,13 +19,14 @@ from tests.strategies import solve_settings
 from tests.strategies.input_sweeps import decay_rate_sweeps
 
 
-def _decay_model(with_event=False, with_input=False):
-    """``dv/dt = -v`` (or ``-k*v``), so every value is analytically known."""
+def _decay_model(with_event=False, with_input=False, input_initial_state=False):
+    """``dv/dt = -v`` (or ``-k*v``) from 1 (or from ``k``), so every value is
+    analytically known."""
     model = pybamm.BaseModel()
     v = pybamm.Variable("v")
-    rate = -pybamm.InputParameter("k") * v if with_input else -v
-    model.rhs = {v: rate}
-    model.initial_conditions = {v: 1.0}
+    k = pybamm.InputParameter("k")
+    model.rhs = {v: -k * v if with_input else -v}
+    model.initial_conditions = {v: k if input_initial_state else 1.0}
     model.variables = {"v": v, "2v": 2 * v}
     if with_event:
         model.events = [pybamm.Event("v = 0.5", v - 0.5)]
@@ -391,6 +392,10 @@ class TestDiffsolFailureHandling:
         with pytest.raises(pybamm.SolverError, match=r"diffsol error"):
             pybamm.DiffsolSolver().solve(model, np.linspace(0, 2, 10))
 
+    def test_an_invalid_request_is_a_solver_error(self):
+        with pytest.raises(pybamm.SolverError, match=r"^t_eval must be finite"):
+            pybamm.DiffsolSolver().solve(_decay_model(), np.array([0.0, np.inf]))
+
     def test_a_failed_sensitivity_solve_is_a_solver_error(self):
         model = pybamm.BaseModel()
         v = pybamm.Variable("v")
@@ -722,6 +727,38 @@ class TestDiffsolNumThreads:
             self._sweep(6), num_threads, np.linspace(0, 3, 40), with_event=with_event
         )
         _assert_sweeps_identical(parallel, serial)
+
+    @pytest.mark.parametrize(
+        "input_initial_state", [False, True], ids=["v(0) = 1", "v(0) = k"]
+    )
+    def test_a_parallel_sensitivity_sweep_is_identical_to_the_serial_one(
+        self, input_initial_state
+    ):
+        inputs_list = self._sweep(4)
+
+        def solve(num_threads):
+            return pybamm.DiffsolSolver(
+                rtol=1e-8, atol=1e-10, options={"num_threads": num_threads}
+            ).solve(
+                _decay_model(with_input=True, input_initial_state=input_initial_state),
+                np.linspace(0, 3, 40),
+                inputs=inputs_list,
+                calculate_sensitivities=True,
+            )
+
+        for inputs, got, want in zip(inputs_list, solve(4), solve(1), strict=True):
+            np.testing.assert_array_equal(
+                got.sensitivities["k"], want.sensitivities["k"]
+            )
+            k, t = inputs["k"], got.t
+            v0, dv0_dk = (k, 1.0) if input_initial_state else (1.0, 0.0)
+            # v = v0 exp(-k t), so dv/dk = (dv0/dk - v0 t) exp(-k t)
+            np.testing.assert_allclose(
+                np.ravel(got.sensitivities["k"]),
+                (dv0_dk - v0 * t) * np.exp(-k * t),
+                rtol=1e-5,
+                atol=1e-8,
+            )
 
     @solve_settings
     @given(rates=decay_rate_sweeps())
