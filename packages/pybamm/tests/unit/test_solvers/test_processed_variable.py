@@ -2607,9 +2607,10 @@ class TestProcessedVariableUnstructuredFVM:
         outside = pv(0.5, x=np.array([-1.0]), y=np.array([0.5]), z=np.array([0.5]))
         assert np.isnan(outside).all()
 
-    def test_vector_field_via_solution_2d(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_via_solution_2d(self, convert_to_format):
         """Requesting a VectorField variable from a Solution goes through the
-        per-component casadi wiring and the unstructured vector-field PV."""
+        per-component wiring and the unstructured vector-field PV."""
         geometry, submesh, disc, var, _ = self._make_setup(dim=2, n=4)
         domain = "negative electrode"
 
@@ -2623,6 +2624,7 @@ class TestProcessedVariableUnstructuredFVM:
         model.variables = {"u": var, "flux": flux}
         model_disc = disc.process_model(model, inplace=False)
         model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
 
         centroid_x = submesh.cell_centroids[:, 0]
         t_sol = np.array([0.0, 1.0])
@@ -2637,6 +2639,10 @@ class TestProcessedVariableUnstructuredFVM:
         assert flux_pv.is_vector_field
         assert flux_pv.n_components == 2
         assert flux_pv.dimensions == 2
+        # A rust model reads each component natively
+        observer = {"casadi": "CasadiObserver", "rust": "NativeObserver"}
+        for component in flux_pv._component_vars:
+            assert type(component._observer).__name__ == observer[convert_to_format]
 
         # entries returns one array per component
         entries = flux_pv.entries

@@ -662,3 +662,81 @@ class TestBatchedNativeObservation:
                 list(pool.map(read, range(n_threads)))
         finally:
             sys.setswitchinterval(switch_interval)
+
+
+class TestHermiteSegmentRouting:
+    """Native Hermite reads route query times to segments as CasADi's do."""
+
+    @staticmethod
+    def _solution(convert_to_format):
+        import pybamm
+
+        # y = exp(-t) over three segments, the middle one a single knot
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -y}
+        model.initial_conditions = {y: 1}
+        model.variables = {"2y": 2 * y}
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = convert_to_format
+        ts = [np.array([0.0, 1.0]), np.array([2.0]), np.array([3.0, 4.0])]
+        ys = [np.exp(-t)[np.newaxis, :] for t in ts]
+        yps = [-states for states in ys]
+        return pybamm.Solution(ts, ys, [model] * 3, [{}] * 3, all_yps=yps)
+
+    @pytest.mark.parametrize(
+        "t",
+        [[0.25, 0.75], [3.25, 3.75], [0.5, 2.0, 3.5]],
+        ids=["first segment only", "last segment only", "every segment"],
+    )
+    def test_native_matches_casadi(self, t):
+        from pybamm.solvers.variable_observer import NativeObserver
+
+        native = self._solution("rust")["2y"]
+        assert isinstance(native._observer, NativeObserver)
+        np.testing.assert_allclose(
+            native(np.array(t)),
+            self._solution("casadi")["2y"](np.array(t)),
+            rtol=1e-12,
+            atol=0,
+        )
+
+    def test_a_single_knot_holds_its_state(self):
+        values = self._solution("rust")["2y"](np.array([0.5, 2.0, 3.5]))
+        np.testing.assert_allclose(values[1], 2 * np.exp(-2.0), rtol=1e-12)
+
+
+class TestHeldCallMatching:
+    """A shared tape reuses a held call only for arguments equal to its own."""
+
+    @pytest.mark.parametrize(
+        ("previous", "current", "same"),
+        [
+            (np.array([1.0, 2.0]), np.array([1.0, 2.0]), True),
+            (np.array([1.0, 2.0]), np.array([[1.0, 2.0]]), False),
+            ({"a": 1.0}, {"a": 1.0}, True),
+            ({"a": 1.0}, {"b": 1.0}, False),
+            ((np.zeros(2), [1.0]), (np.zeros(2), [1.0]), True),
+            ((1.0,), (1.0, 2.0), False),
+            (np.float64(2.0), 2.0, True),
+            (2.0, 3.0, False),
+            ("a", np.array([1.0]), False),
+            (object(), object(), False),
+        ],
+        ids=[
+            "equal arrays",
+            "arrays of another shape",
+            "equal dicts",
+            "dicts of other keys",
+            "equal sequences",
+            "sequences of another length",
+            "equal scalars",
+            "unequal scalars",
+            "a scalar and an array",
+            "unknown objects",
+        ],
+    )
+    def test_an_argument_matches_only_an_equal_one(self, previous, current, same):
+        from pybamm.solvers.variable_observer import _same_argument
+
+        assert _same_argument(previous, current) == same
