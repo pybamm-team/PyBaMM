@@ -15,6 +15,8 @@ from pybamm.rust import ExprGraph
 from pybamm.rust.inspection import (
     GraphNode,
     GraphView,
+    TapeInstruction,
+    TapeView,
     model_views,
     show_model_explorer,
     write_model_explorer,
@@ -31,6 +33,22 @@ def _sample_graph():
     matrix = graph.sparse_matrix(np.array([0, 2]), np.array([0, 1]), [1.0, 1.0], 1, 2)
     root = graph.add(scaled, graph.matmul(matrix, y))
     return graph, root
+
+
+def _input_model():
+    """``du/dt = -k u`` and ``dw/dt = -w`` on three cells, with ``k`` an input."""
+    model = pybamm.BaseModel()
+    u = pybamm.Variable("u", domain="negative electrode")
+    w = pybamm.Variable("w", domain="negative electrode")
+    model.rhs = {u: -pybamm.InputParameter("k") * u, w: -w}
+    model.initial_conditions = {u: 1, w: 1}
+    geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+    mesh = pybamm.Mesh(
+        geometry, {"negative electrode": pybamm.Uniform1DSubMesh}, {"x_n": 3}
+    )
+    disc = pybamm.Discretisation(mesh, {"negative electrode": pybamm.FiniteVolume()})
+    disc.process_model(model)
+    return model
 
 
 def _by_kind(view, values):
@@ -307,10 +325,13 @@ class TestGraphView:
     def test_views_read_the_graph_the_solver_compiled(self):
         from pybamm.solvers.rust_lowering import RustModelLowering
 
-        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model)
         sim.solve([0, 600])
         model = sim.built_model
         lowering = RustModelLowering.current(model)
+        assert lowering is not None
 
         model_views(model, stages=("built",))
 
@@ -343,8 +364,82 @@ class TestGraphView:
 
         assert RustModelLowering.current(model) is None
 
+    def test_kind_counts_cover_every_node(self, spm_views):
+        view = spm_views["built"]
+        counts = view.kind_counts()
+        assert sum(counts.values()) == len(view.nodes)
+        assert list(counts.values()) == sorted(counts.values(), reverse=True)
+
+    def test_an_input_no_variable_names_is_labelled_by_its_own_name(self):
+        view = model_views(_input_model(), inputs={"k": 2.0}, stages=("built",))
+        (node,) = [
+            node
+            for node in view["built"].nodes.values()
+            if node.kind == "InputParameter"
+        ]
+        assert node.name is None
+        assert view["built"].label(node) == "k"
+
+    def test_a_zero_derivative_folds_into_its_parent_as_zeros(self):
+        view = model_views(_input_model(), inputs={"k": 2.0}, stages=("jvp_p",))
+        assert "zeros[3]" in view["jvp_p"].folded_constants().values()
+        assert "zeros[3]" in view["jvp_p"].to_dot()
+
+    def test_render_needs_graphviz(self, spm_views, monkeypatch, tmp_path):
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        with pytest.raises(FileNotFoundError, match="Graphviz"):
+            spm_views["built"].render(tmp_path / "spm.svg")
+
+
+class TestGraphNode:
+    @pytest.mark.parametrize("values", [None, np.empty(0)], ids=["none", "empty"])
+    def test_a_node_without_values_has_no_value_summary(self, values):
+        node = GraphNode(
+            id=0, kind="Array", detail="[]", width=0, children=(), values=values
+        )
+        assert node.value_summary == {}
+
 
 class TestTapeView:
+    def test_summary_counts_the_instructions_and_sections(self, spm_views):
+        tape = spm_views["jvp_y"].tape()
+        counts = tape.op_counts()
+        assert sum(counts.values()) == len(tape.instructions)
+        assert list(counts.values()) == sorted(counts.values(), reverse=True)
+        n_tangent = len(tape.instructions) - tape.tangent_start
+        assert tape.summary() == (
+            f"{len(tape.instructions)} instructions, "
+            f"buffer of {tape.buffer_size} values, "
+            f"{tape.tangent_start} primal, {n_tangent} tangent"
+        )
+        plain = spm_views["simplified"].tape()
+        assert plain.summary() == (
+            f"{len(plain.instructions)} instructions, "
+            f"buffer of {plain.buffer_size} values"
+        )
+
+    def test_a_tape_without_its_graph_names_nothing(self, spm_views):
+        tape = spm_views["built"].tape()
+        bare = TapeView(tape.instructions, tape.buffer_size, tape.output)
+        instruction = tape.instructions[0]
+        assert tape.node(instruction) is not None
+        assert bare.node(instruction) is None
+        assert bare.namespace(instruction) == ()
+
+    def test_plot_buffer_draws_no_window_for_an_empty_write(self):
+        import matplotlib.pyplot as plt
+
+        instructions = [
+            TapeInstruction(0, "LoadStateVector", "y[0:2]", (0, 2), (), (), None),
+            TapeInstruction(1, "Dispatch", "", None, ((0, 2),), (0,), None),
+            TapeInstruction(2, "LoadArray", "[]", (2, 0), (), (), None),
+        ]
+        ax = TapeView(instructions, 2, (0, 2)).plot_buffer()
+        labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert labels == ["state"]
+        assert [len(c.get_paths()) for c in ax.collections] == [1]
+        plt.close(ax.figure)
+
     def test_each_stage_has_a_tape_of_its_nodes(self, spm_views):
         for stage, view in spm_views.items():
             tape = view.tape()
