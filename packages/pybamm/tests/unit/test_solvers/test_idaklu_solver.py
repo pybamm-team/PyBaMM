@@ -3659,6 +3659,22 @@ class TestIDAKLUNonFiniteResiduals:
                 calculate_sensitivities=calculate_sensitivities,
             )
 
+    def test_a_newton_initialisation_step_into_the_nan_region_is_cut(self):
+        # The full Newton step from z = 1 lands on z = -0.8, where sqrt(z) is NaN
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        z = pybamm.Variable("z")
+        model.rhs = {u: -u}
+        model.algebraic = {z: pybamm.sqrt(z) - 0.1}
+        model.initial_conditions = {u: 1, z: 1}
+        model.variables = {"z": z}
+        pybamm.Discretisation().process_model(model)
+
+        t_eval = np.linspace(0, 1, 3)
+        solution = pybamm.IDAKLUSolver().solve(model, t_eval)
+
+        np.testing.assert_allclose(solution["z"](t_eval), 0.01, rtol=1e-6)
+
     def test_an_infinite_sensitivity_residual_fails(self):
         # d sqrt(k) / dk is infinite at k = 0, though the residual is not
         with pytest.raises(pybamm.SolverError, match=r"IDA_REP_SRES_ERR"):

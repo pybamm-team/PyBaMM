@@ -51,6 +51,8 @@ inline sunrealtype NonlinearSolver::InfNorm(const sunrealtype* vals) const {
   sunrealtype mx = SUN_RCONST(0.0);
   for (int i = 0; i < n_vars_; i++) {
     sunrealtype a = std::abs(vals[i]);
+    // NaN fails every comparison, so `a > mx` alone would skip it
+    if (std::isnan(a)) return a;
     if (a > mx) mx = a;
   }
   return mx;
@@ -64,6 +66,10 @@ inline void NonlinearSolver::ComputeEwt() {
 
 inline void NonlinearSolver::SaveIterate() {
   std::memcpy(x_save_.data(), x_.data(), n_vars_ * sizeof(sunrealtype));
+}
+
+inline void NonlinearSolver::RestoreIterate() {
+  std::memcpy(x_.data(), x_save_.data(), n_vars_ * sizeof(sunrealtype));
 }
 
 inline void NonlinearSolver::RevertAndApply(sunrealtype alpha) {
@@ -110,6 +116,14 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     final_res_norm_ = res_norm;
     if (log_) log_->log_newton_iteration(iter, res_norm, delnorm);
 
+    // Only the guess can be non-finite here: the line search keeps finite iterates
+    if (!std::isfinite(res_norm)) {
+      last_message_ = nonlinear_result_reason(NonlinearResult::NONFINITE_RESIDUAL);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_failed(iter + 1, res_norm, last_message_.c_str());
+      return NonlinearResult::NONFINITE_RESIDUAL;
+    }
+
     int lsflag = SetupAndSolveLinearSystem(t);
     if (lsflag > 0) {
       last_message_ = nonlinear_result_reason(NonlinearResult::LSETUP_FAIL);
@@ -152,14 +166,24 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     // The 0.5 factor is the standard Armijo parameter (c1 = 0.5) used
     // in SUNDIALS IDA's own Newton iteration (see ida_ic.c).
     sunrealtype alpha = SUN_RCONST(1.0);
+    sunrealtype trial_norm = res_norm;
     for (int ls = 0; ls < max_backtracks_; ls++) {
       RevertAndApply(alpha);
-      sunrealtype trial_norm = EvalResidualAndNorm(t);
+      trial_norm = EvalResidualAndNorm(t);
       if (trial_norm <= (SUN_RCONST(1.0) - alpha * SUN_RCONST(0.5)) * res_norm)
         break;
       if (alpha * delnorm <= step_tol_)
         break;
       alpha *= SUN_RCONST(0.5);
+    }
+
+    // No trial step kept the residual finite: stop at the last finite iterate
+    if (!std::isfinite(trial_norm)) {
+      RestoreIterate();
+      last_message_ = nonlinear_result_reason(NonlinearResult::NONFINITE_RESIDUAL);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_failed(iter + 1, res_norm, last_message_.c_str());
+      return NonlinearResult::NONFINITE_RESIDUAL;
     }
   }
 

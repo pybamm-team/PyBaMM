@@ -67,6 +67,19 @@ def _make_3x3_linear_fns():
     )
 
 
+def _make_square_root_fns():
+    """F(y) = sqrt(y) - 0.1, J = 1 / (2 sqrt(y)). Root at y = 0.01, NaN for y < 0."""
+    t = casadi.SX.sym("t")
+    y = casadi.SX.sym("y")
+    p = casadi.SX.sym("p", 0)
+    res = casadi.sqrt(y) - 0.1
+    jac_expr = casadi.jacobian(res, y)
+    return (
+        casadi.Function("res", [t, y, p], [res]),
+        casadi.Function("newton_jac", [t, y, p], [jac_expr]),
+    )
+
+
 @pytest.fixture(scope="module")
 def scalar_solver():
     res_fn, jac_fn = _make_scalar_fns()
@@ -209,6 +222,47 @@ class TestStandaloneNewtonSolver:
             np.array([], dtype=np.float64),
         )
         assert not success
+
+    @pytest.mark.parametrize("use_sparse", [False, True])
+    def test_backtracks_from_a_nan_residual(self, use_sparse):
+        """The full step from y = 1 lands on y = -0.8, where sqrt(y) is NaN."""
+        solver = _build_solver(*_make_square_root_fns(), use_sparse=use_sparse)
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([1.0], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert success
+        np.testing.assert_allclose(y_sol, [0.01], rtol=1e-8)
+
+    def test_a_nan_guess_is_returned_unchanged(self):
+        solver = _build_solver(*_make_square_root_fns())
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([-1.0], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert not success
+        np.testing.assert_array_equal(y_sol, [-1.0])
+
+    def test_an_overflowing_step_stops_at_the_last_finite_iterate(self):
+        """A denormal Jacobian overflows the step to inf, so every trial is NaN."""
+        res_fn, _ = _make_square_root_fns()
+        t = casadi.SX.sym("t")
+        y = casadi.SX.sym("y")
+        p = casadi.SX.sym("p", 0)
+        jac_fn = casadi.Function("newton_jac", [t, y, p], [casadi.SX(1e-310)])
+        solver = _build_solver(res_fn, jac_fn)
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([1.0], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert not success
+        np.testing.assert_array_equal(y_sol, [1.0])
 
     def test_sparse_vs_dense(self):
         res_fn, jac_fn = _make_3x3_linear_fns()
