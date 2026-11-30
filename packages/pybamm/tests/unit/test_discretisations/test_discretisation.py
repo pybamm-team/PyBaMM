@@ -376,6 +376,34 @@ class TestDiscretise:
 
         np.testing.assert_allclose(discretised_variable.evaluate(y=values), 0.5)
 
+    def test_process_concatenation_variable_with_spatial_scale_and_reference(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        whole_cell = ["negative electrode", "separator", "positive electrode"]
+        x = pybamm.SpatialVariable("x", domain=whole_cell, coord_sys="cartesian")
+        scale = pybamm.x_average(x)
+        variable = pybamm.concatenation(
+            *(
+                pybamm.Variable(f"variable {domain}", domain=domain, scale=scale)
+                for domain in whole_cell
+            )
+        )
+        model = pybamm.BaseModel()
+        model.rhs = {variable: -variable}
+        model.initial_conditions = {variable: 1}
+        model_disc = disc.process_model(model, inplace=False)
+
+        n = mesh[whole_cell].npts
+        values = np.ones((n, 1))
+        edges = mesh[whole_cell].edges
+        x_average = (edges[0] + edges[-1]) / 2
+        np.testing.assert_allclose(
+            disc.process_symbol(variable).evaluate(y=values), x_average
+        )
+        disc_scale, disc_reference = model_disc.state_scales[variable]
+        np.testing.assert_allclose(disc_scale.evaluate(), x_average)
+        np.testing.assert_allclose(disc_reference.evaluate(), 0)
+
     def test_process_complex_expression(self):
         var1 = pybamm.Variable("var1")
         var2 = pybamm.Variable("var2")

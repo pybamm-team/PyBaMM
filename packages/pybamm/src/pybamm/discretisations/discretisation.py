@@ -227,6 +227,12 @@ class Discretisation:
         model_disc.y_slices = self.y_slices_explicit
         # Keep a record of the bounds in the model
         model_disc.bounds = self.bounds
+        # Discretised scale and reference of each state variable, which may vary in
+        # space and so cannot be evaluated undiscretised
+        model_disc.state_scales = {
+            var: (self.process_symbol(var.scale), self.process_symbol(var.reference))
+            for var in self.y_slices_explicit
+        }
 
         model_disc.bcs = self.bcs
 
@@ -1337,7 +1343,9 @@ class Discretisation:
         self.y_slices = old_y_slices
         new_symbol = self._spatial_method_of(symbol).concatenation(new_children)
         # apply scale to the whole concatenation
-        return symbol.reference + symbol.scale * new_symbol
+        return self.process_symbol(symbol.reference) + (
+            self.process_symbol(symbol.scale) * new_symbol
+        )
 
     def _disc_concatenation(self, symbol, disc_children):
         return self._spatial_method_of(symbol).concatenation(list(disc_children))
