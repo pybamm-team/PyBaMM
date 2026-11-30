@@ -21,7 +21,7 @@ class CoupledIonElectronTransfer(BaseKinetics):
 
     where :math:`\\eta_f = \\eta_r + \\ln(\\tilde{c}_e / \\theta)`,
     :math:`\\theta = c_{s,surf}/c_{max}` and :math:`\\tilde{c}_e = c_e/c_{e,init}`.
-    Not available for a lithium metal electrode, which has no host lattice.
+    Not available for a lithium metal electrode, which is not an intercalation electrode.
 
     Parameters
     ----------

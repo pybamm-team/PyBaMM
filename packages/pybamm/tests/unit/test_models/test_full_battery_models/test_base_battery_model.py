@@ -919,7 +919,7 @@ class TestElectrodeCompatibility:
             ),
         ],
     )
-    def test_half_cell_host_lattice_scalar(self, option, value, lithium_metal_value):
+    def test_half_cell_intercalation_scalar(self, option, value, lithium_metal_value):
         options = BatteryModelOptions({"working electrode": "positive", option: value})
         assert options[option] == value
         assert options.negative[option] == lithium_metal_value
@@ -934,11 +934,11 @@ class TestElectrodeCompatibility:
         )
         assert options.negative["intercalation kinetics"] == "linear"
 
-    def test_half_cell_host_lattice_on_lithium_metal(self):
+    def test_half_cell_intercalation_on_lithium_metal(self):
         with pytest.raises(
             pybamm.OptionError,
             match=r"Option 'intercalation kinetics' at negative is 'coupled "
-            r"ion-electron transfer', which needs a host lattice",
+            r"ion-electron transfer', which needs an intercalation electrode",
         ):
             BatteryModelOptions(
                 {

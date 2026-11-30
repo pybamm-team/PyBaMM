@@ -67,9 +67,9 @@ _NEGATIVE_ONLY_SHORTHAND = {
     "lithium plating": "none",
 }
 
-# Values that need a host lattice, with what a half cell's lithium metal electrode
-# uses instead; a scalar such value applies to the working electrode only.
-_HOST_LATTICE_ONLY = {
+# Values that need an intercalation electrode, with what a half cell's lithium metal
+# electrode uses instead; a scalar such value applies to the working electrode only.
+_INTERCALATION_ONLY = {
     "open-circuit potential": (
         "single",
         frozenset(
@@ -186,7 +186,7 @@ def resolve_option(
         per-phase tuple is returned unresolved.
     working_electrode : str, optional
         The ``"working electrode"`` option, which controls the negative-only
-        shorthand for side reactions and, in a half cell, keeps host-lattice
+        shorthand for side reactions and, in a half cell, keeps intercalation-only
         values off the lithium metal electrode. Default is ``"both"``.
 
     Returns
@@ -202,13 +202,13 @@ def resolve_option(
         and value != positive_default
     ):
         value = (value, positive_default)
-    lithium_metal_value, host_lattice_values = _HOST_LATTICE_ONLY.get(
+    lithium_metal_value, intercalation_values = _INTERCALATION_ONLY.get(
         option, (None, frozenset())
     )
     if (
         working_electrode == "positive"
         and isinstance(value, str)
-        and value in host_lattice_values
+        and value in intercalation_values
     ):
         value = (lithium_metal_value, value)
     if isinstance(value, tuple):
@@ -496,16 +496,16 @@ def _check_electrode_compatibility(options: pybamm.FuzzyDict) -> None:
                     "set its 'particle phases' to '2'."
                 )
     if working_electrode == "positive":
-        for option, (_, host_lattice_values) in _HOST_LATTICE_ONLY.items():
+        for option, (_, intercalation_values) in _INTERCALATION_ONLY.items():
             value = resolve_option(
                 option, options[option], "negative", working_electrode=working_electrode
             )
-            if value in host_lattice_values:
+            if value in intercalation_values:
                 raise pybamm.OptionError(
-                    f"Option '{option}' at negative is '{value}', which needs a "
-                    "host lattice, so it cannot be used for the lithium metal "
-                    "electrode of a half cell. Give a scalar value, which applies "
-                    "to the working electrode only."
+                    f"Option '{option}' at negative is '{value}', which needs an "
+                    "intercalation electrode, so it cannot be used for the lithium "
+                    "metal electrode of a half cell. Give a scalar value, which "
+                    "applies to the working electrode only."
                 )
     for domain in active_electrodes(working_electrode):
         number_of_phases = int(
