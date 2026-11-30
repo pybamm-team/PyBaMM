@@ -88,6 +88,19 @@ steps, finer than diffsol's output grid. With ``t_interp``, IDAKLU drops its
 Hermite data and reads linearly between output times, where diffsol still
 interpolates cubically.
 
+Interrupting a solve
+--------------------
+
+:class:`pybamm.DiffsolSolver` checks for Ctrl-C before each integration step. A
+solve called from the main thread raises ``KeyboardInterrupt`` within a fraction of
+a second, or once the step in progress ends if that takes longer, batched solves
+included. While another Python thread keeps the GIL busy, the solve checks less
+often, so that checking costs it about 1%, and responds within about a second.
+Python delivers Ctrl-C to the main thread only, so a solve called from another
+thread runs to completion. :class:`pybamm.IDAKLUSolver` holds the GIL for the
+whole of a solve, so it notices Ctrl-C only once the solve returns, and other Python
+threads wait until then.
+
 Supported expression types
 --------------------------
 
@@ -133,7 +146,8 @@ The Rust backend supports the following expression types:
 
 A symbol the backend cannot convert raises ``NotImplementedError`` naming the
 symbol at solver set-up, so an unsupported model fails loudly rather than
-mis-evaluating.
+mis-evaluating. When the Rust core itself refuses an expression, the error is a
+:class:`pybamm.rust.UnsupportedExpressionError`, a ``NotImplementedError``.
 
 How a model is compiled
 -----------------------
