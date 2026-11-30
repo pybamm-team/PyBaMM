@@ -186,8 +186,8 @@ class BaseModel:
         self._jacobian = None
         self._jacobian_algebraic = None
         self._parameters = None
-        self._input_parameters = None
-        self._required_input_parameters = None
+        self._input_parameters_cache = None
+        self._required_input_parameters_cache = None
         self._fixed_input_parameters = {}
         self._parameter_info = None
         self._is_standard_form_dae = None
@@ -281,11 +281,14 @@ class BaseModel:
         if optional := properties.get("optional_input_parameters"):
             instance.fixed_input_parameters = set(optional)
             optional_names = {parameter.name for parameter in optional}
-            instance._required_input_parameters = [
-                parameter
-                for parameter in instance.input_parameters
-                if parameter.name not in optional_names
-            ]
+            instance._required_input_parameters_cache = (
+                instance._symbol_sources(),
+                [
+                    parameter
+                    for parameter in instance.input_parameters
+                    if parameter.name not in optional_names
+                ],
+            )
         instance._solution_observable = ModelSolutionObservability[
             properties.get(
                 "_solution_observable", ModelSolutionObservability.DISABLED.value
@@ -359,7 +362,6 @@ class BaseModel:
     @rhs.setter
     def rhs(self, rhs):
         self._rhs = EquationDict("rhs", rhs)
-        self._clear_input_parameters()
 
     @property
     def algebraic(self):
@@ -370,7 +372,6 @@ class BaseModel:
     @algebraic.setter
     def algebraic(self, algebraic):
         self._algebraic = EquationDict("algebraic", algebraic)
-        self._clear_input_parameters()
 
     @property
     def initial_conditions(self):
@@ -383,7 +384,6 @@ class BaseModel:
         self._initial_conditions = EquationDict(
             "initial_conditions", initial_conditions
         )
-        self._clear_input_parameters()
 
     @property
     def boundary_conditions(self):
@@ -394,7 +394,6 @@ class BaseModel:
     @boundary_conditions.setter
     def boundary_conditions(self, boundary_conditions):
         self._boundary_conditions = BoundaryConditionsDict(boundary_conditions)
-        self._clear_input_parameters()
 
     @property
     def coupled_variables(self):
@@ -440,7 +439,6 @@ class BaseModel:
                     f"name '{name}'. Names must match."
                 )
         self._variables = pybamm.FuzzyDict(variables)
-        self._clear_input_parameters()
 
     @property
     def summary_variables(self):
@@ -643,7 +641,6 @@ class BaseModel:
     @events.setter
     def events(self, events):
         self._events = events
-        self._clear_input_parameters()
 
     @property
     def events_dict(self) -> dict[str, pybamm.Symbol]:
@@ -890,7 +887,6 @@ class BaseModel:
     @fixed_input_parameters.setter
     def fixed_input_parameters(self, fixed_input_parameters: set[pybamm.Symbol]):
         self._fixed_input_parameters = fixed_input_parameters
-        self._clear_input_parameters()
 
     @property
     def parameters(self):
@@ -900,28 +896,33 @@ class BaseModel:
         )
         return self._parameters
 
-    def _clear_input_parameters(self) -> None:
-        """Drop the cached input parameters, so the next read finds them anew."""
-        self._input_parameters = None
-        self._required_input_parameters = None
+    def _cached_symbols(self, attribute: str, find: Callable[[], list]) -> list:
+        """Return ``find()``, cached in ``attribute`` until a symbol source of the
+        model is replaced."""
+        sources = self._symbol_sources()
+        cached = getattr(self, attribute, None)
+        if cached is None or [*map(id, cached[0])] != [*map(id, sources)]:
+            cached = (sources, find())
+            setattr(self, attribute, cached)
+        return cached[1]
 
     @property
     def input_parameters(self):
         """Returns a list of all input parameter symbols used in the model."""
-        if self._input_parameters is None:
-            self._input_parameters = self._find_symbols(
-                pybamm.InputParameter, processed_variables=True
-            )
-        return self._input_parameters
+        return self._cached_symbols(
+            "_input_parameters_cache",
+            lambda: self._find_symbols(pybamm.InputParameter, processed_variables=True),
+        )
 
     @property
     def required_input_parameters(self):
         """Returns a list of all input parameter symbols used in the model."""
-        if self._required_input_parameters is None:
-            self._required_input_parameters = self._find_symbols(
+        return self._cached_symbols(
+            "_required_input_parameters_cache",
+            lambda: self._find_symbols(
                 pybamm.InputParameter, fixed_input_parameters={}
-            )
-        return self._required_input_parameters
+            ),
+        )
 
     @property
     def is_standard_form_dae(self) -> bool:
@@ -1283,6 +1284,28 @@ class BaseModel:
             table.encode("utf-8")
             print(table)
 
+    def _symbol_sources(self) -> tuple:
+        """Return the containers that :meth:`_find_symbols` searches."""
+        concatenated = ()
+        if self.is_discretised and self.y_slices is None:
+            # Loaded models retain the concatenated equations and processed outputs only.
+            concatenated = (
+                self._concatenated_rhs,
+                self._concatenated_algebraic,
+                self._concatenated_initial_conditions,
+            )
+        return (
+            self._rhs,
+            self._algebraic,
+            self._initial_conditions,
+            self._boundary_conditions,
+            self._variables,
+            self._events,
+            self._fixed_input_parameters,
+            self._variables_processed,
+            *concatenated,
+        )
+
     def _find_symbols(
         self,
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
@@ -1292,34 +1315,36 @@ class BaseModel:
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
         default geometry or its processed variables)"""
+        (
+            rhs,
+            algebraic,
+            initial_conditions,
+            boundary_conditions,
+            variables,
+            events,
+            fixed,
+            variables_processed,
+            *concatenated,
+        ) = self._symbol_sources()
         if fixed_input_parameters is None:
-            fixed_input_parameters = self.fixed_input_parameters
+            fixed_input_parameters = fixed
         all_items = chain(
-            self.rhs.keys(),
-            self.rhs.values(),
-            self.algebraic.keys(),
-            self.algebraic.values(),
-            self.initial_conditions.keys(),
-            self.initial_conditions.values(),
-            self.boundary_conditions.keys(),
-            (x[side][0] for x in self.boundary_conditions.values() for side in x),
-            self.variables.values(),
+            rhs.keys(),
+            rhs.values(),
+            algebraic.keys(),
+            algebraic.values(),
+            initial_conditions.keys(),
+            initial_conditions.values(),
+            boundary_conditions.keys(),
+            (x[side][0] for x in boundary_conditions.values() for side in x),
+            variables.values(),
             # A variable removed from rhs keeps its initial condition's inputs here
-            self._variables_processed.values() if processed_variables else (),
+            variables_processed.values() if processed_variables else (),
             fixed_input_parameters,
-            (event.expression for event in self.events),
+            (event.expression for event in events),
         )
-        if self.is_discretised and self.y_slices is None:
-            # Loaded models retain the concatenated equations and processed outputs only.
-            all_items = chain(
-                all_items,
-                (
-                    self.concatenated_rhs,
-                    self.concatenated_algebraic,
-                    self.concatenated_initial_conditions,
-                ),
-                self._variables_processed.values(),
-            )
+        if concatenated:
+            all_items = chain(all_items, concatenated, variables_processed.values())
         if include_geometry:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters
