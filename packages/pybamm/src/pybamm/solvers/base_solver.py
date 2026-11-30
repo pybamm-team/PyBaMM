@@ -1738,8 +1738,9 @@ class BaseSolver:
         for var in model.initial_conditions:
             sensitivities = last_state[var.name].sensitivities
             dvar_dp = np.hstack([sensitivities[name].reshape(-1, 1) for name in names])
-            reference = var.reference.to_casadi(inputs=p_casadi)
-            scale = var.scale.to_casadi(inputs=p_casadi)
+            scale, reference = model.scale_and_reference(var)
+            reference = reference.to_casadi(inputs=p_casadi)
+            scale = scale.to_casadi(inputs=p_casadi)
             reference_and_scale = casadi.Function(
                 "reference_and_scale",
                 [p_casadi_stacked],

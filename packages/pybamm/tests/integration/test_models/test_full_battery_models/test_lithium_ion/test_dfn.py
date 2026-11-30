@@ -47,6 +47,30 @@ class TestDFN(BaseIntegrationTestLithiumIon):
         # nothing consumes lithium, so LLI must stay at zero
         np.testing.assert_allclose(sol["LLI [%]"](sol.t), 0, atol=1e-8)
 
+    def test_experiment_continues_with_graded_active_material(self):
+        param = pybamm.ParameterValues("OKane2022")
+        L_n = param["Negative electrode thickness [m]"]
+        param["Negative electrode active material volume fraction"] = lambda x, y, z: (
+            0.60 + 0.15 * x / L_n
+        )
+        options = {"SEI": "solvent-diffusion limited"}
+        steps = ["Discharge at 1C for 5 minutes", "Rest for 5 minutes"]
+
+        def solve(experiment_steps, starting_solution=None):
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.DFN(options),
+                parameter_values=param,
+                experiment=pybamm.Experiment(experiment_steps),
+            )
+            return sim.solve(starting_solution=starting_solution)
+
+        full = solve(steps * 2)
+        continued = solve(steps, starting_solution=solve(steps))
+        for name in ["Voltage [V]", "Negative SEI thickness [m]"]:
+            np.testing.assert_allclose(
+                continued[name](continued.t[-1]), full[name](full.t[-1]), rtol=1e-6
+            )
+
     def test_quartic_profile_particle_stoichiometry_bounded(self):
         model = pybamm.lithium_ion.DFN({"particle": "quartic profile"})
         param = pybamm.ParameterValues("Chen2020")
