@@ -42,7 +42,7 @@ PRINT_OPTIONS_OUTPUT = """\
 'dimensionality': 0 (possible: [0, 1, 2, 3])
 'electrolyte conductivity': 'default' (possible: ['default', 'full', 'leading order', 'composite', 'integrated'])
 'exchange-current density': 'single' (possible: ['single', 'current sigmoid'])
-'heat of mixing': 'false' (possible: ['false', 'true'])
+'heat of mixing': 'true' (possible: ['false', 'true'])
 'hydrolysis': 'false' (possible: ['false', 'true'])
 'intercalation kinetics': 'symmetric Butler-Volmer' (possible: ['symmetric Butler-Volmer', 'asymmetric Butler-Volmer', 'linear', 'Marcus', 'Marcus-Hush-Chidsey', 'coupled ion-electron transfer', 'MSMR'])
 'interface utilisation': 'full' (possible: ['full', 'constant', 'current-driven'])
@@ -634,6 +634,30 @@ class TestBaseBatteryModel:
 
 
 class TestLegacyDependentDefaults:
+    def test_heat_of_mixing_default(self):
+        assert BatteryModelOptions({})["heat of mixing"] == "true"
+        msmr = {
+            "open-circuit potential": "MSMR",
+            "particle": "MSMR",
+            "intercalation kinetics": "MSMR",
+            "number of MSMR reactions": ("6", "4"),
+        }
+        assert BatteryModelOptions(msmr)["heat of mixing"] == "false"
+        msmr_positive = {
+            "open-circuit potential": ("single", "MSMR"),
+            "particle": ("Fickian diffusion", "MSMR"),
+            "intercalation kinetics": ("symmetric Butler-Volmer", "MSMR"),
+            "number of MSMR reactions": ("none", "4"),
+        }
+        assert BatteryModelOptions(msmr_positive)["heat of mixing"] == "false"
+        supplied = {**msmr, "heat of mixing": "true"}
+        assert BatteryModelOptions(supplied)["heat of mixing"] == "true"
+
+    def test_lead_acid_heat_of_mixing_off(self):
+        assert pybamm.lead_acid.LOQS().options["heat of mixing"] == "false"
+        with pytest.raises(pybamm.OptionError, match="heat of mixing"):
+            pybamm.lead_acid.LOQS({"heat of mixing": "true"})
+
     def test_shorthand_is_not_rewritten(self):
         options = BatteryModelOptions({"SEI": "constant"})
         assert options["SEI"] == "constant"
