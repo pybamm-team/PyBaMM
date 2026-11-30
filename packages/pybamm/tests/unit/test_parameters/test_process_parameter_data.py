@@ -47,6 +47,33 @@ class TestProcessParameterData:
             assert isinstance(processed[1][0][1], np.ndarray)
             assert isinstance(processed[1][0][2], np.ndarray)
 
+    @pytest.mark.parametrize(
+        ("source", "file_name", "processing_function"),
+        [
+            (
+                "lico2_ocv_example.csv",
+                "ocp_0.1C.csv",
+                pybamm.parameters.process_1D_data,
+            ),
+            (
+                "data_for_testing_2D.csv",
+                "dudt_v1.5.csv",
+                pybamm.parameters.process_2D_data_csv,
+            ),
+        ],
+    )
+    def test_name_with_dots(
+        self, tmp_path, parameters_path, source, file_name, processing_function
+    ):
+        (tmp_path / file_name).write_text((parameters_path / source).read_text())
+        expected_name = file_name.removesuffix(".csv")
+
+        processed = processing_function(file_name, tmp_path)
+        assert processed[0] == expected_name
+
+        processed = processing_function(str(tmp_path / file_name))
+        assert processed[0] == expected_name
+
     def test_error(self):
         with pytest.raises(FileNotFoundError, match=r"Could not find file"):
             pybamm.parameters.process_1D_data("not_a_real_file", "not_a_real_path")
