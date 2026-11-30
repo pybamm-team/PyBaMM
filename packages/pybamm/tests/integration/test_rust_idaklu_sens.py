@@ -8,16 +8,6 @@ import pybamm
 pytest.importorskip("casadi")
 
 
-def _build_decay_model():
-    """ODE: dy/dt = -k * y, with k as InputParameter (sensitivity target)."""
-    model = pybamm.BaseModel()
-    y = pybamm.Variable("y")
-    k = pybamm.InputParameter("k")
-    model.rhs = {y: -k * y}
-    model.initial_conditions = {y: 1.0}
-    return model
-
-
 DECOUPLED_RATES = {"p0": 0.3, "p1": 1.7, "p2": 0.9}
 
 
@@ -47,33 +37,6 @@ def _build_coupled_model():
 
 
 class TestRustIDAKLUSensitivities:
-    def test_sensitivity_parity_decay(self):
-        t_eval = np.linspace(0, 5, 30)
-        inputs = {"k": 0.5}
-
-        model_casadi = _build_decay_model()
-        model_casadi.convert_to_format = "casadi"
-        sol_casadi = pybamm.IDAKLUSolver().solve(
-            model_casadi,
-            t_eval,
-            inputs=inputs,
-            calculate_sensitivities=["k"],
-        )
-        model_rust = _build_decay_model()
-        model_rust.convert_to_format = "rust"
-        sol_rust = pybamm.IDAKLUSolver().solve(
-            model_rust,
-            t_eval,
-            inputs=inputs,
-            calculate_sensitivities=["k"],
-        )
-
-        np.testing.assert_allclose(sol_rust.y, sol_casadi.y, rtol=1e-5, atol=1e-8)
-
-        casadi_sens = sol_casadi.sensitivities["k"]
-        rust_sens = sol_rust.sensitivities["k"]
-        np.testing.assert_allclose(rust_sens, casadi_sens, rtol=1e-4, atol=1e-7)
-
     def test_multi_param_sensitivity_columns_land_in_their_own_parameter(self):
         """A stride or ordering slip in the df/dp scatter would swap parameter columns."""
         names = list(DECOUPLED_RATES)

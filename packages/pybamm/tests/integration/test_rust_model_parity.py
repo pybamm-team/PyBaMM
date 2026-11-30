@@ -1,6 +1,7 @@
-"""CasADi parity of compiled expressions from full battery models."""
+"""CasADi parity of full battery models' compiled expressions and solves."""
 
 import functools
+from typing import NamedTuple
 
 import casadi
 import numpy as np
@@ -29,6 +30,24 @@ def _drive_cycle():
 def _with_inputs():
     parameter_values = pybamm.ParameterValues("Chen2020")
     parameter_values.update(dict.fromkeys(_INPUTS, "[input]"))
+    return parameter_values
+
+
+def _cubic_ocp():
+    parameter_values = pybamm.ParameterValues("Chen2020")
+    sto = np.linspace(0.0, 1.0, 200)
+    for electrode in ("Negative", "Positive"):
+        name = f"{electrode} electrode OCP [V]"
+        ocp = parameter_values[name]
+        values = [float(ocp(pybamm.Scalar(x)).evaluate()) for x in sto]
+        # CasADi names its spline after the interpolant, and takes only identifiers
+        parameter_values[name] = functools.partial(
+            pybamm.Interpolant,
+            sto,
+            np.array(values),
+            name=f"U_{electrode[0].lower()}",
+            interpolator="cubic",
+        )
     return parameter_values
 
 
@@ -66,6 +85,7 @@ _MODELS = {
     "lead-acid Full": (pybamm.lead_acid.Full, {}, None, {}),
     "SPM drive cycle": (pybamm.lithium_ion.SPM, {}, _drive_cycle, {}),
     "SPM with inputs": (pybamm.lithium_ion.SPM, {}, _with_inputs, _INPUTS),
+    "SPM cubic OCP": (pybamm.lithium_ion.SPM, {}, _cubic_ocp, {}),
     "SPM Marcus-Hush-Chidsey": (
         pybamm.lithium_ion.SPM,
         {"intercalation kinetics": "Marcus-Hush-Chidsey"},
@@ -74,6 +94,50 @@ _MODELS = {
     ),
     "Thevenin": (pybamm.equivalent_circuit.Thevenin, {}, None, {}),
 }
+
+# The solve's own tolerances, tight so the backends agree to well within the asserts
+_SOLVER_TOLERANCES = {"rtol": 1e-8, "atol": 1e-10}
+_T_INTERP = np.linspace(0, 3600, 61)
+_CASES_WITH_INPUTS = [name for name, (*_, inputs) in _MODELS.items() if inputs]
+# The cases whose discharge ends on a termination event
+_EVENT_CASES = {
+    "DFN SEI and plating",
+    "MPM",
+    "SPM drive cycle",
+    "SPM with inputs",
+    "SPM cubic OCP",
+    "SPM Marcus-Hush-Chidsey",
+    "Thevenin",
+}
+
+
+def _solve(name, convert_to_format, *, output_variables=None, **kwargs):
+    """Solve case ``name`` in ``convert_to_format`` to its end or its event."""
+    model_class, options, parameter_values, inputs = _MODELS[name]
+    model = model_class(options)
+    model.convert_to_format = convert_to_format
+    simulation = pybamm.Simulation(
+        model,
+        parameter_values=None if parameter_values is None else parameter_values(),
+        solver=pybamm.IDAKLUSolver(
+            output_variables=output_variables, **_SOLVER_TOLERANCES
+        ),
+    )
+    solution = simulation.solve([0, 3600], inputs=inputs, t_interp=_T_INTERP, **kwargs)
+    return simulation, solution
+
+
+def _states(solution):
+    """The solution's states, one column per time."""
+    return np.hstack(solution.all_ys)
+
+
+class _Case(NamedTuple):
+    name: str
+    model: pybamm.BaseModel
+    inputs: dict
+    points: list
+    solution: pybamm.Solution
 
 
 def _casadi_functions(exprs, n, input_names):
@@ -110,25 +174,28 @@ def _assert_close(actual, expected, scale, message):
 
 @pytest.fixture(scope="module", params=list(_MODELS))
 def case(request):
-    """A built model, its inputs, and states along its discharge with their times."""
-    model_class, options, parameter_values, inputs = _MODELS[request.param]
-    model = model_class(options)
-    # The reference states come from CasADi, whatever the default format
-    model.convert_to_format = "casadi"
-    sim = pybamm.Simulation(
-        model,
-        parameter_values=None if parameter_values is None else parameter_values(),
-    )
-    solution = sim.solve([0, 3600], inputs=inputs)
+    """A built model and its CasADi solve, with states along it and their times."""
+    name = request.param
+    # The reference comes from CasADi, whatever the default format
+    simulation, solution = _solve(name, "casadi")
     # Start, middle and end: states that start at zero move, and late branches open
     indices = (0, len(solution.t) // 2, -1)
-    points = [(solution.t[i], np.asarray(solution.y[:, i]).ravel()) for i in indices]
-    return sim.built_model, inputs, points
+    states = _states(solution)
+    points = [(solution.t[i], states[:, i]) for i in indices]
+    return _Case(name, simulation.built_model, _MODELS[name][3], points, solution)
+
+
+def _assert_states_close(actual, expected):
+    """Assert each state agrees to 1e-5 of its largest magnitude along the solve,
+    plus 1e-8, as a state near zero is held only to the solver's atol."""
+    assert actual.shape == expected.shape
+    scale = np.max(np.abs(expected), axis=1, keepdims=True) + 1e-3
+    np.testing.assert_allclose(actual / scale, expected / scale, rtol=0, atol=1e-5)
 
 
 class TestModelParity:
     def test_equations_match_casadi(self, case):
-        model, inputs, points = case
+        model, inputs, points = case.model, case.inputs, case.points
         # The solver evaluates each equation against the full state vector
         n = model.concatenated_initial_conditions.size
         equations = {
@@ -185,7 +252,7 @@ class TestModelParity:
                     )
 
     def test_variables_and_events_match_casadi(self, case):
-        model, inputs, points = case
+        model, inputs, points = case.model, case.inputs, case.points
         n = model.concatenated_initial_conditions.size
         outputs = {name: model.get_processed_variable(name) for name in model.variables}
         outputs.update(
@@ -228,6 +295,72 @@ class TestModelParity:
                         for wrt, x in (("y", y), ("p", p_stacked))
                     )
                 _assert_close(actual, desired, terms, f"{name} at t={t}")
+
+    def test_the_dfn_reads_reg_power(self):
+        # Guards that the cases still reach the Rust RegPower lowering
+        model_class, options, _, _ = _MODELS["DFN"]
+        simulation = pybamm.Simulation(model_class(options))
+        simulation.build()
+        model = simulation.built_model
+        equations = (model.concatenated_rhs, model.concatenated_algebraic)
+        assert any(
+            equation.has_symbol_of_classes(pybamm.expression_tree.functions.RegPower)
+            for equation in equations
+        )
+
+
+class TestSolveParity:
+    def test_the_cases_end_where_expected(self, case):
+        # Guards that the solves still compare termination events
+        ends_on_an_event = case.solution.termination.startswith("event")
+        assert ends_on_an_event == (case.name in _EVENT_CASES)
+
+    def test_solve_matches_casadi(self, case):
+        _, solution = _solve(case.name, "rust")
+        reference = case.solution
+        assert solution.termination == reference.termination
+        np.testing.assert_allclose(solution.t[-1], reference.t[-1], rtol=1e-9)
+        _assert_states_close(_states(solution), _states(reference))
+        np.testing.assert_allclose(
+            solution["Voltage [V]"](reference.t[:-1]),
+            reference["Voltage [V]"](reference.t[:-1]),
+            rtol=0,
+            atol=1e-7,
+        )
+
+    def test_output_variables_match_casadi(self, case):
+        # Rust evaluates these in the solver; CasADi's come from its full states
+        names = ["Voltage [V]", "Current [A]"]
+        _, solution = _solve(case.name, "rust", output_variables=names)
+        reference = case.solution
+        assert solution.termination == reference.termination
+        for name in names:
+            np.testing.assert_allclose(
+                solution[name](reference.t[:-1]),
+                reference[name](reference.t[:-1]),
+                rtol=1e-7,
+                atol=1e-9,
+                err_msg=name,
+            )
+
+    @pytest.mark.parametrize("name", _CASES_WITH_INPUTS)
+    def test_sensitivities_match_casadi(self, name):
+        sensitivities = {
+            convert_to_format: _solve(
+                name, convert_to_format, calculate_sensitivities=True
+            )[1].sensitivities
+            for convert_to_format in ("casadi", "rust")
+        }
+        for input_name in _MODELS[name][3]:
+            reference = np.asarray(sensitivities["casadi"][input_name])
+            scale = np.max(np.abs(reference)) + 1e-12
+            np.testing.assert_allclose(
+                np.asarray(sensitivities["rust"][input_name]) / scale,
+                reference / scale,
+                rtol=0,
+                atol=1e-5,
+                err_msg=input_name,
+            )
 
 
 class TestSPMParity:

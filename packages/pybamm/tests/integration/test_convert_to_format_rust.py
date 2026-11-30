@@ -4,33 +4,6 @@ import pytest
 import pybamm
 
 
-def _solve_spm(fmt, solver, t_eval, **solve_kwargs):
-    model = pybamm.lithium_ion.SPM()
-    model.convert_to_format = fmt
-    sim = pybamm.Simulation(model, solver=solver)
-    return sim.solve(t_eval, **solve_kwargs)
-
-
-class TestIdakluSpmRustParity:
-    def test_spm_idaklu_rust_vs_casadi(self):
-        # t_interp forces both paths to output exactly on t_eval.
-        t_eval = np.linspace(0, 3600, 50)
-        sols = {
-            fmt: _solve_spm(
-                fmt,
-                pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10),
-                t_eval,
-                t_interp=t_eval,
-            )
-            for fmt in ("casadi", "rust")
-        }
-        np.testing.assert_allclose(
-            sols["rust"]["Voltage [V]"].entries,
-            sols["casadi"]["Voltage [V]"].entries,
-            rtol=1e-6,
-        )
-
-
 class TestAlgebraicRustParity:
     def test_pure_algebraic_rust_vs_casadi(self):
         results = {}
@@ -46,29 +19,6 @@ class TestAlgebraicRustParity:
             results[fmt] = sol.y[0][0]
         assert results["rust"] == pytest.approx(results["casadi"], rel=1e-8)
         assert results["rust"] == pytest.approx(2.0, rel=1e-6)
-
-
-class TestIdakluRustParity:
-    def test_dfn_chen2020_rust_vs_casadi(self):
-        # t_interp forces IDAKLU to output exactly on t_eval for both paths.
-        t_eval = np.linspace(0, 3500, 50)
-        sols = {}
-        for fmt in ("casadi", "rust"):
-            model = pybamm.lithium_ion.DFN()
-            model.events = []
-            param = pybamm.ParameterValues("Chen2020")
-            model.convert_to_format = fmt
-            sim = pybamm.Simulation(
-                model,
-                parameter_values=param,
-                solver=pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10),
-            )
-            sols[fmt] = sim.solve(t_eval, t_interp=t_eval)
-        np.testing.assert_allclose(
-            sols["rust"]["Voltage [V]"].entries,
-            sols["casadi"]["Voltage [V]"].entries,
-            rtol=1e-5,
-        )
 
 
 class TestRustRootResolution:

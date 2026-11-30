@@ -120,9 +120,8 @@ mechanical:
 # Rust unit + contract tests
 cd packages/pybamm-rust && cargo test --workspace
 
-# Rust-IDAKLU integration tests (from the repo root)
-uv run --group dev pytest packages/pybamm/tests/integration/test_rust_idaklu_parity.py
-uv run --group dev pytest packages/pybamm/tests/integration/test_rust_idaklu_spm.py
+# Battery models' expressions and IDAKLU solves on Rust against CasADi (from the repo root)
+uv run --group dev pytest packages/pybamm/tests/integration/test_rust_model_parity.py
 ```
 
 ## Checking the ABI version
