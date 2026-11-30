@@ -71,6 +71,25 @@ class TestBaseSolver:
         np.testing.assert_allclose(sol1, sol2)
         np.testing.assert_allclose(sol2, sol3)
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_inputs_read_before_setting_parameters_are_found(self, convert_to_format):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -pybamm.Parameter("a") * u}
+        model.initial_conditions = {u: 1}
+        model.variables = {"u": u}
+        # Caches both lists before the parameter values make "a" an input
+        assert model.input_parameters == []
+        assert model.required_input_parameters == []
+        pybamm.ParameterValues({"a": "[input]"}).process_model(model)
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = convert_to_format
+
+        solution = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10).solve(
+            model, [0, 1], inputs={"a": 2.0}
+        )
+        np.testing.assert_allclose(solution["u"](1.0), np.exp(-2.0), rtol=1e-6)
+
     def test_step_or_solve_empty_model(self):
         model = pybamm.BaseModel()
         solver = pybamm.BaseSolver()
