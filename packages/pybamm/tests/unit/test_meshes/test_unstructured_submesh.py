@@ -1831,11 +1831,15 @@ class TestUnstructuredSubMeshSerialisation:
         submesh.optimize_ordering()
         loaded = self._round_trip(submesh)
 
+        def by_row(centroids):
+            # Whole rows, so the same coordinates on different faces cannot match
+            return centroids[np.lexsort(centroids.T[::-1])]
+
         np.testing.assert_array_equal(loaded.elements, submesh.elements)
         for name, faces in submesh.boundary_faces.items():
             np.testing.assert_allclose(
-                np.sort(loaded.face_centroids[loaded.boundary_faces[name]], axis=0),
-                np.sort(submesh.face_centroids[faces], axis=0),
+                by_row(loaded.face_centroids[loaded.boundary_faces[name]]),
+                by_row(submesh.face_centroids[faces]),
             )
 
     def test_interfaces_recomputed_in_mesh(self):
