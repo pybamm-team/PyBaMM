@@ -178,32 +178,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         if not ok:
             return False
 
-        a_cells = a_mesh.face_owner[a_match]
-        b_cells = b_mesh.face_owner[b_match]
-        face_areas = a_mesh.face_areas[a_match]
-        cell_distances = np.linalg.norm(
-            b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells],
-            axis=1,
-        )
+        from pybamm.meshes.unstructured_submesh import link_paired_interface
 
-        a_mesh.interface_data[b_name] = {
-            "left_cells": a_cells,
-            "right_cells": b_cells,
-            "left_faces": a_match,
-            "right_faces": b_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": b_mesh,
-        }
-        b_mesh.interface_data[a_name] = {
-            "left_cells": b_cells,
-            "right_cells": a_cells,
-            "left_faces": b_match,
-            "right_faces": a_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": a_mesh,
-        }
+        link_paired_interface(a_mesh, b_mesh, a_match, b_match, a_name, b_name)
 
         # Add new face-tag buckets for these interfaces.  Order matches
         # across both meshes so per-face BCs line up element-wise.
