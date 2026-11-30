@@ -359,6 +359,7 @@ class BaseModel:
     @rhs.setter
     def rhs(self, rhs):
         self._rhs = EquationDict("rhs", rhs)
+        self._clear_input_parameters()
 
     @property
     def algebraic(self):
@@ -369,6 +370,7 @@ class BaseModel:
     @algebraic.setter
     def algebraic(self, algebraic):
         self._algebraic = EquationDict("algebraic", algebraic)
+        self._clear_input_parameters()
 
     @property
     def initial_conditions(self):
@@ -381,6 +383,7 @@ class BaseModel:
         self._initial_conditions = EquationDict(
             "initial_conditions", initial_conditions
         )
+        self._clear_input_parameters()
 
     @property
     def boundary_conditions(self):
@@ -391,6 +394,7 @@ class BaseModel:
     @boundary_conditions.setter
     def boundary_conditions(self, boundary_conditions):
         self._boundary_conditions = BoundaryConditionsDict(boundary_conditions)
+        self._clear_input_parameters()
 
     @property
     def coupled_variables(self):
@@ -436,6 +440,7 @@ class BaseModel:
                     f"name '{name}'. Names must match."
                 )
         self._variables = pybamm.FuzzyDict(variables)
+        self._clear_input_parameters()
 
     @property
     def summary_variables(self):
@@ -638,6 +643,7 @@ class BaseModel:
     @events.setter
     def events(self, events):
         self._events = events
+        self._clear_input_parameters()
 
     @property
     def events_dict(self) -> dict[str, pybamm.Symbol]:
@@ -884,6 +890,7 @@ class BaseModel:
     @fixed_input_parameters.setter
     def fixed_input_parameters(self, fixed_input_parameters: set[pybamm.Symbol]):
         self._fixed_input_parameters = fixed_input_parameters
+        self._clear_input_parameters()
 
     @property
     def parameters(self):
@@ -892,6 +899,11 @@ class BaseModel:
             (pybamm.Parameter, pybamm.InputParameter, pybamm.FunctionParameter)
         )
         return self._parameters
+
+    def _clear_input_parameters(self) -> None:
+        """Drop the cached input parameters, so the next read finds them anew."""
+        self._input_parameters = None
+        self._required_input_parameters = None
 
     @property
     def input_parameters(self):
