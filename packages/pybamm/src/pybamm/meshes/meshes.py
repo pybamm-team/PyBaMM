@@ -100,8 +100,7 @@ class Mesh(dict):
         else:
             self.geometry = geometry
 
-        # Points are matched to spatial variables by name, so a string key that is
-        # not a standard spatial variable names a custom one (e.g. from a saved model)
+        # A string key that is not a standard spatial variable names a custom one
         var_name_pts = {}
         for key, pts in var_pts.items():
             if isinstance(key, str):
