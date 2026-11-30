@@ -44,13 +44,16 @@ class TestSPM(BaseUnitTestLithiumIon):
             pybamm.lithium_ion.SPM(options)
 
     @pytest.mark.parametrize(
-        "particle_size", ["distribution", ("single", "distribution")]
+        "particle_size",
+        ["distribution", ("single", "distribution"), ("distribution", "single")],
     )
-    def test_distribution_porosity_change(self, particle_size):
+    @pytest.mark.parametrize("film_resistance", ["distributed", "average"])
+    def test_distribution_porosity_change(self, particle_size, film_resistance):
         options = {
             "particle size": particle_size,
             "SEI": "solvent-diffusion limited",
             "SEI porosity change": "true",
+            "SEI film resistance": film_resistance,
             "lithium plating": "irreversible",
             "lithium plating porosity change": "true",
         }
