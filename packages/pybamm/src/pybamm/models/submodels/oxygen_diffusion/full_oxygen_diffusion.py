@@ -98,18 +98,23 @@ class Full(BaseModel):
 
         self.rhs = {
             c_ox: (1 / eps)
-            * (-pybamm.div(N_ox) + source_terms / self.param.F - c_ox * deps_dt)
+            * (
+                -pybamm.div(N_ox, no_simplification=True)
+                + source_terms / self.param.F
+                - c_ox * deps_dt
+            )
         }
 
     def set_boundary_conditions(self, variables):
         c_ox = variables[
             "Separator and positive electrode oxygen concentration [mol.m-3]"
         ]
+        N_ox = variables["Oxygen flux [mol.m-2.s-1]"].orphans[1]
 
         self.boundary_conditions = {
             c_ox: {
                 "left": (pybamm.Scalar(0), "Dirichlet"),
-                "right": (pybamm.Scalar(0), "Neumann"),
+                "right": (pybamm.Scalar(0), ("Flux", N_ox)),
             }
         }
 
