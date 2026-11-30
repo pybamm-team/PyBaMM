@@ -1153,9 +1153,12 @@ bool IDAKLUSolverOpenMP<ExprSet>::NonlinearSolverInitialConditions(
   NonlinearResult result = as.solver->solve_single(t_val, solve_ptr);
   const bool success = nonlinear_success(result);
 
-  // Keep the solved state if it is no worse than the guess: the Newton can
-  // reduce the residual yet still fail the WRMS step-norm test at tiny atol.
-  if (success || as.solver->final_res_norm() <= as.solver->initial_res_norm()) {
+  // Keep a state no worse than the guess, which tiny atols can stop short of the
+  // WRMS step test, but not one whose every step left the residual non-finite
+  const bool keep = success ||
+    (result != NonlinearResult::NONFINITE_RESIDUAL &&
+     as.solver->final_res_norm() <= as.solver->initial_res_norm());
+  if (keep) {
     RecoverYp(t_val);
   } else {
     std::memcpy(y_val, as.y_backup.data(), number_of_states * sizeof(sunrealtype));
