@@ -1275,6 +1275,45 @@ class TaggedSubMeshGenerator(MeshGenerator):
 # ======================================================================
 
 
+def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
+    """
+    Store the interface data for two submeshes from their matched faces.
+
+    Used by graph auto-pairing (``FiniteVolumeUnstructured``) and when a saved
+    :class:`pybamm.Mesh` is loaded, which rebuilds the data from the
+    ``iface_<other>`` boundary tags that pairing left behind.
+
+    Parameters
+    ----------
+    a_mesh, b_mesh : :class:`UnstructuredSubMesh`
+        The two submeshes.
+    a_faces, b_faces : numpy.ndarray
+        Matched boundary-face indices, element-wise: ``a_faces[i]`` meets
+        ``b_faces[i]``.
+    a_name, b_name : str
+        The submeshes' domain names.
+    """
+    a_cells = a_mesh.face_owner[a_faces]
+    b_cells = b_mesh.face_owner[b_faces]
+    face_areas = a_mesh.face_areas[a_faces]
+    cell_distances = np.linalg.norm(
+        b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells], axis=1
+    )
+    for mesh, other, name, own, theirs, own_cells, their_cells in (
+        (a_mesh, b_mesh, b_name, a_faces, b_faces, a_cells, b_cells),
+        (b_mesh, a_mesh, a_name, b_faces, a_faces, b_cells, a_cells),
+    ):
+        mesh.interface_data[name] = {
+            "left_cells": own_cells,
+            "right_cells": their_cells,
+            "left_faces": own,
+            "right_faces": theirs,
+            "face_areas": face_areas,
+            "cell_distances": cell_distances,
+            "other_mesh": other,
+        }
+
+
 def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=None):
     """
     Compute coupling data for the interface between two adjacent

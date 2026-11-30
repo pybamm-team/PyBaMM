@@ -892,6 +892,59 @@ class TestPrebuiltSubMesh:
             by_variable["negative electrode"].vertices,
         )
 
+    @pytest.mark.parametrize("name", ["whole_cell", "pybamm"])
+    def test_var_pts_key_shadowing_a_non_variable_names_a_custom_one(self, name):
+        """``standard_spatial_vars`` also holds lists and modules under these names."""
+        var = pybamm.SpatialVariable(name, domain=["negative electrode"])
+        geometry = {"negative electrode": {var: {"min": 0.0, "max": 1.0}}}
+        submesh_types = {"negative electrode": pybamm.Uniform1DSubMesh}
+
+        mesh = pybamm.Mesh(geometry, submesh_types, {name: 5})
+
+        assert mesh["negative electrode"].npts == 5
+
+    def test_mesh_json_round_trip_keeps_auto_paired_interfaces(self):
+        """A star: b sits on top of a, which only discretisation's auto-pairing
+        finds; c sits to the right of a, which the 1D-stack pairing finds."""
+        import json
+
+        from pybamm.expression_tree.operations.serialise_kernel import decode, encode
+        from pybamm.spatial_methods.finite_volume_unstructured import (
+            FiniteVolumeUnstructured,
+        )
+
+        def axes(domain):
+            return [
+                pybamm.SpatialVariable(f"{a}_{domain}", domain=[domain])
+                for a in ("x", "z")
+            ]
+
+        bounds = {"a": ((0, 1), (0, 1)), "b": ((0, 1), (1, 2)), "c": ((1, 2), (0, 1))}
+        geometry, var_pts = {}, {}
+        for domain, limits in bounds.items():
+            geometry[domain] = {}
+            for var, (low, high) in zip(axes(domain), limits, strict=True):
+                geometry[domain][var] = {"min": low, "max": high}
+                var_pts[var] = 3
+        generator = pybamm.UnstructuredMeshGenerator(element_type="quad")
+        mesh = pybamm.Mesh(geometry, dict.fromkeys(bounds, generator), var_pts)
+        pybamm.Discretisation(mesh, dict.fromkeys(bounds, FiniteVolumeUnstructured()))
+        assert "b" in mesh["a"].interface_data
+
+        loaded = decode(json.loads(json.dumps(encode(mesh))))
+
+        for domain in bounds:
+            original, restored = mesh[domain], loaded[domain]
+            assert sorted(restored.boundary_faces) == sorted(original.boundary_faces)
+            assert sorted(restored.interface_data) == sorted(original.interface_data)
+            for other, data in original.interface_data.items():
+                for key, value in data.items():
+                    if key != "other_mesh":
+                        np.testing.assert_allclose(
+                            restored.interface_data[other][key], value
+                        )
+                assert restored.interface_data[other]["other_mesh"] is loaded[other]
+
     def test_mesh_json_round_trip_recomputes_interfaces(self):
         import json
 

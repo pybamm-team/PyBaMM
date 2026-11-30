@@ -104,7 +104,9 @@ class Mesh(dict):
         var_name_pts = {}
         for key, pts in var_pts.items():
             if isinstance(key, str):
-                key = getattr(pybamm.standard_spatial_vars, key, key)
+                standard = getattr(pybamm.standard_spatial_vars, key, None)
+                if isinstance(standard, pybamm.SpatialVariable):
+                    key = standard
             var_name_pts[key if isinstance(key, str) else key.name] = pts
 
         for domain, generator in submesh_types.items():
@@ -581,7 +583,40 @@ class Mesh(dict):
             instance[domain] = submesh
         # Interface data links two submeshes, so it is not serialised with either
         instance._compute_unstructured_interfaces()
+        instance._relink_paired_interfaces()
         return instance
+
+    def _relink_paired_interfaces(self):
+        """Rebuild interfaces that graph auto-pairing found before the mesh was saved.
+
+        Auto-pairing (``FiniteVolumeUnstructured``) tags matched faces
+        ``iface_<other>`` on both submeshes, in matching order, and removes them from
+        the ``left``/``right`` tags the 1D-stack recompute reads.
+        """
+        unstructured = {
+            d: self[d]
+            for d in self.base_domains
+            if isinstance(self[d], pybamm.UnstructuredSubMesh)
+        }
+        for a_name, a_mesh in unstructured.items():
+            for tag, a_faces in a_mesh.boundary_faces.items():
+                b_name = tag.removeprefix("iface_")
+                b_mesh = unstructured.get(b_name)
+                if (
+                    tag == b_name
+                    or b_mesh is None
+                    or b_name in a_mesh.interface_data
+                    or f"iface_{a_name}" not in b_mesh.boundary_faces
+                ):
+                    continue
+                pybamm.meshes.unstructured_submesh.link_paired_interface(
+                    a_mesh,
+                    b_mesh,
+                    a_faces,
+                    b_mesh.boundary_faces[f"iface_{a_name}"],
+                    a_name,
+                    b_name,
+                )
 
 
 class SubMesh:
