@@ -258,8 +258,11 @@ class Serialise:
         if filename is None:
             filename = model.name + "_" + datetime.now().strftime("%Y_%m_%d-%p%I_%M")
 
+        # json.dump streams through the pure-Python encoder; dumps uses the C one,
+        # and an encoding error then raises before open() truncates the file
+        model_json_str = json.dumps(model_json)
         with open(filename + ".json", "w") as f:
-            json.dump(model_json, f)
+            f.write(model_json_str)
 
     @staticmethod
     def _is_legacy_node(node) -> bool:
@@ -1201,9 +1204,10 @@ class Serialise:
 
     @staticmethod
     def serialise_submesh_item(submesh_item) -> dict:
-        """Serialise a SubMesh class or MeshGenerator. The class is encoded via the
-        kernel's class_reference codec ({"$type": "type", "class": dotted-path}); a
-        MeshGenerator's params ride alongside under "submesh_params"."""
+        """Serialise a SubMesh class, MeshGenerator or prebuilt SubMesh. The class is
+        encoded via the kernel's class_reference codec ({"$type": "type", "class":
+        dotted-path}); a MeshGenerator's params ride alongside under
+        "submesh_params"; a prebuilt submesh is encoded with its own data."""
         from pybamm.expression_tree.operations.serialise_kernel import encode
 
         if hasattr(submesh_item, "submesh_type"):  # MeshGenerator instance
@@ -1211,20 +1215,25 @@ class Serialise:
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
             return result
-        return encode(submesh_item)  # a SubMesh class
+        return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
 
     @staticmethod
     def deserialise_submesh_item(submesh_info: dict, return_class_only: bool = False):
         """Deserialise a SubMesh class / MeshGenerator from either the kernel
-        class_reference shape or the legacy {class, module} shape."""
+        class_reference shape or the legacy {class, module} shape, or a prebuilt
+        SubMesh from its kernel encoding (returned as is)."""
         from pybamm.expression_tree.operations.serialise_kernel import (
+            TAG,
             _resolve_class,
+            decode,
             normalise_legacy,
         )
 
         node = normalise_legacy(
             dict(submesh_info)
         )  # legacy {class,module} -> $type form
+        if node[TAG] != "type":
+            return decode(node)
         submesh_class = _resolve_class(node["class"])
         if return_class_only:
             return submesh_class
