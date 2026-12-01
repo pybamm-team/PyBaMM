@@ -5,7 +5,7 @@ import json
 import numbers
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from itertools import chain
 from pathlib import Path
@@ -31,6 +31,22 @@ def _prefer_restored(override: property, attribute: str) -> property:
         return getattr(self, attribute, None) or override.fget(self)
 
     return property(getter, override.fset, override.fdel, override.__doc__)
+
+
+def _has_coupled_variables(symbols: Iterable[pybamm.Symbol]) -> bool:
+    """Return True if any of ``symbols`` contains a CoupledVariable."""
+    # visit shared subtrees once: model trees share heavily
+    stack = list(symbols)
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, pybamm.CoupledVariable):
+            return True
+        stack.extend(node._children)
+    return False
 
 
 class ModelSolutionObservability(StrEnum):
@@ -572,6 +588,11 @@ class BaseModel:
         """
         if cache is None:
             cache = {}
+        elif symbol in cache:
+            return cache[symbol]
+        # skip the rebuild for the common case of nothing to resolve
+        if not _has_coupled_variables([symbol]):
+            return symbol
         if _resolving is None:
             _resolving = set()
 
@@ -628,8 +649,7 @@ class BaseModel:
                     equations.append(bc_type[1])
         # unprocessed equations may still hold plain numbers
         symbols = [eqn for eqn in equations if isinstance(eqn, pybamm.Symbol)]
-        unpacker = pybamm.SymbolUnpacker(pybamm.CoupledVariable)
-        if not unpacker.unpack_list_of_symbols(symbols):
+        if not _has_coupled_variables(symbols):
             return self
 
         cache = {}
