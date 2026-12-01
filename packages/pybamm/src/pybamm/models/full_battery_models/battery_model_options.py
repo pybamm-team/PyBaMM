@@ -415,6 +415,13 @@ def _apply_legacy_defaults(options: pybamm.FuzzyDict, supplied: set[str]) -> Non
     set_per_electrode_default("stress-induced diffusion", stress)
     if multi_phase:
         set_default("surface form", "algebraic")
+    # the heat of mixing needs U(sto), which MSMR parameter sets do not define
+    if any(
+        ocp == "MSMR"
+        for leaves in electrode_leaves("open-circuit potential")
+        for ocp in leaves
+    ):
+        set_default("heat of mixing", "false")
     film_resistance = options["SEI film resistance"]
     needs_current_state = film_resistance == "distributed" or (
         film_resistance != "none" and multi_phase
@@ -740,6 +747,11 @@ class BatteryModelOptions(pybamm.FuzzyDict):
                 Sets the model for the exchange-current density. Can be "single"
                 (default) or "current sigmoid". A 2-tuple can be provided for different
                 behaviour in negative and positive electrodes.
+            * "heat of mixing" : str
+                Whether the thermal model includes the heat released as particle
+                concentration gradients relax. Can be "true" (default) or "false".
+                Defaults to "false" when an electrode uses an "MSMR" open-circuit
+                potential, and is always "false" for lead-acid models.
             * "hydrolysis" : str
                 Whether to include hydrolysis in the model. Only implemented for
                 lead-acid models. Can be "false" (default) or "true". If "true", then
@@ -1064,7 +1076,7 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             "dimensionality": 0,
             "electrolyte conductivity": "default",
             "exchange-current density": "single",
-            "heat of mixing": "false",
+            "heat of mixing": "true",
             "hydrolysis": "false",
             "intercalation kinetics": "symmetric Butler-Volmer",
             "interface utilisation": "full",
