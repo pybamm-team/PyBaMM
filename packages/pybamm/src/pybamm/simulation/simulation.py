@@ -384,6 +384,16 @@ class Simulation(BaseSimulation):
                 self._model, parameter_values, control
             )
 
+        for control in controls:
+            value = default(control)
+            if value is not None and (value.domain or value.size_for_testing != 1):
+                domain_msg = f" on domain {value.domain}" if value.domain else ""
+                raise pybamm.ModelError(
+                    f"Control '{control}' must be a scalar in unified experiment "
+                    f"mode, but its parameter value has shape "
+                    f"{value.shape_for_testing}{domain_msg}."
+                )
+
         def hold_value(control, step_name):
             # A step that does not drive a control holds it at its parameter value
             if default(control) is None:
