@@ -15,6 +15,7 @@ from pybamm.codegen.compilation import aot_compile
 from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.solvers.base_solver import flatten_inputs, process, stack_inputs
 from pybamm.solvers.observation import OutputAssembly
+from pybamm.solvers.rust_lowering import RustModelLowering
 
 _UNSET = object()
 
@@ -559,9 +560,19 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 f"IDAKLUSolver cannot integrate '{model.name}', which has no states; "
                 "use pybamm.DummySolver"
             )
+        # Checked here, before set-up converts or compiles the model's equations
+        self._check_atol_type(getattr(model, "atol", self.atol), model)
 
-    def _prepare_integrator(self, model, compiled):
-        """Set up the IDA solver group over the model's ``CompiledModel``."""
+    def _set_up_rust_integrator(self, model, compiled):
+        """Set up the IDA solver group over a Rust model's ``CompiledModel``.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model, with ``convert_to_format='rust'``.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
         options = self._rust_options()
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
@@ -614,8 +625,12 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
             model.convert_to_format = "casadi"
         base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
-        # A Rust model's integrator is prepared by the base set-up
-        if ics_only or model.convert_to_format == "rust":
+        if ics_only:
+            return base_set_up_return
+        if model.convert_to_format == "rust":
+            # The base set-up compiled the model and bound its evaluators
+            compiled = RustModelLowering.current(model).compiled
+            self._set_up_rust_integrator(model, compiled)
             return base_set_up_return
 
         if isinstance(inputs, list):

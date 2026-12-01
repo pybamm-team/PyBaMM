@@ -242,6 +242,21 @@ class TestSetUpFailures:
         solution = solver.solve(model, [0, 100])
         assert solution.termination == "final time"
 
+    def test_a_refused_tolerance_compiles_nothing(self):
+        model = _built_model()
+        solver = pybamm.IDAKLUSolver()
+        solver.solve(model, [0, 100])
+        lowering = RustModelLowering.current(model)
+        compiled, rhs_eval = lowering.compiled, model.rhs_eval
+
+        with pytest.raises(pybamm.SolverError, match=r"Absolute tolerances have shape"):
+            pybamm.IDAKLUSolver(atol=np.ones(3)).set_up(model, inputs={})
+
+        assert lowering.compiled is compiled
+        assert model.rhs_eval is rhs_eval
+        solution = solver.solve(model, [0, 100])
+        assert solution.termination == "final time"
+
     def test_set_up_without_the_model_s_inputs_is_a_solver_error(self):
         model = _built_model(with_input=True)
 

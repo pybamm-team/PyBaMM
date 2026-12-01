@@ -272,7 +272,7 @@ class BaseSolver:
     def _set_up_rust_model(
         self, model: pybamm.BaseModel, lowering: RustModelLowering
     ) -> None:
-        """Compile the model's ``CompiledModel`` and set this solver up over it.
+        """Compile the model's ``CompiledModel`` and bind its evaluators to it.
 
         Parameters
         ----------
@@ -295,8 +295,6 @@ class BaseSolver:
             upsampling=self._upsampling_variable(model),
             allow_y_dot_events=self.supports_state_derivative_events,
         )
-        # Bound last, so a model the integrator refuses keeps its evaluators
-        self._prepare_integrator(model, compiled)
         self._bind_rust_evaluators(model, compiled)
 
     def _bind_rust_evaluators(
@@ -348,22 +346,6 @@ class BaseSolver:
         model.jac_rhs_action_eval = model.jacp_rhs_eval = None
         model.jac_algebraic_action_eval = model.jacp_algebraic_eval = None
         model.jac_rhs_algebraic_action_eval = model.jacp_rhs_algebraic_eval = None
-
-    def _prepare_integrator(
-        self, model: pybamm.BaseModel, compiled: CompiledModel
-    ) -> None:
-        """Prepare this solver's own integrator over a Rust model's ``CompiledModel``.
-
-        A solver without one, which integrates through the generic evaluators, does
-        nothing.
-
-        Parameters
-        ----------
-        model : :class:`pybamm.BaseModel`
-            The discretised model.
-        compiled : :class:`pybamm.rust.CompiledModel`
-            The model's ``CompiledModel``.
-        """
 
     def _set_up_part_evaluators(
         self,

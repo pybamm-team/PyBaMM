@@ -4041,6 +4041,16 @@ class TestIDAKLUAtol:
         with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
             self._steps(model, 1e-6)
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_wrong_width_atol_is_refused_before_the_model_converts(
+        self, convert_to_format
+    ):
+        model = self._two_state_model()
+        model.convert_to_format = convert_to_format
+        with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
+            pybamm.IDAKLUSolver(atol=np.full(3, 1e-6)).set_up(model)
+        assert getattr(model, "rhs_eval", None) is None
+
     @pytest.mark.parametrize(
         "atol",
         [
