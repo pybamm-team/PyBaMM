@@ -581,6 +581,10 @@ class BaseThermal(pybamm.BaseSubModel):
         else:
             U_surf = phase_param.U(pybamm.surf(c) / phase_param.c_max, T)
             integrand_r = self._flux_form_mixing_integrand(N_s, U_eq, U_surf)
+            if not self.x_average:
+                # the particle mesh spans [0, R_typ]; a particle of radius R is that
+                # mesh scaled by R / R_typ and dissipates R / R_typ times its integral
+                N = N * R / phase_param.R_typ
         integration_variable_r = [
             pybamm.SpatialVariable("r", domain=integrand_r.domain)
         ]
