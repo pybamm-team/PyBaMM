@@ -241,7 +241,10 @@ class BaseBatteryModel(pybamm.BaseModel):
             if (
                 "heat of mixing" not in supplied
                 and "heat of mixing" not in self.fixed_options
-                and options["thermal"] != "isothermal"
+                and (
+                    options["thermal"] != "isothermal"
+                    or options["calculate heat source for isothermal models"] == "true"
+                )
                 and options["heat of mixing"] == "true"
             ):
                 pybamm.logger.warning(

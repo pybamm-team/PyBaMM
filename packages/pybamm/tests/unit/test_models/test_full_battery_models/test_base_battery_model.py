@@ -657,6 +657,7 @@ class TestLegacyDependentDefaults:
         ("options", "warns"),
         [
             ({"thermal": "lumped"}, True),
+            ({"calculate heat source for isothermal models": "true"}, True),
             ({"thermal": "lumped", "heat of mixing": "true"}, False),
             ({"thermal": "lumped", "heat of mixing": "false"}, False),
             ({}, False),
