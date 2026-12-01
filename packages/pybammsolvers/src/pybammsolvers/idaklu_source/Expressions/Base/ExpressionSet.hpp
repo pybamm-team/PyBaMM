@@ -4,11 +4,16 @@
 #include "Expression.hpp"
 #include "../../common.hpp"
 #include "../../Options.hpp"
+#include <exception>
 
 template <class T>
 class ExpressionSet
 {
 public:
+
+  // Set by an ExprSet with jac_action_sensitivities, eval_outputs_batch and
+  // project_output_sensitivities, which the solver then calls in place of the Expressions
+  static constexpr bool kNativeKernels = false;
 
   /**
    * @brief Constructor
@@ -66,6 +71,8 @@ public:
   Expression *events = nullptr;
   Expression *alg_res = nullptr;
   Expression *alg_jac = nullptr;
+  // g(t, y, p) -> the scalar upsampled output
+  Expression *upsampling_fcn = nullptr;
 
   std::vector<Expression*> var_fcns;
   std::vector<Expression*> dvar_dy_fcns;
@@ -76,6 +83,18 @@ public:
   std::vector<sunrealtype> inputs;
 
   SetupOptions setup_opts;
+
+  // While set, a sensitivity residual with a NaN or inf entry returns a
+  // recoverable failure
+  bool reject_nonfinite_sensitivities = false;  // cppcheck-suppress unusedStructMember
+
+  // Which events read yp, their fourth input; empty if none does
+  std::vector<bool> events_read_yp;
+  // The IDA memory, for its step count
+  void *ida_mem = nullptr;
+
+  // Caught by a guarded SUNDIALS callback, for the solver to rethrow once IDA returns
+  std::exception_ptr callback_error;
 
   virtual sunrealtype *get_tmp_state_vector() = 0;
   virtual sunrealtype *get_tmp_sparse_jacobian_data() = 0;

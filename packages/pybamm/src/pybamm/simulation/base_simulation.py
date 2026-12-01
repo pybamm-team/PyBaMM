@@ -41,6 +41,7 @@ class BaseSimulation:
         Parameters and their corresponding numerical values.
     submesh_types: dict (optional)
         A dictionary of the types of submesh to use on each subdomain
+        (a prebuilt :class:`pybamm.UnstructuredSubMesh` is used as is)
     var_pts: dict (optional)
         A dictionary of the number of points used by each spatial variable
     spatial_methods: dict (optional)
@@ -96,8 +97,8 @@ class BaseSimulation:
         self._unprocessed_model = model
         self._model = model
 
-        self._geometry = geometry or self._model.default_geometry
         self._submesh_types = submesh_types or self._model.default_submesh_types
+        self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
@@ -118,6 +119,7 @@ class BaseSimulation:
         self._esoh_fingerprint = None
         self._initial_state_input_names = None
         self._initial_soc_solver = None
+        self._initial_soc_solver_key = None
         self._mesh = None
         self._disc = None
         self._solution = None
@@ -128,6 +130,27 @@ class BaseSimulation:
             warnings.filterwarnings("ignore")
 
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
+
+    def _default_geometry(self, submesh_types):
+        """
+        Return the model's default geometry without the domains that have a
+        prebuilt submesh in ``submesh_types``.
+        """
+        geometry = self._model.default_geometry
+        prebuilt_domains = {
+            domain
+            for domain, submesh_type in submesh_types.items()
+            if isinstance(submesh_type, pybamm.SubMesh)
+        }
+        if not prebuilt_domains:
+            return geometry
+        return pybamm.Geometry(
+            {
+                domain: domain_geometry
+                for domain, domain_geometry in geometry.items()
+                if domain not in prebuilt_domains
+            }
+        )
 
     def __getstate__(self):
         """
@@ -308,10 +331,9 @@ class BaseSimulation:
             )
         return overlap
 
-    def _create_esoh_solver(self, direction, initial_soc):
+    def _create_esoh_solver(self, direction, initial_soc, pv):
         """Create the appropriate eSOH solver/sim for this model type."""
         options = self._model.options
-        pv = self._unprocessed_parameter_values
         param = self._model.param
 
         if options.get("open-circuit potential") == "MSMR" or (
@@ -425,10 +447,29 @@ class BaseSimulation:
         options = self._model.options
 
         if self._cache_esoh:
-            if self._initial_soc_solver is None:
+            # The solver holds a copy of the parameter values, so rebuild it when
+            # they or the initial hysteresis states change
+            from pybamm.models.full_battery_models.lithium_ion.initial_state import (
+                _set_hysteresis_branches,
+            )
+
+            esoh_pv = self._unprocessed_parameter_values.copy()
+            _set_hysteresis_branches(esoh_pv, direction, options)
+            key = (
+                pv_fp,
+                direction,
+                isinstance(initial_soc, str) and initial_soc.strip().endswith("V"),
+                tuple(
+                    (name, esoh_pv[name])
+                    for name in esoh_pv
+                    if "Initial hysteresis state" in name
+                ),
+            )
+            if self._initial_soc_solver is None or key != self._initial_soc_solver_key:
                 self._initial_soc_solver = self._create_esoh_solver(
-                    direction, initial_soc
+                    direction, initial_soc, esoh_pv
                 )
+                self._initial_soc_solver_key = key
             self._parameter_values = pybamm.lithium_ion.set_initial_state(
                 initial_soc,
                 self._unprocessed_parameter_values,

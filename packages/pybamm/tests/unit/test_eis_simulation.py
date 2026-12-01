@@ -194,6 +194,116 @@ class TestEISSolution:
 class TestEISSimulationSolve:
     """Tests for EIS frequency-domain solving."""
 
+    def test_solve_with_reordered_and_extra_inputs(self):
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        values = {
+            "Negative electrode double-layer capacity [F.m-2]": 0.1,
+            "Positive electrode double-layer capacity [F.m-2]": 0.4,
+        }
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update(values)
+        frequencies = np.logspace(-2, 2, 5)
+        reference = (
+            pybamm.EISSimulation(model, parameter_values=parameter_values)
+            .solve(frequencies)
+            .impedance
+        )
+        parameter_values.update({name: "[input]" for name in values})
+        simulation = pybamm.EISSimulation(model, parameter_values=parameter_values)
+        reordered = dict(reversed(list(values.items())))
+        # an inputs dict shared across simulations can hold keys this model does not use
+        with_unused = {"Unused input": 1.0, **values}
+        for inputs in (values, reordered, with_unused):
+            result = simulation.solve(frequencies, inputs=inputs)
+            np.testing.assert_allclose(
+                result.impedance, reference, rtol=1e-10, atol=1e-12
+            )
+
+    def test_solve_without_input_only_used_in_output_variable(self):
+        frequencies = np.logspace(-2, 2, 5)
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        reference = pybamm.EISSimulation(model).solve(frequencies).impedance
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        model.variables["Step capacity [A.h]"] = model.variables[
+            "Discharge capacity [A.h]"
+        ] - pybamm.InputParameter("Start capacity [A.h]")
+        result = pybamm.EISSimulation(model).solve(frequencies)
+        np.testing.assert_allclose(result.impedance, reference, rtol=1e-10, atol=1e-12)
+
+    def test_output_only_inputs_do_not_shift_used_inputs(self):
+        frequencies = np.logspace(-2, 2, 5)
+        capacity = "Negative electrode double-layer capacity [F.m-2]"
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update({capacity: 0.2})
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        reference = (
+            pybamm.EISSimulation(model, parameter_values=parameter_values)
+            .solve(frequencies)
+            .impedance
+        )
+        parameter_values.update({capacity: "[input]"})
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        # vector inputs named to sort either side of the capacity
+        for name in ("A diagnostic", "Z diagnostic"):
+            model.variables[name] = pybamm.InputParameter(name, expected_size=2)
+        model.variables["Sample"] = pybamm.InputParameter("Sample (0)")
+        simulation = pybamm.EISSimulation(model, parameter_values=parameter_values)
+        for inputs in (
+            {capacity: 0.2, "A diagnostic": np.array([1.0, 2.0])},
+            {capacity: 0.2, "Z diagnostic": np.array([4.0, 5.0])},
+            {capacity: 0.2, "Sample": [1.0]},
+            pybamm.ParameterValues({capacity: 0.2, "Sample (0)": 1.0}),
+            {capacity: 0.2},
+        ):
+            result = simulation.solve(frequencies, inputs=inputs)
+            np.testing.assert_allclose(
+                result.impedance, reference, rtol=1e-10, atol=1e-12
+            )
+        with pytest.raises(pybamm.SolverError, match=r"No value provided for input"):
+            simulation.solve(frequencies)
+        with pytest.raises(pybamm.SolverError, match=r"No value provided for input"):
+            simulation.solve(frequencies, inputs={capacity: None})
+
+    @staticmethod
+    def _scale_initial_concentration(model, factor):
+        variable = model.variables[
+            "X-averaged negative particle concentration [mol.m-3]"
+        ]
+        model.initial_conditions[variable] = factor * model.initial_conditions[variable]
+
+    @staticmethod
+    def _add_event(model, cut_off):
+        voltage = model.variables["Voltage [V]"]
+        model.events.append(pybamm.Event("Extra cut-off", voltage - cut_off))
+
+    @staticmethod
+    def _add_voltage_resistance(model, resistance):
+        model.variables["Voltage [V]"] = (
+            model.variables["Voltage [V]"] - resistance * model.variables["Current [A]"]
+        )
+
+    @pytest.mark.parametrize(
+        ("add_symbol", "value"),
+        [
+            (_scale_initial_concentration, 0.9),
+            (_add_event, 2.0),
+            (_add_voltage_resistance, 0.05),
+        ],
+        ids=["initial-condition", "event", "voltage"],
+    )
+    def test_solve_with_input_outside_rhs_and_algebraic(self, add_symbol, value):
+        frequencies = np.logspace(-2, 2, 5)
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        add_symbol(model, pybamm.Scalar(value))
+        reference = pybamm.EISSimulation(model).solve(frequencies).impedance
+        model = pybamm.lithium_ion.SPM({"surface form": "differential"})
+        add_symbol(model, pybamm.InputParameter("Extra input"))
+        simulation = pybamm.EISSimulation(model)
+        with pytest.raises(pybamm.SolverError, match=r"No value provided for input"):
+            simulation.solve(frequencies)
+        result = simulation.solve(frequencies, inputs={"Extra input": value})
+        np.testing.assert_allclose(result.impedance, reference, rtol=1e-10, atol=1e-12)
+
     def test_impedance_is_independent_of_algebraic_state_order(self):
         model = pybamm.lithium_ion.SPM(options={"surface form": "differential"})
         frequencies = np.logspace(-2, 4, 12)
@@ -313,6 +423,51 @@ class TestEISSimulationSolve:
         z_v = eis_sim.solve(frequencies, inputs={"vf_solid": 0.94}, initial_soc="0.5 V")
         assert z_v.impedance.shape == (5,)
 
+    def test_eis_rust_backend_matches_casadi(self):
+        def impedance(fmt):
+            model = pybamm.lithium_ion.SPM(
+                options={"surface form": "differential"}, name="SPM"
+            )
+            model.convert_to_format = fmt
+            eis_sim = pybamm.EISSimulation(model)
+            frequencies = np.logspace(-2, 2, 10)
+            return eis_sim.solve(frequencies).impedance
+
+        np.testing.assert_allclose(impedance("rust"), impedance("casadi"), rtol=1e-6)
+
+    def test_eis_inputs_match_across_backends_and_orders(self):
+        frequencies = np.logspace(-2, 2, 10)
+        inputs = {"R_contact": 0.01, "C_dl_n": 0.3}
+        reordered = dict(reversed(inputs.items()))
+
+        def impedances(fmt):
+            model = pybamm.lithium_ion.SPM(
+                options={"surface form": "differential", "contact resistance": "true"},
+                name="SPM",
+            )
+            model.convert_to_format = fmt
+            parameter_values = model.default_parameter_values
+            parameter_values.update(
+                {
+                    "Contact resistance [Ohm]": pybamm.InputParameter("R_contact"),
+                    "Negative electrode double-layer capacity [F.m-2]": (
+                        pybamm.InputParameter("C_dl_n")
+                    ),
+                }
+            )
+            eis_sim = pybamm.EISSimulation(model, parameter_values=parameter_values)
+            return [
+                eis_sim.solve(frequencies, inputs=given).impedance
+                for given in (inputs, reordered)
+            ]
+
+        casadi_z, casadi_z_reordered = impedances("casadi")
+        rust_z, rust_z_reordered = impedances("rust")
+        # Stacking follows the model's input order, not the caller's dict order
+        np.testing.assert_allclose(casadi_z_reordered, casadi_z, rtol=1e-12)
+        np.testing.assert_allclose(rust_z_reordered, rust_z, rtol=1e-12)
+        np.testing.assert_allclose(rust_z, casadi_z, rtol=1e-6)
+
     def test_high_freq_intercept_matches_contact_resistance(self):
         model = pybamm.lithium_ion.SPM(
             options={"surface form": "differential", "contact resistance": "true"}
@@ -372,6 +527,103 @@ class TestNyquistPlot:
         eis_sim = pybamm.EISSimulation(model)
         with pytest.raises(ValueError, match="has not been solved"):
             eis_sim.nyquist_plot()
+
+    def test_nyquist_plot_overlay_rescales_axes(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        _, ax = plt.subplots()
+        pybamm.nyquist_plot(np.array([1 + 1j, 2 + 2j]), ax=ax)
+        pybamm.nyquist_plot(np.array([10 + 5j, 20 + 10j]), ax=ax)
+        assert ax.get_xlim()[1] >= 20
+        assert ax.get_xlim() == ax.get_ylim()
+        plt.close("all")
+
+
+class TestBodePlot:
+    """Tests for Bode and combined EIS plotting."""
+
+    def test_bode_plot_data(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        frequencies = np.array([1.0, 10.0])
+        impedance = np.array([1 - 1j, 2 + 0j])
+        fig, (ax_magnitude, ax_phase) = pybamm.bode_plot(frequencies, impedance)
+        assert fig is not None
+        np.testing.assert_allclose(ax_magnitude.lines[0].get_ydata(), [np.sqrt(2), 2.0])
+        np.testing.assert_allclose(ax_phase.lines[0].get_ydata(), [45.0, 0.0])
+        assert ax_magnitude.get_xscale() == "log"
+        assert ax_magnitude.get_yscale() == "log"
+        plt.close("all")
+
+    def test_bode_plot_with_existing_axes(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        _, axes = plt.subplots(2, 1)
+        fig, returned_axes = pybamm.bode_plot([1.0], [1 - 1j], ax=axes)
+        assert fig is None
+        assert returned_axes == tuple(axes)
+        plt.close("all")
+
+    def test_eis_simulation_plot(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        model = pybamm.lithium_ion.SPM(options={"surface form": "differential"})
+        eis_sim = pybamm.EISSimulation(model)
+        eis_sim.solve(np.logspace(-2, 2, 5))
+        _, axes = eis_sim.plot(show_plot=False)
+        assert len(axes) == 3
+        _, (ax_magnitude, _) = eis_sim.bode_plot(show_plot=False)
+        assert len(ax_magnitude.lines) == 1
+        plt.close("all")
+
+    def test_eis_plot_overlays_labelled_spectra(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        frequencies = [1.0, 10.0]
+        solutions = [
+            pybamm.EISSolution(frequencies, [1 - 1j, 2 - 0.5j]),
+            pybamm.EISSolution(frequencies, [3 - 2j, 4 - 1j]),
+        ]
+        _, (ax_nyquist, ax_magnitude, ax_phase) = pybamm.eis_plot(
+            solutions, labels=["a", "b"], show_plot=False
+        )
+        for ax in (ax_nyquist, ax_magnitude, ax_phase):
+            assert len(ax.lines) == 2
+        assert [t.get_text() for t in ax_nyquist.get_legend().get_texts()] == [
+            "a",
+            "b",
+        ]
+        plt.close("all")
+
+    def test_eis_plot_errors(self):
+        import matplotlib.pyplot as plt
+
+        plt.close("all")
+        model = pybamm.lithium_ion.SPM(options={"surface form": "differential"})
+        eis_sim = pybamm.EISSimulation(model)
+        with pytest.raises(ValueError, match="has not been solved"):
+            eis_sim.plot()
+        with pytest.raises(ValueError, match="has not been solved"):
+            pybamm.eis_plot(eis_sim, show_plot=False)
+        solution = pybamm.EISSolution([1.0], [1 - 1j])
+        with pytest.raises(ValueError, match="same length"):
+            pybamm.eis_plot([solution], labels=["a", "b"], show_plot=False)
+        assert not plt.get_fignums()
 
 
 class TestReplaceOnModels:
@@ -441,3 +693,114 @@ class TestReplaceOnModels:
         bc_value = next(iter(model.boundary_conditions.values()))
         assert bc_value["left"][0].value == 3
         assert bc_value["right"][0].value == 42
+
+
+class TestThreeElectrodeEIS:
+    """Tests for per-electrode impedance via an inserted reference electrode."""
+
+    @staticmethod
+    def _three_electrode_model(options=None):
+        model = pybamm.lithium_ion.SPM(
+            options={"surface form": "differential", **(options or {})}
+        )
+        model.insert_reference_electrode()
+        return model
+
+    def test_no_reference_electrode_gives_only_cell_impedance(self):
+        model = pybamm.lithium_ion.SPM(options={"surface form": "differential"})
+        solution = pybamm.EISSimulation(model).solve(np.logspace(-2, 2, 5))
+
+        assert "Positive electrode impedance [Ohm]" not in solution._data
+        assert "Negative electrode impedance [Ohm]" not in solution._data
+
+    @pytest.mark.parametrize(
+        "model_class, rtol",
+        [
+            (pybamm.lithium_ion.SPM, 1e-10),
+            (pybamm.lithium_ion.SPMe, 1e-5),
+            (pybamm.lithium_ion.DFN, 1e-10),
+        ],
+    )
+    def test_impedances_sum_to_cell_impedance(self, model_class, rtol):
+        model = model_class(options={"surface form": "differential"})
+        model.insert_reference_electrode()
+        solution = pybamm.EISSimulation(model).solve(np.logspace(-2, 2, 5))
+
+        z_pos = solution["Positive electrode impedance [Ohm]"]
+        z_neg = solution["Negative electrode impedance [Ohm]"]
+
+        # SPMe's explicit potential expressions make the split approximate, so the
+        # tolerance is looser than the exact split SPM and DFN give.
+        np.testing.assert_allclose(z_pos + z_neg, solution.impedance, rtol=rtol)
+
+    def test_cell_impedance_matches_two_electrode_simulation(self):
+        frequencies = np.logspace(-2, 2, 5)
+        two_electrode = pybamm.EISSimulation(
+            pybamm.lithium_ion.SPM(options={"surface form": "differential"})
+        ).solve(frequencies)
+        three_electrode = pybamm.EISSimulation(self._three_electrode_model()).solve(
+            frequencies
+        )
+
+        np.testing.assert_allclose(
+            three_electrode.impedance, two_electrode.impedance, rtol=1e-8
+        )
+
+    def test_reference_position_changes_split_not_cell(self):
+        # DFN, not SPM: SPM has no electrolyte potential gradient, so the reference
+        # position cannot change where the cell impedance is split.
+        frequencies = np.logspace(-2, 2, 5)
+        solutions = []
+        for fraction in (0.25, 0.75):
+            model = pybamm.lithium_ion.DFN(options={"surface form": "differential"})
+            model.insert_reference_electrode(
+                position=model.param.n.L + fraction * model.param.s.L
+            )
+            solutions.append(pybamm.EISSimulation(model).solve(frequencies))
+
+        np.testing.assert_allclose(
+            solutions[0].impedance,
+            solutions[1].impedance,
+            rtol=1e-8,
+        )
+        assert not np.allclose(
+            solutions[0]["Positive electrode impedance [Ohm]"],
+            solutions[1]["Positive electrode impedance [Ohm]"],
+        )
+
+    def test_half_cell_gives_only_positive_component(self):
+        model = self._three_electrode_model({"working electrode": "positive"})
+        solution = pybamm.EISSimulation(model).solve(np.logspace(-2, 2, 5))
+
+        assert "Positive electrode impedance [Ohm]" in solution._data
+        assert "Negative electrode impedance [Ohm]" not in solution._data
+
+    def test_nyquist_plot_labels_each_component(self):
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+        solution = pybamm.EISSimulation(self._three_electrode_model()).solve(
+            np.logspace(-2, 2, 5)
+        )
+        _, ax = solution.nyquist_plot(show_plot=False)
+
+        assert [line.get_label() for line in ax.get_lines()] == [
+            "Cell",
+            "Positive electrode",
+            "Negative electrode",
+        ]
+
+    def test_nyquist_plot_labels_half_cell_components(self):
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+        model = self._three_electrode_model({"working electrode": "positive"})
+        solution = pybamm.EISSimulation(model).solve(np.logspace(-2, 2, 5))
+        _, ax = solution.nyquist_plot(show_plot=False)
+
+        assert [line.get_label() for line in ax.get_lines()] == [
+            "Cell",
+            "Positive electrode",
+        ]

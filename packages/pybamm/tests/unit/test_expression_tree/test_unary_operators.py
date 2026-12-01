@@ -546,6 +546,33 @@ class TestUnaryOperators:
         with pytest.raises(NotImplementedError):
             spatial_a.diff(a)
 
+        # linear spatial operators commute with d/dt
+        var = pybamm.Variable("var", domain="negative particle")
+        surface = pybamm.boundary_value(var, "right")
+        assert surface.diff(pybamm.t) == pybamm.boundary_value(
+            var.diff(pybamm.t), "right"
+        )
+        # nonlinear, or discretised with the child's boundary conditions
+        for operator in [
+            pybamm.grad_squared,
+            pybamm.grad,
+            pybamm.laplacian,
+            pybamm.upwind,
+            pybamm.downwind,
+        ]:
+            with pytest.raises(NotImplementedError):
+                operator(var).diff(pybamm.t)
+        with pytest.raises(NotImplementedError):
+            pybamm.div(pybamm.grad(var)).diff(pybamm.t)
+        # independent of the child's values
+        for symbol in [
+            pybamm.Mass(var),
+            pybamm.BoundaryMass(var),
+            pybamm.DefiniteIntegralVector(var),
+            pybamm.BoundaryMeshSize(var, "right"),
+        ]:
+            assert symbol.diff(pybamm.t) == pybamm.Scalar(0)
+
     def test_printing(self):
         a = pybamm.Symbol("a", domain="test")
         assert str(-a) == "-a"
@@ -751,6 +778,18 @@ class TestUnaryOperators:
             r"\nabla a^{\mathtt{\text{left}}}"
         )
 
+        # A child that already has a superscript is grouped, to avoid a double
+        # superscript in the LaTeX
+        assert pybamm.BoundaryValue(c**2, "left").to_equation() == sympy.Symbol(
+            r"{c^{2.0}}^{\mathtt{\text{left}}}"
+        )
+        assert pybamm.BoundaryGradient(c**2, "left").to_equation() == sympy.Symbol(
+            r"\nabla {c^{2.0}}^{\mathtt{\text{left}}}"
+        )
+        assert pybamm.BoundaryValue(a**2, "right").to_equation() == sympy.Symbol(
+            r"{a^{2.0}}^{surf}"
+        )
+
         # Test Integral
         xn = pybamm.SpatialVariable("xn", ["negative electrode"])
         assert pybamm.Integral(d, xn).to_equation() == sympy.Integral(
@@ -849,6 +888,15 @@ class TestUnaryOperators:
 
         grad_json["children"] = [grad.children[0]]
         assert pybamm.Gradient._from_json(grad_json) == grad
+
+        # Test that the no_simplification flag is restored correctly
+        div = pybamm.Divergence(grad)
+        div_json = div.to_json()
+        div_json["children"] = [grad]
+        div_json.pop("no_simplification")
+        restored_div = pybamm.Divergence._from_json(div_json)
+        assert restored_div == div
+        assert restored_div.no_simplification is False
 
         # ExplicitTimeIntegral
         param = pybamm.Parameter("param")

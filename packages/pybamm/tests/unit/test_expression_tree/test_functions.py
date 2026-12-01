@@ -13,6 +13,7 @@ from scipy import special
 import pybamm
 from tests import (
     function_test,
+    get_discretisation_for_testing,
     multi_var_function_test,
 )
 
@@ -59,6 +60,13 @@ class TestFunction:
         ):
             func.diff(a)
 
+        # a function of the states depends on time through them
+        derivative = pybamm.exp(a).diff(pybamm.t)
+        np.testing.assert_allclose(
+            derivative.evaluate(y=np.array([1.0]), y_dot=np.array([2.0])),
+            [[2 * np.exp(1)]],
+        )
+
     def test_exceptions(self):
         a = pybamm.Variable("a", domain="something")
         b = pybamm.Variable("b", domain="something else")
@@ -96,6 +104,18 @@ class TestFunction:
         # Test Function
         value = 10
         assert pybamm.Function(np.log, value).to_equation() == value
+
+        # Test RegPower, against its own evaluation either side of zero
+        x = pybamm.Symbol("x")
+        for scale in [None, 2.0]:
+            equation = pybamm.RegPower(x, 0.5, scale=scale, delta=0.1).to_equation()
+            for value in [-3.0, -0.01, 0.0, 0.05, 4.0]:
+                expected = pybamm.RegPower(
+                    pybamm.Scalar(value), 0.5, scale=scale, delta=0.1
+                ).evaluate()
+                assert float(equation.subs(sympy.Symbol("x"), value)) == pytest.approx(
+                    float(expected), rel=1e-12, abs=1e-15
+                )
 
     def test_to_from_json_error(self):
         a = pybamm.Symbol("a")
@@ -425,6 +445,29 @@ class TestSpecificFunctions:
         fun = pybamm_func(a)
         assert isinstance(fun, pybamm.Function)
         assert fun.evaluate(y=y_test) == expected
+
+    @pytest.mark.parametrize("pybamm_func", [pybamm.max, pybamm.min])
+    def test_min_max_have_no_domains(self, pybamm_func):
+        var = pybamm.Variable(
+            "var",
+            domain="negative electrode",
+            auxiliary_domains={"secondary": "current collector"},
+        )
+        fun = pybamm_func(var)
+        assert all(domain == [] for domain in fun.domains.values())
+        assert not fun.evaluates_on_edges("primary")
+        assert fun.evaluate_for_shape().shape == (1, 1)
+
+        # the reduced value combines with symbols on any domain
+        broad = pybamm.PrimaryBroadcast(1, "positive electrode")
+        assert (fun + broad).domain == ["positive electrode"]
+
+        # a discretised reduction carries no mesh, so it is processed as 0D
+        disc = get_discretisation_for_testing()
+        disc.set_variable_slices([var])
+        fun_disc = disc.process_symbol(fun)
+        assert fun_disc.domain == []
+        assert fun_disc.mesh is None
 
 
 class TestNonObjectFunctions:
