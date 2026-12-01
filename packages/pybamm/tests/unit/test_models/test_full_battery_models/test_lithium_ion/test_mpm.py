@@ -19,6 +19,15 @@ class TestMPM:
         model.build_model()
         model.check_well_posedness()
 
+    @pytest.mark.parametrize("thermal", ["isothermal", "lumped"])
+    def test_well_posed_heat_of_mixing(self, thermal):
+        options = {
+            "thermal": thermal,
+            "calculate heat source for isothermal models": "true",
+            "heat of mixing": "true",
+        }
+        pybamm.lithium_ion.MPM(options).check_well_posedness()
+
     def test_default_parameter_values(self):
         # check default parameters are added correctly
         model = pybamm.lithium_ion.MPM()

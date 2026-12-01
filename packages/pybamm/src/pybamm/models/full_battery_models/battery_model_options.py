@@ -1231,11 +1231,6 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             == "distribution"
         ]
         if distribution_electrodes:
-            if options["heat of mixing"] != "false":
-                raise NotImplementedError(
-                    "Heat of mixing submodels do not yet support particle-size "
-                    "distributions."
-                )
             if any(
                 resolve_option("particle", options["particle"], domain)
                 in ["quadratic profile", "quartic profile"]
