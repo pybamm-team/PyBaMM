@@ -238,6 +238,17 @@ class BaseBatteryModel(pybamm.BaseModel):
                 },
                 legacy=isinstance(extra_options, LegacyOptions),
             )
+            if (
+                "heat of mixing" not in supplied
+                and "heat of mixing" not in self.fixed_options
+                and options["thermal"] != "isothermal"
+                and options["heat of mixing"] == "true"
+            ):
+                pybamm.logger.warning(
+                    "The 'heat of mixing' option now defaults to 'true' (previously "
+                    "'false'). Set 'heat of mixing' explicitly to silence this warning, "
+                    "or to 'false' to keep the previous behaviour."
+                )
         else:
             options = extra_options
             self._check_fixed_options(options)

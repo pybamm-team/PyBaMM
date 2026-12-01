@@ -653,6 +653,19 @@ class TestLegacyDependentDefaults:
         supplied = {**msmr, "heat of mixing": "true"}
         assert BatteryModelOptions(supplied)["heat of mixing"] == "true"
 
+    @pytest.mark.parametrize(
+        ("options", "warns"),
+        [
+            ({"thermal": "lumped"}, True),
+            ({"thermal": "lumped", "heat of mixing": "true"}, False),
+            ({"thermal": "lumped", "heat of mixing": "false"}, False),
+            ({}, False),
+        ],
+    )
+    def test_heat_of_mixing_default_change_warning(self, caplog, options, warns):
+        pybamm.lithium_ion.SPM(options)
+        assert ("'heat of mixing' option now defaults" in caplog.text) == warns
+
     def test_lead_acid_heat_of_mixing_off(self):
         assert pybamm.lead_acid.LOQS().options["heat of mixing"] == "false"
         with pytest.raises(pybamm.OptionError, match="heat of mixing"):
