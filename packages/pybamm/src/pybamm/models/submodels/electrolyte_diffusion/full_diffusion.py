@@ -193,37 +193,18 @@ class Full(BaseElectrolyteDiffusion):
     def set_boundary_conditions(self, variables):
         c_e = variables["Electrolyte concentration [mol.m-3]"]
         c_e_conc = variables["Electrolyte concentration concatenation [mol.m-3]"]
-        T = variables["Cell temperature [K]"]
-        tor = variables["Electrolyte transport efficiency"]
-        i_boundary_cc = variables["Current collector current density [A.m-2]"]
-
-        def flux_bc(side):
-            # returns the flux at a separator/electrode interface
-            # assuming v_box = 0 for now
-            return (
-                pybamm.boundary_value(
-                    -(1 - self.param.t_plus(c_e, T))
-                    / (tor * self.param.D_e(c_e, T) * self.param.F),
-                    side,
-                )
-                * i_boundary_cc
-            )
 
         if self.options.whole_cell_domains[0] == "negative electrode":
             # left bc at anode/current collector interface
-            lbc = pybamm.Scalar(0)
+            lbc = (pybamm.Scalar(0), "Neumann")
         elif self.options.whole_cell_domains[0] == "separator":
             # left bc at anode/separator interface
-            lbc = flux_bc("left")
-        if self.options.whole_cell_domains[-1] == "positive electrode":
-            # right bc at cathode/current collector interface
-            rbc = pybamm.Scalar(0)
-        # elif self.options.whole_cell_domains[-1] == "separator":
-        #     # right bc at separator/cathode interface
-        #     rbc = flux_bc("right")
+            i_boundary_cc = variables["Current collector current density [A.m-2]"]
+            N_e = variables["Electrolyte flux [mol.m-2.s-1]"]
+            lbc = (i_boundary_cc / self.param.F, ("Flux", N_e))
 
         # add boundary conditions to both forms of the concentration
         self.boundary_conditions = {
-            c_e: {"left": (lbc, "Neumann"), "right": (rbc, "Neumann")},
-            c_e_conc: {"left": (lbc, "Neumann"), "right": (rbc, "Neumann")},
+            c_e: {"left": lbc, "right": (pybamm.Scalar(0), "Neumann")},
+            c_e_conc: {"left": lbc, "right": (pybamm.Scalar(0), "Neumann")},
         }
