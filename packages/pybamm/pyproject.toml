@@ -3,7 +3,7 @@ requires = [
     "hatchling>=1.32.0",
     "hatch-vcs>=0.5.0",
     "maturin>=1.16.0,<2.0",
-    "packaging>=24.2",
+    "packaging>=26.4",
 ]
 build-backend = "hatchling.build"
 
@@ -35,7 +35,7 @@ dependencies = [
     "pybammsolvers>=0.13.0,<0.14.0",
     "black",
     "numpy>=2.0.0",
-    "packaging>=24.2",
+    "packaging>=26.4",
     "scipy>=1.11.4,!=1.18.0", # 1.18.0 breaks pickling/deepcopy of interpolators, fixed in 1.18.1 (scipy#25489)
     "anytree>=2.8.0",
     "sympy>=1.12",
