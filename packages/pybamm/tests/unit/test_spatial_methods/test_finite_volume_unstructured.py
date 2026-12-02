@@ -2573,17 +2573,10 @@ class TestProcessModelConcatenationZStack:
         rhs = model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
 
-    def test_stack_pairs_tagged_when_mixed_with_graph_interfaces(self):
-        """Three x-stacked boxes (paired by pybamm.Mesh) under a lid touching
-        all three (paired by face matching): every interface gets an
-        ``iface_*`` bucket, and child-level operators stay coupled across
-        the stack interfaces instead of seeing the exterior left/right BCs."""
-        boxes = {
-            "a": (0.0, 1.0, 0.0, 1.0),
-            "b": (1.0, 2.0, 0.0, 1.0),
-            "c": (2.0, 3.0, 0.0, 1.0),
-            "lid": (0.0, 3.0, 1.0, 2.0),
-        }
+    @staticmethod
+    def _box_discretisation(boxes):
+        """Quad meshes (3 cells per unit length) for ``{name: (x_min, x_max,
+        z_min, z_max)}`` boxes, discretised with FiniteVolumeUnstructured."""
         gen = pybamm.meshes.unstructured_submesh.UnstructuredMeshGenerator(
             element_type="quad"
         )
@@ -2595,25 +2588,19 @@ class TestProcessModelConcatenationZStack:
                 x: {"min": x_min, "max": x_max},
                 z: {"min": z_min, "max": z_max},
             }
-            points[x] = 9 if name == "lid" else 3
-            points[z] = 3
+            points[x] = 3 * (x_max - x_min)
+            points[z] = 3 * (z_max - z_min)
         mesh = pybamm.Mesh(geometry, dict.fromkeys(boxes, gen), points)
-        # pybamm.Mesh pairs the stack before the spatial methods are built
-        assert "b" in mesh["a"].interface_data
-        assert "iface_b" not in mesh["a"].boundary_faces
         disc = pybamm.Discretisation(
             mesh, {name: FiniteVolumeUnstructured() for name in boxes}
         )
+        return mesh, disc
 
-        for name in boxes:
-            submesh = mesh[name]
-            for neighbor in submesh.interface_data:
-                assert f"iface_{neighbor}" in submesh.boundary_faces
-        assert "right" not in mesh["a"].boundary_faces
-        assert not {"left", "right"} & set(mesh["b"].boundary_faces)
-        assert "left" not in mesh["c"].boundary_faces
-
-        children = [pybamm.Variable(f"u_{name}", domain=[name]) for name in boxes]
+    @staticmethod
+    def _child_laplacian_residual(mesh, disc, names, right_value):
+        """Residual of ``div(grad(child))`` per child for ``u = x``, with
+        Dirichlet ``0`` / ``right_value`` on the outer left / right."""
+        children = [pybamm.Variable(f"u_{name}", domain=[name]) for name in names]
         var = pybamm.concatenation(*children)
         model = pybamm.BaseModel()
         model.rhs = {
@@ -2625,17 +2612,65 @@ class TestProcessModelConcatenationZStack:
         model.boundary_conditions = {
             var: {
                 "left": (pybamm.Scalar(0), "Dirichlet"),
-                "right": (pybamm.Scalar(3), "Dirichlet"),
+                "right": (pybamm.Scalar(right_value), "Dirichlet"),
                 "bottom": (pybamm.Scalar(0), "Neumann"),
                 "top": (pybamm.Scalar(0), "Neumann"),
             }
         }
         model_disc = disc.process_model(model, inplace=False)
+        u = np.concatenate([mesh[name].cell_centroids[:, 0] for name in names])
+        return model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
+
+    def test_stack_pairs_coupled_when_mixed_with_graph_interfaces(self):
+        """Three x-stacked boxes (paired by pybamm.Mesh, shared faces left in
+        "left"/"right") under a lid touching all three (paired by face
+        matching, ``iface_*``): child-level operators stay coupled across
+        the stack interfaces instead of seeing the exterior left/right BCs."""
+        boxes = {
+            "a": (0, 1, 0, 1),
+            "b": (1, 2, 0, 1),
+            "c": (2, 3, 0, 1),
+            "lid": (0, 3, 1, 2),
+        }
+        mesh, disc = self._box_discretisation(boxes)
+        assert "b" in mesh["a"].interface_data
+        assert "iface_b" not in mesh["a"].boundary_faces
+        assert "iface_lid" in mesh["a"].boundary_faces
 
         # u = x is the exact steady state
-        u = np.concatenate([mesh[name].cell_centroids[:, 0] for name in boxes])
-        rhs = model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
+        rhs = self._child_laplacian_residual(mesh, disc, list(boxes), 3)
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
+
+    def test_sub_stack_keeps_outer_bcs_next_to_graph_interfaces(self):
+        """Four x-stacked boxes with a lid over the last one only. A
+        concatenation over the first two keeps its outer "right" condition
+        on the face shared with the third box, which is not a child."""
+        boxes = {
+            "a": (0, 1, 0, 1),
+            "b": (1, 2, 0, 1),
+            "c": (2, 3, 0, 1),
+            "d": (3, 4, 0, 1),
+            "lid": (3, 4, 1, 2),
+        }
+        mesh, disc = self._box_discretisation(boxes)
+        assert "right" in mesh["b"].boundary_faces
+
+        rhs = self._child_laplacian_residual(mesh, disc, ["a", "b"], 2)
+        np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
+
+        # the full chain mixes stack pairs with the lid's iface_* buckets
+        rhs = self._child_laplacian_residual(mesh, disc, ["a", "b", "c", "d"], 4)
+        np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
+
+    def test_interface_without_matching_bucket_warns(self, caplog):
+        """Interface data whose faces fill no face bucket cannot take an
+        internal BC, so the skipped coupling is logged."""
+        boxes = {"a": (0, 1, 0, 1), "b": (1, 2, 0, 1), "lid": (0, 2, 1, 2)}
+        mesh, disc = self._box_discretisation(boxes)
+        mesh["a"].boundary_faces["right"] = mesh["a"].boundary_faces["right"][:-1]
+        with caplog.at_level("WARNING"):
+            self._child_laplacian_residual(mesh, disc, list(boxes), 2)
+        assert "no face bucket holding exactly those faces" in caplog.text
 
 
 # ======================================================================
