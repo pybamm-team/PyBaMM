@@ -113,13 +113,17 @@ inline int NonlinearSolver::SetupAndSolveLinearSystem(sunrealtype t) {
 inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
   sunrealtype delnorm = std::numeric_limits<sunrealtype>::infinity();
   sunrealtype prev_res_norm = std::numeric_limits<sunrealtype>::infinity();
+  sunrealtype res_norm = std::numeric_limits<sunrealtype>::infinity();
   bool converged = false;
 
   ComputeEwt();
 
   for (int iter = 0; iter < max_iter_; iter++) {
-    sunrealtype res_norm = EvalResidualAndNorm(t);
-    if (iter == 0) initial_res_norm_ = res_norm;
+    // The line search leaves res_ evaluated at x_, so only the guess needs it
+    if (iter == 0) {
+      res_norm = EvalResidualAndNorm(t);
+      initial_res_norm_ = res_norm;
+    }
     final_res_norm_ = res_norm;
     if (log_) log_->log_newton_iteration(iter, res_norm, delnorm);
 
@@ -199,6 +203,7 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
       }
       converged = true;
     }
+    res_norm = trial_norm;
   }
 
   if (converged) {
