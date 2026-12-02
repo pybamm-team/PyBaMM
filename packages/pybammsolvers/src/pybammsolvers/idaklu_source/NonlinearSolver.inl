@@ -115,6 +115,8 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
   sunrealtype prev_res_norm = std::numeric_limits<sunrealtype>::infinity();
   sunrealtype res_norm = std::numeric_limits<sunrealtype>::infinity();
   bool converged = false;
+  // Whether the full step from the last iterate was finite, which a revert to it needs
+  bool prev_full_step_finite = true;
 
   ComputeEwt();
 
@@ -206,6 +208,7 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     }
     res_norm = trial_norm;
     final_res_norm_ = trial_norm;
+    prev_full_step_finite = full_step_finite;
   }
 
   if (converged) {

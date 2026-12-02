@@ -288,6 +288,31 @@ class TestStandaloneNewtonSolver:
         assert not success
         np.testing.assert_allclose(y_sol, [1e-13], rtol=1e-10)
 
+    def test_a_diverged_step_does_not_revert_to_an_iterate_whose_step_was_nan(self):
+        """A shrunk Jacobian at y = 1.21 sends the full step to y = -0.71, so the
+        line search takes the half step to y = 0.25, where |F| rises from 0.1 to
+        0.5. The next step is within eps_newt, but reverting to y = 1.21, whose full
+        step was NaN, is not convergence."""
+        t = casadi.SX.sym("t")
+        y = casadi.SX.sym("y")
+        p = casadi.SX.sym("p", 0)
+        res = casadi.sqrt(y) - 1
+        jac = casadi.if_else(y > 1.1, 0.1 / 1.92, 1 / (2 * casadi.sqrt(y)))
+        solver = _build_solver(
+            casadi.Function("res", [t, y, p], [res]),
+            casadi.Function("newton_jac", [t, y, p], [jac]),
+            atol=[2.0],
+            max_backtracks=2,
+        )
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([1.21], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert success
+        np.testing.assert_allclose(y_sol, [1.0], rtol=1e-8)
+
     def test_max_backtracks_below_one_is_rejected(self):
         with pytest.raises(ValueError, match=r"max_backtracks must be at least 1"):
             _build_solver(*_make_scalar_fns(), max_backtracks=0)
