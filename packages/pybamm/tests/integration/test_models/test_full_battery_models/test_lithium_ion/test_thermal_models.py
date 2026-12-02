@@ -262,15 +262,16 @@ class TestThermal:
     @pytest.mark.parametrize(
         ("interpolator", "rtol"), [("linear", 1e-2), ("pchip", 1e-3), ("cubic", 1e-4)]
     )
+    @pytest.mark.parametrize("particle", ["quadratic profile", "quartic profile"])
     @pytest.mark.parametrize("model", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN])
-    def test_heat_of_mixing_tabulated_ocp(self, model, interpolator, rtol):
-        # The heat of mixing differentiates the OCP, so a tabulated OCP must give a
-        # derivative the solver can use, converging to the analytic OCP's
+    def test_heat_of_mixing_tabulated_ocp(self, model, particle, interpolator, rtol):
+        # Polynomial profiles take dU/dr in closed form, so a tabulated OCP must give
+        # a derivative the solver can use, converging to the analytic OCP's
         from pybamm.input.parameters.lithium_ion.Chen2020 import (
             graphite_LGM50_ocp_Chen2020,
         )
 
-        options = {"thermal": "lumped", "heat of mixing": "true"}
+        options = {"thermal": "lumped", "heat of mixing": "true", "particle": particle}
         t_eval = [0, 3000]
         t_interp = np.linspace(0, 3000, 61)
         name = "Volume-averaged heat of mixing [W.m-3]"
