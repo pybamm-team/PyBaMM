@@ -981,14 +981,17 @@ class TestProcessedVariableComputed:
         data = pybamm.DiscreteTimeData(times, np.zeros_like(times), "data")
         model.variables = {"Sum": pybamm.DiscreteTimeSum(y + data)}
         # Without t_interp the solve keeps Hermite data but misses most data times
-        variable = pybamm.IDAKLUSolver().solve(
+        first = pybamm.IDAKLUSolver().solve(
             model, [0, 5], inputs={"k": 0.3}, calculate_sensitivities=True
-        )["Sum"]
-
+        )
+        later = pybamm.IDAKLUSolver(output_variables=["Sum"]).solve(
+            model, [5, 6], inputs={"k": 0.3}, calculate_sensitivities=True
+        )
+        variable = first["Sum"]
         computed = variable.as_computed()
 
         np.testing.assert_allclose(computed(), variable(), rtol=1e-12)
-        for read in (variable, computed):
+        for read in (variable, computed, (first + later)["Sum"]):
             with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
                 read.sensitivities
 
@@ -1013,7 +1016,9 @@ class TestProcessedVariableComputed:
         joined = (solve([0, 1], True) + solve([1, 2], False))["Integral"]
 
         np.testing.assert_allclose(joined(), [4.0])
-        with pytest.raises(pybamm.SolverError, match=r"solved without them"):
+        with pytest.raises(
+            pybamm.SolverError, match=r"different parameters.*no sensitivities"
+        ):
             joined.sensitivities
 
     @pytest.mark.parametrize("backend", ["casadi", "rust"])

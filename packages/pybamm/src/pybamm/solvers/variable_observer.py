@@ -194,7 +194,13 @@ class VariableObserver(ABC):
     def __getstate__(self):
         """The observer's state without its derived caches, rebuilt on demand."""
         state = self.__dict__.copy()
-        for key in ("_selector", "_selector_ts", "_selector_gaps", "_serialised", "_chain_rules"):
+        for key in (
+            "_selector",
+            "_selector_ts",
+            "_selector_gaps",
+            "_serialised",
+            "_chain_rules",
+        ):
             state.pop(key, None)
         return state
 
