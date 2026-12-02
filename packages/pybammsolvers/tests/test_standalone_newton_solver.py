@@ -273,6 +273,21 @@ class TestStandaloneNewtonSolver:
         assert success
         np.testing.assert_array_less(0.0, y_sol)
 
+    def test_a_step_cut_out_of_the_nan_region_is_not_converged(self):
+        """The full step from y = 1e-12 is within eps_newt but NaN, so stopping at
+        max_iter on the half step, y = 1e-13, is not convergence."""
+        solver = _build_solver(
+            *_make_root_fns(offset=1e-7), max_iter=1, **_IDAKLU_TOLERANCES
+        )
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([1e-12], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert not success
+        np.testing.assert_allclose(y_sol, [1e-13], rtol=1e-10)
+
     def test_a_nan_step_after_an_accepted_step_stops_at_that_iterate(self):
         """The first step is accepted. With no backtracks, the second step's NaN
         trial, at z < 0, ends the solve at the first iterate, not the guess."""

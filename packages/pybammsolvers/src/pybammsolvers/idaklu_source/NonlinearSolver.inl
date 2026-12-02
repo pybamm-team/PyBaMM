@@ -139,18 +139,16 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     }
 
     delnorm = WrmsNorm(delta_.data());
-    // Converges after the line search, once the full step leaves the residual finite
-    const bool within_step_tol = delnorm <= epsNewt_ && delnorm <= step_tol_;
+    // Both tests count only once the line search finds the full step's residual finite
+    const bool wrms_converged = delnorm <= epsNewt_;
+    const bool within_step_tol = wrms_converged && delnorm <= step_tol_;
 
-    if (delnorm <= epsNewt_) {
-      converged = true;
-      if (!within_step_tol && iter > 0 && res_norm >= prev_res_norm) {
-        RevertAndApply(SUN_RCONST(0.0));
-        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
-        last_num_iterations_ = iter + 1;
-        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
-        return NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED;
-      }
+    if (wrms_converged && !within_step_tol && iter > 0 && res_norm >= prev_res_norm) {
+      RevertAndApply(SUN_RCONST(0.0));
+      last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
+      return NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED;
     }
 
     prev_res_norm = res_norm;
@@ -161,9 +159,11 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     // in SUNDIALS IDA's own Newton iteration (see ida_ic.c).
     sunrealtype alpha = SUN_RCONST(1.0);
     sunrealtype trial_norm = res_norm;
+    bool full_step_finite = false;
     for (int ls = 0; ls < max_backtracks_; ls++) {
       RevertAndApply(alpha);
       trial_norm = EvalResidualAndNorm(t);
+      if (ls == 0) full_step_finite = std::isfinite(trial_norm);
       if (trial_norm <= (SUN_RCONST(1.0) - alpha * SUN_RCONST(0.5)) * res_norm)
         break;
       // However small, a NaN trial step must keep halving
@@ -181,12 +181,16 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
       return NonlinearResult::NONFINITE_RESIDUAL;
     }
 
-    // A cut step stops short of the point the step tolerance vouches for
-    if (within_step_tol && alpha == SUN_RCONST(1.0)) {
-      last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
-      last_num_iterations_ = iter + 1;
-      if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
-      return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
+    // A full step into NaN says delnorm misjudges the distance to the root
+    if (wrms_converged && full_step_finite) {
+      // Within step_tol, the line search takes a finite full step uncut
+      if (within_step_tol) {
+        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
+        last_num_iterations_ = iter + 1;
+        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
+        return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
+      }
+      converged = true;
     }
   }
 
