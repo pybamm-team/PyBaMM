@@ -459,6 +459,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         _check_klu_pivot_tolerance(options["klu_pivot_tolerance"])
 
+        # The Newton initialisation, built before IDAS checks this, needs one trial step
+        if options["max_linesearch_backtracks_ic"] < 1:
+            raise pybamm.SolverError("max_linesearch_backtracks_ic must be >= 1.")
+
     def _check_atol_type(
         self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
     ) -> np.ndarray:

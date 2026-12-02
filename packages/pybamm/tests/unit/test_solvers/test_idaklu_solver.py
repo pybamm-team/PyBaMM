@@ -1256,6 +1256,11 @@ class TestIDAKLUSolver:
                 solver = pybamm.IDAKLUSolver(options=options)
                 solver.solve(model, t_eval)
 
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_max_linesearch_backtracks_ic_must_be_positive(self, value):
+        with pytest.raises(pybamm.SolverError, match="max_linesearch_backtracks_ic"):
+            pybamm.IDAKLUSolver(options={"max_linesearch_backtracks_ic": value})
+
     @pytest.mark.parametrize("value", [-0.1, 0.0, 1.5, True, "0.1"])
     def test_klu_pivot_tolerance_must_be_in_unit_interval(self, value):
         with pytest.raises(pybamm.SolverError, match="klu_pivot_tolerance"):

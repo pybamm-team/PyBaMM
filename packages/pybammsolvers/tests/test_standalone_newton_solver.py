@@ -288,6 +288,10 @@ class TestStandaloneNewtonSolver:
         assert not success
         np.testing.assert_allclose(y_sol, [1e-13], rtol=1e-10)
 
+    def test_max_backtracks_below_one_is_rejected(self):
+        with pytest.raises(ValueError, match=r"max_backtracks must be at least 1"):
+            _build_solver(*_make_scalar_fns(), max_backtracks=0)
+
     def test_a_nan_step_after_an_accepted_step_stops_at_that_iterate(self):
         """The first step is accepted. With no backtracks, the second step's NaN
         trial, at z < 0, ends the solve at the first iterate, not the guess."""

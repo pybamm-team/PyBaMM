@@ -60,7 +60,8 @@ class NonlinearSolver(pybamm.BaseSolver):
     max_iter : int, optional
         Maximum Newton iterations (default 100).
     max_backtracks : int, optional
-        Maximum Armijo linesearch backtracks per iteration (default 5).
+        Maximum Armijo linesearch trial steps per iteration, counting the full
+        step, so at least 1 (default 5).
     eps_newt : float, optional
         WRMS convergence coefficient (default 0.33).
     use_sparse : bool, optional

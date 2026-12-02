@@ -22,6 +22,13 @@ inline NonlinearSolver::NonlinearSolver(
     diff_idx_(diff_idx),
     last_num_iterations_(0)
 {
+  // The line search's first trial is the full step, so zero trials would never step
+  if (max_backtracks_ < 1) {
+    throw std::invalid_argument(
+      "pybammsolvers: max_backtracks must be at least 1, got " +
+      std::to_string(max_backtracks_) + ".");
+  }
+
   atol_.resize(n_vars_);
   std::memcpy(atol_.data(), atol_data, n_vars_ * sizeof(sunrealtype));
 
