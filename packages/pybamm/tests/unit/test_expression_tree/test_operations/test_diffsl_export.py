@@ -623,6 +623,43 @@ class TestDiffSLExport:
         assert "20 - steptime0_i" in export
         assert "ambienttemperature" not in export
 
+    def test_unified_experiment_control_step_value_tensors(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heating power [W]")
+        cooling = pybamm.Parameter("Cooling power [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 100, "Cooling power [W]": 5}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 0, "Cooling power [W]": 7}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heating power [W]": 0, "Cooling power [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        # Each control reads its per-step targets from its own tensor
+        assert "constantStepTargetValueheatingpowerw_i {\n  100,\n  0,\n}" in export
+        assert "constantStepTargetValuecoolingpowerw_i {\n  5,\n  7,\n}" in export
+        assert "constantStepTargetValueheatingpowerw_i[N]" in export
+        assert "constantStepTargetValuecoolingpowerw_i[N]" in export
+        # The targets are not left as inputs of the exported model
+        assert "experimentstepvalue" not in export
+        assert "in_i" not in export
+
     def test_unified_experiment_step_value_tensor_values(self):
         experiment = pybamm.Experiment(
             [
@@ -646,8 +683,8 @@ class TestDiffSLExport:
         sorted_states = sorted(
             exporter._schedule_states, key=lambda s: s.schedule_index
         )
-        v0 = sorted_states[0].target_value
-        v1 = sorted_states[1].target_value
+        v0 = sorted_states[0].target_values[exporter.STEP_VALUE_TENSOR_NAME]
+        v1 = sorted_states[1].target_values[exporter.STEP_VALUE_TENSOR_NAME]
         assert v0 < v1
 
         assert "experimentstepvalue" not in export
