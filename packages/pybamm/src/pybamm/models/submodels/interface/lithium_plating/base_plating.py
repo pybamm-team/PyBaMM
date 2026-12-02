@@ -45,6 +45,7 @@ class BasePlating(BaseInterface):
         variables.update(
             self._get_standard_volumetric_current_density_variables(variables)
         )
+        variables.update(self._get_standard_thickness_variables(variables))
 
         return variables
 
@@ -66,28 +67,19 @@ class BasePlating(BaseInterface):
         if self.size_distribution is True:
             c_plated_Li = pybamm.size_average(c_plated_Li)
             c_dead_Li = pybamm.size_average(c_dead_Li)
-        # Set scales to one for the "no plating" model so that they are not required
+        # Set the length to one for the "no plating" model so that it is not required
         # by parameter values in general
         if isinstance(self, pybamm.lithium_plating.NoPlating):
-            c_to_L = 1
             L_k = 1
         else:
-            c_to_L = self.param.V_bar_Li / self._get_initial_surface_area()
             L_k = self.domain_param.L
 
         c_plated_Li_xav = pybamm.x_average(c_plated_Li)
         c_plated_Li_av = pybamm.yz_average(c_plated_Li_xav)
-        L_plated_Li = c_plated_Li * c_to_L  # plated Li thickness
-        L_plated_Li_xav = pybamm.x_average(L_plated_Li)
-        L_plated_Li_av = pybamm.yz_average(L_plated_Li_xav)
         Q_plated_Li = c_plated_Li_av * L_k * self.param.L_y * self.param.L_z
 
         c_dead_Li_xav = pybamm.x_average(c_dead_Li)
         c_dead_Li_av = pybamm.yz_average(c_dead_Li_xav)
-        # dead Li "thickness", required by porosity submodel
-        L_dead_Li = c_dead_Li * c_to_L
-        L_dead_Li_xav = pybamm.x_average(L_dead_Li)
-        L_dead_Li_av = pybamm.yz_average(L_dead_Li_xav)
         Q_dead_Li = c_dead_Li_av * L_k * self.param.L_y * self.param.L_z
 
         variables = {
@@ -102,16 +94,6 @@ class BasePlating(BaseInterface):
             "[mol.m-3]": c_dead_Li_xav,
             f"Volume-averaged {domain} {phase_name}dead lithium concentration "
             "[mol.m-3]": c_dead_Li_av,
-            f"{Domain} {phase_name}lithium plating thickness [m]": L_plated_Li,
-            f"X-averaged {domain} {phase_name}lithium plating thickness "
-            "[m]": L_plated_Li_xav,
-            f"Volume-averaged {domain} {phase_name}lithium plating thickness "
-            "[m]": L_plated_Li_av,
-            f"{Domain} {phase_name}dead lithium thickness [m]": L_dead_Li,
-            f"X-averaged {domain} {phase_name}dead lithium thickness "
-            "[m]": L_dead_Li_xav,
-            f"Volume-averaged {domain} {phase_name}dead lithium thickness "
-            "[m]": L_dead_Li_av,
             f"Loss of lithium to {domain} {phase_name}lithium plating [mol]": (
                 Q_plated_Li + Q_dead_Li
             ),
@@ -123,6 +105,61 @@ class BasePlating(BaseInterface):
         }
 
         return variables
+
+    def _get_standard_thickness_variables(self, variables):
+        """
+        A private function to obtain the plated and dead lithium thicknesses.
+
+        Parameters
+        ----------
+        variables : dict
+            The variables in the full model.
+
+        Returns
+        -------
+        variables : dict
+            The plated and dead lithium thickness variables.
+        """
+        phase_name = self.phase_name
+        domain, Domain = self.domain_Domain
+        c_plated_Li = variables[
+            f"{Domain} {phase_name}lithium plating concentration [mol.m-3]"
+        ]
+        c_dead_Li = variables[
+            f"{Domain} {phase_name}dead lithium concentration [mol.m-3]"
+        ]
+        # Set the scale to one for the "no plating" model so that it is not required
+        # by parameter values in general
+        if isinstance(self, pybamm.lithium_plating.NoPlating):
+            c_to_L = 1
+        else:
+            # The current surface area, so that the porosity change is the volume
+            # of lithium, as for SEI
+            a = variables[
+                f"{Domain} electrode {phase_name}surface area to volume ratio [m-1]"
+            ]
+            c_to_L = self.param.V_bar_Li / a
+
+        L_plated_Li = c_plated_Li * c_to_L  # plated Li thickness
+        L_plated_Li_xav = pybamm.x_average(L_plated_Li)
+        L_plated_Li_av = pybamm.yz_average(L_plated_Li_xav)
+        # dead Li "thickness", required by porosity submodel
+        L_dead_Li = c_dead_Li * c_to_L
+        L_dead_Li_xav = pybamm.x_average(L_dead_Li)
+        L_dead_Li_av = pybamm.yz_average(L_dead_Li_xav)
+
+        return {
+            f"{Domain} {phase_name}lithium plating thickness [m]": L_plated_Li,
+            f"X-averaged {domain} {phase_name}lithium plating thickness "
+            "[m]": L_plated_Li_xav,
+            f"Volume-averaged {domain} {phase_name}lithium plating thickness "
+            "[m]": L_plated_Li_av,
+            f"{Domain} {phase_name}dead lithium thickness [m]": L_dead_Li,
+            f"X-averaged {domain} {phase_name}dead lithium thickness "
+            "[m]": L_dead_Li_xav,
+            f"Volume-averaged {domain} {phase_name}dead lithium thickness "
+            "[m]": L_dead_Li_av,
+        }
 
     def _get_standard_reaction_variables(self, j_stripping):
         """
