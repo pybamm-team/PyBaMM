@@ -271,6 +271,22 @@ class TestNonlinearSolver:
         with pytest.raises(pybamm.SolverError, match="Could not find acceptable"):
             solver.solve(model, [0])
 
+    def test_a_failed_solve_returns_the_last_iterate(self):
+        # sqrt(var) is NaN at the guess, so the Newton stops there
+        var = pybamm.Variable("var")
+        model = pybamm.BaseModel()
+        model.algebraic = {var: pybamm.sqrt(var) - 0.1}
+        model.initial_conditions = {var: -1}
+        model.variables = {"var": var}
+        pybamm.Discretisation().process_model(model)
+
+        with pytest.warns(pybamm.SolverWarning, match="did not converge"):
+            warned = pybamm.NonlinearSolver(on_failure="warn").solve(model, [0])
+        ignored = pybamm.NonlinearSolver(on_failure="ignore").solve(model, [0])
+
+        for solution in (warned, ignored):
+            np.testing.assert_array_equal(solution["var"](0.0), -1.0)
+
     def test_debug_log_reports_newton_iterations(self, caplog):
         var = pybamm.Variable("var")
         model = pybamm.BaseModel()

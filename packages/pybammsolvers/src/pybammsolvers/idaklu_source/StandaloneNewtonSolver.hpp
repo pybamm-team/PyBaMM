@@ -130,7 +130,8 @@ public:
    * @brief Batch solve over multiple time points in a single C++ call.
    *
    * Each solve reuses the previous solution as the initial guess.
-   * Stops early on the first failure.
+   * Stops at the first failure, whose column holds the failed iterate; the
+   * later columns are NaN.
    *
    * @return (all_success, y_matrix) where y_matrix has shape (n_vars, n_times).
    */
