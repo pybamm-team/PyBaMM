@@ -1273,6 +1273,34 @@ class TestBaseModel:
             model_disc.initial_conditions[disc_var].entries, 10
         )
 
+    def test_set_initial_conditions_from_y_slices_spatial_scale(self):
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x_n", domain="negative electrode")
+        var = pybamm.Variable(
+            "test_var", domain="negative electrode", scale=1 + x, reference=2 * x
+        )
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(
+            geometry, {"negative electrode": pybamm.Uniform1DSubMesh}, {"x_n": 5}
+        )
+        disc = pybamm.Discretisation(
+            mesh, {"negative electrode": pybamm.FiniteVolume()}
+        )
+        model_disc = disc.process_model(model, inplace=False)
+
+        y = np.zeros((model_disc.len_rhs_and_alg, 2))
+        y[model_disc.y_slices[var][0], -1] = 10
+        sol = pybamm.Solution(np.array([0, 1]), y, model_disc, {})
+        model_disc.set_initial_conditions_from(sol)
+
+        np.testing.assert_allclose(
+            model_disc.initial_conditions[var].evaluate().ravel(), 10
+        )
+        mapper = model_disc.build_initial_state_mapper(model_disc)
+        np.testing.assert_allclose(mapper.evaluate(t=0, y=y[:, -1:]).ravel(), 10)
+
     def test_set_initial_condition_errors(self):
         model = pybamm.BaseModel()
         var = pybamm.Scalar(1)
