@@ -599,6 +599,30 @@ class TestDiffSLExport:
 
         assert export.count("10 - steptime0_i") == 2
 
+    def test_unified_experiment_model_without_ambient_temperature(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: current / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            ["Discharge at 2 A for 10 seconds", "Rest for 20 seconds"]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Current function [A]": 1}),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        assert "10 - steptime0_i" in export
+        assert "20 - steptime0_i" in export
+        assert "ambienttemperature" not in export
+
     def test_unified_experiment_step_value_tensor_values(self):
         experiment = pybamm.Experiment(
             [

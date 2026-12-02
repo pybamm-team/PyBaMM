@@ -451,9 +451,13 @@ class DiffSLExport:
             step, effective_duration, initial_start_time
         )
         target = step.control_target_value(sim._parameter_values)
-        ambient = (
-            step.temperature or sim._parameter_values[sim._AMBIENT_TEMPERATURE_INPUT]
-        )
+        # The ambient temperature only distinguishes steps of a model that reads it
+        ambient = None
+        if sim._experiment_uses_ambient_input:
+            ambient = (
+                step.temperature
+                or sim._parameter_values[sim._AMBIENT_TEMPERATURE_INPUT]
+            )
 
         return (
             branch_index,
