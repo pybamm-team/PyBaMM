@@ -1841,7 +1841,9 @@ class TestSimulationExperiment:
         # The rest lasts 5 minutes, so it ends as late as it starts
         name = next(iter(inputs))
         np.testing.assert_allclose(
-            rest._t_end_sensitivities[name], dt_event[name][0], rtol=1e-12
+            rest._from_end_segment("_t_end_sensitivities")[name],
+            dt_event[name][0],
+            rtol=1e-12,
         )
         assert rest.t_event_sensitivities is None
 
@@ -1866,7 +1868,7 @@ class TestSimulationExperiment:
         )
         discharge, rest_step, charge = (cycle.steps[0] for cycle in sol.cycles)
         assert discharge.t_event_sensitivities is not None
-        assert rest_step._t_end_sensitivities is None
+        assert rest_step._from_end_segment("_t_end_sensitivities") is None
         assert charge._all_time_sensitivities is None
 
     @pytest.mark.parametrize(

@@ -1033,35 +1033,36 @@ class Solution(SolutionBase):
 
         ``dt_event/dp = -(g_y S + g_p + g_s ds/dp) / (g_y y' + g_t)`` at the event
         ``g(t, y, p, s) = 0`` that ended the solve, with state sensitivities ``S``,
-        state time derivatives ``y'`` and step start time ``s``. A join keeps only
-        the inputs every segment shares. An entry is NaN where undefined, as at a
-        tangent event.
+        state time derivatives ``y'`` and step start time ``s``. A join takes its
+        last segment's, for every input that segment was solved for, as
+        :attr:`last_state` does. An entry is NaN where undefined, as at a tangent
+        event.
 
         Returns
         -------
         dict or None
             A read-only ``(1,)`` array per input and a ``(1, n_p)`` row under
             ``"all"``, or None without an event or sensitivities.
-
-        Raises
-        ------
-        :class:`pybamm.SolverError`
-            If the solution joins segments with sensitivities to different
-            parameters, none of which all of them share.
         """
-        if self._sensitivity_mismatch is not None:
-            raise pybamm.SolverError(self._sensitivity_mismatch)
-        sensitivities = self._t_event_sensitivities
-        names = self.sensitivity_names
-        if sensitivities is None or not names:
-            return None
-        if [name for name in sensitivities if name != "all"] == names:
-            return sensitivities
-        # The event's segment may have more inputs than the join keeps
-        shared = {name: sensitivities[name] for name in names}
-        shared["all"] = np.column_stack(list(shared.values()))
-        shared["all"].flags.writeable = False
-        return shared
+        return self._from_end_segment("_t_event_sensitivities")
+
+    def _from_end_segment(self, name: str) -> dict | None:
+        """This solution's own ``name``, or its last segment's if it has none, as a
+        join takes its event and end time from that segment.
+
+        Parameters
+        ----------
+        name : str
+            ``"_t_event_sensitivities"`` or ``"_t_end_sensitivities"``.
+
+        Returns
+        -------
+        dict or None
+        """
+        value = getattr(self, name)
+        if value is None:
+            value = getattr(self.sub_solutions[-1], name)
+        return value
 
     def _segment_time_sensitivities(self) -> list[dict | None]:
         """How the first and last time of each segment move with the inputs.
@@ -1086,11 +1087,6 @@ class Solution(SolutionBase):
         return [
             segment for s in solutions for segment in s._segment_time_sensitivities()
         ]
-
-    def _copy_time_sensitivities(self, other: Solution) -> None:
-        """Take the event and end time sensitivities of ``other``."""
-        self._t_event_sensitivities = other._t_event_sensitivities
-        self._t_end_sensitivities = other._t_end_sensitivities
 
     @property
     def termination(self):
@@ -1276,8 +1272,9 @@ class Solution(SolutionBase):
         )
         # stacked/casadi stay lazy; built from all_inputs[-1:] on first access
         new_sol._sub_solutions = self.sub_solutions[-1:]
-        new_sol._copy_time_sensitivities(self)
-        new_sol._point_time_sensitivities = self._t_end_sensitivities
+        # Its own, so a restart from it moves with this solution's end
+        new_sol._t_end_sensitivities = self._from_end_segment("_t_end_sensitivities")
+        new_sol._point_time_sensitivities = new_sol._t_end_sensitivities
         last_segment = self._segment_time_sensitivities()[-1]
         if last_segment is not None:
             new_sol._all_time_sensitivities = [
@@ -1778,7 +1775,6 @@ class Solution(SolutionBase):
         new_sol._y0 = self._y0
         new_sol._y0_sensitivities = self._y0_sensitivities
         new_sol._y_event_sensitivities = other._y_event_sensitivities
-        new_sol._copy_time_sensitivities(other)
         new_sol._all_time_sensitivities = self._join_time_sensitivities([self, other])
         new_sol._all_inputs_stacked = self.all_inputs_stacked + other.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi + other.all_inputs_casadi
@@ -1895,7 +1891,6 @@ class Solution(SolutionBase):
         # self, and a trailing last_state duplicate has no event sensitivities.
         new_sol.closest_event_idx = segments[-1].closest_event_idx
         new_sol._y_event_sensitivities = segments[-1]._y_event_sensitivities
-        new_sol._copy_time_sensitivities(segments[-1])
         new_sol._all_time_sensitivities = cls._join_time_sensitivities(segments)
         new_sol._y0 = segments[0]._y0
         new_sol._y0_sensitivities = segments[0]._y0_sensitivities
@@ -1947,7 +1942,6 @@ class Solution(SolutionBase):
         new_sol._y0 = self._y0
         new_sol._y0_sensitivities = self._y0_sensitivities
         new_sol._y_event_sensitivities = self._y_event_sensitivities
-        new_sol._copy_time_sensitivities(self)
         new_sol._all_time_sensitivities = self._all_time_sensitivities
         new_sol._point_time_sensitivities = self._point_time_sensitivities
 

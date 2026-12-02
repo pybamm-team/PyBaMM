@@ -378,24 +378,24 @@ class CasadiObserver(VariableObserver):
                     _ChainRule(expression, n_states, sensitivity_inputs, other_inputs),
                 )
                 store[key] = entry
-            function = entry[1]
-            S_var = function.evaluate(
-                ts,
-                ys,
-                np.concatenate([np.zeros(0), *sensitivity_values]),
-                np.concatenate([np.zeros(0), *other_values]),
-                dy_dp,
-            )
+            start_dt_dp = _by_name(segment, sensitivity_names, index=2)
+            time_rates = None
+            if point_dt_dp is not None or start_dt_dp is not None:
+                no_rate = np.zeros(len(sensitivity_names))
+                time_rates = np.column_stack(
+                    [
+                        no_rate if point_dt_dp is None else point_dt_dp,
+                        no_rate if start_dt_dp is None else start_dt_dp,
+                    ]
+                )
             all_S_var.append(
-                S_var
-                + _explicit_time_shift(
-                    expression,
+                entry[1].evaluate(
                     ts,
                     ys,
-                    inputs,
-                    sensitivity_inputs,
-                    point_dt_dp,
-                    _by_name(segment, sensitivity_names, index=2),
+                    np.concatenate([np.zeros(0), *sensitivity_values]),
+                    np.concatenate([np.zeros(0), *other_values]),
+                    dy_dp,
+                    time_rates,
                 )
             )
 
@@ -410,9 +410,12 @@ class _ChainRule:
     """A variable's forward sensitivities over many times, by the chain rule.
 
     At each time, the sensitivity to parameter ``k`` is ``dvar/dy @ dy/dp_k +
-    dvar/dp @ e_k``, a pair of directional derivatives. They are evaluated over
-    blocks of times at once, reading the state and its sensitivities in place.
-    The mapped functions are kept, so later evaluations reuse them.
+    dvar/dp @ e_k``, a pair of directional derivatives. A variable read at moving
+    times, as a first or last state, or in a step whose start time moves, adds
+    ``dvar/dt dt/dp_k + dvar/ds ds/dp_k`` for its time ``t`` and the step's
+    "start time" input ``s``. They are evaluated over blocks of times at once,
+    reading the state and its sensitivities in place. The mapped functions are
+    kept, so later evaluations reuse them.
 
     Parameters
     ----------
@@ -438,41 +441,64 @@ class _ChainRule:
         sensitivity_inputs: dict[str, npt.NDArray[np.float64]],
         other_inputs: dict[str, npt.NDArray[np.float64]],
     ):
+        self._base_variable = base_variable
+        self._n_states = n_states
+        self._input_sizes = (
+            {name: value.size for name, value in sensitivity_inputs.items()},
+            {name: value.size for name, value in other_inputs.items()},
+        )
+        self._functions: dict[bool, casadi.Function] = {}
+        self._maps: dict[tuple[bool, int], casadi.Function] = {}
+
+    def _function(self, moving: bool) -> casadi.Function:
+        """The chain rule at one time, with the moving-time terms if ``moving``,
+        built on first use."""
+        function = self._functions.get(moving)
+        if function is not None:
+            return function
+        sensitivity_sizes, other_sizes = self._input_sizes
         t = casadi.MX.sym("t")
-        y = casadi.MX.sym("y", n_states)
+        y = casadi.MX.sym("y", self._n_states)
         symbols = {
-            name: casadi.MX.sym(name, value.size)
-            for name, value in {**sensitivity_inputs, **other_inputs}.items()
+            name: casadi.MX.sym(name, size)
+            for name, size in {**sensitivity_sizes, **other_sizes}.items()
         }
-        p_sensitivity = casadi.vertcat(*[symbols[name] for name in sensitivity_inputs])
-        p_other = casadi.vertcat(*[symbols[name] for name in other_inputs])
-        dy_dp = casadi.MX.sym("dy_dp", n_states)
+        p_sensitivity = casadi.vertcat(*[symbols[name] for name in sensitivity_sizes])
+        p_other = casadi.vertcat(*[symbols[name] for name in other_sizes])
+        dy_dp = casadi.MX.sym("dy_dp", self._n_states)
         direction = casadi.MX.sym("direction", p_sensitivity.shape[0])
-        var = base_variable.to_casadi(t, y, inputs=symbols)
-        total = casadi.densify(
-            casadi.jtimes(var, y, dy_dp) + casadi.jtimes(var, p_sensitivity, direction)
+        var = self._base_variable.to_casadi(t, y, inputs=symbols)
+        total = casadi.jtimes(var, y, dy_dp) + casadi.jtimes(
+            var, p_sensitivity, direction
         )
-        function = casadi.Function(
-            "chain_rule", [t, y, p_sensitivity, p_other, dy_dp, direction], [total]
-        )
+        arguments = [t, y, p_sensitivity, p_other, dy_dp, direction]
+        if moving:
+            # How the time and the step's start time move along the direction
+            rates = casadi.MX.sym("rates", 2)
+            total = total + casadi.jtimes(var, t, rates[0])
+            start_name = pybamm.Simulation._START_TIME_INPUT
+            if start_name in other_sizes:
+                total = total + casadi.jtimes(var, symbols[start_name], rates[1])
+            arguments.append(rates)
+        function = casadi.Function("chain_rule", arguments, [casadi.densify(total)])
         try:
             function = function.expand()
         except RuntimeError as error:
             # Some leaves, like interpolants, have no SX form
             if "'eval_sx' not defined for" not in str(error):
                 raise  # pragma: no cover
-        self._function = function
-        self._n_states = n_states
-        self._n_params = p_sensitivity.shape[0]
-        self.var_len = function.numel_out(0)
-        self._maps = {}
+        self._functions[moving] = function
+        return function
 
-    def _mapped(self, n_times: int) -> casadi.Function:
+    def _mapped(self, n_times: int, moving: bool) -> casadi.Function:
         """The function mapped over ``n_times`` times, built on first use."""
-        mapped = self._maps.get(n_times)
+        mapped = self._maps.get((moving, n_times))
         if mapped is None:
-            # Inputs 2, 3 and 5 (the parameters and direction) are shared by all
-            mapped = self._function.map("chain_rule", "serial", n_times, [2, 3, 5], [])
+            # The parameters, direction and rates are shared by all times
+            shared = [2, 3, 5, 6] if moving else [2, 3, 5]
+            mapped = self._function(moving).map(
+                "chain_rule", "serial", n_times, shared, []
+            )
             if not mapped.sparsity_out(0).is_dense():
                 # A map over one time drops an all-zero output's nonzeros, which
                 # would leave that block of the result unwritten
@@ -480,7 +506,7 @@ class _ChainRule:
                 mapped = casadi.Function(
                     "chain_rule", arguments, [casadi.densify(mapped(*arguments))]
                 )
-            self._maps[n_times] = mapped
+            self._maps[moving, n_times] = mapped
         return mapped
 
     def _blocks(self, n_times: int):
@@ -503,6 +529,7 @@ class _ChainRule:
         p_sensitivity: npt.NDArray[np.float64],
         p_other: npt.NDArray[np.float64],
         dy_dp: npt.NDArray[np.float64],
+        time_rates: npt.NDArray[np.float64] | None = None,
     ) -> npt.NDArray[np.float64]:
         """The sensitivities of the variable at each of ``ts``.
 
@@ -517,29 +544,38 @@ class _ChainRule:
         dy_dp : numpy.ndarray
             The state sensitivities, of shape ``(n_t * n_states, n_params)`` with
             time outer.
+        time_rates : numpy.ndarray, optional
+            How the variable's time and its step's start time move with each
+            parameter, of shape ``(n_params, 2)``; None if neither moves.
 
         Returns
         -------
         numpy.ndarray
             Of shape ``(n_t * var_len, n_params)``, time outer.
         """
-        n_times, n_states, var_len = len(ts), self._n_states, self.var_len
+        moving = time_rates is not None
+        function = self._function(moving)
+        n_params, var_len = function.numel_in(5), function.numel_out(0)
+        n_times, n_states = len(ts), self._n_states
         # Column-major, as CasADi reads them: each time's states are contiguous
         ts = np.ascontiguousarray(ts, dtype=float)
         ys = np.asfortranarray(ys, dtype=float).reshape(-1, order="F")
         p_sensitivity = np.ascontiguousarray(p_sensitivity, dtype=float)
         p_other = np.ascontiguousarray(p_other, dtype=float)
-        directions = np.eye(self._n_params)
-        S_var = np.empty((n_times * var_len, self._n_params), order="F")
+        directions = np.eye(n_params)
+        if moving:
+            time_rates = np.ascontiguousarray(time_rates, dtype=float)
+        S_var = np.empty((n_times * var_len, n_params), order="F")
         # Buffers are per call, so concurrent calls never share their memory. Any,
         # as casadi's stubs miss that SWIG takes a buffer and its size as one argument
         buffers: dict[int, Any] = {}
-        for k in range(self._n_params):
+        for k in range(n_params):
             dy_dp_k = np.ascontiguousarray(dy_dp[:, k], dtype=float)
             S_var_k = S_var[:, k]
             for start, stop in self._blocks(n_times):
                 if stop - start not in buffers:
-                    buffers[stop - start] = self._mapped(stop - start).buffer()
+                    mapped = self._mapped(stop - start, moving)
+                    buffers[stop - start] = mapped.buffer()
                 buffer, run = buffers[stop - start]
                 buffer.set_arg(0, memoryview(ts[start:stop]))
                 buffer.set_arg(1, memoryview(ys[start * n_states : stop * n_states]))
@@ -549,6 +585,8 @@ class _ChainRule:
                     4, memoryview(dy_dp_k[start * n_states : stop * n_states])
                 )
                 buffer.set_arg(5, memoryview(directions[k]))
+                if moving:
+                    buffer.set_arg(6, memoryview(time_rates[k]))
                 buffer.set_res(0, memoryview(S_var_k[start * var_len : stop * var_len]))
                 run()
         return S_var
@@ -603,53 +641,6 @@ def check_variable_in_solve(
         )
 
 
-# Points per CasADi call in ``evaluate_at_points``, which bounds its memory use
-_POINTS_PER_CALL = 1024
-
-
-def evaluate_at_points(
-    function: casadi.Function,
-    times: npt.NDArray[np.float64],
-    states: npt.NDArray[np.float64],
-    *constants,
-) -> npt.NDArray[np.float64]:
-    """Evaluate ``function(t, y, *constants)`` at each of several points.
-
-    Parameters
-    ----------
-    function : casadi.Function
-        A function of a time, a state vector and ``constants``, with one output.
-    times : numpy.ndarray
-        The times, ``(n_points,)``.
-    states : numpy.ndarray
-        The states at ``times``, ``(n_states, n_points)``.
-    *constants
-        The remaining arguments, the same at every point.
-
-    Returns
-    -------
-    numpy.ndarray
-        The output at each point, side by side: ``(n_rows, n_columns * n_points)``.
-    """
-    times = np.asarray(times, dtype=np.float64).reshape(1, -1)
-    n_points = times.shape[1]
-    if n_points == 0:
-        return np.zeros((function.size1_out(0), 0))
-    mapped = {}
-    outputs = []
-    for start in range(0, n_points, _POINTS_PER_CALL):
-        stop = min(start + _POINTS_PER_CALL, n_points)
-        if stop - start not in mapped:
-            mapped[stop - start] = function.map(stop - start)
-        output = mapped[stop - start](
-            times[:, start:stop], states[:, start:stop], *constants
-        )
-        # Much faster than numpy's conversion of a CasADi matrix; column-major
-        values = np.array(output.elements())
-        outputs.append(values.reshape(output.size2(), output.size1()).T)
-    return np.hstack(outputs)
-
-
 def _by_name(
     values: dict | None, names: Sequence[str], index: int | None = None
 ) -> npt.NDArray[np.float64] | None:
@@ -677,83 +668,6 @@ def _by_name(
         ]
     )
     return column if np.any(column) else None
-
-
-def _explicit_time_shift(
-    base_variable: pybamm.Symbol,
-    ts: npt.NDArray[np.float64],
-    ys: npt.NDArray[np.float64],
-    inputs: dict,
-    sensitivity_inputs: dict[str, npt.NDArray[np.float64]],
-    point_dt_dp: npt.NDArray[np.float64] | None,
-    start_dt_dp: npt.NDArray[np.float64] | None,
-) -> npt.NDArray[np.float64] | float:
-    """Sensitivity a variable gains from its explicit dependence on moving times.
-
-    A first or last state sits at a time that moves by ``point_dt_dp``, adding
-    ``v_t dt/dp``; a step whose start time moves by ``start_dt_dp`` reads it as its
-    "start time" input, adding ``v_start dt_start/dp``.
-
-    Parameters
-    ----------
-    base_variable : :class:`pybamm.Symbol`
-        The variable's expression for one segment.
-    ts, ys : numpy.ndarray
-        The segment's times and states.
-    inputs : dict
-        The segment's inputs.
-    sensitivity_inputs : dict
-        Value of each sensitivity input, flattened, by name in column order.
-    point_dt_dp, start_dt_dp : numpy.ndarray or None
-        How the point's time and the step's start time move, one entry per
-        sensitivity input.
-
-    Returns
-    -------
-    numpy.ndarray or float
-        ``(len(ts) * variable size, n_p)``, or 0.0 if nothing moves.
-    """
-    start_name = pybamm.Simulation._START_TIME_INPUT
-    if point_dt_dp is not None or start_dt_dp is not None:
-        symbols = list(base_variable.pre_order())
-        if not any(isinstance(symbol, pybamm.Time) for symbol in symbols):
-            point_dt_dp = None
-        if start_name in sensitivity_inputs or not any(
-            isinstance(symbol, pybamm.InputParameter) and symbol.name == start_name
-            for symbol in symbols
-        ):
-            start_dt_dp = None
-    shifts = [shift for shift in (point_dt_dp, start_dt_dp) if shift is not None]
-    if not shifts:
-        return 0.0
-    t_casadi = casadi.MX.sym("t")
-    y_casadi = casadi.MX.sym("y", ys.shape[0])
-    start = casadi.MX.sym(start_name)
-    p_casadi = {
-        name: casadi.MX.sym(name, value.size)
-        for name, value in sensitivity_inputs.items()
-    }
-    p_stacked = casadi.vertcat(*p_casadi.values())
-    symbolic_inputs = {**inputs, **p_casadi}
-    if start_dt_dp is not None:
-        symbolic_inputs[start_name] = start
-    var_casadi = base_variable.to_casadi(t_casadi, y_casadi, inputs=symbolic_inputs)
-    derivatives = []
-    if point_dt_dp is not None:
-        derivatives.append(casadi.jacobian(var_casadi, t_casadi))
-    if start_dt_dp is not None:
-        derivatives.append(casadi.jacobian(var_casadi, start))
-    function = casadi.Function(
-        "time_shift",
-        [t_casadi, y_casadi, p_stacked, start],
-        [casadi.horzcat(*derivatives)],
-    )
-    start_value = float(np.ravel(inputs.get(start_name, 0.0))[0])
-    p_values = np.concatenate([np.zeros(0), *sensitivity_inputs.values()])
-    rates = evaluate_at_points(function, ts, ys, p_values, start_value)
-    # One row per time and entry of the variable, one column per shift
-    rates = rates.reshape(-1, len(ts), len(shifts)).transpose(1, 0, 2)
-    return rates.reshape(-1, len(shifts)) @ np.vstack(shifts)
 
 
 def time_integral_boundary_sensitivities(

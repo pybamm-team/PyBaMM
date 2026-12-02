@@ -25,7 +25,6 @@ from pybamm.solvers.base_solver import (
     stack_inputs,
 )
 from pybamm.solvers.observation import OutputAssembly
-from pybamm.solvers.variable_observer import evaluate_at_points
 
 _UNSET = object()
 
@@ -167,6 +166,53 @@ def _time_sensitivities(dt_dp: np.ndarray, sensitivity_names: list[str]) -> dict
     for array in sensitivities.values():
         array.flags.writeable = False
     return sensitivities
+
+
+# Points per CasADi call in ``_evaluate_at_points``, which bounds its memory use
+_POINTS_PER_CALL = 1024
+
+
+def _evaluate_at_points(
+    function: casadi.Function,
+    times: npt.NDArray[np.float64],
+    states: npt.NDArray[np.float64],
+    *constants,
+) -> npt.NDArray[np.float64]:
+    """Evaluate ``function(t, y, *constants)`` at each of several points.
+
+    Parameters
+    ----------
+    function : casadi.Function
+        A function of a time, a state vector and ``constants``, with one output.
+    times : numpy.ndarray
+        The times, ``(n_points,)``.
+    states : numpy.ndarray
+        The states at ``times``, ``(n_states, n_points)``.
+    *constants
+        The remaining arguments, the same at every point.
+
+    Returns
+    -------
+    numpy.ndarray
+        The output at each point, side by side: ``(n_rows, n_columns * n_points)``.
+    """
+    times = np.asarray(times, dtype=np.float64).reshape(1, -1)
+    n_points = times.shape[1]
+    if n_points == 0:
+        return np.zeros((function.size1_out(0), 0))
+    mapped = {}
+    outputs = []
+    for start in range(0, n_points, _POINTS_PER_CALL):
+        stop = min(start + _POINTS_PER_CALL, n_points)
+        if stop - start not in mapped:
+            mapped[stop - start] = function.map(stop - start)
+        output = mapped[stop - start](
+            times[:, start:stop], states[:, start:stop], *constants
+        )
+        # Much faster than numpy's conversion of a CasADi matrix; column-major
+        values = np.array(output.elements())
+        outputs.append(values.reshape(output.size2(), output.size1()).T)
+    return np.hstack(outputs)
 
 
 def _sensitivity_scales(inputs_dict: dict, sensitivity_names: list[str]) -> np.ndarray:
@@ -1476,7 +1522,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         numpy.ndarray
             ``y'``, ``(n_states, n_points)``.
         """
-        return evaluate_at_points(
+        return _evaluate_at_points(
             self._setup["time_sensitivity_fcns"]["state_time_derivative"],
             times,
             states,
@@ -2150,8 +2196,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
         new_sol._y0 = solution._y0
         new_sol._y0_sensitivities = solution._y0_sensitivities
         new_sol._y_event_sensitivities = solution._y_event_sensitivities
-        new_sol._t_event_sensitivities = solution._t_event_sensitivities
-        new_sol._t_end_sensitivities = solution._t_end_sensitivities
+        new_sol._t_event_sensitivities = solution.t_event_sensitivities
+        new_sol._t_end_sensitivities = solution._from_end_segment(
+            "_t_end_sensitivities"
+        )
         new_sol._all_time_sensitivities = solution._all_time_sensitivities
 
         new_sol.solve_time = solution.solve_time
