@@ -154,7 +154,8 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     const bool wrms_converged = delnorm <= epsNewt_;
     const bool within_step_tol = wrms_converged && delnorm <= step_tol_;
 
-    if (wrms_converged && !within_step_tol && iter > 0 && res_norm >= prev_res_norm) {
+    if (wrms_converged && !within_step_tol && iter > 0 && res_norm >= prev_res_norm &&
+        prev_full_step_finite) {
       RevertAndApply(SUN_RCONST(0.0));
       last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
       last_num_iterations_ = iter + 1;
@@ -204,6 +205,7 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
       converged = true;
     }
     res_norm = trial_norm;
+    final_res_norm_ = trial_norm;
   }
 
   if (converged) {
