@@ -2,7 +2,9 @@
 
 #include "Expressions/Rust/RustFunctions.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -298,10 +300,14 @@ StandaloneNewtonSolver::solve_batch(
 
   for (int i = 0; i < n_times; i++) {
     NonlinearResult result = solver_.solve_single(t_eval(i), y_work_.data());
-    if (!nonlinear_success(result))
-      return {false, std::move(out)};
     std::memcpy(out_data + i * n_vars_, y_work_.data(),
                 n_vars_ * sizeof(sunrealtype));
+    if (!nonlinear_success(result)) {
+      // The batch stops here, so the later times have no solution
+      std::fill(out_data + (i + 1) * n_vars_, out_data + n_times * n_vars_,
+                std::numeric_limits<sunrealtype>::quiet_NaN());
+      return {false, std::move(out)};
+    }
   }
 
   return {true, std::move(out)};

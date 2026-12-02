@@ -482,6 +482,20 @@ class TestStandaloneNewtonSolver:
         ok, _ = solver.solve_batch(t_eval, y0, empty_p)
         assert not ok
 
+    def test_solve_batch_failure_returns_the_failed_iterate(self):
+        """A NaN guess fails at the first time, which keeps the guess, and the
+        unsolved later times are NaN."""
+        solver = _build_solver(*_make_root_fns())
+
+        ok, y_mat = solver.solve_batch(
+            np.array([0.0, 1.0, 2.0], dtype=np.float64),
+            np.array([-1.0], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert not ok
+        np.testing.assert_array_equal(y_mat[:, 0], [-1.0])
+        assert np.isnan(y_mat[:, 1:]).all()
+
     def test_solve_batch_single_time(self, scalar_solver):
         """Batch with one time point should match single solve."""
         t_eval = np.array([0.0], dtype=np.float64)
