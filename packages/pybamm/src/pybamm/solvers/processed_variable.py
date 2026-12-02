@@ -5,7 +5,11 @@ import numpy as np
 
 import pybamm
 from pybamm.solvers.grid_interpolation import RectilinearGrid
-from pybamm.solvers.variable_observer import as_observer
+from pybamm.solvers.variable_observer import (
+    as_observer,
+    fill_gaps,
+    pack_sensitivity_dict,
+)
 
 from .base_processed_variable import BaseProcessedVariable
 
@@ -52,15 +56,18 @@ class ProcessedVariable(BaseProcessedVariable):
         just a :class:`pybamm.Variable`.
         When evaluated, returns an array of size (m,n)
     observer : :class:`pybamm.solvers.variable_observer.VariableObserver`
-        Evaluates the variable's per-sub-solution leaves. A bare list of
-        :class:`casadi.Function` is accepted and wrapped in a
-        :class:`CasadiObserver`, one function per sub-solution. Passing it as
-        ``base_variables_casadi`` is deprecated.
+        Evaluates the variable's per-sub-solution leaves, which for a time
+        integral are its integrand's. A bare list of :class:`casadi.Function` is
+        accepted and wrapped in a :class:`CasadiObserver`, one function per
+        sub-solution. Passing it as ``base_variables_casadi`` is deprecated.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
-        Not none if the variable is to be time-integrated (default is None)
+        Not none if the variable holds a time integral (default is None)
     """
+
+    # Default for a variable pickled before its time integral kept its terms
+    _terms_with_sensitivities = None
 
     @_deprecated_leaves_keyword
     def __init__(
@@ -98,6 +105,7 @@ class ProcessedVariable(BaseProcessedVariable):
 
         # Sensitivity starts off uninitialized, only set when called
         self._sensitivities = None
+        self._terms_with_sensitivities = None
         self.all_solution_sensitivities = solution._all_sensitivities
 
         # Store time
@@ -142,9 +150,12 @@ class ProcessedVariable(BaseProcessedVariable):
         if self.entries_raw_initialized:
             return
 
+        if self.time_integral is not None:
+            self.time_integral.warn_times_after_end(self._name, self.t_pts[-1])
         entries = self.observe_raw()
 
-        t = self.t_pts
+        # A time integral holds one value per entry, at the final time
+        t = self.t_pts if self.time_integral is None else self.t_pts[-1:]
         entries_for_interp, coords = self._interp_setup(entries, t)
 
         self._entries_raw = entries
@@ -154,11 +165,20 @@ class ProcessedVariable(BaseProcessedVariable):
     def observe_and_interp(self, t, fill_value):
         """
         Interpolate the variable at the given time points and y values.
-        t must be a sorted array of time points.
+        t must be a sorted array of time points. Times between sub-solutions
+        are placed as :meth:`_resolve_gaps` describes.
         """
-
-        entries = self._observe_hermite(t)
-        processed_entries = self._observe_postfix(entries, t)
+        t, in_gap = self._resolve_gaps(t)
+        if in_gap is None:
+            processed_entries = self._observe_postfix(self._observe_hermite(t), t)
+        else:
+            processed_entries = np.empty(self._shape(t))
+            covered = ~in_gap
+            if covered.any():
+                t_covered = t[covered]
+                processed_entries[..., covered] = self._observe_postfix(
+                    self._observe_hermite(t_covered), t_covered
+                )
 
         tf = self.t_pts[-1]
         if t[-1] > tf and fill_value != "extrapolate":
@@ -166,12 +186,35 @@ class ProcessedVariable(BaseProcessedVariable):
             idx = np.searchsorted(t, tf, side="right")
             processed_entries[..., idx:] = fill_value
 
-        return processed_entries
+        return fill_gaps(processed_entries, in_gap, fill_value)
+
+    def _resolve_gaps(self, t):
+        """Place times that fall between the variable's sub-solutions.
+
+        A time in a round-off gap, as left around a discontinuity, takes the
+        value at the end of the earlier sub-solution (the left limit); one in a
+        longer gap, as left by ``save_at_cycles``, has no value.
+
+        Parameters
+        ----------
+        t : numpy.ndarray
+            Query times.
+
+        Returns
+        -------
+        t : numpy.ndarray
+            The times, with those in round-off gaps moved.
+        in_gap : numpy.ndarray of bool or None
+            Which times lie in a longer gap, or None if none do.
+        """
+        return self._observer.resolve_gaps(self, t)
 
     def observe_raw(self):
         """
         Evaluate the base variable at the given time points and y values.
         """
+        if self.time_integral is not None:
+            return self._observe_time_integral()
         t = self.t_pts
         return self._observe_postfix(self._observe_raw(), t)
 
@@ -179,6 +222,108 @@ class ProcessedVariable(BaseProcessedVariable):
     def has_t_additive(self) -> bool:
         """Whether ``t_pts`` includes times without stored states."""
         return len(self.t_pts) != sum(len(t) for t in self.all_ts)
+
+    def _observe_time_integral(self):
+        """The time integral's value, shaped like the variable at one time."""
+        t, integrand = self._time_integral_samples()
+        value = self.time_integral.postfix(integrand.T, t, self.all_inputs[0])
+        return value.reshape(self._shape(self.t_pts[-1:]))
+
+    def _time_integral_samples(self):
+        """The sample times, and the integrand at each of them as a column.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If a discrete time falls in a gap between sub-solutions, or is not a
+            solution time and the solution has no Hermite interpolation data.
+        """
+        time_integral = self.time_integral
+        self._check_time_integral_gaps()
+        indices = time_integral.sample_indices(self.t_pts)
+        if indices is not None:
+            return self.t_pts[indices], self._observe_raw()[:, indices]
+        if not self.hermite_interpolation:
+            raise pybamm.SolverError(
+                time_integral.missing_times_message(self._name, self.t_pts)
+            )
+        # Interpolate the summand to the discrete times the solver did not stop
+        # at, taking the left limit at one in a round-off gap as other reads do
+        t = time_integral.sample_times(self.t_pts)
+        return t, self._observe_hermite(self._resolve_gaps(t)[0])
+
+    def _check_time_integral_gaps(self):
+        """Raise if a discrete time falls in a gap between sub-solutions."""
+        time_integral = self.time_integral
+        if time_integral.method == "continuous":
+            return
+        t = time_integral.sample_times(self.t_pts)
+        in_gap = self._resolve_gaps(t)[1]
+        if in_gap is not None:
+            raise pybamm.SolverError(
+                time_integral.gap_times_message(self._name, t[in_gap])
+            )
+
+    def _time_integral_terms(self, integrand_sensitivities=None):
+        """The terms the time integral adds up, with sensitivities if given."""
+        time_integral = self.time_integral
+        positions = None
+        if time_integral.method == "discrete":
+            positions = time_integral.sample_positions(self.t_pts)
+        if integrand_sensitivities is None:
+            t, integrand = self._time_integral_samples()
+            return time_integral.terms(integrand.T, t, positions=positions)
+        self._check_time_integral_gaps()
+        t_pts = self.t_pts
+        indices = time_integral.checked_sample_indices(self._name, t_pts)
+        n_params = integrand_sensitivities.shape[1]
+        # Rows are time-major: one block of the integrand's entries per time
+        rows = integrand_sensitivities.reshape(len(t_pts), -1, n_params)[indices]
+        return time_integral.terms(
+            self._observe_raw()[:, indices].T,
+            t_pts[indices],
+            rows,
+            self.sensitivity_names,
+            positions,
+        )
+
+    def _time_integral_sensitivities(self, integrand_sensitivities):
+        """The time integral's ``"all"`` sensitivities, from its integrand's."""
+        # Kept for as_computed, which joins these terms rather than their sum
+        self._terms_with_sensitivities = self._time_integral_terms(
+            integrand_sensitivities
+        )
+        return self.time_integral.sensitivities_from_terms(
+            self._name, self._terms_with_sensitivities, self.all_inputs[0]
+        )
+
+    def _terms_for_computed(self):
+        """The time integral's terms, with sensitivities if the solve has them."""
+        if not (self.all_solution_sensitivities and len(self.all_inputs[0])):
+            return self._time_integral_terms()
+        if self._terms_with_sensitivities is None:
+            self.initialise_sensitivity_explicit_forward()
+        return self._terms_with_sensitivities
+
+    @property
+    def _leaf_expressions(self):
+        """Each segment's expression the leaves evaluate: a time integral's integrand."""
+        if self.time_integral is None:
+            return self.base_variables
+        find_sum_node = pybamm.ProcessedVariableTimeIntegral.find_sum_node
+        # A variable pickled by 26.11 or earlier holds the integrands themselves
+        return [
+            variable
+            if (sum_node := find_sum_node(variable)) is None
+            else sum_node.child
+            for variable in self.base_variables
+        ]
+
+    def _leaf_shape(self, t):
+        """The shape the leaves are observed in: a time integral's integrand, flat."""
+        if self.time_integral is None:
+            return self._shape(t)
+        return [int(self.time_integral.sum_node.size), len(t)]
 
     def _observe_raw(self):
         # Hermite interpolation fills in the times without stored states
@@ -237,6 +382,23 @@ class ProcessedVariable(BaseProcessedVariable):
         R=None,
         fill_value=np.nan,
     ):
+        if self.time_integral is not None:
+            # A time integral has one value for the whole solution, whatever t is
+            self.initialise()
+            if all(arg is None for arg in (x, r, y, z, R)):
+                return self._entries_raw
+            return self._interpolate(
+                self._entries_for_interp_raw,
+                self._grid_raw,
+                None,
+                x,
+                r,
+                y,
+                z,
+                R,
+                fill_value,
+            )
+
         # Check to see if we are interpolating exactly onto the raw solution time points
         t_observe, observe_raw = self._check_observe_raw(t)
 
@@ -258,6 +420,7 @@ class ProcessedVariable(BaseProcessedVariable):
         grid_interp = spatial_interp or not hermite_time_interp
 
         if grid_interp:
+            in_gap = None
             if hermite_time_interp:
                 # Already interpolated in time
                 t = None
@@ -266,21 +429,24 @@ class ProcessedVariable(BaseProcessedVariable):
             else:
                 self.initialise()
                 entries_for_interp, grid = self._entries_for_interp_raw, self._grid_raw
+                if not observe_raw and t is not None and np.ndim(t) <= 1:
+                    # Linear interpolation would bridge gaps between sub-solutions
+                    t, in_gap = self._resolve_gaps(t)
+                    if np.ndim(t) == 0:
+                        t = float(t)
 
-            if self.time_integral is None:
-                processed_entries = self._interpolate(
-                    entries_for_interp,
-                    grid,
-                    t,
-                    x,
-                    r,
-                    y,
-                    z,
-                    R,
-                    fill_value,
-                )
-            else:
-                processed_entries = entries_for_interp
+            processed_entries = self._interpolate(
+                entries_for_interp,
+                grid,
+                t,
+                x,
+                r,
+                y,
+                z,
+                R,
+                fill_value,
+            )
+            processed_entries = fill_gaps(processed_entries, in_gap, fill_value)
         else:
             processed_entries = entries
 
@@ -334,16 +500,6 @@ class ProcessedVariable(BaseProcessedVariable):
             t_observe (np.ndarray): time points to observe
             observe_raw (bool): True if observing the raw data
         """
-        # if this is a time integral variable, t must be None and we observe either the
-        # data times (for a discrete sum) or the solution times (for a continuous sum)
-        if self.time_integral is not None:
-            if self.time_integral.method == "discrete":
-                # discrete sum should be observed at the discrete times
-                t = self.time_integral.discrete_times
-            else:
-                # assume we can do a sufficiently accurate trapezoidal integration at t_pts
-                t = self.t_pts
-
         observe_raw = (t is None) or (
             np.asarray(t).size == len(self.t_pts) and np.all(t == self.t_pts)
         )
@@ -357,7 +513,8 @@ class ProcessedVariable(BaseProcessedVariable):
         else:
             t_observe = t
 
-        if t_observe[0] < self.t_pts[0]:
+        # The earliest time, which need not be the first
+        if np.min(t_observe) < self.t_pts[0]:
             raise ValueError(
                 "The interpolation points must be greater than or equal to the initial solution time"
             )
@@ -409,7 +566,13 @@ class ProcessedVariable(BaseProcessedVariable):
 
     def initialise_sensitivity_explicit_forward(self):
         "Set up the sensitivity dictionary"
-        self._sensitivities = self._observer.sensitivities(self)
+        sensitivities = self._observer.sensitivities(self)
+        if self.time_integral is not None:
+            sensitivities = pack_sensitivity_dict(
+                self._time_integral_sensitivities(np.asarray(sensitivities["all"])),
+                self.sensitivity_names,
+            )
+        self._sensitivities = sensitivities
 
     def _is_discrete_time_method(self):
         """Check if using discrete time integral method"""
@@ -428,7 +591,11 @@ class ProcessedVariable(BaseProcessedVariable):
         with output variables in the solver.
         """
         sensitivities = self._sensitivities
-        if sensitivities is None and self.all_solution_sensitivities:
+        if (
+            sensitivities is None
+            and self.all_solution_sensitivities
+            and self.time_integral is None
+        ):
             sensitivities = self.sensitivities
 
         def _stub_solution(self):
@@ -458,18 +625,21 @@ class ProcessedVariable(BaseProcessedVariable):
                 self.t_pts,
             )
 
+        terms, read_error = None, None
         if self.time_integral is None:
             # Rows as an output_variables solve returns them: before per-class reordering
             observed = self._observe_raw()
             base_data = [observed.reshape(-1, len(self.t_pts), order="F").T]
-        elif isinstance(self, ProcessedVariable0D):
-            # output_variables stores a time integral as its single summed value
-            base_data = [self.entries]
         else:
-            raise NotImplementedError(
-                f"Variable {self._name!r}: as_computed() does not support time "
-                "integrals of spatially varying variables."
-            )
+            # output_variables keeps a time integral as the terms it adds up, and
+            # reads its value and sensitivities from them
+            base_data = []
+            sensitivities = None
+            try:
+                terms = self._terms_for_computed()
+            except pybamm.SolverError as error:
+                # Raise on read, as an output_variables solve's variable would
+                read_error = (pybamm.SolverError, str(error))
 
         cpv = pybamm.ProcessedVariableComputed(
             self.base_variables,
@@ -477,6 +647,9 @@ class ProcessedVariable(BaseProcessedVariable):
             base_data,
             _stub_solution(self),
             time_integral=self.time_integral,
+            name=self._name,
+            read_error=read_error,
+            time_integral_terms=terms,
         )
 
         # add sensitivities if they exist
@@ -503,13 +676,6 @@ class ProcessedVariable0D(ProcessedVariable):
             observer,
             solution,
             time_integral=time_integral,
-        )
-
-    def _observe_postfix(self, entries, t):
-        if self.time_integral is None:
-            return entries
-        return self.time_integral.postfix(
-            entries, self.t_pts, self.all_inputs_stacked[0]
         )
 
     def _interp_setup(self, entries, t):

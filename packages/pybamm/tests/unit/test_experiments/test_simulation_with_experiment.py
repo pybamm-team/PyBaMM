@@ -1348,15 +1348,12 @@ class TestSimulationExperiment:
         )
         assert solution["Voltage [V]"](solution.t).shape == solution.t.shape
 
-        # The steps' sums cannot be joined, so only reading the variable raises
-        sum_of_squares = solution["Voltage sum of squares [V2]"]
-        match = r"ExplicitTimeIntegral"
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.entries
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares()
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.sensitivities
+        # The steps' sums join; 1800 s is after the experiment ends
+        np.testing.assert_allclose(
+            solution["Voltage sum of squares [V2]"](),
+            full_solution["Voltage sum of squares [V2]"](),
+            rtol=1e-6,
+        )
 
     def test_run_experiment_output_variables_repeated_step(self):
         # Repeated steps share one built model, which the second step solves again
