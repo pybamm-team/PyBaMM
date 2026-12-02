@@ -213,6 +213,23 @@ class TestCitations:
         assert "Sulzer2019physical" in citations._papers_to_cite
         assert "Sulzer2019physical" in citations._citation_tags
 
+    def test_richardson_2021(self):
+        # only models that compute the heat of mixing cite it
+        citations = pybamm.citations
+
+        citations._reset()
+        pybamm.lithium_ion.SPM()
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped", "particle": "uniform profile"})
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert "Richardson2021" in citations._papers_to_cite
+        assert "Richardson2021" in citations._citation_tags
+
     def test_timms_2021(self):
         # Test that calling relevant bits of code adds the right paper to citations
         citations = pybamm.citations
