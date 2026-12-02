@@ -29,6 +29,17 @@ from .controls import (
 )
 
 
+def _check_keyword_has_value(text):
+    """Raise if the step string ends with a "for" or "until" that has nothing after it."""
+    if text.endswith((" for", " until")):
+        keyword = text.split()[-1]
+        raise ValueError(
+            f"'{keyword}' must be followed by a "
+            f"{'duration' if keyword == 'for' else 'condition'}, e.g. "
+            "'Charge at 1 C for 1 hour or until 4.2 V'."
+        )
+
+
 def string(text, **kwargs):
     """
     Create a step from a string.
@@ -67,26 +78,22 @@ def string(text, **kwargs):
     text = " ".join(text.split())
 
     # extract period, e.g. "Charge at 1 C for 1 hour (1 minute period)"
-    if "period" in text:
+    if "period" in text.lower():
+        match = re.fullmatch(
+            r"(.*?) ?\( ?([^()]+?) period ?\)", text, flags=re.IGNORECASE
+        )
+        if match is None or text.lower().count("period") > 1:
+            raise ValueError(
+                "The period must be given once, in brackets at the end of the "
+                "string, e.g. 'Charge at 1 C for 1 hour (1 minute period)'."
+            )
         if "period" in kwargs:
             raise ValueError(
                 "Period cannot be specified both as a keyword argument "
                 "and in the string"
             )
-        match = re.fullmatch(r"(.*?) ?\( ?([^()]+?) period ?\)", text)
-        if match is None or text.count("period") > 1:
-            raise ValueError(
-                "The period must be given once, in brackets at the end of the "
-                "string, e.g. 'Charge at 1 C for 1 hour (1 minute period)'."
-            )
         text, kwargs["period"] = match.groups()
-    # "for" or "until" with nothing after it
-    if text.endswith((" for", " until")):
-        raise ValueError(
-            f"'{text.split()[-1]}' must be followed by a "
-            f"{'duration' if text.endswith(' for') else 'condition'}, e.g. "
-            "'Charge at 1 C for 1 hour or until 4.2 V'."
-        )
+    _check_keyword_has_value(text)
     # extract termination condition based on "until" keyword
     if " until " in text:
         if text.count(" until ") > 1:
@@ -103,6 +110,8 @@ def string(text, **kwargs):
             )
         # sometimes we use "or until" instead of "until", so remove "or"
         text = text.replace(" or", "")
+        # e.g. "Charge at 1 C for until 4.2 V" leaves a bare "for" here
+        _check_keyword_has_value(text)
     else:
         termination = None
 
