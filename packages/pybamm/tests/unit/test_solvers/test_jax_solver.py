@@ -121,7 +121,7 @@ class TestJaxSolver:
             grad_solve = jax.jit(jax.grad(solve_model))
             grad = grad_solve(rate)
 
-            assert grad == pytest.approx(grad_num, abs=0.1)
+            np.testing.assert_allclose(grad, grad_num, rtol=0, atol=0.1)
 
     def test_solver_only_works_with_jax(self):
         model = pybamm.BaseModel()
