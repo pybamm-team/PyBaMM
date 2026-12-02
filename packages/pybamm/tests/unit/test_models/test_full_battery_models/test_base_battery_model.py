@@ -42,7 +42,7 @@ PRINT_OPTIONS_OUTPUT = """\
 'dimensionality': 0 (possible: [0, 1, 2, 3])
 'electrolyte conductivity': 'default' (possible: ['default', 'full', 'leading order', 'composite', 'integrated'])
 'exchange-current density': 'single' (possible: ['single', 'current sigmoid'])
-'heat of mixing': 'false' (possible: ['false', 'true'])
+'heat of mixing': 'true' (possible: ['false', 'true'])
 'hydrolysis': 'false' (possible: ['false', 'true'])
 'intercalation kinetics': 'symmetric Butler-Volmer' (possible: ['symmetric Butler-Volmer', 'asymmetric Butler-Volmer', 'linear', 'Marcus', 'Marcus-Hush-Chidsey', 'coupled ion-electron transfer', 'MSMR'])
 'interface utilisation': 'full' (possible: ['full', 'constant', 'current-driven'])
@@ -634,6 +634,44 @@ class TestBaseBatteryModel:
 
 
 class TestLegacyDependentDefaults:
+    def test_heat_of_mixing_default(self):
+        assert BatteryModelOptions({})["heat of mixing"] == "true"
+        msmr = {
+            "open-circuit potential": "MSMR",
+            "particle": "MSMR",
+            "intercalation kinetics": "MSMR",
+            "number of MSMR reactions": ("6", "4"),
+        }
+        assert BatteryModelOptions(msmr)["heat of mixing"] == "false"
+        msmr_positive = {
+            "open-circuit potential": ("single", "MSMR"),
+            "particle": ("Fickian diffusion", "MSMR"),
+            "intercalation kinetics": ("symmetric Butler-Volmer", "MSMR"),
+            "number of MSMR reactions": ("none", "4"),
+        }
+        assert BatteryModelOptions(msmr_positive)["heat of mixing"] == "false"
+        supplied = {**msmr, "heat of mixing": "true"}
+        assert BatteryModelOptions(supplied)["heat of mixing"] == "true"
+
+    @pytest.mark.parametrize(
+        ("options", "warns"),
+        [
+            ({"thermal": "lumped"}, True),
+            ({"calculate heat source for isothermal models": "true"}, True),
+            ({"thermal": "lumped", "heat of mixing": "true"}, False),
+            ({"thermal": "lumped", "heat of mixing": "false"}, False),
+            ({}, False),
+        ],
+    )
+    def test_heat_of_mixing_default_change_warning(self, caplog, options, warns):
+        pybamm.lithium_ion.SPM(options)
+        assert ("'heat of mixing' option now defaults" in caplog.text) == warns
+
+    def test_lead_acid_heat_of_mixing_off(self):
+        assert pybamm.lead_acid.LOQS().options["heat of mixing"] == "false"
+        with pytest.raises(pybamm.OptionError, match="heat of mixing"):
+            pybamm.lead_acid.LOQS({"heat of mixing": "true"})
+
     def test_shorthand_is_not_rewritten(self):
         options = BatteryModelOptions({"SEI": "constant"})
         assert options["SEI"] == "constant"
@@ -892,6 +930,54 @@ class TestElectrodeCompatibility:
                 "SEI": "constant",
             }
         )
+
+    @pytest.mark.parametrize(
+        ("option", "value", "lithium_metal_value"),
+        [
+            ("open-circuit potential", "current sigmoid", "single"),
+            ("open-circuit potential", "one-state hysteresis", "single"),
+            (
+                "open-circuit potential",
+                "one-state differential capacity hysteresis",
+                "single",
+            ),
+            (
+                "intercalation kinetics",
+                "coupled ion-electron transfer",
+                "symmetric Butler-Volmer",
+            ),
+        ],
+    )
+    def test_half_cell_intercalation_scalar(self, option, value, lithium_metal_value):
+        options = BatteryModelOptions({"working electrode": "positive", option: value})
+        assert options[option] == value
+        assert options.negative[option] == lithium_metal_value
+        assert options.positive[option] == value
+        # a full cell is unchanged
+        options = BatteryModelOptions({option: value})
+        assert options.negative[option] == value
+
+    def test_half_cell_lithium_metal_kinetics_still_apply(self):
+        options = BatteryModelOptions(
+            {"working electrode": "positive", "intercalation kinetics": "linear"}
+        )
+        assert options.negative["intercalation kinetics"] == "linear"
+
+    def test_half_cell_intercalation_on_lithium_metal(self):
+        with pytest.raises(
+            pybamm.OptionError,
+            match=r"Option 'intercalation kinetics' at negative is 'coupled "
+            r"ion-electron transfer', which needs an intercalation electrode",
+        ):
+            BatteryModelOptions(
+                {
+                    "working electrode": "positive",
+                    "intercalation kinetics": (
+                        "coupled ion-electron transfer",
+                        "coupled ion-electron transfer",
+                    ),
+                }
+            )
 
     def test_sei_on_cracks_requires_cracking_per_electrode(self):
         with pytest.raises(
