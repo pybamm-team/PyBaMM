@@ -130,11 +130,18 @@ class Interpolant(pybamm.Function):
         if ndim == 1:
             x1 = x[0]
             if interpolator == "linear" and _num_derivatives > 0:
+                if np.any(np.diff(x1) == 0):
+                    raise ValueError(
+                        "Cannot differentiate a linear interpolant with repeated "
+                        "x values: the slope across a repeated knot is undefined"
+                    )
                 # interp1d cannot be differentiated, so use the equivalent degree-1
                 # spline; a second derivative is zero, so differentiate zero data
                 data = y if _num_derivatives == 1 else np.zeros_like(y)
-                interpolating_function = interpolate.make_interp_spline(x1, data, k=1)
-                interpolating_function.extrapolate = extrapolate
+                spline = interpolate.make_interp_spline(x1, data, k=1)
+                interpolating_function = interpolate.BSpline(
+                    spline.t, spline.c, spline.k, extrapolate=extrapolate
+                )
             elif interpolator == "linear":
                 fill_value: float | str | None = (
                     "extrapolate" if extrapolate else np.nan
@@ -448,7 +455,8 @@ class Interpolant(pybamm.Function):
                 f"(y.ndim={self.y.ndim}). {self._RUST_FALLBACK_HINT}"
             )
         (child,) = converted_children
-        if self.interpolator == "linear":
+        # A linear derivative is a piecewise-constant spline, not a linear table
+        if self.interpolator == "linear" and not self._num_derivatives:
             tables = self._linear_tables_to_rust(graph, child)
         else:
             tables = self._spline_tables_to_rust(graph, child)
@@ -478,7 +486,10 @@ class Interpolant(pybamm.Function):
         polynomial :meth:`evaluate` uses."""
         from scipy import interpolate
 
-        polynomial = cast(interpolate.PPoly, self.function)
+        polynomial = self.function
+        if isinstance(polynomial, interpolate.BSpline):
+            polynomial = interpolate.PPoly.from_spline(polynomial)
+        polynomial = cast(interpolate.PPoly, polynomial)
         # Indexed (degree - power, segment, column); scalar y gains a column axis
         coefficients = polynomial.c.reshape(
             polynomial.c.shape[0], polynomial.c.shape[1], -1

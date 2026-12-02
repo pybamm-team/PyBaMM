@@ -507,6 +507,15 @@ class TestInterpolant:
             np.testing.assert_array_equal(second.evaluate(y=y_test).flatten(), 0)
             np.testing.assert_array_equal(np.array(second_casadi(y_test)).flatten(), 0)
 
+    def test_linear_diff_repeated_knots_raises(self):
+        # a repeated knot would make an interval slope divide by zero
+        x = np.array([0.0, 0.5, 0.5, 1.0])
+        child = pybamm.StateVector(slice(0, 1))
+        interp = pybamm.Interpolant(x, np.arange(4.0), child, interpolator="linear")
+        np.testing.assert_allclose(interp.evaluate(y=np.array([0.25])), [[0.5]])
+        with pytest.raises(ValueError, match=r"repeated x values"):
+            interp.diff(child)
+
     def test_processing(self):
         x = np.linspace(0, 1, 200)
         y = pybamm.StateVector(slice(0, 2))
