@@ -333,7 +333,7 @@ class TestCasadiObserverSensitivities:
             sensitivities, _exact_a_u_sensitivity(tau), rtol=1e-6, atol=1e-12
         )
         ((_, chain_rule),) = ObserverCache.of(model).chain_rules.values()
-        assert set(chain_rule._maps) <= {1, 2, 4, 8, 16, 32, 64}
+        assert {size for _, size in chain_rule._maps} <= {1, 2, 4, 8, 16, 32, 64}
 
     def test_later_solves_of_a_model_reuse_its_chain_rules(self):
         model = _input_decay_model()
@@ -361,7 +361,7 @@ class TestCasadiObserverSensitivities:
 
         np.testing.assert_array_equal(sensitivities, np.zeros(5))
         ((_, chain_rule),) = ObserverCache.of(model).chain_rules.values()
-        assert set(chain_rule._maps) == {1, 4}
+        assert {size for _, size in chain_rule._maps} == {1, 4}
         for mapped in chain_rule._maps.values():
             assert mapped.sparsity_out(0).is_dense()
 
