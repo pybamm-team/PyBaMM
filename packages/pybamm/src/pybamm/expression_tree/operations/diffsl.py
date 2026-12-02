@@ -78,10 +78,9 @@ class DiffSLExport:
                     )
                 model = source._built_experiment_model
                 self._has_experiment = True
-                self._step_value_tensors = {
-                    input_name: (control, self._step_value_tensor_name(control))
-                    for control, input_name in source._experiment_value_inputs.items()
-                }
+                self._step_value_tensors = self._name_step_value_tensors(
+                    source._experiment_value_inputs
+                )
         else:
             model = source
 
@@ -414,10 +413,40 @@ class DiffSLExport:
         return n
 
     @staticmethod
-    def _step_value_tensor_name(control: str) -> str:
-        if control == pybamm.Simulation._CURRENT_CONTROL:
-            return DiffSLExport.STEP_VALUE_TENSOR_NAME
-        return DiffSLExport.STEP_VALUE_TENSOR_NAME + to_variable_name(control)
+    def _name_step_value_tensors(
+        value_inputs: dict[str, str],
+    ) -> dict[str, tuple[str, str]]:
+        """
+        Name the tensor that holds the per-step targets of each control.
+
+        Parameters
+        ----------
+        value_inputs : dict[str, str]
+            The per-step value input name of each control, keyed by control name.
+
+        Returns
+        -------
+        dict[str, tuple[str, str]]
+            The control and its tensor name, keyed by value input name.
+        """
+        base = DiffSLExport.STEP_VALUE_TENSOR_NAME
+        tensors = {}
+        # The current keeps the bare name, which no other control can then take
+        used = {base}
+        for control, input_name in value_inputs.items():
+            if control == pybamm.Simulation._CURRENT_CONTROL:
+                tensor_name = base
+            else:
+                stem = base + to_variable_name(control)
+                tensor_name = stem
+                # Distinct controls can share a name once it is sanitised
+                suffix = 1
+                while tensor_name in used:
+                    suffix += 1
+                    tensor_name = f"{stem}{suffix}"
+            used.add(tensor_name)
+            tensors[input_name] = (control, tensor_name)
+        return tensors
 
     def _step_target_values(
         self, sim: pybamm.Simulation, step: pybamm.step.BaseStep

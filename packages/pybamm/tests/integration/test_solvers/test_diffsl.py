@@ -379,6 +379,63 @@ class TestDiffSLExport:
         np.testing.assert_allclose(voltage_pybamm, voltage_diffsol, rtol=2e-3)
 
     @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_experiment_with_control_steps(self):
+        import pydiffsol as ds
+
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heating power [W]")
+        cooling = pybamm.Parameter("Cooling power [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 100, "Cooling power [W]": 5}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 0, "Cooling power [W]": 7}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heating power [W]": 0, "Cooling power [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+
+        output_variable = "Temperature [K]"
+        exporter = pybamm.DiffSLExport(sim)
+        diffsl_code = exporter.to_diffeq(outputs=[output_variable])
+        ds_inputs = exporter.map_inputs({}, outputs=[output_variable])
+        ode = ds.Ode(
+            diffsl_code,
+            matrix_type=ds.faer_sparse,
+            scalar_type=ds.f64,
+            linear_solver=ds.lu,
+            ode_solver=ds.bdf,
+        )
+        ode.rtol = 1e-8
+        ode.atol = 1e-10
+
+        t_interp = np.linspace(0, 30, 31)
+        diffsol_solution = ode.solve_dense(ds_inputs, t_interp)
+        temperature_diffsol = diffsol_solution.ys.flatten()
+
+        # 95 W for 10 s, then -7 W for 20 s, into a heat capacity of 1000 J/K
+        ts = diffsol_solution.ts
+        temperature_exact = 300 + np.where(
+            ts <= 10, 0.095 * ts, 0.95 - 0.007 * (ts - 10)
+        )
+        np.testing.assert_allclose(temperature_diffsol, temperature_exact, rtol=1e-6)
+        temperature_pybamm = sim.solve()[output_variable](ts)
+        np.testing.assert_allclose(temperature_diffsol, temperature_pybamm, rtol=1e-6)
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
     def test_interpolant_solve_matches_pybamm(self):
         import pydiffsol as ds
 

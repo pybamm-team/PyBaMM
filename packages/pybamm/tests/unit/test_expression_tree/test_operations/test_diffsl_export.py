@@ -660,6 +660,40 @@ class TestDiffSLExport:
         assert "experimentstepvalue" not in export
         assert "in_i" not in export
 
+    def test_unified_experiment_control_names_that_sanitise_alike(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heat in [W]")
+        cooling = pybamm.Parameter("Heat-in [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heat in [W]": 1, "Heat-in [W]": 2}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heat in [W]": 3, "Heat-in [W]": 4}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heat in [W]": 0, "Heat-in [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        # Both controls sanitise to "heatinw" but keep their own targets
+        assert "constantStepTargetValueheatinw_i {\n  1,\n  3,\n}" in export
+        assert "constantStepTargetValueheatinw2_i {\n  2,\n  4,\n}" in export
+        assert "constantStepTargetValueheatinw_i[N]" in export
+        assert "constantStepTargetValueheatinw2_i[N]" in export
+
     def test_unified_experiment_step_value_tensor_values(self):
         experiment = pybamm.Experiment(
             [
