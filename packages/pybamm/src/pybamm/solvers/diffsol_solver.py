@@ -10,6 +10,7 @@ import pybamm
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.idaklu_solver import _state_sensitivities
 from pybamm.solvers.observation import OutputAssembly
+from pybamm.solvers.rust_lowering import RustModelLowering
 
 # Native handles and set-up products that the next set_up() rebuilds
 _REBUILDABLE_STATE_KEYS = (
@@ -293,11 +294,29 @@ class DiffsolSolver(pybamm.BaseSolver):
                 f"{error} DiffsolSolver solves Rust models only, so use "
                 "pybamm.IDAKLUSolver for this model."
             ) from error
+        if ics_only:
+            return base_set_up_return
 
+        # The base set-up compiled the model and bound its evaluators
+        compiled = RustModelLowering.current(model).compiled
+        self._set_up_rust_integrator(model, compiled)
         return base_set_up_return
 
-    def _prepare_integrator(self, model, compiled):
-        """Prepare the diffsol integrator over the model's ``CompiledModel``."""
+    def _check_and_prepare_model_inplace(self, model):
+        super()._check_and_prepare_model_inplace(model)
+        # Checked here, before set-up converts or compiles the model's equations
+        self._check_atol_type(getattr(model, "atol", self.atol), model)
+
+    def _set_up_rust_integrator(self, model, compiled):
+        """Prepare the diffsol integrator over the model's ``CompiledModel``.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model, with ``convert_to_format='rust'``.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
         from pybamm.rust import PreparedSolver
 
         try:

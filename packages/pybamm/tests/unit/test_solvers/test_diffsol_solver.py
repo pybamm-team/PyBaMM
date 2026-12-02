@@ -13,6 +13,7 @@ from hypothesis import given
 
 import pybamm
 from pybamm.solvers.observation import _native_segments
+from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import NativeObserver
 from tests.shared import get_broken_input_model as _broken_input_model
 from tests.strategies import solve_settings
@@ -680,7 +681,7 @@ class TestDiffsolSolverOptions:
 
         solver.rtol = -1e-6
         with pytest.raises(pybamm.SolverError, match=r"not a valid tolerance"):
-            solver._prepare_integrator(model, other._rust_model)
+            solver._set_up_rust_integrator(model, other._rust_model)
 
         now = (solver._rust_model, solver._prepared_solver, solver._output_assembly)
         assert all(got is want for got, want in zip(now, kept, strict=True))
@@ -1061,6 +1062,12 @@ class TestPerStateAtol:
         solver = solver_class(atol=np.full(3, 1e-6))
         with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
             solver.solve(_two_scale_model(), np.linspace(0, 1, 5))
+
+    def test_a_wrong_width_atol_is_refused_before_anything_compiles(self, solver_class):
+        model = _two_scale_model()
+        with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
+            solver_class(atol=np.full(3, 1e-6)).set_up(model)
+        assert RustModelLowering.current(model) is None
 
     @pytest.mark.parametrize(
         ("bad_atol", "message"),
