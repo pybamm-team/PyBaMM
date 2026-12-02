@@ -139,18 +139,12 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     }
 
     delnorm = WrmsNorm(delta_.data());
+    // Converges after the line search, once the full step leaves the residual finite
+    const bool within_step_tol = delnorm <= epsNewt_ && delnorm <= step_tol_;
 
     if (delnorm <= epsNewt_) {
       converged = true;
-      if (delnorm <= step_tol_) {
-        SaveIterate();
-        RevertAndApply(SUN_RCONST(1.0));
-        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
-        last_num_iterations_ = iter + 1;
-        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
-        return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
-      }
-      if (iter > 0 && res_norm >= prev_res_norm) {
+      if (!within_step_tol && iter > 0 && res_norm >= prev_res_norm) {
         RevertAndApply(SUN_RCONST(0.0));
         last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
         last_num_iterations_ = iter + 1;
@@ -172,7 +166,8 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
       trial_norm = EvalResidualAndNorm(t);
       if (trial_norm <= (SUN_RCONST(1.0) - alpha * SUN_RCONST(0.5)) * res_norm)
         break;
-      if (alpha * delnorm <= step_tol_)
+      // However small, a NaN trial step must keep halving
+      if (std::isfinite(trial_norm) && alpha * delnorm <= step_tol_)
         break;
       alpha *= SUN_RCONST(0.5);
     }
@@ -184,6 +179,14 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
       last_num_iterations_ = iter + 1;
       if (log_) log_->log_newton_failed(iter + 1, res_norm, last_message_.c_str());
       return NonlinearResult::NONFINITE_RESIDUAL;
+    }
+
+    // A cut step stops short of the point the step tolerance vouches for
+    if (within_step_tol && alpha == SUN_RCONST(1.0)) {
+      last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
+      return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
     }
   }
 

@@ -67,17 +67,27 @@ def _make_3x3_linear_fns():
     )
 
 
-def _make_square_root_fns():
-    """F(y) = sqrt(y) - 0.1, J = 1 / (2 sqrt(y)). Root at y = 0.01, NaN for y < 0."""
+def _make_root_fns(degree=2, offset=0.1):
+    """F(y) = y^(1/degree) - offset. Root at y = offset^degree, NaN for y < 0."""
     t = casadi.SX.sym("t")
     y = casadi.SX.sym("y")
     p = casadi.SX.sym("p", 0)
-    res = casadi.sqrt(y) - 0.1
+    res = y ** (1 / degree) - offset
     jac_expr = casadi.jacobian(res, y)
     return (
         casadi.Function("res", [t, y, p], [res]),
         casadi.Function("newton_jac", [t, y, p], [jac_expr]),
     )
+
+
+# IDAKLUSolver's default atol, rtol, newton_step_tol and
+# nonlinear_convergence_coefficient_ic
+_IDAKLU_TOLERANCES = {
+    "atol": [1e-6],
+    "rtol": 1e-4,
+    "step_tol": 1e-4,
+    "eps_newt": 0.0033,
+}
 
 
 @pytest.fixture(scope="module")
@@ -226,7 +236,7 @@ class TestStandaloneNewtonSolver:
     @pytest.mark.parametrize("use_sparse", [False, True])
     def test_backtracks_from_a_nan_residual(self, use_sparse):
         """The full step from y = 1 lands on y = -0.8, where sqrt(y) is NaN."""
-        solver = _build_solver(*_make_square_root_fns(), use_sparse=use_sparse)
+        solver = _build_solver(*_make_root_fns(), use_sparse=use_sparse)
 
         success, y_sol = solver.solve(
             0.0,
@@ -236,8 +246,58 @@ class TestStandaloneNewtonSolver:
         assert success
         np.testing.assert_allclose(y_sol, [0.01], rtol=1e-8)
 
+    def test_a_step_within_tolerance_into_the_nan_region_is_cut(self):
+        """The full step from y = 1e-12 is below step_tol, but lands on y = -8e-13."""
+        solver = _build_solver(*_make_root_fns(offset=1e-7), **_IDAKLU_TOLERANCES)
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([1e-12], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert success
+        np.testing.assert_array_less(0.0, y_sol)
+
+    def test_a_nan_trial_below_step_tol_keeps_halving(self):
+        """From y = 5e-11 the full and half steps are NaN, and the quarter step is
+        the first finite one, though the half step is already below step_tol."""
+        solver = _build_solver(
+            *_make_root_fns(degree=4, offset=1e-3), **_IDAKLU_TOLERANCES
+        )
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([5e-11], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert success
+        np.testing.assert_array_less(0.0, y_sol)
+
+    def test_a_nan_step_after_an_accepted_step_stops_at_that_iterate(self):
+        """The first step is accepted. With no backtracks, the second step's NaN
+        trial, at z < 0, ends the solve at the first iterate, not the guess."""
+        t = casadi.SX.sym("t")
+        y = casadi.SX.sym("y", 2)
+        p = casadi.SX.sym("p", 0)
+        res = casadi.vertcat(y[0] ** 1.5 - 1, casadi.sqrt(y[1]) - y[0])
+        solver = _build_solver(
+            casadi.Function("res", [t, y, p], [res]),
+            casadi.Function("newton_jac", [t, y, p], [casadi.jacobian(res, y)]),
+            max_backtracks=1,
+        )
+        # The first step takes x from 9 to x_newton, leaving z, at x_newton^2, alone
+        x_newton = 9 - 26 / 4.5
+
+        success, y_sol = solver.solve(
+            0.0,
+            np.array([9.0, x_newton**2], dtype=np.float64),
+            np.array([], dtype=np.float64),
+        )
+        assert not success
+        np.testing.assert_allclose(y_sol, [x_newton, x_newton**2], rtol=1e-12)
+
     def test_a_nan_guess_is_returned_unchanged(self):
-        solver = _build_solver(*_make_square_root_fns())
+        solver = _build_solver(*_make_root_fns())
 
         success, y_sol = solver.solve(
             0.0,
@@ -249,7 +309,7 @@ class TestStandaloneNewtonSolver:
 
     def test_an_overflowing_step_stops_at_the_last_finite_iterate(self):
         """A denormal Jacobian overflows the step to inf, so every trial is NaN."""
-        res_fn, _ = _make_square_root_fns()
+        res_fn, _ = _make_root_fns()
         t = casadi.SX.sym("t")
         y = casadi.SX.sym("y")
         p = casadi.SX.sym("p", 0)
