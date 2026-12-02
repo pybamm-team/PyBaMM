@@ -124,6 +124,9 @@ pybind11_add_module(idaklu
         src/pybammsolvers/idaklu_source/Expressions/Base/Expression.hpp
         src/pybammsolvers/idaklu_source/Expressions/Base/ExpressionSet.hpp
         src/pybammsolvers/idaklu_source/Expressions/Base/ExpressionTypes.hpp
+        # IDAKLU expressions - Rust backend (header-only)
+        src/pybammsolvers/idaklu_source/Expressions/Rust/RustFunctions.hpp
+        src/pybammsolvers/idaklu_source/Expressions/Rust/pybamm_rust_ffi.h
         # IDAKLU expressions - concrete implementations
         ${IDAKLU_EXPR_CASADI_SOURCE_FILES}
 )
@@ -234,6 +237,12 @@ else ()
         target_link_libraries(idaklu PRIVATE casadi)
     endif()
 endif ()
+
+if (USE_PYTHON_CASADI)
+    # The extension links the Python casadi package's library, so it can share
+    # casadi::Function objects with Python instead of serialising them
+    target_compile_definitions(idaklu PRIVATE PYBAMM_SHARED_CASADI=1)
+endif()
 
 # Match idaklu's libstdc++ std::string ABI to the linked libcasadi (GNU only;
 # no-op for MSVC and macOS/libc++). CasADi's PyPI casadi-config.cmake forces

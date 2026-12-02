@@ -4,6 +4,8 @@
 #include "IDAKLUSolver.hpp"
 #include "common.hpp"
 #include <cmath>
+#include <exception>
+#include <utility>
 #include <vector>
 #include <memory>  // For std::make_unique
 using std::vector;
@@ -70,26 +72,23 @@ struct PendingStats {
 template <class ExprSet>
 class IDAKLUSolverOpenMP : public IDAKLUSolver
 {
-  // NB: cppcheck-suppress unusedStructMember is used because codacy reports
-  //     these members as unused even though they are important in child
-  //     classes, but are passed by variadic arguments (and are therefore unnamed)
 public:
   void *ida_mem = nullptr;
   np_array atol_np;
   np_array rhs_alg_id;
-  int const number_of_states;  // cppcheck-suppress unusedStructMember
-  int const number_of_parameters;  // cppcheck-suppress unusedStructMember
-  int const number_of_events;  // cppcheck-suppress unusedStructMember
+  int const number_of_states;
+  int const number_of_parameters;
+  int const number_of_events;
   int number_of_timesteps;
-  int precon_type;  // cppcheck-suppress unusedStructMember
-  N_Vector yy, yyp, y_cache, avtol;  // y, y', y cache vector, and absolute tolerance
-  N_Vector *yyS;  // cppcheck-suppress unusedStructMember
-  N_Vector *yypS;  // cppcheck-suppress unusedStructMember
+  int precon_type;
+  N_Vector yy, yyp, y_cache, yp_cache, avtol;  // y, y', their caches, and absolute tolerance
+  N_Vector *yyS;
+  N_Vector *yypS;
   N_Vector id;              // rhs_alg_id
   sunrealtype rtol;
-  int const jac_times_cjmass_nnz;  // cppcheck-suppress unusedStructMember
-  int const jac_bandwidth_lower;  // cppcheck-suppress unusedStructMember
-  int const jac_bandwidth_upper;  // cppcheck-suppress unusedStructMember
+  int const jac_times_cjmass_nnz;
+  int const jac_bandwidth_lower;
+  int const jac_bandwidth_upper;
   SUNMatrix J;
   SUNLinearSolver LS = nullptr;
   std::unique_ptr<ExprSet> functions;
@@ -98,11 +97,15 @@ public:
   vector<sunrealtype> res_dvar_dp;
   // Reused scratch for sparse->dense output sensitivity scatter (outputs-only mode)
   vector<sunrealtype> dvar_dp_dense;
-  bool const sensitivity;  // cppcheck-suppress unusedStructMember
-  bool const save_outputs_only; // cppcheck-suppress unusedStructMember
-  bool save_hermite;  // cppcheck-suppress unusedStructMember
-  bool is_ODE;  // cppcheck-suppress unusedStructMember
-  int length_of_return_vector;  // cppcheck-suppress unusedStructMember
+  // Staged (t, y) points for batched output evaluation (Rust ExprSet only).
+  vector<sunrealtype> stage_out_t_;
+  vector<sunrealtype> stage_out_y_;
+  size_t stage_out_first_ = 0;  // i_save_ index of the first staged point
+  bool const sensitivity;
+  bool const save_outputs_only;
+  bool save_hermite;
+  bool is_ODE;
+  int length_of_return_vector;
 
   // Arrays are stored flat (contiguous) for cache efficiency and zero-copy
   // to numpy. Indexing uses strides:
@@ -137,8 +140,13 @@ public:
     std::vector<sunindextype> rowvals;
     std::vector<int> data_indices;
     std::vector<sunrealtype> full_jac_buf;
+    bool use_sparse = false;
+    // Sensitivity residuals F_y s + F_p - M s', one per parameter
+    N_Vector* sens_res = nullptr;
+    int number_of_sens_res = 0;
 
     ~SubBlockResources() {
+      if (sens_res) N_VDestroyVectorArray(sens_res, number_of_sens_res);
       if (res_nvec) N_VDestroy(res_nvec);
       if (delta_nvec) N_VDestroy(delta_nvec);
       if (LS) SUNLinSolFree(LS);
@@ -181,7 +189,24 @@ public:
   std::vector<int> rootsfound_;
 
   // ── Solve-duration state (valid only during solve()) ──
+  bool save_hermite_sensitivities_ = false;
   bool use_knot_reduction_ = false;
+  bool use_upsampling_ = false;
+  // Upsampled times go to t_additive, not the states
+  bool upsample_to_t_additive_ = false;
+  std::vector<sunrealtype> t_additive_;
+  // Knot interval whose Hermite spline EvaluateUpsampleOutputAt uses (-1: IDA's)
+  int upsample_knot_ = -1;
+  // An interval of the step being upsampled, ordered by its midpoint error
+  struct UpsampleInterval {
+    sunrealtype error, t_a, f_a, t_m, f_m, t_b, f_b;
+    bool operator<(UpsampleInterval const &other) const { return error < other.error; }
+  };
+  std::vector<UpsampleInterval> upsample_heap_;
+  std::vector<sunrealtype> upsample_times_;
+  // upsampling_fcn at the previous step end, reused as the next step start
+  sunrealtype upsample_f_prev_ = 0.0;
+  bool upsample_f_prev_valid_ = false;
   bool save_adaptive_steps_ = false;
   bool save_interp_steps_ = false;
   int i_save_ = 0;
@@ -204,9 +229,9 @@ public:
    * @brief Constructor
    */
   IDAKLUSolverOpenMP(
-    np_array atol_np,
+    const np_array &atol_np,
     double rel_tol,
-    np_array rhs_alg_id,
+    const np_array &rhs_alg_id,
     int number_of_parameters,
     int number_of_events,
     int jac_times_cjmass_nnz,
@@ -236,6 +261,29 @@ public:
     bool save_interp_steps
   ) override;
 
+
+  /**
+   * @brief Take one IDASolve step towards tout, rejecting non-finite residuals
+   * @param tout The time IDASolve integrates towards
+   * @param t_val Set to the time reached
+   * @return The IDASolve return flag
+   */
+  int Step(sunrealtype tout, sunrealtype &t_val);
+
+  /**
+   * @brief Take the first step after a (re)initialization at t_start
+   *
+   * IDA skips events that read yp in this step, whose flag is ignored. With yp
+   * at t_start from it, those events are evaluated at both ends of the step.
+   * One non-positive at t_start returns IDA_ROOT_RETURN there; otherwise, one
+   * at the end makes IDA restart at t_start with that yp and retake the step,
+   * its root search locating the crossing.
+   * @param t_start The time of the (re)initialization
+   * @param tout The time IDASolve integrates towards
+   * @param t_val Set to the time reached
+   * @return The IDASolve return flag
+   */
+  int FirstStep(sunrealtype t_start, sunrealtype tout, sunrealtype &t_val);
 
   /**
    * @brief Concrete implementation of initialization method
@@ -301,9 +349,10 @@ public:
   void SaveStats();
 
   /**
-   * @brief Set a consistent initialization for ODEs
+   * @brief Restart IDAS at t_val from yy, yyp, yyS and yypS
+   * @param ism The sensitivity method IDAS uses from here
    */
-  void ReinitializeIntegrator(const sunrealtype& t_val);
+  void ReinitializeIntegrator(const sunrealtype& t_val, int ism = IDA_STAGGERED);
 
   /**
    * @brief Hand IDAS the per-parameter scales held in sens_scales_.
@@ -314,25 +363,35 @@ public:
   void ApplySensitivityScales();
 
   /**
-   * @brief Set a consistent initialization for the system of equations.
+   * @brief Make the states and sensitivities consistent at t_val, then hand
+   * them to IDAS.
+   * @param calc_states If false, only the sensitivities are made consistent
    */
   void ConsistentInitialization(
     const sunrealtype& t_val,
     const sunrealtype& t_next,
-    const int& icopt);
+    const int& icopt,
+    bool calc_states = true);
 
   /**
    * @brief Set a consistent initialization for DAEs.
+   * @param with_sensitivities Whether IDACalcIC also solves the sensitivities
    */
   void ConsistentInitializationDAE(
     const sunrealtype& t_val,
     const sunrealtype& t_next,
-    const int& icopt);
+    const int& icopt,
+    bool with_sensitivities);
 
   /**
    * @brief Use the custom Newton IC solver; returns true on success.
    */
   bool NonlinearSolverInitialConditions(const sunrealtype& t_val);
+
+  /**
+   * @brief Rethrow, and clear, an exception a guarded IDA callback caught.
+   */
+  void RethrowCallbackError();
 
   /**
    * @brief Set a consistent initialization for ODEs
@@ -346,8 +405,47 @@ public:
   void RecoverYp(const sunrealtype& t_val);
 
   /**
+   * @brief Run IDACalcIC from the current yy/yyp and copy its result back,
+   * keeping the current values if it fails.
+   * @param with_sensitivities Whether IDACalcIC also solves for yyS/yypS
+   */
+  void CalcICWithIDAS(
+    const sunrealtype& t_val,
+    const sunrealtype& t_next,
+    int icopt,
+    bool with_sensitivities);
+
+  /**
+   * @brief Make a DAE's sensitivities consistent with the current states.
+   *
+   * Keeps the differential sensitivities, solves the algebraic rows for the
+   * algebraic ones with the algebraic sub-block, and sets yypS = F_y s + F_p,
+   * exact as the sub-block is built only for M = I. Requires the sub-block.
+   * @return False if its solve failed
+   */
+  bool SensitivityConsistentInitialization(const sunrealtype& t_val);
+
+  /**
+   * @brief Evaluate and factorise the algebraic sub-block of the Jacobian at
+   * (t, yy)
+   * @return Zero on success
+   */
+  int FactorizeAlgebraicJacobian(sunrealtype t);
+
+  /**
+   * @brief Solve with the factorised algebraic sub-block
+   * @param rhs The len_alg_ right-hand side
+   * @param solution The len_alg_ solution, which may alias rhs
+   * @return Zero on success
+   */
+  int SolveAlgebraicJacobian(const sunrealtype* rhs, sunrealtype* solution);
+
+  /**
    * @brief Build the algebraic Newton solver for consistent initial conditions.
    * Only built when mass matrix has zeros in algebraic rows (standard-form).
+   * Not built for a full-system solve with an iterative linear solver, which
+   * leaves the initial conditions to IDACalcIC. Without calc_ic, it is built
+   * only for a standard-form DAE's sensitivities.
    */
   void BuildAlgebraicSolver(const sunrealtype* id_val);
 
@@ -421,6 +519,43 @@ public:
   void SavePoint(sunrealtype t_val, bool extend_arrays, bool is_breakpoint);
 
   /**
+   * @brief Add points inside the last step [t_a, t_b] until linear interpolation
+   * of the upsampled output resolves it
+   */
+  void UpsampleStep(sunrealtype t_a, sunrealtype t_b);
+
+  /**
+   * @brief Add points between the reduced knots until linear interpolation of
+   * the upsampled output on their Hermite spline resolves it
+   */
+  void UpsampleReducedKnots();
+
+  /**
+   * @brief Split [t_a, t_b], worst midpoint first, into upsample_times_
+   */
+  void RefineUpsampleInterval(
+    sunrealtype t_a, sunrealtype f_a, sunrealtype t_b, sunrealtype f_b);
+
+  /**
+   * @brief Queue [t_a, t_b] for splitting if linear interpolation of the output
+   * misses its midpoint by more than upsampling_tolerance
+   */
+  void PushUpsampleInterval(
+    sunrealtype t_a, sunrealtype f_a, sunrealtype t_b, sunrealtype f_b);
+
+  /**
+   * @brief Evaluate upsampling_fcn at t from the states y
+   */
+  sunrealtype EvaluateUpsampleOutput(sunrealtype t, sunrealtype *y);
+
+  /**
+   * @brief Evaluate upsampling_fcn at t_query on the integrator's interpolant, or
+   * on knot interval upsample_knot_'s Hermite spline, using y_cache so the
+   * current state in yy is left untouched
+   */
+  sunrealtype EvaluateUpsampleOutputAt(sunrealtype t_query);
+
+  /**
    * @brief Handle a breakpoint at t_eval: finalize interval, reinitialize
    */
   void HandleBreakpoint(
@@ -483,10 +618,20 @@ public:
    */
   void SetStepOutput(sunrealtype &tval);
 
+  /** @brief Evaluate and store any staged batched-output points */
+  void FlushOutputBatch();
+
   /**
    * @brief Save the output function sensitivities at the requested time
    */
   void SetStepOutputSensitivities(sunrealtype &tval);
+
+  /** @brief Save output sensitivities via native projection, into yS's (output, param) layout */
+  void NativeSetStepOutputSensitivities(sunrealtype &tval);
+
+  // Native-projection scratch: [n_params * n_states] and [n_params * length_of_return_vector].
+  std::vector<sunrealtype> yS_flat_;
+  std::vector<sunrealtype> out_sens_flat_;
 
   /**
    * @brief Save Hermite interpolation derivatives at the requested time

@@ -60,6 +60,16 @@ public:
     append(format("Consistent initialization at t = %.17e", t_val));
   }
 
+  void log_calc_ic_failed(double t_val, const char* reason) {
+    if (!enabled()) return;
+    append(format("IDACalcIC failed at t = %.17e (%s)", t_val, reason));
+  }
+
+  void log_sensitivity_ic_failed(double t_val) {
+    if (!enabled()) return;
+    append(format("Could not solve for consistent sensitivities at t = %.17e", t_val));
+  }
+
   void log_breakpoint(double t_val) {
     if (!enabled()) return;
     append(format("Breakpoint at t = %.17e, reinitializing", t_val));
@@ -119,12 +129,27 @@ public:
     } catch (py::error_already_set& e) {
       if (e.matches(PyExc_KeyboardInterrupt)) throw;
       e.discard_as_unraisable(context);
-    } catch (...) {
+    } catch (const std::exception& e) {
       // A diagnostics failure must never propagate into the solve
+      write_unraisable(e.what(), context);
+    } catch (...) {
+      write_unraisable("unknown C++ exception", context);
     }
   }
 
 private:
+  /**
+   * @brief Report a C++ failure through sys.unraisablehook (GIL held)
+   *
+   * The C API is used directly because it cannot throw.
+   */
+  static void write_unraisable(const char* what, const char* context) noexcept {
+    PyObject* where = PyUnicode_FromString(context);
+    PyErr_SetString(PyExc_RuntimeError, what);
+    PyErr_WriteUnraisable(where);
+    Py_XDECREF(where);
+  }
+
   void append(std::string msg) {
     if (on_gil_thread()) {
       emit(msg);

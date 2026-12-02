@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from itertools import accumulate, pairwise
+from typing import Self
 
 import casadi
 import numpy as np
@@ -47,7 +48,7 @@ class ObserverCache:
             model._observer_cache = cls()
         return model._observer_cache
 
-    def copy(self) -> ObserverCache:
+    def copy(self) -> Self:
         """A cache that starts with these leaves and grows independently."""
         new = type(self)()
         new._casadi_leaves = self._casadi_leaves.copy()
@@ -143,8 +144,8 @@ class OutputAssembly:
 
     A solve run with ``output_variables`` propagates no state trajectory: the
     solver evaluates the requested variables itself and returns one row per
-    non-zero of each variable's CasADi function, in variable order, so a vector
-    variable spans several consecutive rows.
+    non-zero of each variable's CasADi function (per value, for :meth:`dense`),
+    in variable order, so a vector variable spans several consecutive rows.
 
     Parameters
     ----------
@@ -166,18 +167,43 @@ class OutputAssembly:
         time_integrals: Mapping[str, pybamm.ProcessedVariableTimeIntegral]
         | None = None,
     ):
-        self._names = tuple(names)
-        self._casadi_fns = {name: casadi_fns[name] for name in self._names}
-        self._time_integrals = dict(time_integrals or {})
+        names = tuple(names)
+        self._casadi_fns = {name: casadi_fns[name] for name in names}
         lens = []
         # name -> sparsity of the variables whose rows are sparse
         self._sparse = {}
-        for name in self._names:
+        for name in names:
             sparsity = self._casadi_fns[name].sparsity_out(0)
             lens.append(sparsity.nnz())
             if sparsity.nnz() != sparsity.numel():
                 self._sparse[name] = sparsity
-        offsets = list(accumulate(lens, initial=0))
+        self._set_layout(names, lens, time_integrals)
+
+    @classmethod
+    def dense(
+        cls,
+        names: Sequence[str],
+        lens: Sequence[int],
+        *,
+        time_integrals: Mapping[str, pybamm.ProcessedVariableTimeIntegral]
+        | None = None,
+    ) -> OutputAssembly:
+        """The layout of a payload that carries every value of each variable."""
+        assembly = cls.__new__(cls)
+        assembly._casadi_fns = {}
+        assembly._sparse = {}
+        assembly._set_layout(tuple(names), lens, time_integrals)
+        return assembly
+
+    def _set_layout(self, names, lens, time_integrals) -> None:
+        if len(names) != len(lens):
+            raise pybamm.SolverError(
+                f"Output layout mismatch: {len(names)} output variables but "
+                f"{len(lens)} row lengths."
+            )
+        self._names = names
+        self._time_integrals = dict(time_integrals or {})
+        offsets = list(accumulate((int(length) for length in lens), initial=0))
         self._n_rows = offsets[-1]
         # One slice of payload rows per output variable
         self._rows = tuple(slice(start, end) for start, end in pairwise(offsets))
@@ -240,7 +266,7 @@ class OutputAssembly:
                 )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
-                [self._casadi_fns[name]],
+                [self._casadi_fns.get(name)],
                 [values],
                 solution,
                 time_integral=time_integral,
@@ -258,7 +284,7 @@ class OutputAssembly:
             )
             solution._variables[name] = variable
 
-    def _checked_rows(self, data):
+    def _checked_rows(self, data: npt.ArrayLike) -> np.ndarray:
         """``data`` as a ``(n_t, n_rows)`` array, or a complaint about its width."""
         array = np.asarray(data)
         if array.ndim != 2 or array.shape[1] != self.n_rows:
@@ -269,7 +295,12 @@ class OutputAssembly:
             )
         return array
 
-    def _checked_sensitivities(self, sensitivities, n_timesteps, sensitivity_names):
+    def _checked_sensitivities(
+        self,
+        sensitivities: npt.ArrayLike,
+        n_timesteps: int,
+        sensitivity_names: Sequence[str],
+    ) -> np.ndarray:
         """``sensitivities`` as a ``(n_t, n_rows, n_p)`` array, or a complaint."""
         array = np.asarray(sensitivities)
         expected = (n_timesteps, self.n_rows, len(sensitivity_names))

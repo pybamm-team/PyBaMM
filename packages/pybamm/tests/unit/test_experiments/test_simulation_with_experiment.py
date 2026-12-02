@@ -5,6 +5,7 @@ import os
 import re
 from datetime import datetime
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import casadi
 import numpy as np
@@ -19,23 +20,65 @@ class ShortDurationCRate(pybamm.step.CRate):
         return 1
 
 
-def _unified_rhs_jac_n_instructions(unique_step_strings):
-    """rhs_algebraic and jacobian top-function instruction counts for a unified-mode
-    SPM experiment with the given distinct steps."""
+class _TopFunctionSize(NamedTuple):
+    """A unified-model top function's instruction count and its control-flow nodes."""
+
+    n_instructions: int
+    n_control_flow: int
+
+    @property
+    def always_run_work(self) -> int:
+        return self.n_instructions - self.n_control_flow
+
+
+def _casadi_switch_calls(fn):
+    """How many of ``fn``'s instructions call another function; its Switch is one."""
+    return sum(
+        1 for k in range(fn.n_instructions()) if fn.instruction_id(k) == casadi.OP_CALL
+    )
+
+
+def _unified_rhs_jac_n_instructions(unique_step_strings, convert_to_format):
+    """Unified-model residual and Jacobian top-function sizes for one backend."""
     experiment = pybamm.Experiment([tuple(unique_step_strings)])
+    model = pybamm.lithium_ion.SPM()
+    model.convert_to_format = convert_to_format
     sim = pybamm.Simulation(
-        pybamm.lithium_ion.SPM(),
+        model,
         experiment=experiment,
         solver=pybamm.IDAKLUSolver(),
         experiment_model_mode="unified",
     )
     sim.solve()
     assert sim._experiment_uses_unified_model
-    model = sim._built_experiment_model
+    if convert_to_format == "casadi":
+        model = sim._built_experiment_model
+        return tuple(
+            _TopFunctionSize(fn.n_instructions(), _casadi_switch_calls(fn))
+            for fn in (model.rhs_algebraic_eval, model.jac_rhs_algebraic_eval)
+        )
+
+    model = sim._built_experiment_solver._setup["rust_model"]
+    stats = model.jacobian_stats()
     return (
-        model.rhs_algebraic_eval.n_instructions(),
-        model.jac_rhs_algebraic_eval.n_instructions(),
+        _TopFunctionSize(model.rhs.n_instructions, model.rhs.n_dispatches),
+        _TopFunctionSize(
+            stats["split_eval_total_instructions"], stats["split_eval_dispatch_count"]
+        ),
     )
+
+
+def _assert_no_always_run_growth(base, extended, what):
+    """Assert adding control modes did not grow the always-run tape."""
+    assert extended.always_run_work <= base.always_run_work, (
+        f"{what} grew the always-run tape: {base} -> {extended}"
+    )
+
+
+def _native_jacobian_instruction_count(sim):
+    """Instruction count for IDAKLU's Rust-native Jacobian artifact."""
+    model = sim._built_experiment_solver._setup["rust_model"]
+    return model.jacobian_stats()["split_eval_total_instructions"]
 
 
 def _largest_generated_fn_lines(fn):
@@ -157,6 +200,28 @@ class TestSimulationExperiment:
             sol = sim.solve()
             out[mode] = sol["Voltage [V]"](time)
         np.testing.assert_allclose(out["unified"], out["legacy"], rtol=1e-4, atol=1e-4)
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_drive_cycles_differing_in_the_middle(self, experiment_model_mode):
+        # numpy shortens the reprs of these drive cycles to the same text
+        time = np.linspace(0, 1000, 2001)
+        drive_cycle = np.column_stack([time, np.ones_like(time)])
+        changed = drive_cycle.copy()
+        changed[1000, 1] = 5
+        experiment = pybamm.Experiment(
+            [pybamm.step.current(drive_cycle), pybamm.step.current(changed)]
+        )
+        assert len(experiment.unique_steps) == 2
+        np.testing.assert_array_equal(experiment.steps[1].input_value, changed)
+
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+        currents = [cycle["Current [A]"](cycle.t[0] + 500) for cycle in solution.cycles]
+        np.testing.assert_allclose(currents, [1, 5], rtol=1e-6)
 
     def test_set_up_unified_preserves_voltage_safety_events(self):
         experiment = pybamm.Experiment(
@@ -520,6 +585,9 @@ class TestSimulationExperiment:
 
             if experiment_model_mode == "legacy":
                 assert (model_0, model_1) in sim.model_state_mappers
+                # step() only uses the mapper function, not its jacobian
+                _, jacobian, _ = sim._compiled_model_state_mappers[(model_0, model_1)]
+                assert jacobian is None
             else:
                 assert len(sim.model_state_mappers.values()) == 0
 
@@ -641,37 +709,57 @@ class TestSimulationExperiment:
             assert set(indices) == set(range(1, n_unique + 1))
             assert indices == [(i % n_unique) + 1 for i in range(len(indices))]
 
-    def test_unified_switch_top_functions_flat_in_unique_steps(self):
-        # Per-branch dispatch keeps the top rhs/jac flat in unique step count.
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_switch_top_functions_flat_in_unique_steps(self, convert_to_format):
         rhs_1, jac_1 = _unified_rhs_jac_n_instructions(
-            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(1)]
+            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(1)],
+            convert_to_format,
         )
         rhs_8, jac_8 = _unified_rhs_jac_n_instructions(
-            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(8)]
+            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(8)],
+            convert_to_format,
         )
-        assert rhs_8 <= rhs_1 + 2, (
-            f"unified rhs top function grows with unique steps: {rhs_1} -> {rhs_8}"
-        )
-        assert jac_8 <= jac_1 + 2, (
-            f"unified jac top function grows with unique steps: {jac_1} -> {jac_8}"
-        )
+        _assert_no_always_run_growth(rhs_1, rhs_8, "8 unique steps in the rhs")
+        _assert_no_always_run_growth(jac_1, jac_8, "8 unique steps in the jac")
 
-    def test_unified_active_branch_independent_of_other_modes(self):
-        # Each mode is a separate branch function, so adding modes doesn't grow the top
-        # rhs/jac and inactive modes aren't evaluated during an active step.
-        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(["Discharge at 1C for 10 s"])
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_active_branch_independent_of_other_modes(self, convert_to_format):
+        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(
+            ["Discharge at 1C for 10 s"], convert_to_format
+        )
         rhs_multi, jac_multi = _unified_rhs_jac_n_instructions(
             [
                 "Discharge at 1C for 10 s",
                 "Charge at 0.5C until 4.2 V",
                 "Hold at 4.2 V until C/50",
-            ]
+            ],
+            convert_to_format,
         )
-        assert rhs_multi <= rhs_cc + 2, (
-            f"adding modes grew the rhs top function: {rhs_cc} -> {rhs_multi}"
+        _assert_no_always_run_growth(rhs_cc, rhs_multi, "adding modes to the rhs")
+        _assert_no_always_run_growth(jac_cc, jac_multi, "adding modes to the jac")
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_voltage_and_power_modes_share_no_active_work(
+        self, convert_to_format
+    ):
+        # Voltage and power both need the voltage expression, so CSE shares that
+        # cone; without privatisation it is unowned and stays in the always-run tape.
+        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(
+            ["Discharge at 1C for 10 s"], convert_to_format
         )
-        assert jac_multi <= jac_cc + 2, (
-            f"adding modes grew the jac top function: {jac_cc} -> {jac_multi}"
+        rhs_multi, jac_multi = _unified_rhs_jac_n_instructions(
+            [
+                "Discharge at 1C for 10 s",
+                "Hold at 4.2 V until C/50",
+                "Discharge at 5 W for 10 s",
+            ],
+            convert_to_format,
+        )
+        _assert_no_always_run_growth(
+            rhs_cc, rhs_multi, "voltage+power modes in the rhs"
+        )
+        _assert_no_always_run_growth(
+            jac_cc, jac_multi, "voltage+power modes in the jac"
         )
 
     def test_unified_switch_matches_legacy_voltage(self):
@@ -698,15 +786,14 @@ class TestSimulationExperiment:
 
         assert voltage("unified") == pytest.approx(voltage("legacy"), abs=1e-6)
 
-    def test_unified_control_row_jacobian_is_sparse(self):
-        # CasADi declares a Switch's jacobian structurally dense, so the control
-        # equation would otherwise be a full-bandwidth row and balloon KLU work. The
-        # solver projects it back onto the true (union-of-branches) sparsity; assert no
-        # jacobian row spans the full bandwidth.
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_control_row_jacobian_is_sparse(self, convert_to_format):
         from collections import Counter
 
+        model = pybamm.lithium_ion.DFN()
+        model.convert_to_format = convert_to_format
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.DFN(),
+            model,
             experiment=pybamm.Experiment(
                 [("Discharge at 1C until 3.3 V", "Hold at 3.3 V until C/20")]
             ),
@@ -714,9 +801,16 @@ class TestSimulationExperiment:
             experiment_model_mode="unified",
         )
         sim.solve()
-        sparsity = sim._built_experiment_model.jac_rhs_algebraic_eval.sparsity_out(0)
-        n = sparsity.size2()
-        densest_row_nnz = max(Counter(sparsity.get_triplet()[0]).values())
+        if convert_to_format == "casadi":
+            jacobian = sim._built_experiment_model.jac_rhs_algebraic_eval
+            sparsity = jacobian.sparsity_out(0)
+            rows = sparsity.get_triplet()[0]
+            n = sparsity.size2()
+        else:
+            model = sim._built_experiment_solver._setup["rust_model"]
+            _, rows = model.csc_sparsity_pattern()
+            n = model.rhs.n_states
+        densest_row_nnz = max(Counter(rows).values())
         assert densest_row_nnz <= n // 2, (
             f"a jacobian row has {densest_row_nnz}/{n} nonzeros (near full bandwidth); "
             "the control-row union-sparsity projection did not take effect"
@@ -768,27 +862,30 @@ class TestSimulationExperiment:
             model.build_casadi_jacobian(expr, x), casadi.jacobian(expr, x), 20
         )
 
-    def test_unified_aot_compile_bounded_in_unique_steps(self):
-        # -O3 is superlinear in single-function size, so per-branch dispatch must keep
-        # the largest generated jac function flat as unique steps grow. Deterministic.
-        def largest_jac_fn_lines(n):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_aot_compile_bounded_in_unique_steps(self, convert_to_format):
+        def jacobian_size(n):
             ops = [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(n)]
+            model = pybamm.lithium_ion.SPMe()
+            model.convert_to_format = convert_to_format
             sim = pybamm.Simulation(
-                pybamm.lithium_ion.SPMe(),
+                model,
                 experiment=pybamm.Experiment([tuple(ops)]),
                 solver=pybamm.IDAKLUSolver(),
                 experiment_model_mode="unified",
             )
             sim.solve()
-            return _largest_generated_fn_lines(
-                sim._built_experiment_model.jac_rhs_algebraic_eval
-            )
+            if convert_to_format == "casadi":
+                return _largest_generated_fn_lines(
+                    sim._built_experiment_model.jac_rhs_algebraic_eval
+                )
+            return _native_jacobian_instruction_count(sim)
 
-        big_2 = largest_jac_fn_lines(2)
-        big_8 = largest_jac_fn_lines(8)
+        big_2 = jacobian_size(2)
+        big_8 = jacobian_size(8)
         assert big_8 <= big_2 + 50, (
-            "largest unified jac function grew with unique steps: "
-            f"{big_2} -> {big_8} lines (per-branch dispatch should keep it flat)"
+            "unified Jacobian compilation grew with equivalent steps: "
+            f"{big_2} -> {big_8}"
         )
 
     def test_experiment_state_mapper_has_full_state_size_for_2d_current_collector(self):
@@ -1216,8 +1313,15 @@ class TestSimulationExperiment:
         sol = sim.solve()
         assert sol.termination == "Event exceeded in initial conditions"
 
-    def test_skip_ok_with_multiple_infeasible_terminations_in_unified_model(self):
+    @pytest.mark.parametrize(
+        ("convert_to_format", "solver_class"),
+        [("casadi", pybamm.CasadiSolver), ("rust", pybamm.IDAKLUSolver)],
+    )
+    def test_skip_ok_with_multiple_infeasible_terminations_in_unified_model(
+        self, convert_to_format, solver_class
+    ):
         model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = convert_to_format
         experiment = pybamm.Experiment(
             [
                 pybamm.step.Current(
@@ -1231,7 +1335,7 @@ class TestSimulationExperiment:
         sim = pybamm.Simulation(
             model,
             experiment=experiment,
-            solver=pybamm.CasadiSolver(),
+            solver=solver_class(),
             experiment_model_mode="unified",
         )
 
@@ -1347,8 +1451,8 @@ class TestSimulationExperiment:
         full_solution, solution = solutions
 
         np.testing.assert_allclose(
-            solution.cycles[0].first_state.y,
-            full_solution.cycles[0].first_state.y,
+            solution.cycles[0].first_state.all_ys[0],
+            full_solution.cycles[0].first_state.all_ys[0],
             rtol=1e-6,
         )
         change = "Change in throughput capacity [A.h]"
@@ -1564,6 +1668,178 @@ class TestSimulationExperiment:
         sens = np.asarray(sensitivities[diffusivity_name])
         assert np.all(np.isfinite(sens))
         assert np.any(sens != 0)
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_resolve_with_changed_sensitivities(self, experiment_model_mode):
+        # The usual finite-difference check pattern: solve with, then without
+        name = "Negative particle diffusivity [m2.s-1]"
+        param = pybamm.ParameterValues("Chen2020")
+        param.update({name: "[input]"})
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=param,
+            experiment=pybamm.Experiment(
+                ["Discharge at 1C for 1 minute", "Rest for 1 minute"],
+                period="20 seconds",
+            ),
+            experiment_model_mode=experiment_model_mode,
+        )
+        inputs = {name: 3.3e-14}
+
+        first = sim.solve(inputs=inputs, calculate_sensitivities=True)
+        without = sim.solve(inputs=inputs, calculate_sensitivities=False)
+        again = sim.solve(inputs=inputs, calculate_sensitivities=[name])
+
+        # Error control differs with sensitivities, so only to the solver tolerance
+        t = first.t
+        np.testing.assert_allclose(
+            without["Voltage [V]"](t), first["Voltage [V]"](t), rtol=1e-4
+        )
+        assert not without.has_sensitivities()
+        np.testing.assert_allclose(
+            again["Voltage [V]"].sensitivities[name],
+            first["Voltage [V]"].sensitivities[name],
+            rtol=1e-8,
+        )
+
+    @pytest.mark.parametrize(
+        "starting_sensitivities, next_sensitivities",
+        [(["a", "b"], ["a"]), (["a"], False), (False, ["a"])],
+        ids=["fewer", "none", "more"],
+    )
+    def test_starting_solution_rejects_changed_sensitivities(
+        self, starting_sensitivities, next_sensitivities
+    ):
+        # The result joins the starting solution's sensitivities to the steps'
+        names = {
+            "a": "Negative particle diffusivity [m2.s-1]",
+            "b": "Positive particle diffusivity [m2.s-1]",
+        }
+        param = pybamm.ParameterValues("Chen2020")
+        param.update({name: "[input]" for name in names.values()})
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=param,
+            experiment=pybamm.Experiment(
+                ["Discharge at 1C for 1 minute"], period="20 seconds"
+            ),
+        )
+        inputs = {names["a"]: 3.3e-14, names["b"]: 4e-15}
+
+        def sensitivities(keys):
+            return keys and [names[key] for key in keys]
+
+        starting_solution = sim.solve(
+            inputs=inputs,
+            calculate_sensitivities=sensitivities(starting_sensitivities),
+        )
+        with pytest.raises(pybamm.SolverError, match=r"same 'calculate_sensitivities'"):
+            sim.solve(
+                inputs=inputs,
+                starting_solution=starting_solution,
+                calculate_sensitivities=sensitivities(next_sensitivities),
+            )
+
+        solution = sim.solve(
+            inputs=inputs,
+            starting_solution=starting_solution,
+            calculate_sensitivities=sensitivities(starting_sensitivities),
+        )
+        assert solution.t[-1] == pytest.approx(120)
+        if starting_sensitivities:
+            voltage = solution["Voltage [V]"]
+            assert voltage.sensitivities[names["a"]].shape == solution.t.shape
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_starting_solution_with_sensitivities_true(self, experiment_model_mode):
+        name = "Negative particle diffusivity [m2.s-1]"
+        param = pybamm.ParameterValues("Chen2020")
+        param.update({name: "[input]"})
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=param,
+            experiment=pybamm.Experiment(
+                ["Discharge at 1C for 1 minute"], period="20 seconds"
+            ),
+            experiment_model_mode=experiment_model_mode,
+        )
+        inputs = {name: 3.3e-14}
+        starting_solution = sim.solve(inputs=inputs, calculate_sensitivities=True)
+
+        solution = sim.solve(
+            inputs=inputs,
+            starting_solution=starting_solution,
+            calculate_sensitivities=True,
+        )
+        assert solution.t[-1] == pytest.approx(120)
+        assert solution.sensitivity_names == [name]
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_solve_with_sensitivities_true_skips_inputs_steps_lack(
+        self, caplog, experiment_model_mode
+    ):
+        # "unused" is in no model; "current" is only in the current step's legacy model
+        diffusivity_name = "Positive particle diffusivity [m2.s-1]"
+        model = pybamm.lithium_ion.SPM()
+        param = model.default_parameter_values
+        param.update({diffusivity_name: "[input]"})
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.Current(pybamm.InputParameter("current"), duration=10),
+                pybamm.step.Rest(duration=10),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            experiment=experiment,
+            parameter_values=param,
+            experiment_model_mode=experiment_model_mode,
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sol = sim.solve(
+                inputs={"current": 0.1, diffusivity_name: 1e-14, "unused": 1.0},
+                calculate_sensitivities=True,
+                calc_esoh=False,
+            )
+
+        skipped = (
+            ["unused"] if experiment_model_mode == "unified" else ["current", "unused"]
+        )
+        assert (
+            f"Inputs {skipped} are not input parameters of every experiment step "
+            "model, so no sensitivities are calculated for them."
+        ) in caplog.text
+        expected = {diffusivity_name} | (
+            {"current"} if experiment_model_mode == "unified" else set()
+        )
+        sensitivities = sol["Voltage [V]"].sensitivities
+        assert set(sensitivities) - {"all"} == expected
+        assert np.any(np.asarray(sensitivities[diffusivity_name]) != 0)
+
+    def test_solve_with_sensitivity_names_some_steps_lack_raises(self):
+        # In the legacy mode only the current step's model has "current"
+        diffusivity_name = "Positive particle diffusivity [m2.s-1]"
+        model = pybamm.lithium_ion.SPM()
+        param = model.default_parameter_values
+        param.update({diffusivity_name: "[input]"})
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.Current(pybamm.InputParameter("current"), duration=10),
+                pybamm.step.Rest(duration=10),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            experiment=experiment,
+            parameter_values=param,
+            experiment_model_mode="legacy",
+        )
+        with pytest.raises(pybamm.SolverError, match=r"\['current'\] are not input"):
+            sim.solve(
+                inputs={"current": 0.1, diffusivity_name: 1e-14},
+                calculate_sensitivities=["current", diffusivity_name],
+                calc_esoh=False,
+            )
 
     def test_run_experiment_drive_cycle(self):
         drive_cycle = np.array([np.arange(10), np.arange(10)]).T
@@ -2068,8 +2344,8 @@ class TestSimulationExperiment:
                 experiment_model_mode=experiment_model_mode,
             )
             sim.solve(initial_soc=1)
-            previous_state = sim.solution.cycles[0].last_state.y
-            next_state = sim.solution.cycles[1].steps[-1].first_state.y
+            previous_state = sim.solution.cycles[0].last_state.all_ys[0]
+            next_state = sim.solution.cycles[1].steps[-1].first_state.all_ys[0]
 
             built_model = sim.steps_to_built_models[
                 sim.experiment.steps[0].basic_repr()
@@ -2261,7 +2537,7 @@ class TestSimulationExperiment:
                 self.t_event = None
                 self.y_event = None
                 self.t = source.t
-                self.y = source.y
+                self.all_ys = source.all_ys
                 self.all_inputs = source.all_inputs
 
             def __getitem__(self, key):
@@ -2677,3 +2953,493 @@ class TestSimulationExperiment:
 
         # Reusing the same Simulation must refresh experiment ICs when SOC changes.
         assert ic1 != ic2
+
+    @staticmethod
+    def _heated_body(control):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        model.rhs = {temperature: control / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        return model
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_experiment_on_model_without_summary_variables(self, experiment_model_mode):
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model = self._heated_body(current)
+        experiment = pybamm.Experiment(
+            ["Rest for 10 seconds", "Discharge at 2 A for 10 seconds"]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Current function [A]": 1}),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+
+        temperature = solution["Temperature [K]"]
+        np.testing.assert_allclose(temperature(10), 300, rtol=1e-6)
+        np.testing.assert_allclose(temperature(20), 300.02, rtol=1e-6)
+        assert solution.summary_variables.all_variables == []
+
+    def test_experiment_on_model_that_does_not_read_the_current(self):
+        model = self._heated_body(pybamm.Parameter("Heating power [W]"))
+        experiment = pybamm.Experiment(
+            ["Rest for 10 seconds", "Discharge at 1 A for 10 seconds"] * 2
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Heating power [W]": 100}),
+            experiment=experiment,
+        )
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"steps 'Rest for 10 seconds', 'Discharge at 1 A for 10 seconds' "
+            r"set 'Current function \[A\]', which the model 'Unnamed model' does not",
+        ):
+            sim.solve()
+
+    @staticmethod
+    def _cooled_body():
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heating power [W]")
+        coolant = pybamm.Parameter("Coolant temperature [K]")
+        net_power = heating - 10 * (temperature - coolant)
+        model.rhs = {temperature: net_power / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {
+            "Temperature [K]": temperature,
+            "Net power [W]": net_power,
+        }
+        return model
+
+    @staticmethod
+    def _cooled_body_parameter_values():
+        return pybamm.ParameterValues(
+            {"Heating power [W]": 100, "Coolant temperature [K]": 295}
+        )
+
+    @staticmethod
+    def _net_power_residual(variables, target):
+        return variables["Net power [W]"] - target
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_control_steps(self, experiment_model_mode):
+        net_power = (self._net_power_residual, 50)
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control(
+                    {"Heating power [W]": 200, "Coolant temperature [K]": 290},
+                    duration=100,
+                ),
+                pybamm.step.control(
+                    {"Coolant temperature [K]": 300},
+                    {"Heating power [W]": net_power},
+                    duration=100,
+                ),
+                # The coolant temperature goes back to its parameter value
+                pybamm.step.control({"Heating power [W]": 0}, duration=100),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            solver=pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-8),
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+
+        temperature_1 = 310 - 10 * np.exp(-1)
+        temperature_2 = temperature_1 + 5
+        temperature_3 = 295 + (temperature_2 - 295) * np.exp(-1)
+        np.testing.assert_allclose(
+            solution["Temperature [K]"](np.array([100, 200, 300])),
+            [temperature_1, temperature_2, temperature_3],
+            rtol=1e-7,
+        )
+        np.testing.assert_allclose(
+            solution["Heating power [W]"](np.array([50, 200, 250])),
+            [200, 50 + 10 * (temperature_2 - 300), 0],
+            rtol=1e-6,
+            atol=1e-8,
+        )
+        np.testing.assert_allclose(
+            solution["Coolant temperature [K]"](np.array([50, 150, 250])),
+            [290, 300, 295],
+            rtol=1e-7,
+        )
+        np.testing.assert_allclose(solution["Net power [W]"](150), 50, rtol=1e-6)
+
+    def test_control_steps_unified_collapse_targets(self):
+        net_power = self._net_power_residual
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control({"Heating power [W]": 50}, duration=10),
+                pybamm.step.control({"Heating power [W]": 150}, duration=10),
+                pybamm.step.control(
+                    implicit={"Heating power [W]": (net_power, 20)}, duration=10
+                ),
+                pybamm.step.control(
+                    implicit={"Heating power [W]": (net_power, 40)}, duration=10
+                ),
+                pybamm.step.control(
+                    {"Heating power [W]": lambda t: 10 * t}, duration=10
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        sim.build_for_experiment()
+        assert sim._experiment_step_indices == [1, 1, 2, 2, 3]
+        value_input = "Experiment step value (Heating power [W])"
+        assert sim._experiment_value_inputs == {"Heating power [W]": value_input}
+        assert sim._is_internal_experiment_input(value_input)
+        assert sim._built_experiment_model.switching_control_variables == {
+            "Heating power [W]"
+        }
+
+        steps = experiment.steps
+        inputs = sim._build_experiment_step_inputs({}, steps[1], 0, 1)
+        assert inputs[value_input] == 150
+        assert sim._AMBIENT_TEMPERATURE_INPUT not in inputs
+        inputs = sim._build_experiment_step_inputs({}, steps[3], 0, 2)
+        assert inputs[value_input] == 40
+
+        solution = sim.solve()
+        np.testing.assert_allclose(
+            solution["Heating power [W]"](np.array([5, 15, 45])),
+            [50, 150, 50],
+            rtol=1e-4,
+        )
+        np.testing.assert_allclose(
+            solution["Net power [W]"](np.array([25, 35])), [20, 40], rtol=1e-4
+        )
+
+    def test_control_steps_with_battery_current(self):
+        # A control step can also drive the current of a battery model
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        solutions = []
+        for experiment_model_mode in ["legacy", "unified"]:
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                parameter_values=parameter_values,
+                experiment=pybamm.Experiment(
+                    [
+                        pybamm.step.control({"Current function [A]": 1}, duration=600),
+                        "Hold at 4.0 V for 10 minutes",
+                    ]
+                ),
+                experiment_model_mode=experiment_model_mode,
+            )
+            solutions.append(sim.solve())
+        for solution in solutions:
+            np.testing.assert_allclose(solution["Current [A]"](300), 1, rtol=1e-6)
+            assert "Current function [A]" not in solution.all_models[0].variables
+        np.testing.assert_allclose(
+            solutions[0]["Voltage [V]"](np.array([300, 900])),
+            solutions[1]["Voltage [V]"](np.array([300, 900])),
+            rtol=1e-4,
+        )
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_control_steps_rest_battery_models(self, experiment_model_mode):
+        # A control step that does not drive the current of a battery model rests
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=pybamm.ParameterValues("Chen2020"),
+            experiment=pybamm.Experiment(
+                [
+                    pybamm.step.control(
+                        {"Upper voltage cut-off [V]": 4.3}, duration=60
+                    ),
+                    "Discharge at 1C for 1 minute",
+                ]
+            ),
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+        np.testing.assert_allclose(
+            solution["Current [A]"](np.array([30, 90])), [0, 5], atol=1e-8
+        )
+
+    def test_control_steps_unified_substitutes_set_controls(self):
+        # Controls that every step sets to a value add no algebraic equations
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control({"Heating power [W]": 200}, duration=10),
+                pybamm.step.control({"Coolant temperature [K]": 290}, duration=10),
+                pybamm.step.control(
+                    {"Heating power [W]": lambda t: 10 * t}, duration=10
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        solution = sim.solve()
+        model = sim._built_experiment_model
+        assert model.algebraic == {}
+        assert model.switching_control_variables == set()
+        np.testing.assert_allclose(
+            solution["Heating power [W]"](np.array([5, 15, 25])),
+            [200, 100, 50],
+            rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            solution["Coolant temperature [K]"](np.array([5, 15, 25])),
+            [295, 290, 295],
+            rtol=1e-6,
+        )
+
+    def test_control_steps_unified_initial_guess_with_padding_rest(self):
+        # The padding rest runs first and holds the control at its parameter value
+        net_power = (self._net_power_residual, 50)
+        start_time = datetime(2026, 1, 1)
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control(
+                    {"Heating power [W]": 200}, duration=10, start_time=start_time
+                ),
+                pybamm.step.control(
+                    implicit={"Heating power [W]": net_power}, duration=10
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        sim.build_for_experiment()
+        model = sim._built_experiment_model
+        (variable,) = model.algebraic
+        # The initial condition is in units of the scale, the parameter value
+        guess = (
+            model.initial_conditions[variable].evaluate() * variable.scale.evaluate()
+        )
+        np.testing.assert_allclose(guess, 100)
+
+        # Without a padding rest, the first step's value is the guess
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control({"Heating power [W]": 200}, duration=10),
+                pybamm.step.control(
+                    implicit={"Heating power [W]": net_power}, duration=10
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        sim.build_for_experiment()
+        model = sim._built_experiment_model
+        (variable,) = model.algebraic
+        # The initial condition is in units of the scale, the parameter value
+        guess = (
+            model.initial_conditions[variable].evaluate() * variable.scale.evaluate()
+        )
+        np.testing.assert_allclose(guess, 200)
+
+    def test_control_steps_internal_inputs(self):
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=pybamm.Experiment(
+                [pybamm.step.control({"Heating power [W]": 200}, duration=10)]
+            ),
+        )
+        assert sim._is_internal_experiment_input("Experiment step value")
+        assert sim._is_internal_experiment_input(
+            "Experiment step value (Heating power [W])"
+        )
+        # A user input with a similar name is not internal
+        assert not sim._is_internal_experiment_input("Experiment step value (other)")
+
+    def test_control_steps_errors(self):
+        experiment = pybamm.Experiment(
+            [pybamm.step.control({"Unread parameter": 1}, duration=10)]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+        )
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"set 'Unread parameter', which the model 'Unnamed model' "
+            r"does not read",
+        ):
+            sim.solve()
+
+        # In unified mode, a control that a step does not drive needs a value
+        parameter_values = pybamm.ParameterValues({"Heating power [W]": 100})
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control({"Coolant temperature [K]": 290}, duration=10),
+                pybamm.step.control({"Heating power [W]": 0}, duration=10),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=parameter_values,
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"does not drive 'Coolant temperature \[K\]', which has no value",
+        ):
+            sim.solve()
+
+        # Control steps are restricted from being input parameters
+        parameter_values = self._cooled_body_parameter_values()
+        parameter_values["Heating power [W]"] = "[input]"
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=parameter_values,
+            experiment=experiment,
+        )
+        with pytest.raises(pybamm.ModelError, match=r"Cannot use 'Heating power"):
+            sim.solve(inputs={"Heating power [W]": 1})
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_control_steps_with_start_times(self, experiment_model_mode):
+        # The padding rest holds the controls at their parameter values
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control(
+                    {"Heating power [W]": 200},
+                    duration=10,
+                    start_time=datetime(2026, 1, 1, 0, 0, 0),
+                ),
+                pybamm.step.control(
+                    {"Heating power [W]": 0},
+                    duration=10,
+                    start_time=datetime(2026, 1, 1, 0, 0, 20),
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+        np.testing.assert_allclose(
+            solution["Heating power [W]"](np.array([5, 15, 25])),
+            [200, 100, 0],
+            rtol=1e-6,
+            atol=1e-8,
+        )
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    @pytest.mark.parametrize("start_times", [False, True])
+    def test_control_steps_upsample_the_model_upsampling_variable(
+        self, experiment_model_mode, start_times
+    ):
+        start_time = {"start_time": datetime(2026, 1, 1)} if start_times else {}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control(
+                    {"Heating power [W]": 200}, duration=100, **start_time
+                ),
+                pybamm.step.control({"Heating power [W]": 0}, duration=100),
+            ]
+        )
+        model = self._cooled_body()
+        model.upsampling_variable = "Temperature [K]"
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+            solver=pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-6}),
+        )
+        solution = sim.solve()
+        assert len(solution.t_additive) > 0
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_control_steps_upsampling_without_a_variable(
+        self, experiment_model_mode, caplog
+    ):
+        experiment = pybamm.Experiment(
+            [pybamm.step.control({"Heating power [W]": 200}, duration=100)]
+        )
+        sim = pybamm.Simulation(
+            self._cooled_body(),
+            parameter_values=self._cooled_body_parameter_values(),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+            solver=pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-6}),
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            solution = sim.solve()
+        assert "has no 'Voltage [V]' variable" in caplog.text
+        assert solution.t_additive is None
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_experiment_on_model_that_reads_only_the_ambient_temperature(
+        self, experiment_model_mode
+    ):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        ambient_temperature = pybamm.Parameter("Ambient temperature [K]")
+        model.rhs = {temperature: (ambient_temperature - temperature) / 10}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 100 seconds", temperature="30 oC"),
+                pybamm.step.string("Rest for 100 seconds", temperature="40 oC"),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Ambient temperature [K]": 300}),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve()
+
+        temperature = solution["Temperature [K]"]
+        np.testing.assert_allclose(temperature(100), 303.15, rtol=1e-5)
+        np.testing.assert_allclose(temperature(200), 313.15, rtol=1e-5)
+
+    def test_experiment_temperature_step_on_model_that_reads_neither(self):
+        model = self._heated_body(pybamm.Parameter("Heating power [W]"))
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 10 seconds", temperature="30 oC"),
+                "Rest for 20 seconds",
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Heating power [W]": 100}),
+            experiment=experiment,
+        )
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"steps 'Rest for 10 seconds' set 'Current function \[A\]' and "
+            r"'Ambient temperature \[K\]', neither of which the model 'Unnamed "
+            r"model' reads, so they would have no effect on it\. The experiment "
+            r"steps 'Rest for 20 seconds' set 'Current function \[A\]', which",
+        ):
+            sim.solve()
