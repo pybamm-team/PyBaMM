@@ -80,6 +80,12 @@ class TestUtil:
         with pytest.raises(KeyError, match=r"open circuit voltage"):
             d.__getitem__("Measured open circuit voltage [V]")
 
+        with pytest.raises(KeyError, match=r"Core to surface heat flux \[W\]"):
+            d.__getitem__("Surface total cooling [W]")
+
+        with pytest.raises(KeyError, match=r"Surface to environment heat flux"):
+            d.__getitem__("Environment total cooling [W]")
+
         with pytest.raises(KeyError, match=r"Lower voltage"):
             d.__getitem__("Open-circuit voltage at 0% SOC [V]")
 
@@ -460,6 +466,30 @@ class TestSearch:
                 "Electrolyte concentration -> 1\n"
             )
             assert fake_out.getvalue() == out
+
+        # Blank terms are dropped without shifting the labels of the other terms
+        with mocker.patch("sys.stdout", new=StringIO()) as fake_out:
+            model.variables.search(["", "Electrolyte", "Potenteel"])
+            out = (
+                "Exact matches for 'Electrolyte': ['Electrolyte concentration']\n"
+                "No exact matches found for 'Potenteel'. Best matches are: ['Electrode potential']\n"
+            )
+            assert fake_out.getvalue() == out
+
+        # Labels show each term without its surrounding whitespace
+        with mocker.patch("sys.stdout", new=StringIO()) as fake_out:
+            model.variables.search([" Electrolyte", "Potenteel "])
+            out = (
+                "Exact matches for 'Electrolyte': ['Electrolyte concentration']\n"
+                "No exact matches found for 'Potenteel'. Best matches are: ['Electrode potential']\n"
+            )
+            assert fake_out.getvalue() == out
+
+        with mocker.patch("sys.stdout", new=StringIO()) as fake_out:
+            model.variables.search(" Electrolyte ")
+            assert fake_out.getvalue() == (
+                "Results for 'Electrolyte': ['Electrolyte concentration']\n"
+            )
 
         # Test invalid input type
         with pytest.raises(

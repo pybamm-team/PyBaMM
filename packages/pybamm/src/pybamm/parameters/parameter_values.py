@@ -75,6 +75,8 @@ class ParameterValues:
         "Electron charge [C]": "pybamm.constants.q_e",
     }
 
+    _citation_default_reason: str | None = None
+
     def __init__(self, values: dict[str, Any] | str | ParameterValues) -> None:
         # Initialize the store
         self._store = ParameterStore({})
@@ -89,6 +91,7 @@ class ParameterValues:
             # Copy to avoid mutating input
             if isinstance(values, ParameterValues):
                 values_dict = dict(values._store._data)
+                self._citation_default_reason = values._citation_default_reason
             else:
                 values_dict = dict(values)
             # Remove the "chemistry" key if it exists
@@ -98,6 +101,7 @@ class ParameterValues:
             # Check if values is a named parameter set
             if isinstance(values, str) and values in pybamm.parameter_sets:
                 values_dict = dict(pybamm.parameter_sets[values])
+                self._citation_default_reason = f"{values} parameter set"
                 chemistry = values_dict.pop("chemistry", None)
                 self.update(values_dict)
             else:
@@ -112,10 +116,36 @@ class ParameterValues:
         else:
             self._set_initial_state = pybamm.lithium_ion.set_initial_state
 
-        # Save citations
         if "citations" in self._store:
-            for citation in self._store["citations"]:
-                pybamm.citations.register(citation)
+            self._register_citations(self._store["citations"])
+
+    def _register_citations(self, metadata: Any) -> None:
+        citations: list[str | list[str] | tuple[str, str]] = []
+        for citation in metadata:
+            if isinstance(citation, str):
+                citations.append(citation)
+            elif (
+                isinstance(citation, list | tuple)
+                and len(citation) == 2
+                and all(isinstance(member, str) for member in citation)
+            ):
+                citations.append(
+                    citation.copy() if isinstance(citation, list) else citation
+                )
+            else:
+                raise ValueError(
+                    f"Invalid citation {citation!r}: expected a key string or "
+                    "a (key, reason) pair of strings"
+                )
+
+        self._store["citations"] = citations
+        for citation in citations:
+            if isinstance(citation, str):
+                pybamm.citations.register(
+                    citation, reason=self._citation_default_reason
+                )
+            else:
+                pybamm.citations.register(citation[0], reason=citation[1])
 
     @property
     def store(self) -> ParameterStore:
@@ -586,7 +616,7 @@ class ParameterValues:
         >>> params_copy = params.copy()
         >>> params_copy["Current function [A]"] = 10.0  # Original unchanged
         """
-        new_copy = ParameterValues(dict(self._store._data))
+        new_copy = ParameterValues(self)
         new_copy._set_initial_state = self._set_initial_state
         new_copy._hysteresis_states_from_direction = dict(
             self._hysteresis_states_from_direction
@@ -968,7 +998,9 @@ class ParameterValues:
         >>> params = pybamm.ParameterValues("Chen2020")
         >>> processed_model = params.process_model(model)
         """
-        model = self._processor.process_model(
+        # TODO(27.1): remove with "Environment thermal resistance [K.W-1]"
+        parameter_values = self._map_environment_thermal_resistance(unprocessed_model)
+        model = parameter_values._processor.process_model(
             unprocessed_model,
             inplace=inplace,
             delayed_variable_processing=delayed_variable_processing,
@@ -977,8 +1009,59 @@ class ParameterValues:
         pybamm.logger.debug(
             "Attaching the `parameter_values` to the `symbol_processor`"
         )
-        model.symbol_processor.parameter_values = self
+        model.symbol_processor.parameter_values = parameter_values
         return model
+
+    def _map_environment_thermal_resistance(
+        self, model: pybamm.BaseModel
+    ) -> ParameterValues:
+        """
+        Translate the deprecated environment thermal resistance for the lumped
+        surface temperature model.
+
+        Parameters
+        ----------
+        model : pybamm.BaseModel
+            Model about to be parameterised.
+
+        Returns
+        -------
+        pybamm.ParameterValues
+            ``self`` when no translation applies, otherwise a copy in which the
+            core-to-surface thermal resistance takes the old core-to-surface
+            Newton cooling and the total heat transfer coefficient reproduces
+            the environment thermal resistance.
+        """
+        old_name = "Environment thermal resistance [K.W-1]"
+        new_name = "Core-to-surface thermal resistance [K.W-1]"
+        h_name = "Total heat transfer coefficient [W.m-2.K-1]"
+        options = getattr(model, "options", None)
+        if (
+            old_name not in self._store
+            or options is None
+            or options.get("surface temperature") != "lumped"
+        ):
+            return self
+        if new_name in self._store:
+            message = (
+                f"'{old_name}' is deprecated and will be removed in 27.1. It is "
+                f"ignored because '{new_name}' is set."
+            )
+        else:
+            message = (
+                f"'{old_name}' is deprecated and will be removed in 27.1. The "
+                f"lumped surface temperature model now couples the surface to the "
+                f"ambient through '{h_name}' and the core to the surface through "
+                f"'{new_name}'. Mapping the old values onto these parameters."
+            )
+        warn(message, DeprecationWarning, stacklevel=pybamm.util.user_stacklevel())
+        if new_name in self._store:
+            return self
+        area = model.param.A_cooling
+        mapped = self.copy()
+        mapped[new_name] = 1 / (self._store[h_name] * area)
+        mapped[h_name] = 1 / (pybamm.Parameter(old_name) * area)
+        return mapped
 
     def process_geometry(self, geometry: dict) -> None:
         """
@@ -1677,8 +1760,7 @@ def deserialize_parameter_value(value: Any) -> Any:
     """
     Reconstruct a single parameter value from its JSON representation.
 
-    Inverse of :func:`serialize_parameter_value`: dicts are decoded back to
-    :class:`pybamm.Symbol` objects, scalars pass through unchanged.
+    Decode dictionaries and list items; scalars pass through unchanged.
 
     Parameters
     ----------
@@ -1692,6 +1774,8 @@ def deserialize_parameter_value(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return convert_symbol_from_json(value)
+    if isinstance(value, list):
+        return [deserialize_parameter_value(item) for item in value]
     return value
 
 

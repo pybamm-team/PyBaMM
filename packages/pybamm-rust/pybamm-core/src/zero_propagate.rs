@@ -1,8 +1,9 @@
 //! Shape-aware zero propagation: folds every subtree it proves identically zero.
 //!
-//! The rules are `CasADi`'s on-the-fly ones (`0 * x`, `0 / x`, `0 @ v` and `M @ 0` are zero),
-//! so the result matches the input up to the sign of zero wherever every intermediate of the
-//! input is finite. At a `0 * inf` or `0 / 0` it yields zero where the input yields NaN.
+//! The rules are `CasADi`'s on-the-fly ones (`0 * x`, `0 / x`, `0 % x`, `0 @ v` and `M @ 0` are
+//! zero), so the result matches the input up to the sign of zero wherever every intermediate of
+//! the input is finite. At a `0 * inf`, `0 / 0` or `0 % 0` it yields zero where the input yields
+//! NaN.
 
 use crate::arena::{Arena, Dag, DagRef, NodeId, NodeMap};
 use crate::ir::NodeWidths;
@@ -31,7 +32,7 @@ fn infer_shape(
 
         Node::Add(a, b) | Node::Sub(a, b) => is_zero(a) && is_zero(b),
         Node::Mul(a, b) | Node::MatMul(a, b) | Node::MaskedMul(a, b) => is_zero(a) || is_zero(b),
-        Node::Div(a, _) => is_zero(a),
+        Node::Div(a, _) | Node::Modulo(a, _) => is_zero(a),
 
         Node::Neg(c)
         | Node::Abs(c)
@@ -70,7 +71,6 @@ fn infer_shape(
         | Node::Minimum(..)
         | Node::Maximum(..)
         | Node::Hypot(..)
-        | Node::Modulo(..)
         | Node::EqualHeaviside(..)
         | Node::NotEqualHeaviside(..)
         | Node::Equality(..)
@@ -106,8 +106,14 @@ fn analyze_shapes(arena: &Arena, order: &[NodeId]) -> Vec<ShapeInfo> {
 /// Exact up to the sign of zero wherever every intermediate of `dag` is finite; see the module
 /// docs for what happens elsewhere.
 pub fn zero_propagate(dag: DagRef<'_>) -> Dag {
+    zero_propagate_tracking(dag, &mut [])
+}
+
+/// [`zero_propagate`], keeping each of `tracked` as a further root and moving it to its node in
+/// the result.
+pub fn zero_propagate_tracking(dag: DagRef<'_>, tracked: &mut [NodeId]) -> Dag {
     let (arena, root) = (dag.arena(), dag.root());
-    let order = arena.topological_order(root);
+    let order = arena.topological_order_with(root, tracked);
     let shapes = analyze_shapes(arena, &order);
     // `zero + other` folds to `other` only when no broadcast is lost.
     let absorbed = |zero: NodeId, other: NodeId| {
@@ -130,11 +136,12 @@ pub fn zero_propagate(dag: DagRef<'_>) -> Dag {
         old_to_new.insert(old_id, new_id);
     }
 
+    old_to_new.remap(tracked);
     Dag::new(new_arena, old_to_new.rebuilt(root))
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{ArrayData, CsrData, Shape};
@@ -152,7 +159,8 @@ mod tests {
         analyze_shapes(arena, &arena.topological_order(root))[root.index()]
     }
 
-    fn eval(dag: DagRef<'_>, y: &[f64]) -> Vec<f64> {
+    /// `dag` evaluated at `y`.
+    pub fn eval(dag: DagRef<'_>, y: &[f64]) -> Vec<f64> {
         let compiled = CompiledExpr::new(dag);
         let mut scratch = vec![0.0; compiled.scratch_len()];
         compiled.eval(&mut scratch, 0.0, y, &[], &[]).to_vec()
@@ -195,6 +203,8 @@ mod tests {
             (Node::Sub(zero, zero), true),
             (Node::Div(zero, x), true),
             (Node::Div(x, zero), false),
+            (Node::Modulo(zero, x), true),
+            (Node::Modulo(x, zero), false),
             (Node::MatMul(matrix, zero), true),
             (Node::MatMul(zero_matrix, x), true),
             (Node::MatMul(matrix, x), false),

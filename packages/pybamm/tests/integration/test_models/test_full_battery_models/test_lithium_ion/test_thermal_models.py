@@ -136,7 +136,7 @@ class TestThermal:
         parameter_values.update(
             {
                 "Casing heat capacity [J.K-1]": 30,
-                "Environment thermal resistance [K.W-1]": 10,
+                "Core-to-surface thermal resistance [K.W-1]": 20,
             }
         )
 
@@ -153,6 +153,20 @@ class TestThermal:
             T_ambient_model = sols["ambient"][var].entries[1:]
             T_lumped_model = sols["lumped"][var].entries[1:]
             np.testing.assert_array_less(T_ambient_model, T_lumped_model)
+
+        # Heat flows are positive in the direction they name while the cell heats
+        for sol in sols.values():
+            core_surface = sol["Core to surface heat flux [W]"].entries[1:]
+            surface_env = sol["Surface to environment heat flux [W]"].entries[1:]
+            assert np.all(core_surface > 0)
+            assert np.all(surface_env > 0)
+        # With an ambient surface, heat reaching the surface leaves the cell
+        np.testing.assert_allclose(
+            sols["ambient"]["Surface to environment heat flux [W]"].entries,
+            sols["ambient"]["Core to surface heat flux [W]"].entries,
+            rtol=1e-12,
+            atol=0,
+        )
 
     def test_lumped_contact_resistance(self):
         # Test that the heating with contact resistance is greater than without
@@ -540,3 +554,196 @@ class TestThermal:
         expected = np.trapezoid(current[R_c] ** 2 * R_c, t)
         assert extra_heat > 0
         np.testing.assert_allclose(extra_heat, expected, rtol=1e-2)
+
+    def test_heat_of_mixing_energy_balance_size_distribution(self):
+        """
+        As test_heat_of_mixing_energy_balance, for a particle-size distribution. The
+        stored energy weights each size by the volume-weighted distribution, and the
+        balance only closes if the reaction heat integrates the size-dependent
+        current and OCP over the distribution
+        """
+        options = {
+            "thermal": "isothermal",
+            "calculate heat source for isothermal models": "true",
+            "heat of mixing": "true",
+        }
+        parameter_values = pybamm.get_size_distribution_parameters(
+            pybamm.ParameterValues("Chen2020")
+        )
+        parameter_values.update(
+            {
+                "Negative electrode OCP entropic change [V.K-1]": 0,
+                "Positive electrode OCP entropic change [V.K-1]": 0,
+            }
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.MPM(options),
+            parameter_values=parameter_values,
+            solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
+        )
+        solution = sim.solve([0, 3000])
+        t = solution.t
+
+        F = pybamm.constants.F.value
+        area = (
+            parameter_values["Electrode width [m]"]
+            * parameter_values["Electrode height [m]"]
+        )
+        stored_energy = 0
+        for domain in ["negative", "positive"]:
+            Domain = domain.capitalize()
+            c_max = parameter_values[
+                f"Maximum concentration in {domain} electrode [mol.m-3]"
+            ]
+            sto_table = np.linspace(1e-4, 1 - 1e-4, 4001)
+            ocp = parameter_values[f"{Domain} electrode OCP [V]"]
+            ocp_table = np.ravel(ocp(pybamm.Vector(sto_table)).evaluate())
+            integral_table = np.concatenate(
+                [
+                    [0],
+                    np.cumsum(
+                        (ocp_table[1:] + ocp_table[:-1]) / 2 * np.diff(sto_table)
+                    ),
+                ]
+            )
+            # (radius, size, time)
+            c = solution[
+                f"X-averaged {domain} particle concentration distribution [mol.m-3]"
+            ].entries
+            energy_density = (
+                -F * c_max * np.interp(c / c_max, sto_table, integral_table)
+            )
+            r_edges = sim.mesh[f"{domain} particle"].edges
+            shell_fraction = (r_edges[1:] ** 3 - r_edges[:-1] ** 3) / r_edges[-1] ** 3
+            size_width = np.diff(sim.mesh[f"{domain} particle size"].edges)
+            f_v = solution[
+                f"X-averaged {domain} volume-weighted particle-size distribution [m-1]"
+            ].entries[:, 0]
+            solid_volume = (
+                parameter_values[f"{Domain} electrode active material volume fraction"]
+                * parameter_values[f"{Domain} electrode thickness [m]"]
+                * area
+            )
+            stored_energy += solid_volume * np.einsum(
+                "R,R,r,rRt->t", f_v, size_width, shell_fraction, energy_density
+            )
+
+        released = stored_energy[0] - stored_energy[-1]
+        work = np.trapezoid(
+            solution["Current [A]"].entries * solution["Voltage [V]"].entries, t
+        )
+        heat = np.trapezoid(solution["Total heating [W]"].entries, t)
+        heat_of_mixing = np.trapezoid(solution["Heat of mixing [W]"].entries, t)
+        np.testing.assert_allclose(released, work + heat, rtol=0, atol=5e-3 * heat)
+        # without the heat of mixing the balance fails, so the check has teeth
+        assert abs(released - (work + heat - heat_of_mixing)) > 0.2 * heat
+
+    def test_heat_of_mixing_energy_balance_varying_radius(self):
+        """
+        As test_heat_of_mixing_energy_balance, for a DFN whose negative particle
+        radius varies through the electrode. Every particle shares one mesh on
+        [0, R_typ], so the balance only closes if each particle's heat of mixing is
+        scaled by R(x) / R_typ. Fast electrolyte diffusion keeps the electrolyte
+        uniform, so the particles are the only energy store
+        """
+        options = {
+            "thermal": "isothermal",
+            "calculate heat source for isothermal models": "true",
+            "heat of mixing": "true",
+        }
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        L_n = parameter_values["Negative electrode thickness [m]"]
+        R_mid = parameter_values["Negative particle radius [m]"]
+        parameter_values.update(
+            {
+                # R_typ is the radius mid-electrode; this runs from 0.4 to 2.8 R_typ
+                "Negative particle radius [m]": lambda x: (
+                    R_mid * (0.4 + 2.4 * (x / L_n) ** 2)
+                ),
+                "Negative electrode OCP entropic change [V.K-1]": 0,
+                "Positive electrode OCP entropic change [V.K-1]": 0,
+                "Electrolyte diffusivity [m2.s-1]": 1e-6,
+            }
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.DFN(options),
+            parameter_values=parameter_values,
+            solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
+        )
+        solution = sim.solve([0, 3000])
+        t = solution.t
+
+        F = pybamm.constants.F.value
+        area = (
+            parameter_values["Electrode width [m]"]
+            * parameter_values["Electrode height [m]"]
+        )
+        stored_energy = 0
+        for domain in ["negative", "positive"]:
+            Domain = domain.capitalize()
+            c_max = parameter_values[
+                f"Maximum concentration in {domain} electrode [mol.m-3]"
+            ]
+            sto_table = np.linspace(1e-4, 1 - 1e-4, 4001)
+            ocp = parameter_values[f"{Domain} electrode OCP [V]"]
+            ocp_table = np.ravel(ocp(pybamm.Vector(sto_table)).evaluate())
+            integral_table = np.concatenate(
+                [
+                    [0],
+                    np.cumsum(
+                        (ocp_table[1:] + ocp_table[:-1]) / 2 * np.diff(sto_table)
+                    ),
+                ]
+            )
+            # (radius, x, time)
+            c = solution[f"{Domain} particle concentration [mol.m-3]"].entries
+            energy_density = (
+                -F * c_max * np.interp(c / c_max, sto_table, integral_table)
+            )
+            # shell fractions are the same for every radius, as each particle is the
+            # mesh scaled
+            r_edges = sim.mesh[f"{domain} particle"].edges
+            shell_fraction = (r_edges[1:] ** 3 - r_edges[:-1] ** 3) / r_edges[-1] ** 3
+            dx = np.diff(sim.mesh[f"{domain} electrode"].edges)
+            eps_s = parameter_values[
+                f"{Domain} electrode active material volume fraction"
+            ]
+            stored_energy += (
+                eps_s
+                * area
+                * np.einsum("r,x,rxt->t", shell_fraction, dx, energy_density)
+            )
+
+        released = stored_energy[0] - stored_energy[-1]
+        work = np.trapezoid(
+            solution["Current [A]"].entries * solution["Voltage [V]"].entries, t
+        )
+        heat = np.trapezoid(solution["Total heating [W]"].entries, t)
+        np.testing.assert_allclose(released, work + heat, rtol=0, atol=5e-3 * heat)
+
+    def test_heat_of_mixing_mesh_convergence_steep_diffusivity(self):
+        """
+        ORegan2022's graphite diffusivity varies several-fold across a particle cell,
+        so the diffusivity extrapolated to the surface passes through zero. The heat
+        of mixing must not divide by it: on the default mesh it stays close to a
+        refined one
+        """
+        parameter_values = pybamm.ParameterValues("ORegan2022")
+        experiment = pybamm.Experiment(["Discharge at 1C for 30 minutes"])
+        heat = []
+        for n in [20, 80]:
+            model = pybamm.lithium_ion.SPM(
+                {"thermal": "lumped", "heat of mixing": "true"}
+            )
+            var_pts = model.default_var_pts
+            var_pts.update({"r_n": n, "r_p": n})
+            solution = pybamm.Simulation(
+                model,
+                parameter_values=parameter_values,
+                var_pts=var_pts,
+                experiment=experiment,
+            ).solve()
+            heat.append(
+                np.trapezoid(solution["Heat of mixing [W]"].entries, solution.t)
+            )
+        np.testing.assert_allclose(heat[0], heat[1], rtol=0.3)

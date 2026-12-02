@@ -47,6 +47,30 @@ class TestDFN(BaseIntegrationTestLithiumIon):
         # nothing consumes lithium, so LLI must stay at zero
         np.testing.assert_allclose(sol["LLI [%]"](sol.t), 0, atol=1e-8)
 
+    def test_experiment_continues_with_graded_active_material(self):
+        param = pybamm.ParameterValues("OKane2022")
+        L_n = param["Negative electrode thickness [m]"]
+        param["Negative electrode active material volume fraction"] = lambda x, y, z: (
+            0.60 + 0.15 * x / L_n
+        )
+        options = {"SEI": "solvent-diffusion limited"}
+        steps = ["Discharge at 1C for 5 minutes", "Rest for 5 minutes"]
+
+        def solve(experiment_steps, starting_solution=None):
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.DFN(options),
+                parameter_values=param,
+                experiment=pybamm.Experiment(experiment_steps),
+            )
+            return sim.solve(starting_solution=starting_solution)
+
+        full = solve(steps * 2)
+        continued = solve(steps, starting_solution=solve(steps))
+        for name in ["Voltage [V]", "Negative SEI thickness [m]"]:
+            np.testing.assert_allclose(
+                continued[name](continued.t[-1]), full[name](full.t[-1]), rtol=1e-6
+            )
+
     def test_quartic_profile_particle_stoichiometry_bounded(self):
         model = pybamm.lithium_ion.DFN({"particle": "quartic profile"})
         param = pybamm.ParameterValues("Chen2020")
@@ -185,6 +209,10 @@ class TestDFNWithSizeDistribution:
             "R_n_sec": 3,
             "R_p_prim": 3,
             "R_p_sec": 3,
+            "r_n_prim": 5,
+            "r_n_sec": 5,
+            "r_p_prim": 5,
+            "r_p_sec": 5,
         }
 
     def test_basic_processing(self):
@@ -195,7 +223,8 @@ class TestDFNWithSizeDistribution:
         )
         modeltest.test_all()
 
-    def test_composite(self):
+    @staticmethod
+    def _composite_model_and_parameters():
         options = {
             "particle phases": ("2", "1"),
             "open-circuit potential": (("single", "current sigmoid"), "single"),
@@ -216,9 +245,33 @@ class TestDFNWithSizeDistribution:
             R_max_n_sec=1.1,
         )
         # self.run_basic_processing_test(options, parameter_values=parameter_values)
-        model = pybamm.lithium_ion.DFN(options)
-        modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
+        return pybamm.lithium_ion.DFN(options), parameter_values
+
+    def test_composite(self):
+        model, parameter_values = self._composite_model_and_parameters()
+        # Coarse particle and size meshes keep the model small, but electrolyte
+        # conservation needs the default x mesh to stay within tolerance
+        particle_pts = {
+            key: value
+            for key, value in self.var_pts.items()
+            if key.startswith(("r_", "R_"))
+        }
+        modeltest = tests.StandardModelTest(
+            model,
+            parameter_values=parameter_values,
+            var_pts={**model.default_var_pts, **particle_pts},
+        )
         modeltest.test_all()
+
+    def test_composite_default_mesh(self):
+        # Solves and checks the outputs at full resolution, for regressions the
+        # coarse mesh above could hide; serialisation is mesh-independent, so skipped
+        model, parameter_values = self._composite_model_and_parameters()
+        modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
+        modeltest.test_processing_parameters()
+        modeltest.test_processing_disc()
+        modeltest.test_solving()
+        modeltest.test_outputs()
 
     def test_basic_processing_tuple(self):
         options = {"particle size": ("single", "distribution")}
@@ -294,3 +347,133 @@ class TestDFNWithSizeDistribution:
             model, parameter_values=parameter_values, var_pts=self.var_pts
         )
         modeltest.test_all(skip_output_tests=True)
+
+    @pytest.mark.parametrize(
+        ("model_class", "particle_size", "extra_options"),
+        [
+            (
+                pybamm.lithium_ion.DFN,
+                ("single", "distribution"),
+                {"SEI porosity change": "true"},
+            ),
+            (
+                pybamm.lithium_ion.DFN,
+                ("single", "distribution"),
+                {"lithium plating porosity change": "true"},
+            ),
+            (
+                pybamm.lithium_ion.DFN,
+                ("distribution", "single"),
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.DFN,
+                "distribution",
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.SPMe,
+                "distribution",
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.SPM,
+                "distribution",
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.SPM,
+                ("single", "distribution"),
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.MPM,
+                "distribution",
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                },
+            ),
+            (
+                pybamm.lithium_ion.DFN,
+                "distribution",
+                {
+                    "SEI porosity change": "true",
+                    "lithium plating porosity change": "true",
+                    "x-average side reactions": "true",
+                },
+            ),
+        ],
+    )
+    def test_reaction_driven_porosity(self, model_class, particle_size, extra_options):
+        options = {
+            "particle size": particle_size,
+            "SEI": "solvent-diffusion limited",
+            "lithium plating": "irreversible",
+            **extra_options,
+        }
+        model = model_class(options)
+        parameter_values = pybamm.get_size_distribution_parameters(
+            pybamm.ParameterValues("OKane2022")
+        )
+        sim = pybamm.Simulation(
+            model, parameter_values=parameter_values, var_pts=self.var_pts
+        )
+        solution = sim.solve([0, 3600])
+
+        t = solution.t
+        eps_n_init = parameter_values["Negative electrode porosity"]
+        eps_n = solution["X-averaged negative electrode porosity"](t)
+        np.testing.assert_allclose(eps_n[0], eps_n_init, rtol=1e-12)
+        assert np.all(eps_n[1:] < eps_n_init)
+        np.testing.assert_allclose(
+            solution["X-averaged negative SEI thickness [m]"](0.0),
+            parameter_values["Initial SEI thickness [m]"],
+            rtol=1e-12,
+        )
+        np.testing.assert_allclose(
+            solution["X-averaged positive electrode porosity"](t),
+            parameter_values["Positive electrode porosity"],
+            rtol=1e-12,
+        )
+
+    def test_initial_sei_thickness_with_graded_active_material(self):
+        options = {
+            "particle size": "distribution",
+            "SEI": "solvent-diffusion limited",
+            "SEI porosity change": "true",
+        }
+        parameter_values = pybamm.get_size_distribution_parameters(
+            pybamm.ParameterValues("OKane2022")
+        )
+        L_n = parameter_values["Negative electrode thickness [m]"]
+        parameter_values["Negative electrode active material volume fraction"] = (
+            lambda x, y, z: 0.60 + 0.15 * x / L_n
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.DFN(options),
+            parameter_values=parameter_values,
+            var_pts=self.var_pts,
+        )
+        solution = sim.solve([0, 3600])
+
+        np.testing.assert_allclose(
+            solution["Negative SEI thickness [m]"](0.0),
+            parameter_values["Initial SEI thickness [m]"],
+            rtol=1e-12,
+        )

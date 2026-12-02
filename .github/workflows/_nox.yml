@@ -70,7 +70,7 @@ env:
 
 jobs:
   nox:
-    # The same map as _build_solver_wheels.yml's resolve job.
+    # The same map as _build_solver_wheels.yml's resolve job and _target.yml's rust job.
     runs-on: >-
       ${{ (inputs.target == 'linux-x64' && (vars.RUNNER_LINUX_X64 || 'ubuntu-latest'))
       || (inputs.target == 'linux-arm64' && (vars.RUNNER_LINUX_ARM64 || 'ubuntu-24.04-arm'))
@@ -105,7 +105,7 @@ jobs:
           target: ${{ inputs.target }}
 
       - name: Install Linux system dependencies
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         if: runner.os == 'Linux'
         with:
           packages: graphviz pandoc libosmesa6 libegl1
@@ -151,7 +151,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/pybamm-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "latest"
           enable-cache: true
