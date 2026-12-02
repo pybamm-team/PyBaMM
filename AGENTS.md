@@ -93,6 +93,10 @@ Model (symbolic) -> ParameterValues -> Geometry -> Mesh -> Discretisation -> Sol
   **Read solution values through the interpolating call interface — `solution["Voltage [V]"](t)`
   for a value at time(s) `t` — not the raw `.data` / `.entries` arrays**, which bypass
   interpolation and are tied to the solver's internal time points.
+  **Split solves meet exactly: a part that ends at `t` is followed by one that starts at
+  `np.nextafter(t, np.inf)`** (switches, modulo resets, steps, experiment steps). Fix any other
+  gap where the solve is split, and compare times exactly — a time tolerance (`np.isclose`, ulp
+  counts) only hides the gap. `assert_sub_solutions_meet` in `tests/shared.py` checks it.
 - **Experiment / Simulation** (`experiment/`, `simulation.py`) — `Experiment` parses
   English-like step instructions; `Simulation` runs the pipeline, drives multi-step experiments,
   and computes summary variables.

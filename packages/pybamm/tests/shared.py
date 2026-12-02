@@ -2,6 +2,7 @@
 # Shared methods and classes for testing
 #
 import importlib.metadata as importlib_metadata
+import itertools
 import re
 import socket
 
@@ -635,6 +636,22 @@ def concatenated_states(states):
     if isinstance(states[0], casadi.DM | casadi.MX):
         return casadi.horzcat(*states)
     return np.hstack(states)
+
+
+def assert_sub_solutions_meet(solution):
+    """Assert each sub-solution starts at the float after the previous one ends.
+
+    Parameters
+    ----------
+    solution : :class:`pybamm.Solution`
+        The solution whose sub-solutions to check.
+    """
+    sub_solutions = [sub for sub in solution.sub_solutions if len(sub.t)]
+    for before, after in itertools.pairwise(sub_solutions):
+        end = before.t[-1]
+        assert after.t[0] == np.nextafter(end, np.inf), (
+            f"a sub-solution ends at {end!r} but the next starts at {after.t[0]!r}"
+        )
 
 
 POUCH_OPTIONS = {"current collector": "potential pair", "dimensionality": 2}

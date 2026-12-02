@@ -7,7 +7,7 @@ import numbers
 import platform
 import re
 import warnings
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -776,10 +776,7 @@ class BaseSolver:
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
-        # Check for heaviside and modulo functions in rhs and algebraic and add
-        # discontinuity events if these exist.
-        # Note: only checks for the case of t < X, t <= X, X < t, or X <= t,
-        # but also accounts for the fact that t might be dimensional
+        # Only switches of the form t < X, t <= X, X < t or X <= t restart the solver
 
         def supports_t_eval_discontinuities(expr):
             # Only IDAKLUSolver supports discontinuities represented by t_eval
@@ -789,21 +786,10 @@ class BaseSolver:
             # Evaluated as the residual is, since numpy can round it differently
             return process(expression, name, vars_for_processing, use_jacobian=False)[0]
 
-        def add_discontinuity_event(name, expression):
-            # Set-up reruns on the same model, which may already have this event
-            for event in model.events:
-                if (
-                    event.event_type == pybamm.EventType.DISCONTINUITY
-                    and event.name == name
-                    and event.expression == expression
-                ):
-                    return
-            model.events.append(
-                pybamm.Event(name, expression, pybamm.EventType.DISCONTINUITY)
-            )
-
         # Find all the constant time-based discontinuities
         t_discon_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] = []
+        # Switches at times that change with the inputs, each with its time
+        switches: dict[_Heaviside, pybamm.Symbol] = {}
         # Periods of `t mod period` that restart the solver, expanded at each solve,
         # with their evaluators
         discontinuity_periods = []
@@ -826,7 +812,7 @@ class BaseSolver:
                     # save the symbol and expression ready for evaluation later
                     t_discon_symbols.append((symbol, expr))
                 else:
-                    add_discontinuity_event(str(symbol), expr)
+                    switches[symbol] = expr
 
             elif isinstance(symbol, pybamm.Modulo) and symbol.left == pybamm.t:
                 expr = symbol.right
@@ -842,13 +828,16 @@ class BaseSolver:
         casadi_switch_events = []
         terminate_events = []
         interpolant_extrapolation_events = []
-        discontinuity_events = []
+        # Evaluated before the solver is called, for each input set
+        discontinuity_events: list[tuple[_Heaviside | None, Any]] = [
+            (symbol, process_time(expr, f"switch_event_{n}"))
+            for n, (symbol, expr) in enumerate(switches.items())
+        ]
         skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
-                # Evaluated before the solver is called, for each input set
                 discontinuity_events.append(
-                    process_time(event.expression, f"event_{n}")
+                    (None, process_time(event.expression, f"event_{n}"))
                 )
             elif event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
@@ -1633,13 +1622,17 @@ class BaseSolver:
                 return np.array(value.elements())
             return np.ravel(value)
 
-        # The last float before and the first float after each discontinuity
+        # Adjacent floats either side of each discontinuity, the switch time on the
+        # side whose value the switch takes there (the earlier side for an event)
         stops, restarts = [], []
-        for event in model.discontinuity_events_eval:
+        for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            # Either side of a switch time may be continuous, so skip it
-            stops.append(np.nextafter(t_discon, -np.inf))
-            restarts.append(np.nextafter(t_discon, np.inf))
+            if switch is None:
+                t_next = np.nextafter(t_discon, np.inf)
+            else:
+                t_next = switch._t_discon_next(t_discon)
+            stops.append(np.minimum(t_discon, t_next))
+            restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
             period = evaluate(period_eval)[0]
             if not period > 0:
