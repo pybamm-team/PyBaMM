@@ -144,6 +144,9 @@ NEGATIVE_INITIAL_CONCENTRATION = "Initial concentration in negative electrode [m
 # Diffusivities and conductivities barely bend voltage, so their finite differences
 # are noise-limited at small steps; a larger step costs little truncation.
 WEAK_STEP = 1e-3
+# The heat of mixing varies faster than the other heat sources, so interpolated
+# temperatures carry more error between solver steps and need a larger step still
+MIXING_STEP = 3e-3
 
 CASES = {
     # An integer current; c_max enters many places, the cut-off only an event and
@@ -177,6 +180,7 @@ CASES = {
             "Initial temperature [K]": 298.15,
         },
         outputs=("Voltage [V]", "X-averaged cell temperature [K]"),
+        steps={NEGATIVE_DIFFUSIVITY: MIXING_STEP},
     ),
     "DFN": SensitivityCase(
         lithium_ion.DFN,
@@ -511,3 +515,28 @@ class TestIDAKLUSensitivities:
                         atol=1e-12 * np.abs(expected).max(),
                         err_msg=f"d[{output}]/d[{name}] at {inputs}",
                     )
+
+
+@pytest.mark.parametrize("newton_mode", ["auto", "full"])
+def test_sensitivities_converge_at_tight_tolerances(newton_mode):
+    # Regression test for https://github.com/pybamm-team/PyBaMM/issues/5999, where
+    # IDAS's simultaneous corrector failed on some of these short solves
+    parameter_values = pybamm.ParameterValues("Chen2020")
+    parameter_values.update({"Current function [A]": "[input]"})
+    simulation = pybamm.Simulation(
+        lithium_ion.DFN({"contact resistance": "true"}),
+        parameter_values=parameter_values,
+        var_pts=COARSE_MESH,
+    )
+    simulation.build()
+    solver = _solver(options={"newton_mode": newton_mode})
+    t_eval = np.linspace(0, 1, 50)
+    for current in [4.5, 4.875, 5.0, 5.125, 5.375, 5.5]:
+        solution = solver.solve(
+            simulation.built_model,
+            t_eval,
+            inputs={"Current function [A]": current},
+            calculate_sensitivities=True,
+        )
+        sensitivity = _sensitivity(solution, "Voltage [V]", "Current function [A]")
+        assert np.isfinite(sensitivity).all(), f"current={current}"

@@ -13,7 +13,10 @@ models = [
     pybamm.lithium_ion.SPMe(
         {"heat of mixing": "true", "thermal": "lumped"}, name="SPMe with heat of mixing"
     ),
-    pybamm.lithium_ion.SPMe({"thermal": "lumped"}, name="SPMe without heat of mixing"),
+    pybamm.lithium_ion.SPMe(
+        {"heat of mixing": "false", "thermal": "lumped"},
+        name="SPMe without heat of mixing",
+    ),
 ]
 
 # set parametrisation (Ecker et al., 2015)
