@@ -1153,8 +1153,8 @@ bool IDAKLUSolverOpenMP<ExprSet>::NonlinearSolverInitialConditions(
   NonlinearResult result = as.solver->solve_single(t_val, solve_ptr);
   const bool success = nonlinear_success(result);
 
-  // Keep a state no worse than the guess, which tiny atols can stop short of the
-  // WRMS step test, but not one whose every step left the residual non-finite
+  // Keep a state no worse than the guess, which tiny atols can stop short of the WRMS
+  // step test, unless every step from it was NaN: IDACalcIC would retry those steps
   const bool keep = success ||
     (result != NonlinearResult::NONFINITE_RESIDUAL &&
      as.solver->final_res_norm() <= as.solver->initial_res_norm());
