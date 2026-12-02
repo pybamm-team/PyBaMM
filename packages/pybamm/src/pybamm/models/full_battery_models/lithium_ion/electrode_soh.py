@@ -854,9 +854,7 @@ class ElectrodeSOHSolver:
                 )
 
             soc_model, solver = self._get_initial_soc_model(direction, tol)
-            soc_inputs = dict(
-                zip(["x_0", "x_100", "y_100", "y_0"], limits, strict=True)
-            )
+            soc_inputs = {k: details[k] for k in ["x_0", "x_100", "y_100", "y_0"]}
             soc_solution = solver.solve(
                 soc_model,
                 [0],
@@ -914,7 +912,7 @@ class ElectrodeSOHSolver:
         # based on V linearly interpolating between V_max and V_min
         guesses = {
             "soc": (V_init - V_min) / (V_max - V_min),
-            "Un(soc)": pybamm.Scalar(0),
+            "Un(soc)": 0,
             "Up(soc)": V_max,
         }
         soc_model.initial_conditions = {
