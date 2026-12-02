@@ -3304,29 +3304,24 @@ class TestJoinedSensitivities:
         )
 
     @pytest.mark.parametrize("join", ["add", "from_sub_solutions"])
-    def test_a_join_keeps_the_parameters_every_segment_shares(self, join, caplog):
-        first = self._solve(0, ["k"])
-        later = self._solve(1, True)
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    def test_a_join_with_some_parameters_in_common_has_no_sensitivities(
+        self, join, output_variables
+    ):
+        first = self._solve(0, ["k"], output_variables)
+        later = self._solve(1, True, output_variables)
         assert later.sensitivity_names == ["k", "y0"]
 
-        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
-            joined = _join(join, [first, later])
+        joined = _join(join, [first, later])
 
-        assert "keeps only those they all share, ['k'], and drops ['y0']" in (
-            caplog.text
-        )
-        assert joined.sensitivity_names == ["k"]
-        assert set(joined.sensitivities) == {"k", "all"}
-        # The shared time t = 1 keeps the first segment's sample
-        t0 = np.where(np.arange(len(joined.t)) < 6, 0.0, 1.0)
-        tau = joined.t - t0
-        k, y0 = self._INPUTS["k"], self._INPUTS["y0"]
-        y_sensitivities = joined["y"].sensitivities
-        assert set(y_sensitivities) == {"k", "all"}
-        np.testing.assert_allclose(
-            y_sensitivities["k"], -tau * y0 * np.exp(-k * tau), rtol=1e-6
-        )
+        match = r"different parameters \(\['k'\]; \['k', 'y0'\]\)"
+        assert joined.sensitivity_names == []
+        with pytest.raises(pybamm.SolverError, match=match):
+            _ = joined.sensitivities
+        with pytest.raises(pybamm.SolverError, match=match):
+            _ = joined["y"].sensitivities
         # A state at either end keeps its own segment's parameters
+        k = self._INPUTS["k"]
         assert joined.first_state.sensitivity_names == ["k"]
         assert joined.last_state.sensitivity_names == ["k", "y0"]
         np.testing.assert_allclose(
@@ -3344,7 +3339,7 @@ class TestJoinedSensitivities:
 
         joined = _join(join, [first, later])
 
-        match = r"no parameter is common to all of them"
+        match = r"different parameters"
         for solution in (joined, joined.copy(), joined + self._solve(2, True)):
             assert solution.sensitivity_names == []
             with pytest.raises(pybamm.SolverError, match=match):

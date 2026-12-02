@@ -2714,6 +2714,22 @@ class TestIDAKLUSolver:
             atol=1e-10,
         )
 
+    def test_reduce_solution_of_a_join_of_different_parameters_has_none(
+        self, decay_model
+    ):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        joined = solver.solve(
+            decay_model, [0, 5], inputs={"a": 0.3}, calculate_sensitivities=True
+        ) + solver.solve(decay_model, [5, 10], inputs={"a": 0.3})
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+            _ = joined.sensitivities
+        # It does not keep the segments, so it has none to name
+        assert reduced.sensitivities == {}
+        np.testing.assert_allclose(reduced["u"](7.5), joined["u"](7.5), rtol=1e-4)
+
     def test_reduce_solution_keeps_an_empty_segment(self, decay_model):
         solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
         first, second = (

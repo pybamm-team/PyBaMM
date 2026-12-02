@@ -810,8 +810,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         ------
         :class:`pybamm.SolverError`
             If the solve calculated no sensitivities or missed a discrete sum's
-            times, or the variable joins segments solved for parameters none of
-            which they share.
+            times, or the variable joins segments solved for sensitivities to
+            different parameters.
         """
         self._raise_if_unreadable()
         if self._sensitivity_mismatch is None and len(self.all_inputs[0]) == 0:
@@ -913,7 +913,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         return base_variables_data, self._join_sensitivities(other, join)
 
     def _join_sensitivities(self, other, join):
-        """Join this variable's sensitivities to other's, for the parameters both have.
+        """Join this variable's sensitivities to other's.
 
         Parameters
         ----------
@@ -927,24 +927,15 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         sensitivities : dict
             The joined ``"all"`` matrix and per-parameter vectors.
         mismatch : str or None
-            If either variable has sensitivities but they share no parameter,
-            why the join has none; else None.
+            If their sensitivities are to different parameters, why the join has
+            none; else None.
         """
-        for variable in (self, other):
-            if variable._sensitivity_mismatch is not None:
-                return {}, variable._sensitivity_mismatch
-        mine = self._sensitivities or {}
+        mismatch = self._sensitivity_join_mismatch(other)
+        if mismatch is not None:
+            return {}, mismatch
         theirs = other._sensitivities or {}
-        my_names = [key for key in mine if key != "all"]
-        their_names = [key for key in theirs if key != "all"]
-        if my_names == their_names:
-            return {key: join(value, theirs[key]) for key, value in mine.items()}, None
-        shared = [name for name in my_names if name in their_names]
-        if not shared:
-            return {}, sensitivity_mismatch_message([my_names, their_names])
-        sensitivities = {name: join(mine[name], theirs[name]) for name in shared}
-        sensitivities["all"] = np.column_stack([sensitivities[name] for name in shared])
-        return sensitivities, None
+        mine = self._sensitivities or {}
+        return {key: join(value, theirs[key]) for key, value in mine.items()}, None
 
     def _sensitivity_join_mismatch(self, other):
         """

@@ -553,7 +553,7 @@ class ProcessedVariable(BaseProcessedVariable):
         ------
         :class:`pybamm.SolverError`
             If the solve calculated no sensitivities, or the solution joins
-            segments solved for parameters none of which they share.
+            segments solved for sensitivities to different parameters.
         """
         if self._sensitivity_mismatch is None and len(self.all_inputs[0]) == 0:
             # No inputs, so nothing to be sensitive to

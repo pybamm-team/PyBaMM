@@ -24,10 +24,9 @@ def sensitivity_mismatch_message(name_lists: list[list[str]]) -> str:
             described.append(description)
     return (
         "This solution joins segments with sensitivities to different parameters "
-        f"({'; '.join(described)}) and no parameter is common to all of them, so "
-        "it has no sensitivities. Solve every segment with the same "
-        "`calculate_sensitivities`, or read each segment's own sensitivities from "
-        "`sub_solutions`."
+        f"({'; '.join(described)}), so it has no sensitivities. Solve every segment "
+        "with the same `calculate_sensitivities`, or read each segment's own "
+        "sensitivities from `sub_solutions`."
     )
 
 
@@ -72,9 +71,8 @@ class BaseProcessedVariable(abc.ABC):
         Raises
         ------
         :class:`pybamm.SolverError`
-            If the variable joins segments solved for sensitivities with respect
-            to parameters none of which they share, or if its solve calculated
-            no sensitivities.
+            If the variable joins segments solved for sensitivities to different
+            parameters, or if its solve calculated no sensitivities.
         """
         if self._sensitivity_mismatch is not None:
             raise pybamm.SolverError(self._sensitivity_mismatch)

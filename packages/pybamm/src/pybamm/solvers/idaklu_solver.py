@@ -1412,7 +1412,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
         :class:`pybamm.Solution`
             The modified solution. The kept knots are a subset of the original
             time points, so its sensitivities are the original ones at those
-            points.
+            points. It does not keep the segments of a join, so one of segments
+            solved for sensitivities to different parameters has none.
 
         Raises
         ------
@@ -1506,7 +1507,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         new_sol._all_inputs_stacked = solution.all_inputs_stacked
         new_sol._all_inputs_casadi = solution.all_inputs_casadi
         new_sol.closest_event_idx = solution.closest_event_idx
-        new_sol._sensitivity_mismatch = solution._sensitivity_mismatch
         new_sol._y0 = solution._y0
         new_sol._y0_sensitivities = solution._y0_sensitivities
         new_sol._y_event_sensitivities = solution._y_event_sensitivities
