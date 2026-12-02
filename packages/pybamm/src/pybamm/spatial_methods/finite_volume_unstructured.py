@@ -178,32 +178,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         if not ok:
             return False
 
-        a_cells = a_mesh.face_owner[a_match]
-        b_cells = b_mesh.face_owner[b_match]
-        face_areas = a_mesh.face_areas[a_match]
-        cell_distances = np.linalg.norm(
-            b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells],
-            axis=1,
-        )
+        from pybamm.meshes.unstructured_submesh import link_paired_interface
 
-        a_mesh.interface_data[b_name] = {
-            "left_cells": a_cells,
-            "right_cells": b_cells,
-            "left_faces": a_match,
-            "right_faces": b_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": b_mesh,
-        }
-        b_mesh.interface_data[a_name] = {
-            "left_cells": b_cells,
-            "right_cells": a_cells,
-            "left_faces": b_match,
-            "right_faces": a_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": a_mesh,
-        }
+        link_paired_interface(a_mesh, b_mesh, a_match, b_match, a_name, b_name)
 
         # Add new face-tag buckets for these interfaces.  Order matches
         # across both meshes so per-face BCs line up element-wise.
@@ -1116,7 +1093,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         for k in range(d):
             Gk = self._block_diagonal(G_components[k], repeats)
             comp = pybamm.Matrix(Gk) @ discretised_symbol + bc_vecs[k]
-            components.append(comp)
+            # Constant folding (e.g. a zero component) drops the domains
+            components.append(comp.with_domains(symbol))
 
         return pybamm.VectorField(*components)
 
@@ -1409,7 +1387,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             Dk = self._block_diagonal(D_components[k], repeats)
             result = result + pybamm.Matrix(Dk) @ comps[k]
 
-        return result
+        return result.with_domains(symbol)
 
     def _divergence_matrices(self, submesh):
         """Divergence matrices ``D_k``: ``(div F)_i = (1/V_i) sum_f F_k,f n_k,f A_f``.
@@ -1430,7 +1408,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         for comp in grad.components:
             sq = comp**2
             result = sq if result is None else result + sq
-        return result
+        return result.with_domains(symbol)
 
     # ------------------------------------------------------------------
     # Binary operator handling (scalar * VectorField, etc.)
@@ -1453,12 +1431,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 n = disc_right.n_components
                 disc_left = pybamm.VectorField(*[disc_left] * n)
 
+            # Re-attach domains that constant folding drops
             new_comps = [
                 pybamm.simplify_if_constant(
                     bin_op.create_copy(
                         [disc_left.components[k], disc_right.components[k]]
                     )
-                )
+                ).with_domains(bin_op)
                 for k in range(n)
             ]
             return pybamm.VectorField(*new_comps)

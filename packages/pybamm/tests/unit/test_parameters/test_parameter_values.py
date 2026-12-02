@@ -3,6 +3,7 @@
 #
 
 
+import copy
 import os
 import re
 import warnings
@@ -21,6 +22,116 @@ from tests import shared
 
 
 class TestParameterValues:
+    @pytest.mark.parametrize("pair_type", [tuple, list])
+    def test_citation_metadata_pairs(self, pair_type):
+        pybamm.citations._reset()
+        metadata = ["Chen2020", pair_type(["Nyman2008", "Electrolyte transport"])]
+        original = copy.deepcopy(metadata)
+        parameters = pybamm.ParameterValues({"citations": metadata})
+        assert metadata == original
+        assert pybamm.citations._citation_tags["Chen2020"] == {"ParameterValues"}
+        assert pybamm.citations._citation_tags["Nyman2008"] == {"Electrolyte transport"}
+        parameters["citations"].append("Marquis2019")
+        assert metadata == original
+        if pair_type is list:
+            parameters["citations"][1][1] = "Changed reason"
+            assert metadata == original
+
+    @pytest.mark.parametrize("pair_type", [tuple, list])
+    @pytest.mark.parametrize(
+        "members",
+        [
+            [],
+            ["Nyman2008"],
+            ["Nyman2008", "reason", "extra"],
+            [1, "reason"],
+            ["Nyman2008", 1],
+            [None, "reason"],
+            ["Nyman2008", None],
+            [[], "reason"],
+            ["Nyman2008", {}],
+        ],
+    )
+    def test_invalid_citation_pair(self, pair_type, members):
+        with pytest.raises(ValueError, match=r"Invalid citation.*expected"):
+            pybamm.ParameterValues({"citations": [pair_type(members)]})
+
+    @pytest.mark.parametrize("citation", [None, 1, {}, {"key": "Nyman2008"}])
+    def test_invalid_citation_metadata(self, citation):
+        with pytest.raises(ValueError, match=r"Invalid citation.*expected"):
+            pybamm.ParameterValues({"citations": [citation]})
+
+    @pytest.mark.parametrize(
+        "copy_parameters", [lambda p: p.copy(), pybamm.ParameterValues]
+    )
+    def test_named_citation_reason_copy(self, copy_parameters):
+        parameters = pybamm.ParameterValues("Chen2020")
+        original = copy.deepcopy(parameters["citations"])
+        pybamm.citations._reset()
+        copied = copy_parameters(parameters)
+        copy_parameters(copied)
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+        copied["citations"].append("Marquis2019")
+        assert parameters["citations"] == original
+
+    def test_named_citation_metadata(self, monkeypatch):
+        metadata = ["Chen2020", ["Nyman2008", "Custom reason"]]
+        original = copy.deepcopy(metadata)
+        monkeypatch.setattr(
+            type(pybamm.parameter_sets),
+            "__getitem__",
+            lambda self, name: {"citations": metadata},
+        )
+        parameters = pybamm.ParameterValues("Chen2020")
+        assert metadata == original
+        pybamm.citations._reset()
+        copied = parameters.copy()
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+        assert pybamm.citations._citation_tags["Nyman2008"] == {"Custom reason"}
+        copied["citations"][1][1] = "Changed reason"
+        assert parameters["citations"][1][1] == "Custom reason"
+        assert metadata == original
+
+    def test_simulation_citation_reason(self):
+        parameters = pybamm.ParameterValues("Chen2020")
+        pybamm.citations._reset()
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=parameters,
+        )
+        simulation.build()
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            ["Chen2020"],
+            [("Nyman2008", "Electrolyte transport")],
+            ["Chen2020", ("Nyman2008", "Electrolyte transport")],
+        ],
+    )
+    def test_citation_reasons(self, metadata):
+        citations = pybamm.citations
+        citations._reset()
+        values = {"Some parameter [m]": 1, "citations": metadata}
+        original = metadata.copy()
+        parameters = pybamm.ParameterValues(values)
+        assert values == {"Some parameter [m]": 1, "citations": original}
+        assert parameters["citations"] == original
+        if "Chen2020" in metadata:
+            assert citations._citation_tags["Chen2020"] == {"ParameterValues"}
+        if ("Nyman2008", "Electrolyte transport") in metadata:
+            assert citations._citation_tags["Nyman2008"] == {"Electrolyte transport"}
+
+    def test_named_set_citation_reason(self):
+        citations = pybamm.citations
+        citations._reset()
+        parameters = pybamm.ParameterValues("Chen2020")
+        assert isinstance(parameters["citations"], list)
+        assert "Chen2020" in parameters["citations"]
+        assert all(isinstance(citation, str) for citation in parameters["citations"])
+        assert citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+
     def test_init(self):
         # from dict
         param = pybamm.ParameterValues({"a": 1})
@@ -1646,6 +1757,70 @@ class TestParameterValues:
 
         # This would require a key to appear in both processed and untouched scalars
         # which shouldn't happen in normal operation
+
+    def test_environment_thermal_resistance_is_mapped(self):
+        options = {"thermal": "lumped", "surface temperature": "lumped"}
+        old_values = pybamm.ParameterValues("Chen2020")
+        old_values.update(
+            {
+                "Casing heat capacity [J.K-1]": 30,
+                "Environment thermal resistance [K.W-1]": 10,
+            }
+        )
+        h = old_values["Total heat transfer coefficient [W.m-2.K-1]"]
+        area = old_values["Cell cooling surface area [m2]"]
+        new_values = pybamm.ParameterValues("Chen2020")
+        new_values.update(
+            {
+                "Casing heat capacity [J.K-1]": 30,
+                "Core-to-surface thermal resistance [K.W-1]": 1 / (h * area),
+                "Total heat transfer coefficient [W.m-2.K-1]": 1 / (10 * area),
+            }
+        )
+
+        with pytest.warns(DeprecationWarning, match=r"Environment thermal resistance"):
+            sol_old = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(options), parameter_values=old_values
+            ).solve([0, 600])
+        sol_new = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(options), parameter_values=new_values
+        ).solve([0, 600])
+
+        t = np.linspace(0, 600, 20)
+        for name in ["Volume-averaged cell temperature [K]", "Surface temperature [K]"]:
+            np.testing.assert_allclose(
+                sol_old[name](t), sol_new[name](t), rtol=1e-8, atol=1e-10
+            )
+        # The caller's parameter values are left untouched
+        assert old_values["Total heat transfer coefficient [W.m-2.K-1]"] == h
+
+    def test_process_model_attaches_mapped_copy(self):
+        model = pybamm.lithium_ion.SPM(
+            {"thermal": "lumped", "surface temperature": "lumped"}
+        )
+        values = pybamm.ParameterValues("Chen2020")
+        values["Casing heat capacity [J.K-1]"] = 30
+        values["Environment thermal resistance [K.W-1]"] = 10
+        with pytest.warns(DeprecationWarning, match=r"Mapping the old values"):
+            values.process_model(model, delayed_variable_processing=True)
+        attached = model.symbol_processor.parameter_values
+        assert attached is not values
+        assert "Core-to-surface thermal resistance [K.W-1]" in attached
+        assert "Core-to-surface thermal resistance [K.W-1]" not in values
+
+    def test_environment_thermal_resistance_not_mapped(self):
+        lumped = pybamm.lithium_ion.SPM(
+            {"thermal": "lumped", "surface temperature": "lumped"}
+        )
+        values = pybamm.ParameterValues("Chen2020")
+        values["Environment thermal resistance [K.W-1]"] = 10
+        # Ambient surface models never use the old parameter
+        ambient = pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert values._map_environment_thermal_resistance(ambient) is values
+        # With the new parameter set, the old one is ignored with a warning
+        values["Core-to-surface thermal resistance [K.W-1]"] = 20
+        with pytest.warns(DeprecationWarning, match=r"It is ignored"):
+            assert values._map_environment_thermal_resistance(lumped) is values
 
     def test_process_model_attaches_to_symbol_processor(self):
         """Test that process_model attaches parameter_values to model's symbol_processor."""

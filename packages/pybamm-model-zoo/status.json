@@ -1,29 +1,32 @@
 {
-  "generated": "2026-11-16T12:30:59Z",
+  "generated": "2026-11-30T14:51:59Z",
   "models": {
     "dual_continuum": {
       "results": {
         "26.10.1.0": "pass",
         "26.10.1.1": "pass",
+        "26.11.0.0": "pass",
         "main": "pass"
       },
-      "last_pass": "26.10.1.1"
+      "last_pass": "26.11.0.0"
     },
     "linearised_spm": {
       "results": {
         "26.10.1.0": "pass",
         "26.10.1.1": "pass",
+        "26.11.0.0": "pass",
         "main": "pass"
       },
-      "last_pass": "26.10.1.1"
+      "last_pass": "26.11.0.0"
     },
     "multilayer_3d_thermal": {
       "results": {
         "26.10.1.0": "pass",
         "26.10.1.1": "pass",
+        "26.11.0.0": "pass",
         "main": "pass"
       },
-      "last_pass": "26.10.1.1"
+      "last_pass": "26.11.0.0"
     }
   }
 }

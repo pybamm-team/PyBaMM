@@ -16,6 +16,8 @@ from numpy import testing
 
 import pybamm
 
+pytest_plugins = ["tests.conftest_rust"]
+
 
 class TestBaseModel:
     def test_rhs_set_get(self):
@@ -1271,6 +1273,34 @@ class TestBaseModel:
             model_disc.initial_conditions[disc_var].entries, 10
         )
 
+    def test_set_initial_conditions_from_y_slices_spatial_scale(self):
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x_n", domain="negative electrode")
+        var = pybamm.Variable(
+            "test_var", domain="negative electrode", scale=1 + x, reference=2 * x
+        )
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(
+            geometry, {"negative electrode": pybamm.Uniform1DSubMesh}, {"x_n": 5}
+        )
+        disc = pybamm.Discretisation(
+            mesh, {"negative electrode": pybamm.FiniteVolume()}
+        )
+        model_disc = disc.process_model(model, inplace=False)
+
+        y = np.zeros((model_disc.len_rhs_and_alg, 2))
+        y[model_disc.y_slices[var][0], -1] = 10
+        sol = pybamm.Solution(np.array([0, 1]), y, model_disc, {})
+        model_disc.set_initial_conditions_from(sol)
+
+        np.testing.assert_allclose(
+            model_disc.initial_conditions[var].evaluate().ravel(), 10
+        )
+        mapper = model_disc.build_initial_state_mapper(model_disc)
+        np.testing.assert_allclose(mapper.evaluate(t=0, y=y[:, -1:]).ravel(), 10)
+
     def test_set_initial_condition_errors(self):
         model = pybamm.BaseModel()
         var = pybamm.Scalar(1)
@@ -1838,7 +1868,7 @@ class TestBaseModel:
 
     def test_convert_to_format_validated(self):
         model = pybamm.BaseModel()
-        for valid in ("python", "casadi", "jax"):
+        for valid in ("python", "casadi", "jax", "rust"):
             model.convert_to_format = valid
             assert model.convert_to_format == valid
         with pytest.raises(
@@ -1859,6 +1889,7 @@ class TestBaseModel:
         model = pybamm.BaseModel()
         for convert_to_format, stacked in [
             ("casadi", True),
+            ("rust", True),
             ("python", False),
             ("jax", False),
         ]:
@@ -1891,6 +1922,9 @@ class TestBaseModel:
         assert "convert_to_format" not in vars(restored)
         solution = pybamm.IDAKLUSolver().solve(restored, [0, 1])
         np.testing.assert_allclose(solution["u"](1.0), np.exp(-1.0), rtol=1e-3)
+
+    def test_rust_backend_fixture_drives_default(self, rust_backend):
+        assert pybamm.BaseModel().convert_to_format == "rust"
 
 
 class TestModelSolutionObservability:
