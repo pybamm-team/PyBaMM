@@ -579,7 +579,11 @@ class OutputAssembly:
                             np.outer(entries[0], time_sensitivities[0])
                         )
                     terms = time_integral._sampled_terms(
-                        entries, solution.t, indices, block, sensitivity_names,
+                        entries,
+                        solution.t,
+                        indices,
+                        block,
+                        sensitivity_names,
                         boundary_sensitivities=boundary,
                     )
             variable = pybamm.ProcessedVariableComputed(

@@ -246,7 +246,12 @@ class ProcessedVariable(BaseProcessedVariable):
                 self, integrand, self.sensitivity_names
             )
         return time_integral._sampled_terms(
-            integrand, t_pts, indices, rows, self.sensitivity_names, breaks,
+            integrand,
+            t_pts,
+            indices,
+            rows,
+            self.sensitivity_names,
+            breaks,
             boundary_sensitivities=boundary,
         )
 

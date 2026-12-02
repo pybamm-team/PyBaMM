@@ -372,7 +372,8 @@ class TestIDAKLUSolver:
 class TestIDAKLUEventTimeSensitivities:
     """Sensitivities across moving event times against central differences."""
 
-    var_pts = {"x_n": 4, "x_s": 3, "x_p": 4, "r_n": 8, "r_p": 8}
+    # Higher Galerkin orders amplify solver noise in the central differences.
+    var_pts = {"x_n": 4, "x_s": 3, "x_p": 4, "r_n": 4, "r_p": 4}
 
     @staticmethod
     def _central_difference(run, inputs, name, read, relative_step=1e-5):

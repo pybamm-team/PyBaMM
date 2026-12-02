@@ -429,7 +429,15 @@ class ProcessedVariableTimeIntegral:
         return cache[key]
 
     def _sampled_terms(
-        self, entries, t_pts, indices, sensitivities, names, breaks=None, *, boundary_sensitivities=None
+        self,
+        entries,
+        t_pts,
+        indices,
+        sensitivities,
+        names,
+        breaks=None,
+        *,
+        boundary_sensitivities=None,
     ):
         """Sample values and their time-major sensitivity rows at the same times."""
         return self.terms(

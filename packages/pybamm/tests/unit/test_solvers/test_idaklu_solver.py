@@ -2489,6 +2489,11 @@ class TestIDAKLUSolver:
             np.testing.assert_allclose(
                 solution.t[-1], np.log(2 * rate) / rate, rtol=1e-6
             )
+            np.testing.assert_allclose(
+                solution.t_event_sensitivities["k"],
+                (1 - np.log(2 * rate)) / rate**2,
+                rtol=1e-5,
+            )
             # dy/dk = -t exp(-k t)
             t = solution.t
             np.testing.assert_allclose(
@@ -4474,8 +4479,9 @@ class TestIDAKLUEventTimeSensitivities:
 
     a, thr, b, duration = 0.3, 0.5, 1.5, 2.0
 
-    def _solve(self, *, algebraic=False, output_variables=None):
+    def _solve(self, *, algebraic=False, output_variables=None, backend="casadi"):
         model = _threshold_model(algebraic=algebraic)
+        model.convert_to_format = backend
         inputs = {"a": self.a, "thr": self.thr, "c": 1.0}
         if algebraic:
             inputs["b"] = self.b
@@ -4500,11 +4506,12 @@ class TestIDAKLUEventTimeSensitivities:
 
     @pytest.mark.parametrize("algebraic", [False, True])
     @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
     def test_event_time_and_last_state_are_total_derivatives(
-        self, algebraic, output_variables
+        self, algebraic, output_variables, backend
     ):
         solution, _, names = self._solve(
-            algebraic=algebraic, output_variables=output_variables
+            algebraic=algebraic, output_variables=output_variables, backend=backend
         )
         b, t_event, dt_event = self._exact_event(algebraic)
         np.testing.assert_allclose(solution.t[-1], t_event, rtol=1e-8)
@@ -4550,13 +4557,47 @@ class TestIDAKLUEventTimeSensitivities:
                 integral[name], [exact_integral[name]], rtol=1e-4
             )
 
-    def test_last_state_includes_explicit_time_dependence(self):
-        solution, _, names = self._solve()
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_last_state_includes_explicit_time_dependence(self, backend):
+        solution, _, names = self._solve(backend=backend)
         time = solution.last_state["Time [s]"].sensitivities
         for name in names:
             np.testing.assert_allclose(
                 time[name], solution.t_event_sensitivities[name], rtol=1e-12
             )
+
+    def test_a_moving_time_reuses_its_chain_rule(self, monkeypatch):
+        last_state = self._solve()[0].last_state
+        expected = last_state["Time [s]"].sensitivities["all"].copy()
+        last_state._variables.clear()
+        chain_rule = pybamm.solvers.variable_observer._ChainRule
+        build = chain_rule._function
+        built = []
+
+        def counted_build(self, moving):
+            if moving not in self._functions:
+                built.append(moving)
+            return build(self, moving)
+
+        monkeypatch.setattr(chain_rule, "_function", counted_build)
+        sensitivities = last_state["Time [s]"].sensitivities["all"]
+
+        # The moving-time function and its map are kept from the first read
+        assert built == []
+        np.testing.assert_array_equal(sensitivities, expected)
+
+    def test_a_join_takes_its_last_segments_event_time_sensitivities(self):
+        later, inputs, _ = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        earlier = solver.solve(
+            _threshold_model(), [-1, 0], inputs=inputs, calculate_sensitivities=["a"]
+        )
+
+        joined = earlier + later
+
+        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+            _ = joined.sensitivities
+        assert joined.t_event_sensitivities is later.t_event_sensitivities
 
     @pytest.mark.parametrize("algebraic", [False, True])
     @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
@@ -4595,7 +4636,9 @@ class TestIDAKLUEventTimeSensitivities:
         # The end moves with the start, and the integral spans both moving ends
         for name in names:
             np.testing.assert_allclose(
-                stepped._t_end_sensitivities[name], dt_event[name], rtol=1e-6
+                stepped._from_end_segment("_t_end_sensitivities")[name],
+                dt_event[name],
+                rtol=1e-6,
             )
         decay = (1 - np.exp(-2 * self.a * self.duration)) / (2 * self.a)
         np.testing.assert_allclose(
@@ -4642,7 +4685,9 @@ class TestIDAKLUEventTimeSensitivities:
         y_end = y[-1]
         for name in names:
             np.testing.assert_allclose(
-                stepped._t_end_sensitivities[name], dt_event[name], rtol=1e-6
+                stepped._from_end_segment("_t_end_sensitivities")[name],
+                dt_event[name],
+                rtol=1e-6,
             )
             np.testing.assert_allclose(
                 stepped.last_state["y"].sensitivities[name],
@@ -4691,7 +4736,7 @@ class TestIDAKLUEventTimeSensitivities:
             calculate_sensitivities=names,
             end_time_fixed=True,
         )
-        assert stepped._t_end_sensitivities is None
+        assert stepped._from_end_segment("_t_end_sensitivities") is None
         last = stepped.last_state
         for name in names:
             np.testing.assert_allclose(
@@ -4705,16 +4750,19 @@ class TestIDAKLUEventTimeSensitivities:
 
     # A flat start has no start-time dependence near the step's first time
     @pytest.mark.parametrize("flat_start", [False, True])
-    def test_step_that_reads_its_start_time(self, flat_start):
-        solution, inputs, names = self._solve()
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_step_that_reads_its_start_time(self, flat_start, backend):
+        solution, inputs, names = self._solve(backend=backend)
         # The solver's event time, which the closed forms below are relative to
         t_event = solution.t[-1]
         solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        model = _threshold_model(
+            events=False, reads_start_time=True, flat_start=flat_start
+        )
+        model.convert_to_format = backend
         stepped = solver.step(
             solution,
-            _threshold_model(
-                events=False, reads_start_time=True, flat_start=flat_start
-            ),
+            model,
             self.duration,
             t_eval=np.linspace(0, self.duration, 11),
             inputs={**inputs, "start time": solution.t[-1]},
@@ -4797,9 +4845,14 @@ class TestIDAKLUEventTimeSensitivities:
         )
         joined = solution + step
         assert joined.t_event_sensitivities is None
-        assert joined._t_end_sensitivities.keys() == step._t_end_sensitivities.keys()
-        for name, value in step._t_end_sensitivities.items():
-            np.testing.assert_array_equal(joined._t_end_sensitivities[name], value)
+        assert (
+            joined._from_end_segment("_t_end_sensitivities").keys()
+            == step._from_end_segment("_t_end_sensitivities").keys()
+        )
+        for name, value in step._from_end_segment("_t_end_sensitivities").items():
+            np.testing.assert_array_equal(
+                joined._from_end_segment("_t_end_sensitivities")[name], value
+            )
         assert len(joined._segment_time_sensitivities()) == len(joined.all_ts)
 
         folded = pybamm.Solution.from_sub_solutions([solution, step])
@@ -4836,7 +4889,7 @@ class TestIDAKLUEventTimeSensitivities:
             calculate_sensitivities=["a"],
         )
         assert solution.t_event_sensitivities is None
-        assert solution._t_end_sensitivities is None
+        assert solution._from_end_segment("_t_end_sensitivities") is None
         assert solution._all_time_sensitivities is None
 
     @pytest.mark.parametrize("output_variables", [None, ["y"]])

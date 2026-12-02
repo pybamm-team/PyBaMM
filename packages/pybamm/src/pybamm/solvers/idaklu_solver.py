@@ -1,7 +1,6 @@
 # mypy: ignore-errors
 from __future__ import annotations
 
-import dataclasses
 import logging
 import numbers
 import os
@@ -25,8 +24,7 @@ from pybamm.solvers.base_solver import (
     stack_inputs,
 )
 from pybamm.solvers.observation import OutputAssembly
-from pybamm.solvers.rust_lowering import RustModelLowering
-from pybamm.solvers.variable_observer import evaluate_at_points
+from pybamm.solvers.rust_lowering import RustModelLowering, residual_symbol
 
 _UNSET = object()
 
@@ -179,6 +177,53 @@ def _time_sensitivities(dt_dp: np.ndarray, sensitivity_names: list[str]) -> dict
     return sensitivities
 
 
+# Points per CasADi call in ``_evaluate_at_points``, which bounds its memory use
+_POINTS_PER_CALL = 1024
+
+
+def _evaluate_at_points(
+    function: casadi.Function,
+    times: npt.NDArray[np.float64],
+    states: npt.NDArray[np.float64],
+    *constants,
+) -> npt.NDArray[np.float64]:
+    """Evaluate ``function(t, y, *constants)`` at each of several points.
+
+    Parameters
+    ----------
+    function : casadi.Function
+        A function of a time, a state vector and ``constants``, with one output.
+    times : numpy.ndarray
+        The times, ``(n_points,)``.
+    states : numpy.ndarray
+        The states at ``times``, ``(n_states, n_points)``.
+    *constants
+        The remaining arguments, the same at every point.
+
+    Returns
+    -------
+    numpy.ndarray
+        The output at each point, side by side: ``(n_rows, n_columns * n_points)``.
+    """
+    times = np.asarray(times, dtype=np.float64).reshape(1, -1)
+    n_points = times.shape[1]
+    if n_points == 0:
+        return np.zeros((function.size1_out(0), 0))
+    mapped = {}
+    outputs = []
+    for start in range(0, n_points, _POINTS_PER_CALL):
+        stop = min(start + _POINTS_PER_CALL, n_points)
+        if stop - start not in mapped:
+            mapped[stop - start] = function.map(stop - start)
+        output = mapped[stop - start](
+            times[:, start:stop], states[:, start:stop], *constants
+        )
+        # Much faster than numpy's conversion of a CasADi matrix; column-major
+        values = np.array(output.elements())
+        outputs.append(values.reshape(output.size2(), output.size1()).T)
+    return np.hstack(outputs)
+
+
 def _sensitivity_scales(inputs_dict: dict, sensitivity_names: list[str]) -> np.ndarray:
     """IDAS ``pbar``: the magnitude of each differentiated parameter.
 
@@ -211,7 +256,7 @@ def _state_time_derivative_expression(
     model: pybamm.BaseModel,
     t_casadi: casadi.MX,
     y_casadi: casadi.MX,
-    p_casadi_stacked: casadi.MX,
+    residual: casadi.MX,
 ) -> casadi.MX:
     """Time derivative of the states at a consistent point of the model.
 
@@ -224,31 +269,28 @@ def _state_time_derivative_expression(
         The model, with its residual processed.
     t_casadi, y_casadi : casadi.MX
         Time and state symbols.
-    p_casadi_stacked : casadi.MX
-        The input symbols, stacked.
+    residual : casadi.MX
+        Differential right-hand sides followed by the algebraic equations.
 
     Returns
     -------
     casadi.MX
         ``y'``, with one entry per state.
     """
-    arguments = [t_casadi, y_casadi, p_casadi_stacked]
     n_rhs = model.len_rhs
     if model.len_alg == 0:
-        ydot = model.rhs_algebraic_eval(*arguments)
+        ydot = residual
         if not model.is_standard_form_dae:
             ydot = casadi.solve(to_casadi_dm(model.mass_matrix.entries), ydot)
         return ydot
+    algebraic = residual[n_rhs:]
+    jacobian = casadi.jacobian(algebraic, y_casadi)
     if n_rhs == 0:
-        algebraic = model.rhs_algebraic_eval(*arguments)
-        jacobian = casadi.jacobian(algebraic, y_casadi)
         return -casadi.solve(jacobian, casadi.jacobian(algebraic, t_casadi), "csparse")
-    ydot_differential = model.rhs_eval(*arguments)
+    ydot_differential = residual[:n_rhs]
     if not model.is_standard_form_dae:
         mass = to_casadi_dm(model.mass_matrix.entries[:n_rhs, :n_rhs])
         ydot_differential = casadi.solve(mass, ydot_differential)
-    algebraic = model.algebraic_eval(*arguments)
-    jacobian = casadi.jacobian(algebraic, y_casadi)
     rate = casadi.jacobian(algebraic, t_casadi) + casadi.mtimes(
         jacobian[:, :n_rhs], ydot_differential
     )
@@ -295,17 +337,24 @@ def _time_sensitivity_functions(
     """
     arguments = [t_casadi, y_casadi, p_casadi_stacked]
     start_time = p_casadi.get(pybamm.Simulation._START_TIME_INPUT)
-    ydot = _state_time_derivative_expression(model, *arguments)
+    if model.convert_to_format == "rust":
+        # Native evaluators take numbers, so differentiate the discretised symbols.
+        residual = residual_symbol(model).to_casadi(t_casadi, y_casadi, inputs=p_casadi)
+    elif model.rhs_algebraic_eval is not None:
+        residual = model.rhs_algebraic_eval(*arguments)
+    else:
+        raise pybamm.SolverError("Time sensitivities require a processed residual.")
+    ydot = _state_time_derivative_expression(model, t_casadi, y_casadi, residual)
     functions = {
         "state_time_derivative": casadi.Function(
             "state_time_derivative", arguments, [ydot]
         ),
         # Structural, as a drive cycle can be flat where the step starts
         "reads_start_time": start_time is not None
-        and casadi.depends_on(model.rhs_algebraic_eval(*arguments), start_time),
+        and casadi.depends_on(residual, start_time),
     }
     if model.len_alg > 0:
-        algebraic = model.rhs_algebraic_eval(*arguments)[model.len_rhs :]
+        algebraic = residual[model.len_rhs :]
         functions["algebraic_jacobian"] = casadi.Function(
             "algebraic_jacobian",
             arguments,
@@ -315,9 +364,21 @@ def _time_sensitivity_functions(
         # Along a consistent trajectory the state derivatives an event reads are
         # the model's own, so its derivatives include theirs
         event_ydot = ydot if any(events_read_yp) else casadi.MX.zeros(ydot.shape)
-        events = casadi.vertcat(
-            *[event(*arguments, event_ydot) for event in model.terminate_events_eval]
-        )
+        if model.convert_to_format == "rust":
+            events = casadi.vertcat(
+                *[
+                    event.expression.to_casadi(t_casadi, y_casadi, event_ydot, p_casadi)
+                    for event in model.events
+                    if event.event_type == pybamm.EventType.TERMINATION
+                ]
+            )
+        else:
+            events = casadi.vertcat(
+                *[
+                    event(*arguments, event_ydot)
+                    for event in model.terminate_events_eval
+                ]
+            )
         sensitivity_inputs = casadi.vertcat(
             *[p_casadi[name] for name in sensitivity_names]
         )
@@ -1539,12 +1600,30 @@ class IDAKLUSolver(pybamm.BaseSolver):
         numpy.ndarray
             ``y'``, ``(n_states, n_points)``.
         """
-        return evaluate_at_points(
+        return _evaluate_at_points(
             self._setup["time_sensitivity_fcns"]["state_time_derivative"],
             times,
             states,
             inputs,
         )
+
+    def _ensure_time_sensitivity_functions(self, model, inputs):
+        """Build derivatives for a native solve only when a time can move."""
+        if "time_sensitivity_fcns" not in self._setup:
+            parameters = {
+                name: casadi.MX.sym(name, np.size(value))
+                for name, value in inputs.items()
+            }
+            self._setup["time_sensitivity_fcns"] = _time_sensitivity_functions(
+                model,
+                casadi.MX.sym("t"),
+                casadi.MX.sym("y", model.len_rhs_and_alg),
+                parameters,
+                casadi.vertcat(*parameters.values()),
+                self._setup["sensitivity_names"],
+                self._setup["events_read_yp"],
+            )
+        return self._setup["time_sensitivity_fcns"]
 
     def _state_time_derivative(
         self, time: float, y: npt.NDArray[np.float64], inputs: npt.NDArray[np.float64]
@@ -1599,6 +1678,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
         y = np.array(y, dtype=np.float64)
         if model.len_alg == 0:
             return y
+        if model.rhs_algebraic_eval is None:
+            raise pybamm.SolverError("Consistent states require a processed residual.")
         jacobian_eval = self._setup["time_sensitivity_fcns"]["algebraic_jacobian"]
         atol = self._check_atol_type(getattr(model, "atol", self.atol), model)[n_rhs:]
         previous_error = np.inf
@@ -1674,8 +1755,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
         dt_start = np.array(
             [float(np.squeeze(moving_start.get(name, 0.0))) for name in names]
         )
-        functions = self._setup.get("time_sensitivity_fcns")
-        if not np.any(dt_start) or functions is None:
+        if not np.any(dt_start):
+            return None
+        functions = self._ensure_time_sensitivity_functions(model, inputs_dict)
+        if functions is None:
             return None
 
         reads_start_time = functions["reads_start_time"]
@@ -1811,6 +1894,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 )
                 dt_end = dt_start if moves else np.zeros(len(names))
             else:
+                self._ensure_time_sensitivity_functions(model, inputs_dict)
                 ydot_end = self._state_time_derivative(t_end, y_end, inputs)
                 dt_end = self._event_time_sensitivities(
                     t_end,
@@ -2215,8 +2299,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
         new_sol._y0 = solution._y0
         new_sol._y0_sensitivities = solution._y0_sensitivities
         new_sol._y_event_sensitivities = solution._y_event_sensitivities
-        new_sol._t_event_sensitivities = solution._t_event_sensitivities
-        new_sol._t_end_sensitivities = solution._t_end_sensitivities
+        new_sol._t_event_sensitivities = solution.t_event_sensitivities
+        new_sol._t_end_sensitivities = solution._from_end_segment(
+            "_t_end_sensitivities"
+        )
         new_sol._all_time_sensitivities = solution._all_time_sensitivities
 
         new_sol.solve_time = solution.solve_time

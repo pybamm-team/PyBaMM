@@ -229,3 +229,14 @@ class TestProcessedVariableTimeIntegral:
                 ["a", "b"],
                 boundary_sensitivities=np.zeros((1, 1)),
             )
+
+    def test_boundary_sensitivities_count_once_across_a_gap(self):
+        terms = self._integral().terms(
+            np.ones((4, 1)),
+            np.array([0.0, 1.0, 4.0, 6.0]),
+            np.ones((4, 1, 1)),
+            ["a"],
+            breaks=np.array([2]),
+            boundary_sensitivities=np.array([[0.5]]),
+        )
+        np.testing.assert_allclose(terms.sensitivities.sum(axis=0), [[3.5]])
