@@ -3,13 +3,18 @@
 #
 from __future__ import annotations
 
+from functools import cached_property
+
 import numpy as np
 
 import pybamm
+from pybamm.solvers.base_processed_variable import BaseProcessedVariable
 from pybamm.solvers.grid_interpolation import RectilinearGrid
-from pybamm.solvers.variable_observer import pack_sensitivity_dict
-
-from .base_processed_variable import BaseProcessedVariable
+from pybamm.solvers.variable_observer import (
+    SegmentSelector,
+    fill_gaps,
+    pack_sensitivity_dict,
+)
 
 
 class ProcessedVariableComputed(BaseProcessedVariable):
@@ -192,6 +197,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
     def __getstate__(self):
         state = self.__dict__.copy()
+        # Rebuilt on use from the time points
+        state.pop("_segment_selector", None)
         if state.get("_interp_args") is not None:
             values, grid = state["_interp_args"]
             # Saved as coordinates, so saved files do not depend on the grid's class
@@ -718,13 +725,29 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def __call__(self, t=None, x=None, r=None, y=None, z=None, R=None):
         """
         Evaluate the variable at arbitrary *dimensional* t (and x, r, y, z and/or R),
-        using interpolation
+        using interpolation. A time in a round-off gap between sub-solutions, as
+        left around a discontinuity, takes the value at the end of the earlier
+        one (the left limit); a time in a longer gap, as left by
+        ``save_at_cycles``, gives NaN.
         """
         if self.time_indep:
             # A time integral has one value for the whole solution, whatever t is
             if all(arg is None for arg in (x, r, y, z, R)):
                 return self.entries
-            t = None
+            return self._interpolate(None, x, r, y, z, R)
+        in_gap = None
+        if t is not None and np.ndim(t) <= 1:
+            t, in_gap = self._segment_selector.resolve_gaps(t)
+            if np.ndim(t) == 0:
+                t = float(t)
+        return fill_gaps(self._interpolate(t, x, r, y, z, R), in_gap, np.nan)
+
+    @cached_property
+    def _segment_selector(self) -> SegmentSelector:
+        return SegmentSelector(self.all_ts)
+
+    def _interpolate(self, t, x, r, y, z, R):
+        """Interpolate the variable at the given coordinates."""
         queries = {"t": t, "x": x, "r": r, "y": y, "z": z, "R": R}
         queries = {key: value for key, value in queries.items() if value is not None}
         values, grid = self._interpolation_grid()

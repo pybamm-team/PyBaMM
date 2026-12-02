@@ -5,7 +5,11 @@ import numpy as np
 
 import pybamm
 from pybamm.solvers.grid_interpolation import RectilinearGrid
-from pybamm.solvers.variable_observer import as_observer, pack_sensitivity_dict
+from pybamm.solvers.variable_observer import (
+    as_observer,
+    fill_gaps,
+    pack_sensitivity_dict,
+)
 
 from .base_processed_variable import BaseProcessedVariable
 
@@ -160,11 +164,20 @@ class ProcessedVariable(BaseProcessedVariable):
     def observe_and_interp(self, t, fill_value):
         """
         Interpolate the variable at the given time points and y values.
-        t must be a sorted array of time points.
+        t must be a sorted array of time points. Times between sub-solutions
+        are placed as :meth:`_resolve_gaps` describes.
         """
-
-        entries = self._observe_hermite(t)
-        processed_entries = self._observe_postfix(entries, t)
+        t, in_gap = self._resolve_gaps(t)
+        if in_gap is None:
+            processed_entries = self._observe_postfix(self._observe_hermite(t), t)
+        else:
+            processed_entries = np.empty(self._shape(t))
+            covered = ~in_gap
+            if covered.any():
+                t_covered = t[covered]
+                processed_entries[..., covered] = self._observe_postfix(
+                    self._observe_hermite(t_covered), t_covered
+                )
 
         tf = self.t_pts[-1]
         if t[-1] > tf and fill_value != "extrapolate":
@@ -172,7 +185,28 @@ class ProcessedVariable(BaseProcessedVariable):
             idx = np.searchsorted(t, tf, side="right")
             processed_entries[..., idx:] = fill_value
 
-        return processed_entries
+        return fill_gaps(processed_entries, in_gap, fill_value)
+
+    def _resolve_gaps(self, t):
+        """Place times that fall between the variable's sub-solutions.
+
+        A time in a round-off gap, as left around a discontinuity, takes the
+        value at the end of the earlier sub-solution (the left limit); one in a
+        longer gap, as left by ``save_at_cycles``, has no value.
+
+        Parameters
+        ----------
+        t : numpy.ndarray
+            Query times.
+
+        Returns
+        -------
+        t : numpy.ndarray
+            The times, with those in round-off gaps moved.
+        in_gap : numpy.ndarray of bool or None
+            Which times lie in a longer gap, or None if none do.
+        """
+        return self._observer.resolve_gaps(self, t)
 
     def observe_raw(self):
         """
@@ -207,9 +241,17 @@ class ProcessedVariable(BaseProcessedVariable):
             raise pybamm.SolverError(
                 time_integral.missing_times_message(self._name, self.t_pts)
             )
-        # Interpolate the summand to the discrete times the solver did not stop at
+        # Interpolate the summand to the discrete times the solver did not stop
+        # at, placing any between sub-solutions as other reads do
         t = time_integral.sample_times(self.t_pts)
-        return t, self._observe_hermite(t)
+        t_observe, in_gap = self._resolve_gaps(t)
+        if in_gap is None:
+            return t, self._observe_hermite(t_observe)
+        integrand = np.full(self._leaf_shape(t), np.nan)
+        covered = ~in_gap
+        if covered.any():
+            integrand[:, covered] = self._observe_hermite(t_observe[covered])
+        return t, integrand
 
     def _time_integral_sensitivities(self, integrand_sensitivities):
         """The time integral's ``"all"`` sensitivities, from its integrand's."""
@@ -362,6 +404,7 @@ class ProcessedVariable(BaseProcessedVariable):
         grid_interp = spatial_interp or not hermite_time_interp
 
         if grid_interp:
+            in_gap = None
             if hermite_time_interp:
                 # Already interpolated in time
                 t = None
@@ -370,6 +413,11 @@ class ProcessedVariable(BaseProcessedVariable):
             else:
                 self.initialise()
                 entries_for_interp, grid = self._entries_for_interp_raw, self._grid_raw
+                if not observe_raw and t is not None and np.ndim(t) <= 1:
+                    # Linear interpolation would bridge gaps between sub-solutions
+                    t, in_gap = self._resolve_gaps(t)
+                    if np.ndim(t) == 0:
+                        t = float(t)
 
             processed_entries = self._interpolate(
                 entries_for_interp,
@@ -382,6 +430,7 @@ class ProcessedVariable(BaseProcessedVariable):
                 R,
                 fill_value,
             )
+            processed_entries = fill_gaps(processed_entries, in_gap, fill_value)
         else:
             processed_entries = entries
 
@@ -448,7 +497,8 @@ class ProcessedVariable(BaseProcessedVariable):
         else:
             t_observe = t
 
-        if t_observe[0] < self.t_pts[0]:
+        # The earliest time, which need not be the first
+        if np.min(t_observe) < self.t_pts[0]:
             raise ValueError(
                 "The interpolation points must be greater than or equal to the initial solution time"
             )

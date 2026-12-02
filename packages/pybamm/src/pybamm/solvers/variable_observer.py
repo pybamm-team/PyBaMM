@@ -8,6 +8,7 @@ the forward chain rule for sensitivities.
 from __future__ import annotations
 
 import bisect
+import numbers
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
@@ -31,10 +32,57 @@ class SegmentSelector:
         Per-sub-solution time arrays, successively increasing.
     """
 
+    #: Gaps between segments of at most this many units in the last place of
+    #: their times are round-off, like those PyBaMM leaves at discontinuities
+    roundoff_gap_ulps = 8
+
     def __init__(self, all_ts: Sequence[npt.NDArray[np.float64]]):
-        self.indices = np.where([ti.size > 0 for ti in all_ts])[0]
+        self.indices = np.where([np.size(ti) > 0 for ti in all_ts])[0]
         self._starts = [all_ts[int(idx)][0] for idx in self.indices]
         self._ends = [all_ts[int(idx)][-1] for idx in self.indices]
+
+    def resolve_gaps(
+        self, t: npt.NDArray[np.float64]
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_] | None]:
+        """Place times that fall between segments.
+
+        A time in a round-off gap between two segments, such as the one PyBaMM
+        leaves around a discontinuity, takes the end of the earlier segment (the
+        left limit). A time in a longer gap, such as one left by cycles that
+        ``save_at_cycles`` dropped, has no value.
+
+        Parameters
+        ----------
+        t : numpy.ndarray
+            Query times, of any shape.
+
+        Returns
+        -------
+        t : numpy.ndarray
+            The times, with those in round-off gaps moved.
+        in_gap : numpy.ndarray of bool or None
+            Which times lie in a longer gap, or None if none do.
+        """
+        if len(self._starts) < 2:
+            return t, None
+        t = np.asarray(t, dtype=float)
+        starts = np.asarray(self._starts, dtype=float)
+        ends = np.asarray(self._ends, dtype=float)
+        # The segment that starts last at or before each time
+        segment = np.searchsorted(starts, t, side="right") - 1
+        between = (segment >= 0) & (segment < len(starts) - 1)
+        segment = np.where(between, segment, 0)
+        between &= t > ends[segment]
+        if not between.any():
+            return t, None
+        next_start = starts[segment + 1]
+        roundoff = between & (
+            next_start - ends[segment]
+            <= self.roundoff_gap_ulps * np.spacing(np.abs(next_start))
+        )
+        t = np.where(roundoff, ends[segment], t)
+        in_gap = between & ~roundoff
+        return t, (in_gap if in_gap.any() else None)
 
     def select(
         self, t: npt.NDArray[np.float64], full_range: bool
@@ -58,6 +106,39 @@ class SegmentSelector:
         if full_range:
             return self.indices
         return self.indices[_find_ts_indices(self._starts, self._ends, t)]
+
+
+def fill_gaps(
+    values: npt.NDArray[np.float64],
+    in_gap: npt.NDArray[np.bool_] | None,
+    fill_value: float | str,
+) -> npt.NDArray[np.float64]:
+    """Set the values at times in a gap between sub-solutions, which have none.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Interpolated values, time last (or at a single time).
+    in_gap : numpy.ndarray of bool or None
+        Which times lie in a gap (see :meth:`SegmentSelector.resolve_gaps`),
+        or None if none do.
+    fill_value : float or str
+        The value to set; NaN if it is not a number (e.g. ``"extrapolate"``).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``values``, modified in place.
+    """
+    if in_gap is None:
+        return values
+    if not isinstance(fill_value, numbers.Number):
+        fill_value = np.nan
+    if in_gap.ndim == 0:
+        values[...] = fill_value
+    else:
+        values[..., in_gap] = fill_value
+    return values
 
 
 class VariableObserver(ABC):
@@ -97,13 +178,25 @@ class VariableObserver(ABC):
 
         See :meth:`SegmentSelector.select`.
         """
+        return self._segment_selector(variable).select(t, full_range)
+
+    def resolve_gaps(
+        self, variable: pybamm.ProcessedVariable, t: npt.NDArray[np.float64]
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_] | None]:
+        """Place times that fall between ``variable``'s sub-solutions.
+
+        See :meth:`SegmentSelector.resolve_gaps`.
+        """
+        return self._segment_selector(variable).resolve_gaps(t)
+
+    def _segment_selector(self, variable) -> SegmentSelector:
         # An observer can be shared across solutions, so key on their time arrays
         selector = self._selector
         if selector is None or self._selector_ts is not variable.all_ts:
             selector = SegmentSelector(variable.all_ts)
             self._selector = selector
             self._selector_ts = variable.all_ts
-        return selector.select(t, full_range)
+        return selector
 
     @abstractmethod
     def observe_raw(
