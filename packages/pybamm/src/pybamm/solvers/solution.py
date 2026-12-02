@@ -21,6 +21,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.codegen.compilation import aot_compile
+from pybamm.solvers.base_processed_variable import sensitivity_mismatch_message
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.observation import build_variable
 
@@ -878,19 +879,107 @@ class Solution(SolutionBase):
 
     @property
     def sensitivities(self):
-        """Values of the sensitivities. Returns a dict of param_name: np_array"""
+        """Values of the sensitivities. Returns a dict of param_name: np_array
+
+        The arrays are read-only; copy one to change it.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solution joins segments with sensitivities to different
+            parameters.
+        """
+        mismatch = self._sensitivity_mismatch
+        if mismatch is not None:
+            raise pybamm.SolverError(mismatch)
         if self._sensitivities is None:
             self.set_sensitivities()
         return self._sensitivities
 
+    @property
+    def _sensitivity_mismatch(self) -> str | None:
+        """Why the solution has no sensitivities, as it joins segments solved for
+        sensitivities to different parameters, or None."""
+        if self._same_sensitivity_parameters([self]):
+            return None
+        return sensitivity_mismatch_message(
+            [segment.sensitivity_names for segment in self.sub_solutions]
+        )
+
+    @staticmethod
+    def _same_sensitivity_parameters(solutions) -> bool:
+        """Whether every segment of ``solutions`` has sensitivities to the same
+        parameters, in the same order."""
+        names = [
+            segment.sensitivity_names
+            for solution in solutions
+            for segment in solution.sub_solutions
+        ]
+        return all(segment_names == names[0] for segment_names in names[1:])
+
     def set_sensitivities(self):
+        """Stack the per-segment sensitivities into one array per parameter.
+
+        Each array is read-only. A single segment's are views of the stored
+        ones; with several, the stacked ``"all"`` array is the only copy and
+        each parameter's entry is a view of its columns.
+        """
+        self._sensitivities = {}
         if not self.has_sensitivities():
-            self._sensitivities = {}
             return
 
-        self._sensitivities = {}
-        for key, sens in self._all_sensitivities.items():
-            self._sensitivities[key] = np.vstack(sens)
+        def stack(segments):
+            if len(segments) == 1:
+                # Flag a view, not the stored array that copies of the solution share
+                stacked = np.asarray(segments[0]).view()
+            else:
+                stacked = np.vstack(segments)
+            stacked.flags.writeable = False
+            return stacked
+
+        names = self.sensitivity_names
+        all_segments = self._all_sensitivities.get("all")
+        if all_segments is None:
+            columns = None
+        else:
+            stacked = stack(all_segments)
+            self._sensitivities["all"] = stacked
+            columns = self._name_columns(names, stacked)
+        for name in names:
+            if columns is None:
+                self._sensitivities[name] = stack(self._all_sensitivities[name])
+            else:
+                self._sensitivities[name] = stacked[:, columns[name]]
+
+    def _name_columns(self, names, stacked):
+        """Each parameter's columns of ``stacked``, or None if they do not tile it.
+
+        Parameters
+        ----------
+        names : list of str
+            The parameters, in column order.
+        stacked : numpy.ndarray
+            The stacked ``"all"`` sensitivities.
+
+        Returns
+        -------
+        dict or None
+            Map of name to the slice of its columns.
+        """
+        widths = []
+        for name in names:
+            first = self._all_sensitivities[name][0]
+            if np.ndim(first) != 2:
+                return None
+            widths.append(first.shape[1])
+        if np.ndim(stacked) != 2 or sum(widths) != stacked.shape[1]:
+            return None
+        columns = {}
+        start = 0
+        for name, width in zip(names, widths, strict=True):
+            columns[name] = slice(start, start + width)
+            start += width
+        return columns
 
     def check_ys_are_not_too_large(self):
         # Only check last one so that it doesn't take too long
@@ -987,11 +1076,15 @@ class Solution(SolutionBase):
             return
 
         # Collect unique reasons from all models
-        unique_reasons = {
-            model.solution_observable_status
-            for model in self.all_models
-            if not model.solution_observable
-        }
+        unique_reasons = set()
+        for model in self.all_models:
+            if model.solution_observable:
+                continue
+            status = model.solution_observable_status
+            if status:
+                # Observability is enabled, but nothing can process new symbols
+                status = pybamm.ModelSolutionObservability.UNPROCESSED_MODEL
+            unique_reasons.add(status.value)
         if unique_reasons:
             reasons_str = ", ".join(sorted(unique_reasons))
             raise ValueError(f"Solution is not observable: {reasons_str}")
@@ -1015,12 +1108,37 @@ class Solution(SolutionBase):
             self._first_state = self._build_first_state()
         return self._first_state
 
+    def _end_segment_sensitivities(self, end: int) -> dict:
+        """The per-segment sensitivities that hold the first or last state's.
+
+        A join of segments solved for different parameters has none, whereas its
+        end state needs every parameter its own segment was solved for, as a
+        restart from it seeds them all.
+
+        Parameters
+        ----------
+        end : int
+            0 for the first segment, -1 for the last.
+
+        Returns
+        -------
+        dict
+            Map of parameter (and ``"all"``) to a list of per-segment arrays.
+        """
+        sub_solution = self.sub_solutions[end]
+        if (
+            sub_solution is not self
+            and sub_solution.sensitivity_names != self.sensitivity_names
+        ):
+            return sub_solution._all_sensitivities
+        return self._all_sensitivities
+
     def _build_first_state(self):
         n_states = self.all_models[0].len_rhs_and_alg
         if self._y0_sensitivities is None:
             sensitivities = {
                 key: value[0][:n_states, :]
-                for key, value in self._all_sensitivities.items()
+                for key, value in self._end_segment_sensitivities(0).items()
             }
         else:
             sensitivities = self._y0_sensitivities
@@ -1073,7 +1191,7 @@ class Solution(SolutionBase):
         if self._y_event_sensitivities is None:
             sensitivities = {
                 key: value[-1][-n_states:, :]
-                for key, value in self._all_sensitivities.items()
+                for key, value in self._end_segment_sensitivities(-1).items()
             }
         else:
             sensitivities = self._y_event_sensitivities
@@ -1568,12 +1686,12 @@ class Solution(SolutionBase):
                 all_t_evals=[self._all_t_evals[-1], *all_t_evals[n:]],
             )
 
-        # sensitivities are a dict of {parameter: [sensitivities]}; start from a
-        # fresh copy of self's lists so the in-place merge never aliases them
-        all_sensitivities = {
-            key: list(value) for key, value in self._all_sensitivities.items()
-        }
-        self._merge_sensitivities(all_sensitivities, other, repeated)
+        # Fresh lists, so the merge never aliases either operand's; a join of
+        # segments solved for different parameters has none
+        all_sensitivities = {}
+        if self._same_sensitivity_parameters([self, other]):
+            self._merge_sensitivities(all_sensitivities, self, False)
+            self._merge_sensitivities(all_sensitivities, other, repeated)
 
         options = self.user_options | other.user_options
 
@@ -1680,8 +1798,9 @@ class Solution(SolutionBase):
 
         # sensitivities: fresh dict, no aliasing of any input solution's dict
         all_sensitivities = {}
-        for s, repeated in kept:
-            cls._merge_sensitivities(all_sensitivities, s, repeated)
+        if cls._same_sensitivity_parameters(segments):
+            for s, repeated in kept:
+                cls._merge_sensitivities(all_sensitivities, s, repeated)
 
         options = {}
         for s in segments:

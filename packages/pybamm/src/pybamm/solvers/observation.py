@@ -37,9 +37,29 @@ class ObserverCache:
     ``cse``) of the first solve that reads it, and later solves reuse it as is.
     """
 
+    #: Built on demand and never pickled (see __getstate__)
+    _chain_rules = None
+
     def __init__(self):
         # Key -> (leaf, time integral or None)
         self._casadi_leaves: dict[str, tuple] = {}
+
+    def __getstate__(self):
+        """The cache's state without its chain-rule functions, rebuilt on demand."""
+        state = self.__dict__.copy()
+        state.pop("_chain_rules", None)
+        return state
+
+    @property
+    def chain_rules(self) -> dict:
+        """The chain-rule functions built for sensitivities of the model's variables.
+
+        Filled by :meth:`pybamm.solvers.variable_observer.CasadiObserver.sensitivities`,
+        keyed by expression and input layout.
+        """
+        if self._chain_rules is None:
+            self._chain_rules = {}
+        return self._chain_rules
 
     @classmethod
     def of(cls, model: pybamm.BaseModel) -> ObserverCache:
@@ -52,6 +72,7 @@ class ObserverCache:
         """A cache that starts with these leaves and grows independently."""
         new = type(self)()
         new._casadi_leaves = self._casadi_leaves.copy()
+        new._chain_rules = self.chain_rules.copy()
         return new
 
     def casadi_leaf(
@@ -114,12 +135,14 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         model.get_processed_variable_or_event(name) for model in solution.all_models
     ]
     vars_casadi = [None] * len(solution.all_models)
+    chain_rules: list[dict] = []
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
     ):
         var_pybamm = vars_pybamm[i]
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
+        chain_rules.append(cache.chain_rules)
         if isinstance(var_pybamm, pybamm.VectorField):
             vars_casadi[i] = [
                 cache.casadi_leaf(
@@ -136,7 +159,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     return pybamm.process_variable(
         name,
         vars_pybamm,
-        CasadiObserver(vars_casadi),
+        CasadiObserver(vars_casadi, chain_rules),
         solution,
         time_integral=time_integral,
     )
@@ -218,8 +241,7 @@ class OutputAssembly:
         Raises
         ------
         :class:`pybamm.SolverError`
-            If the payload does not match this layout, or if sensitivities were
-            requested for a variable whose CasADi rows are sparse.
+            If the payload does not match this layout.
 
         Notes
         -----
@@ -235,19 +257,18 @@ class OutputAssembly:
         for name, rows in zip(self._names, self._rows, strict=True):
             time_integral = self._time_integrals.get(name)
             entries = np.ascontiguousarray(data[:, rows])
+            block = None if sensitivities is None else sensitivities[:, rows, :]
             sparsity = self._sparse.get(name)
             if sparsity is not None:
-                # Scatter the returned structural nonzeros to their flat indices
+                # Scatter the returned structural nonzeros, and their sensitivities'
+                # rows, to their flat indices; the rest are always zero
                 dense = np.zeros((entries.shape[0], sparsity.numel()))
                 dense[:, sparsity.find()] = entries
                 entries = dense
-            block = None if sensitivities is None else sensitivities[:, rows, :]
-            if block is not None and sparsity is not None:
-                raise pybamm.SolverError(
-                    f"Sensitivity of sparse variables not supported. {name} is a "
-                    f"sparse variable with number of non-zeros {sparsity.nnz()} and "
-                    f"shape {sparsity.shape}"
-                )
+                if block is not None:
+                    dense = np.zeros((block.shape[0], sparsity.numel(), block.shape[2]))
+                    dense[:, sparsity.find(), :] = block
+                    block = dense
             values, read_error, terms = [entries], None, None
             if time_integral is not None:
                 # These rows are the integrand's trajectory, not the variable's;

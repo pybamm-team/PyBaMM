@@ -8,7 +8,10 @@ from functools import cached_property
 import numpy as np
 
 import pybamm
-from pybamm.solvers.base_processed_variable import BaseProcessedVariable
+from pybamm.solvers.base_processed_variable import (
+    BaseProcessedVariable,
+    sensitivity_mismatch_message,
+)
 from pybamm.solvers.grid_interpolation import RectilinearGrid
 from pybamm.solvers.variable_observer import (
     SegmentSelector,
@@ -103,9 +106,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self._read_error = read_error
         self._terms = time_integral_terms
 
-        # Sensitivity starts off uninitialized, only set when called
+        # Set by the solver or a join; there is no state to compute them from
         self._sensitivities = None
-        self.solution_sensitivities = solution.sensitivities
 
         # Store time
         self.t_pts = solution.t
@@ -803,13 +805,21 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         The keys are the input parameters, and the value is a matrix of size
         (n_x * n_t, n_p), where n_x is the number of states, n_t is the number of time
         points, and n_p is the size of the input parameter
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solve calculated no sensitivities or missed a discrete sum's
+            times, or the variable joins segments solved for sensitivities to
+            different parameters.
         """
         self._raise_if_unreadable()
-        # No sensitivities if there are no inputs
-        if len(self.all_inputs[0]) == 0:
+        if self._sensitivity_mismatch is None and len(self.all_inputs[0]) == 0:
+            # No inputs, so nothing to be sensitive to
             return {}
         if self._sensitivities is None and self._terms is not None:
             self._sensitivities = self._time_integral_sensitivities()
+        self._check_sensitivities_available(bool(self._sensitivities), self._name)
         return self._sensitivities
 
     def _time_integral_sensitivities(self):
@@ -852,14 +862,18 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         if read_error is None and joins_time_integrals:
             terms, read_error = self._join_time_integral_terms(other)
 
+        mismatch = None
         if read_error is not None:
             # Raise on read rather than here, so the rest of the solution still joins
             base_variables_data = self.base_variables_data + other.base_variables_data
         elif joins_time_integrals:
             # Its value and sensitivities are read from the joined terms
             base_variables_data = []
+            mismatch = self._sensitivity_join_mismatch(other)
         else:
-            base_variables_data, sensitivities = self._join_samples(other, n_repeated)
+            base_variables_data, (sensitivities, mismatch) = self._join_samples(
+                other, n_repeated
+            )
 
         new_var = self.__class__(
             self.base_variables + other.base_variables,
@@ -875,12 +889,14 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         # Not new_sol's: from_sub_solutions passes the final solution to every join
         new_var.t_pts = np.concatenate((self.t_pts, other.t_pts[n_repeated:]))
         new_var._sensitivities = sensitivities
+        new_var._sensitivity_mismatch = mismatch
         return new_var
 
     def _join_samples(self, other, n_repeated):
         """
-        Return the data and sensitivities of this variable's time points followed
-        by other's, leaving out other's first ``n_repeated`` time points.
+        Return the data of this variable's time points followed by other's,
+        leaving out other's first ``n_repeated`` time points, and the joined
+        sensitivities (see :meth:`_join_sensitivities`).
         """
         # Data and sensitivities are time-major, so the repeat is their first rows
         first_data, *later_data = other.base_variables_data
@@ -889,13 +905,56 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             first_data[n_repeated:],
             *later_data,
         ]
-        other_sensitivities = other.sensitivities or {}
-        sensitivities = {}
-        for k, value in (self.sensitivities or {}).items():
-            later = other_sensitivities[k]
+
+        def join(value, later):
             rows_repeated = n_repeated * len(later) // len(other.t_pts)
-            sensitivities[k] = np.concatenate((value, later[rows_repeated:]))
-        return base_variables_data, sensitivities
+            return np.concatenate((value, later[rows_repeated:]))
+
+        return base_variables_data, self._join_sensitivities(other, join)
+
+    def _join_sensitivities(self, other, join):
+        """Join this variable's sensitivities to other's.
+
+        Parameters
+        ----------
+        other : :class:`pybamm.ProcessedVariableComputed`
+            The variable joined after this one.
+        join : callable
+            Joins this variable's array for one parameter to other's.
+
+        Returns
+        -------
+        sensitivities : dict
+            The joined ``"all"`` matrix and per-parameter vectors.
+        mismatch : str or None
+            If their sensitivities are to different parameters, why the join has
+            none; else None.
+        """
+        mismatch = self._sensitivity_join_mismatch(other)
+        if mismatch is not None:
+            return {}, mismatch
+        theirs = other._sensitivities or {}
+        mine = self._sensitivities or {}
+        return {key: join(value, theirs[key]) for key, value in mine.items()}, None
+
+    def _sensitivity_join_mismatch(self, other):
+        """
+        Why the join of this variable to other has no sensitivities, as their
+        segments were solved for different parameters, or None.
+        """
+        for variable in (self, other):
+            if variable._sensitivity_mismatch is not None:
+                return variable._sensitivity_mismatch
+        names = [variable._sensitivity_parameters() for variable in (self, other)]
+        if names[0] == names[1]:
+            return None
+        return sensitivity_mismatch_message(names)
+
+    def _sensitivity_parameters(self):
+        """The parameters this variable has sensitivities to, in column order."""
+        if self._terms is not None:
+            return list(self._terms.sensitivity_names)
+        return [name for name in self._sensitivities or {} if name != "all"]
 
     def _join_time_integral_terms(self, other):
         """
