@@ -66,6 +66,17 @@ class TestDFN(BaseUnitTestLithiumIon):
         options = {"particle size": "distribution"}
         self.check_well_posedness(options)
 
+    @pytest.mark.parametrize(
+        "particle_size", ["distribution", ("single", "distribution")]
+    )
+    def test_well_posed_size_distribution_heat_of_mixing(self, particle_size):
+        options = {
+            "particle size": particle_size,
+            "thermal": "lumped",
+            "heat of mixing": "true",
+        }
+        self.check_well_posedness(options)
+
     def test_well_posed_size_distribution_uniform_profile(self):
         options = {"particle size": "distribution", "particle": "uniform profile"}
         self.check_well_posedness(options)
