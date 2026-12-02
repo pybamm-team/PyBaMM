@@ -379,10 +379,8 @@ class BaseIntegrationTestLithiumIon:
         modeltest.test_all(skip_output_tests=True)
 
     def test_psd_hysteresis_relaxes_at_rest(self):
-        # With a per-size hysteresis state, lithium exchanged between particle
-        # sizes at rest moves particles onto different branches, so the
-        # size-averaged state (and the voltage) relaxes after a pulse. A single
-        # particle size has no such mechanism.
+        # Lithium exchanged between sizes at rest shifts their hysteresis
+        # branches, so only a distribution relaxes after a pulse.
         def U(sto):
             return (
                 3.42
