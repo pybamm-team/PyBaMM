@@ -711,7 +711,9 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(combined.sensitivities["a"], [2.0])
 
     @staticmethod
-    def _solve_decaying_sum(t_eval, output_variables, y0=2.0, t_interp=None):
+    def _solve_decaying_sum(
+        t_eval, output_variables, y0=2.0, t_interp=None, calculate_sensitivities=True
+    ):
         """
         Solve dy/dt = -k y from y = y0 at t_eval[0], with the sum of y at the data
         times 0, 1, 2 and 3, output at those within ``t_eval`` unless ``t_interp``
@@ -737,7 +739,7 @@ class TestProcessedVariableComputed:
             t_eval,
             inputs={"k": 0.3, "y0": y0},
             t_interp=t_interp,
-            calculate_sensitivities=True,
+            calculate_sensitivities=calculate_sensitivities,
         )
 
     @pytest.mark.parametrize(
@@ -780,6 +782,36 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(
             combined.sensitivities["y0"], [np.sum(decay)], rtol=1e-6
         )
+
+    @pytest.mark.parametrize(
+        "later_output_variables", [True, False], ids=["computed", "full-state-later"]
+    )
+    @pytest.mark.parametrize(
+        ("first_parameters", "later_parameters"),
+        [(["k", "y0"], ["k"]), (["k"], ["k", "y0"])],
+        ids=["later-has-fewer", "later-has-more"],
+    )
+    def test_discrete_time_sum_update_with_partly_shared_parameters(
+        self, first_parameters, later_parameters, later_output_variables
+    ):
+        first = self._solve_decaying_sum(
+            [0, 1], True, calculate_sensitivities=first_parameters
+        )
+        later = self._solve_decaying_sum(
+            [1, 3],
+            later_output_variables,
+            y0=3.0,
+            calculate_sensitivities=later_parameters,
+        )
+
+        combined = (first + later)["Sum"]
+
+        # The values join, counting the shared time t = 1 once
+        relative_times = np.array([0, 1, 1, 2])
+        terms = np.array([2, 2, 3, 3]) * np.exp(-0.3 * relative_times)
+        np.testing.assert_allclose(combined.entries, [np.sum(terms)], rtol=1e-7)
+        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+            combined.sensitivities
 
     @staticmethod
     def _as_saved_by_v26_11(variable):

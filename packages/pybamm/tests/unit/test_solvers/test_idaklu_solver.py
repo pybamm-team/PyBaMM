@@ -1380,6 +1380,54 @@ class TestIDAKLUSolver:
                 atol=1e-14,
             )
 
+    def test_sparse_discrete_sum_output_variable_joins_with_sensitivities(self):
+        # The gradient has structural zeros, which a product keeps, so the solver
+        # returns fewer rows than entries; the term at t = 300 must count once
+        name = "Gradient of electrolyte potential [V.m-1]"
+        data_times = np.linspace(0, 600, 7)
+        params = pybamm.ParameterValues("Chen2020")
+        params.update({"Current function [A]": "[input]"})
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+
+        def solve(t_eval, output_variables):
+            model = pybamm.lithium_ion.SPMe()
+            data = pybamm.DiscreteTimeData(
+                data_times, np.zeros_like(data_times), "data"
+            )
+            model.variables["Sum"] = pybamm.DiscreteTimeSum(
+                model.variables[name] * (1 + data)
+            )
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=pybamm.IDAKLUSolver(output_variables=output_variables),
+            )
+            in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+            return sim.solve(
+                t_eval,
+                inputs={"Current function [A]": 5.0},
+                calculate_sensitivities=True,
+                t_interp=data_times[in_span],
+            )
+
+        full, outputs_only = (
+            (solve([0, 300], output_variables) + solve([300, 600], output_variables))[
+                "Sum"
+            ]
+            for output_variables in (None, ["Sum"])
+        )
+
+        expected = full.sensitivities["Current function [A]"]
+        assert np.any(expected != 0)
+        np.testing.assert_allclose(outputs_only.entries, full.entries, rtol=1e-6)
+        np.testing.assert_allclose(
+            outputs_only.sensitivities["Current function [A]"],
+            expected,
+            rtol=1e-5,
+            atol=1e-10,
+        )
+
     @pytest.mark.parametrize("output_variables", [["zero"], ["zero", "u"]])
     def test_output_variable_with_no_structural_nonzeros(self, output_variables):
         model = pybamm.BaseModel()
