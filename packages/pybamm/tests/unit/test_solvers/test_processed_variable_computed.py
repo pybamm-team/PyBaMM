@@ -212,9 +212,9 @@ _NOT_COMPUTABLE = {
     pybamm.ProcessedVariableUnstructuredFVM,
 }
 
-
-# A function of a time integral has no value over joined segments
-_NOT_JOINABLE = {"Squared voltage integral [V2.s2]"}
+# Each segment integrates its own voltage, which jumps where the later solve
+# restarts; a full-state join integrates one voltage there
+_JOINS_PER_SEGMENT = {"Squared voltage integral [V2.s2]"}
 
 
 @cache
@@ -705,10 +705,11 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(combined.sensitivities["a"], [2.0])
 
     @staticmethod
-    def _solve_decaying_sum(t_eval, output_variables, y0=2.0):
+    def _solve_decaying_sum(t_eval, output_variables, y0=2.0, t_interp=None):
         """
         Solve dy/dt = -k y from y = y0 at t_eval[0], with the sum of y at the data
-        times 0, 1, 2 and 3 within ``t_eval``.
+        times 0, 1, 2 and 3, output at those within ``t_eval`` unless ``t_interp``
+        is given.
         """
         data_times = np.array([0.0, 1.0, 2.0, 3.0])
         model = pybamm.BaseModel()
@@ -722,12 +723,14 @@ class TestProcessedVariableComputed:
             atol=1e-12,
             output_variables=["Sum"] if output_variables else None,
         )
-        in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+        if t_interp is None:
+            in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+            t_interp = data_times[in_span]
         return solver.solve(
             model,
             t_eval,
             inputs={"k": 0.3, "y0": y0},
-            t_interp=data_times[in_span],
+            t_interp=t_interp,
             calculate_sensitivities=True,
         )
 
@@ -772,30 +775,60 @@ class TestProcessedVariableComputed:
             combined.sensitivities["y0"], [np.sum(decay)], rtol=1e-6
         )
 
-    @pytest.mark.parametrize(
-        ("t_later", "joins"), [([1, 3], False), ([2, 3], True)], ids=["shared", "gap"]
-    )
-    def test_discrete_time_sum_pickled_by_v26_11_update(self, t_later, joins):
+    @staticmethod
+    def _as_saved_by_v26_11(variable):
+        """``variable`` as PyBaMM 26.11 saved it: its value, without its terms."""
+        restored = pickle.loads(pickle.dumps(variable))
+        state = vars(restored).copy()
+        state["base_variables_data"] = [variable.entries.reshape(-1)]
+        state["_sensitivities"] = variable.sensitivities
+        for name in ("_terms", "_read_error"):
+            del state[name]
+        vars(restored).clear()
+        restored.__setstate__(state)
+        return restored
+
+    @pytest.mark.parametrize("t_later", [[1, 3], [2, 3]], ids=["shared", "gap"])
+    def test_discrete_time_sum_pickled_by_v26_11_reads_but_does_not_join(self, t_later):
         first = self._solve_decaying_sum([0, 1], True)
         later = self._solve_decaying_sum(t_later, True)
-        # 26.11 pickled the variable without its first term
-        old = later["Sum"].__getstate__()
-        del old["_first_term"]
-        restored = pybamm.ProcessedVariableComputed.__new__(
-            pybamm.ProcessedVariableComputed
+        restored = self._as_saved_by_v26_11(later["Sum"])
+
+        np.testing.assert_array_equal(restored.entries, later["Sum"].entries)
+        np.testing.assert_array_equal(
+            restored.sensitivities["k"], later["Sum"].sensitivities["k"]
         )
-        restored.__setstate__(old)
-
         combined = first["Sum"].update(restored, first + later)
+        # Its value does not say which discrete times it summed
+        with pytest.raises(NotImplementedError, match=r"saved by PyBaMM 26\.11"):
+            combined.entries
 
-        if joins:
-            # Over a gap there is no shared term to count once
-            np.testing.assert_allclose(
-                combined.entries, (first + later)["Sum"].entries, rtol=1e-12
+    def test_time_integral_pickled_by_v26_11_joins(self):
+        def solve(t_eval):
+            model = pybamm.BaseModel()
+            y = pybamm.Variable("y")
+            a = pybamm.InputParameter("a")
+            model.rhs = {y: 0 * y}
+            model.initial_conditions = {y: 1}
+            model.variables = {
+                "Integral": pybamm.ExplicitTimeIntegral(
+                    a * y, pybamm.InputParameter("b")
+                )
+            }
+            solver = pybamm.IDAKLUSolver(output_variables=["Integral"])
+            return solver.solve(
+                model, t_eval, inputs={"a": 2.0, "b": 1.0}, calculate_sensitivities=True
             )
-        else:
-            with pytest.raises(NotImplementedError, match=r"keeps no record"):
-                combined.entries
+
+        first, later = solve([0, 1]), solve([1, 3])
+        restored = self._as_saved_by_v26_11(later["Integral"])
+
+        combined = first["Integral"].update(restored, first + later)
+
+        # A bare integral's value is its initial condition plus one term
+        np.testing.assert_allclose(combined.entries, [7.0])
+        np.testing.assert_allclose(combined.sensitivities["a"], [3.0])
+        np.testing.assert_allclose(combined.sensitivities["b"], [1.0])
 
     def test_as_computed_reuses_the_sensitivities(self):
         variable = self._solve_decaying_sum([1, 3], False)["Sum"]
@@ -810,30 +843,110 @@ class TestProcessedVariableComputed:
         ) as spy:
             computed = variable.as_computed()
 
-        # The first term's sensitivities come from the first computation
+        # The terms' sensitivities come from the first computation
         assert spy.call_count == 0
-        np.testing.assert_allclose(computed._first_term[0], [2.0])
-        np.testing.assert_allclose(computed._first_term[1], [[0.0, 1.0]], atol=1e-12)
+        terms = computed._terms
+        np.testing.assert_array_equal(terms.positions, [1, 2, 3])
+        np.testing.assert_allclose(
+            terms.values[:, 0], 2 * np.exp(-0.3 * np.array([0, 1, 2])), rtol=1e-7
+        )
+        assert terms.sensitivity_names == ("k", "y0")
+        np.testing.assert_allclose(terms.sensitivities[0], [[0.0, 1.0]], atol=1e-12)
+        np.testing.assert_allclose(
+            computed.sensitivities["all"], variable.sensitivities["all"], rtol=1e-12
+        )
 
-    def test_expression_of_discrete_time_sum_update_raises_on_read(self):
+    def test_as_computed_raises_a_missing_discrete_time_on_read(self):
+        # The solve outputs at 0 and 2 only, so it misses the discrete time 1
+        variable = self._solve_decaying_sum(
+            [0, 2], False, t_interp=np.array([0.0, 2.0])
+        )["Sum"]
+
+        computed = variable.as_computed()
+
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            computed.entries
+
+    def test_expression_of_discrete_time_sum_update_counts_a_shared_time_once(self):
         data_times = np.array([0.0, 1.0, 2.0])
 
         def solve(t_eval):
             model = pybamm.BaseModel()
             y = pybamm.Variable("y")
             model.rhs = {y: 0 * y}
-            model.initial_conditions = {y: 1}
+            model.initial_conditions = {y: pybamm.InputParameter("y0")}
             data = pybamm.DiscreteTimeData(
                 data_times, np.zeros_like(data_times), "data"
             )
-            model.variables = {"Twice sum": 2 * pybamm.DiscreteTimeSum(y + data)}
-            solver = pybamm.IDAKLUSolver(output_variables=["Twice sum"])
-            return solver.solve(model, t_eval, t_interp=np.asarray(t_eval, float))
+            model.variables = {"Squared sum": pybamm.DiscreteTimeSum(y + data) ** 2}
+            solver = pybamm.IDAKLUSolver(output_variables=["Squared sum"])
+            return solver.solve(
+                model,
+                t_eval,
+                inputs={"y0": 1.5},
+                t_interp=np.asarray(t_eval, float),
+                calculate_sensitivities=True,
+            )
 
-        combined = (solve([0, 1]) + solve([1, 2]))["Twice sum"]
+        combined = (solve([0, 1]) + solve([1, 2]))["Squared sum"]
 
-        with pytest.raises(NotImplementedError, match=r"expression of one"):
-            combined.entries
+        # (3 y0)^2, with y0 at t = 1 summed once
+        np.testing.assert_allclose(combined.entries, [9 * 1.5**2], rtol=1e-10)
+        np.testing.assert_allclose(combined.sensitivities["y0"], [18 * 1.5], rtol=1e-10)
+
+    @pytest.mark.parametrize("output_variables", [False, True])
+    def test_expression_of_time_integrals_reads_across_a_discontinuity(
+        self, output_variables
+    ):
+        # The solve stops and restarts at the switch, so joins its two segments
+        data_times = np.linspace(0, 5, 11)
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        switch = pybamm.t > pybamm.InputParameter("t_switch")
+        model.rhs = {y: -pybamm.InputParameter("k") * y * (1 + switch)}
+        model.initial_conditions = {y: 2.0}
+        data = pybamm.DiscreteTimeData(data_times, np.zeros_like(data_times), "data")
+        total = pybamm.DiscreteTimeSum((y - data) ** 2)
+        model.variables = {
+            "RMSE": pybamm.sqrt(total / len(data_times)),
+            "Twice integral": 2 * pybamm.ExplicitTimeIntegral(y, pybamm.Scalar(0)),
+        }
+        names = list(model.variables)
+
+        def solve(output_variables):
+            solver = pybamm.IDAKLUSolver(
+                rtol=1e-10,
+                atol=1e-12,
+                output_variables=names if output_variables else None,
+            )
+            return solver.solve(
+                model.new_copy(),
+                [0, 5],
+                inputs={"t_switch": 2.7, "k": 0.3},
+                t_interp=data_times,
+                calculate_sensitivities=True,
+            )
+
+        solution = solve(output_variables)
+
+        assert len(solution.sub_solutions) == 2
+        # y halves its decay rate's time constant after the switch
+        t_after = np.maximum(data_times - 2.7, 0)
+        y_data = 2 * np.exp(-0.3 * (data_times + t_after))
+        np.testing.assert_allclose(
+            solution["RMSE"].entries, [np.sqrt(np.mean(y_data**2))], rtol=1e-7
+        )
+        if output_variables:
+            full = solve(False)
+            for name in names:
+                np.testing.assert_allclose(
+                    solution[name].entries, full[name].entries, rtol=1e-8
+                )
+                np.testing.assert_allclose(
+                    solution[name].sensitivities["k"],
+                    full[name].sensitivities["k"],
+                    rtol=1e-6,
+                )
 
     def test_processed_variable_2D_x_r(self):
         var = pybamm.Variable(
@@ -1145,9 +1258,11 @@ class TestProcessedVariableComputed:
             first = full_solution.copy()
 
         joined = (first + later_computed)[name]
-        if name in _NOT_JOINABLE:
-            with pytest.raises(NotImplementedError, match=r"expression of one"):
-                joined.entries
+        if name in _JOINS_PER_SEGMENT:
+            integral = np.sqrt(full_solution[name].entries) + np.sqrt(
+                later_full[name].entries
+            )
+            np.testing.assert_allclose(joined.entries, integral**2, **_TOLERANCES)
             return
 
         # A full-state sum evaluates the variable on the joined states, not via _concat
@@ -1236,7 +1351,7 @@ class TestProcessedVariableComputed:
             "time_integral",
             "_name",
             "_read_error",
-            "_first_term",
+            "_terms",
             "_interp_args",
         ):
             delattr(loaded, name)

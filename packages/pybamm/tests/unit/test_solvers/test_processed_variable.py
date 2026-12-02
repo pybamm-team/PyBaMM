@@ -2743,13 +2743,21 @@ class TestTimesBetweenSubSolutions:
     _ROUTES = ["hermite", "linear", "output_variables"]
 
     @staticmethod
-    def _solve(t0, t1, u0, route):
+    def _solve(t0, t1, u0, route, discrete_times=None):
+        """Also with "sum", u summed at ``discrete_times``, if they are given."""
         model = pybamm.BaseModel()
         u = pybamm.Variable("u")
         model.rhs = {u: -0.5 * u}
         model.initial_conditions = {u: pybamm.InputParameter("u0")}
         model.variables = {"u": u}
-        output_variables = ["u"] if route == "output_variables" else None
+        if discrete_times is not None:
+            data = pybamm.DiscreteTimeData(
+                discrete_times, np.zeros_like(discrete_times), "data"
+            )
+            model.variables["sum"] = pybamm.DiscreteTimeSum(u + data)
+        output_variables = (
+            list(model.variables) if route == "output_variables" else None
+        )
         solver = pybamm.IDAKLUSolver(
             rtol=1e-10, atol=1e-12, output_variables=output_variables
         )
@@ -2785,6 +2793,16 @@ class TestTimesBetweenSubSolutions:
         assert np.isnan(values[1])
         np.testing.assert_allclose(values[[0, 2]], np.exp(-0.25), rtol=1e-4)
         assert np.isnan(u(2.0))
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_discrete_time_in_a_longer_gap_raises(self, route):
+        times = np.array([0.5, 2.0, 3.5])
+        solution = self._solve(0, 1, 1.0, route, times) + self._solve(
+            3, 4, 1.0, route, times
+        )
+
+        with pytest.raises(pybamm.SolverError, match=r"fall in a gap"):
+            solution["sum"].entries
 
     @pytest.mark.parametrize("route", ["hermite", "linear"])
     def test_a_discrete_sum_takes_the_left_limit_in_a_roundoff_gap(self, route):

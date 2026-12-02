@@ -242,54 +242,49 @@ class OutputAssembly:
                 dense[:, sparsity.find()] = entries
                 entries = dense
             block = None if sensitivities is None else sensitivities[:, rows, :]
-            values, indices, read_error, first_term = entries, None, None, None
+            if block is not None and sparsity is not None:
+                raise pybamm.SolverError(
+                    f"Sensitivity of sparse variables not supported. {name} is a "
+                    f"sparse variable with number of non-zeros {sparsity.nnz()} and "
+                    f"shape {sparsity.shape}"
+                )
+            values, read_error, terms = [entries], None, None
             if time_integral is not None:
-                # These rows are the integrand's trajectory, not the variable's.
+                # These rows are the integrand's trajectory, not the variable's;
+                # its terms are kept, and summed when it is read
+                values = []
                 indices = time_integral.sample_indices(solution.t)
                 if indices is None:
                     message = time_integral.missing_times_message(name, solution.t)
                     read_error = (pybamm.SolverError, message)
-                    values = np.zeros(0)
                 else:
-                    values = time_integral.postfix(
-                        entries[indices], solution.t[indices], solution.all_inputs[0]
-                    )
-                    first_term = self._first_term(
-                        time_integral, entries, block, solution.t, indices
+                    terms = time_integral.terms(
+                        entries[indices],
+                        solution.t[indices],
+                        None if block is None else block[indices],
+                        sensitivity_names,
+                        None
+                        if time_integral.method == "continuous"
+                        else time_integral.sample_positions(solution.t),
                     )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
                 [self._casadi_fns[name]],
-                [values],
+                values,
                 solution,
                 time_integral=time_integral,
                 name=name,
                 read_error=read_error,
-                first_term=first_term,
+                time_integral_terms=terms,
             )
-            variable._sensitivities = (
-                {}
-                if block is None or read_error is not None
-                else self._variable_sensitivities(
-                    name, entries, block, solution, sensitivity_names, indices
+            # A time integral's are read from its terms
+            if time_integral is None:
+                variable._sensitivities = (
+                    {}
+                    if block is None
+                    else self._variable_sensitivities(block, sensitivity_names)
                 )
-            )
             solution._variables[name] = variable
-
-    @staticmethod
-    def _first_term(time_integral, entries, block, t, indices):
-        """
-        A joinable discrete sum's term at its first time, zero if it has none
-        there, and that term's ``"all"`` sensitivities; None for any other time
-        integral.
-        """
-        at_start = time_integral.start_term_mask(t[indices], t[0])
-        if at_start is None:
-            return None
-        value = entries[indices][at_start].sum(axis=0)
-        if block is None:
-            return value, None
-        return value, block[indices][at_start].sum(axis=0)
 
     def _checked_rows(self, data: npt.ArrayLike) -> np.ndarray:
         """``data`` as a ``(n_t, n_rows)`` array, or a complaint about its width."""
@@ -319,30 +314,9 @@ class OutputAssembly:
             )
         return array
 
-    def _variable_sensitivities(
-        self, name, entries, block, solution, sensitivity_names, indices
-    ):
-        """
-        One variable's ``"all"`` block plus a flat vector per parameter; a time
-        integral's from the rows at ``indices``.
-        """
-        sparsity = self._sparse.get(name)
-        if sparsity is not None:
-            raise pybamm.SolverError(
-                f"Sensitivity of sparse variables not supported. {name} is a sparse "
-                f"variable with number of non-zeros {sparsity.nnz()} and shape "
-                f"{sparsity.shape}"
-            )
+    @staticmethod
+    def _variable_sensitivities(block, sensitivity_names):
+        """One variable's ``"all"`` block plus a flat vector per parameter."""
         n_timesteps, var_len, n_params = block.shape
         all_sens = block.reshape(n_timesteps * var_len, n_params)
-        time_integral = self._time_integrals.get(name)
-        if time_integral is not None:
-            all_sens = time_integral.postfix_sensitivities(
-                name,
-                entries[indices],
-                solution.t[indices],
-                solution.all_inputs[0],
-                sensitivity_names,
-                block[indices].reshape(-1, n_params),
-            )
         return pack_sensitivity_dict(all_sens, sensitivity_names)

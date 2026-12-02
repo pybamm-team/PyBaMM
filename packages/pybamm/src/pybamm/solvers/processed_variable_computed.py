@@ -57,16 +57,17 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     read_error : tuple, optional
         An exception class and message that reading the variable raises, for a
         variable that has no value.
-    first_term : tuple, optional
-        A discrete sum's term at its first time, zero if it has none there, and
-        that term's ``"all"`` sensitivities (or None). None if not known.
+    time_integral_terms : :class:`pybamm.solvers.processed_variable_time_integral.TimeIntegralTerms`, optional
+        The terms a time integral or discrete sum adds up, from which its value
+        and sensitivities are read. None for a variable saved by PyBaMM 26.11 or
+        earlier, which holds only its value.
     """
 
     # Defaults for a variable pickled before __init__ set these
     time_integral = None
     _name = None
     _read_error = None
-    _first_term = None
+    _terms = None
     _interp_args = None
 
     def __init__(
@@ -81,7 +82,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         *,
         name=None,
         read_error=None,
-        first_term=None,
+        time_integral_terms=None,
     ):
         self.base_variables = base_variables
         self.base_variables_casadi = base_variables_casadi
@@ -100,7 +101,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.time_indep = time_indep or time_integral is not None
         self._name = name
         self._read_error = read_error
-        self._first_term = first_term
+        self._terms = time_integral_terms
 
         # Sensitivity starts off uninitialized, only set when called
         self._sensitivities = None
@@ -174,6 +175,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         if not self._initialised:
             if self.time_integral is not None:
                 self.time_integral.warn_times_after_end(self._name, self.t_pts[-1])
+            if self._terms is not None:
+                self.time_integral.check_no_gaps(self._name, self._terms)
+                self.base_variables_data = [
+                    self.time_integral.value_from_terms(self._terms, self.all_inputs[0])
+                ]
             self._initialise_method()
             self._initialised = True
 
@@ -212,8 +218,40 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             state.pop(name, None)
         # 26.10 and 26.11 flag a join with no value as _unjoinable
         if state.pop("_unjoinable", False):
-            state["_read_error"] = (NotImplementedError, _UNJOINABLE_MESSAGE)
+            state["_read_error"] = (NotImplementedError, _NO_TERMS_MESSAGE)
         self.__dict__.update(state)
+        if self._terms is None and self.time_integral is not None:
+            self._terms = self._terms_from_value()
+
+    def _terms_from_value(self):
+        """
+        The terms of a time integral saved by PyBaMM 26.11 or earlier, which holds
+        only its value, or None if they cannot be recovered from it.
+
+        A bare continuous integral's value is its initial condition plus one
+        integral over its segments, so it joins as one term; a discrete sum's
+        terms, or an expression's integral, are not kept.
+        """
+        time_integral = self.time_integral
+        if (
+            self._read_error is not None
+            or time_integral.method != "continuous"
+            or time_integral.post_sum_node is not None
+        ):
+            return None
+        inputs = self.all_inputs[0]
+        value = np.concatenate(self.base_variables_data, axis=None)
+        integral = value - time_integral.initial_condition_value(inputs)
+        sensitivities, names = None, ()
+        if self._sensitivities:
+            names = tuple(name for name in self._sensitivities if name != "all")
+            sensitivities = (
+                self._sensitivities["all"]
+                - time_integral.initial_condition_sensitivities(inputs, list(names))
+            )[np.newaxis]
+        return pybamm.solvers.processed_variable_time_integral.TimeIntegralTerms(
+            integral[np.newaxis], sensitivities, names
+        )
 
     @property
     def _time_points(self):
@@ -770,7 +808,22 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         # No sensitivities if there are no inputs
         if len(self.all_inputs[0]) == 0:
             return {}
+        if self._sensitivities is None and self._terms is not None:
+            self._sensitivities = self._time_integral_sensitivities()
         return self._sensitivities
+
+    def _time_integral_sensitivities(self):
+        """A time integral's sensitivities from its terms, or {} if they have none."""
+        terms = self._terms
+        if terms.sensitivities is None:
+            return {}
+        self.time_integral.check_no_gaps(self._name, terms)
+        return pack_sensitivity_dict(
+            self.time_integral.sensitivities_from_terms(
+                self._name, terms, self.all_inputs[0]
+            ),
+            list(terms.sensitivity_names),
+        )
 
     def _concat(
         self, other: pybamm.ProcessedVariableComputed, new_sol: pybamm.Solution
@@ -779,10 +832,10 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         Returns a new ProcessedVariableComputed object holding the data from this
         object followed by the data from other. A first time point of other that
         repeats the last time point of this object is dropped. A time integral or
-        discrete sum becomes the sum of those over each, so a gap between them
-        adds nothing and a discrete time on a repeated time point counts once. An
-        expression of one, or a variable that either side cannot read, gives a
-        variable that raises when read.
+        discrete sum, or an expression of one, joins the terms of each, so a gap
+        between them adds nothing to an integral and a discrete time on a shared
+        boundary counts once. A variable that either side cannot read gives one
+        that raises when read.
 
         Parameters
         ----------
@@ -795,15 +848,16 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         n_repeated = int(other.t_pts[0] == self.t_pts[-1])
         joins_time_integrals = self.time_indep or other.time_indep
         read_error = self._read_error or other._read_error
+        terms, sensitivities = None, None
         if read_error is None and joins_time_integrals:
-            read_error = self._time_integral_join_error(other)
+            terms, read_error = self._join_time_integral_terms(other)
 
         if read_error is not None:
             # Raise on read rather than here, so the rest of the solution still joins
             base_variables_data = self.base_variables_data + other.base_variables_data
-            sensitivities = None
         elif joins_time_integrals:
-            base_variables_data, sensitivities = self._join_time_integral(other)
+            # Its value and sensitivities are read from the joined terms
+            base_variables_data = []
         else:
             base_variables_data, sensitivities = self._join_samples(other, n_repeated)
 
@@ -816,7 +870,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             time_integral=self.time_integral,
             name=self._name,
             read_error=read_error,
-            first_term=self._first_term,
+            time_integral_terms=terms,
         )
         # Not new_sol's: from_sub_solutions passes the final solution to every join
         new_var.t_pts = np.concatenate((self.t_pts, other.t_pts[n_repeated:]))
@@ -843,66 +897,21 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             sensitivities[k] = np.concatenate((value, later[rows_repeated:]))
         return base_variables_data, sensitivities
 
-    def _join_time_integral(self, other):
+    def _join_time_integral_terms(self, other):
         """
-        Return the data and sensitivities of the time integral or discrete sum
-        over this variable's segments plus the one over other's.
-        """
-        time_integral, inputs = other.time_integral, other.all_inputs[0]
-        self_sensitivities = self.sensitivities or {}
-        names = [name for name in self_sensitivities if name != "all"]
-        overlap, overlap_sensitivities = 0.0, 0.0
-        if time_integral.method == "continuous":
-            # other's integral starts again from its initial condition
-            overlap = time_integral.initial_condition_value(inputs)
-            if self_sensitivities:
-                overlap_sensitivities = time_integral.initial_condition_sensitivities(
-                    inputs, names
-                )
-        elif other._starts_at_end_of(self):
-            # Both sums hold a discrete time on the shared point; keep self's term
-            overlap, overlap_sensitivities = other._first_term
-        # Not entries, which warns as a read of the value would
-        data = (
-            np.concatenate(self.base_variables_data, axis=None)
-            + np.concatenate(other.base_variables_data, axis=None)
-            - overlap
-        )
-        if not self_sensitivities:
-            return [data], {}
-        all_sensitivities = (
-            self_sensitivities["all"]
-            + other.sensitivities["all"]
-            - (0.0 if overlap_sensitivities is None else overlap_sensitivities)
-        )
-        return [data], pack_sensitivity_dict(all_sensitivities, names)
-
-    def _time_integral_join_error(self, other):
-        """
-        The read error of joining this variable's time integral to other's, or
-        None if they join.
+        The terms of this variable's time integral followed by other's, and None;
+        or None and the read error if they do not join.
         """
         self_integral, other_integral = self.time_integral, other.time_integral
         if (
             self_integral is None
             or other_integral is None
-            or not (self_integral.joinable and other_integral.joinable)
             or self_integral.method != other_integral.method
         ):
-            return (NotImplementedError, _UNJOINABLE_MESSAGE)
-        if (
-            other_integral.method == "discrete"
-            and other._first_term is None
-            and other._starts_at_end_of(self)
-        ):
-            return (NotImplementedError, _UNKNOWN_FIRST_TERM_MESSAGE)
-        return None
-
-    def _starts_at_end_of(self, other):
-        """Whether this variable starts at other's last time."""
-        # Within the discrete-time tolerance, as a restart just after a
-        # discontinuity is
-        return bool(self.time_integral.same_time(self.t_pts[0], other.t_pts[-1]))
+            return None, (NotImplementedError, _UNJOINABLE_MESSAGE)
+        if self._terms is None or other._terms is None:
+            return None, (NotImplementedError, _NO_TERMS_MESSAGE)
+        return self_integral.join_terms(self._terms, other._terms), None
 
     def _raise_if_unreadable(self):
         if self._read_error is not None:
@@ -912,14 +921,13 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
 _UNJOINABLE_MESSAGE = (
     "This variable joins solution segments (multi-step experiments or solution "
-    "addition), which only a time integral or discrete sum itself supports; an "
-    "expression of one, such as `2 * integral`, has no value over the joined "
-    "segments."
+    "addition) where it is a time integral in some and not in others, so it has "
+    "no value over the joined segments."
 )
 
-_UNKNOWN_FIRST_TERM_MESSAGE = (
-    "This discrete sum joins a segment that starts at the previous one's last "
-    "time, but the segment keeps no record of its term there (as one saved by "
-    "PyBaMM 26.11 or earlier does), so that term would count twice. Solve the "
-    "segment again to join it."
+_NO_TERMS_MESSAGE = (
+    "This variable joins solution segments (multi-step experiments or solution "
+    "addition), one of them saved by PyBaMM 26.11 or earlier, which keeps only "
+    "the value of a discrete sum or of an expression of a time integral, not the "
+    "terms a join adds up. Solve the segments again to join them."
 )
