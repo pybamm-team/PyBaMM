@@ -1207,13 +1207,18 @@ class Serialise:
         """Serialise a SubMesh class, MeshGenerator or prebuilt SubMesh. The class is
         encoded via the kernel's class_reference codec ({"$type": "type", "class":
         dotted-path}); a MeshGenerator's params ride alongside under
-        "submesh_params"; a prebuilt submesh is encoded with its own data."""
+        "submesh_params"; a MeshGenerator subclass adds its own class under
+        "generator" and its settings under "generator_config"; a prebuilt submesh
+        is encoded with its own data."""
         from pybamm.expression_tree.operations.serialise_kernel import encode
 
         if hasattr(submesh_item, "submesh_type"):  # MeshGenerator instance
             result = encode(submesh_item.submesh_type)
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
+            if type(submesh_item) is not pybamm.MeshGenerator:
+                result["generator"] = encode(type(submesh_item))
+                result["generator_config"] = submesh_item.generator_config()
             return result
         return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
 
@@ -1238,7 +1243,14 @@ class Serialise:
         if return_class_only:
             return submesh_class
         params = submesh_info.get("submesh_params") or {}
-        return pybamm.MeshGenerator(submesh_class, params)
+        generator = submesh_info.get("generator")
+        # A plain MeshGenerator, or a document written before subclasses were kept
+        if generator is None:
+            return pybamm.MeshGenerator(submesh_class, params)
+        generator_class = _resolve_class(normalise_legacy(dict(generator))["class"])
+        return generator_class.from_generator_config(
+            submesh_info.get("generator_config") or {}, submesh_class, params
+        )
 
     @staticmethod
     def serialise_submesh_types(submesh_types: dict) -> dict:
@@ -1487,16 +1499,13 @@ class Serialise:
                 model_data.get("base_class_mro") or [],
             )
 
-        model = base_cls()
-        model.name = model_data["name"]
-        model.schema_version = schema_version
         # JSON turns tuple-valued options into lists (rejected by validation);
         # convert back. Assigning options rebuilds the options-derived param via
         # the setter, so it matches the restored options.
         opts = model_data.get("options", {})
         if opts is not None:
             opts = Serialise._convert_options(opts)
-            if isinstance(model, pybamm.BaseBatteryModel):
+            if issubclass(base_cls, pybamm.BaseBatteryModel):
                 from pybamm.models.full_battery_models.battery_model_options import (
                     restore_saved_options,
                 )
@@ -1506,6 +1515,16 @@ class Serialise:
                     data.get("pybamm_version"),
                     model_data.get("options_format"),
                 )
+        try:
+            model = base_cls()
+        except Exception:
+            # Some models (e.g. Basic3DThermalSPM) cannot be built without options
+            if not opts:
+                raise
+            model = base_cls(options=opts)
+        model.name = model_data["name"]
+        model.schema_version = schema_version
+        if opts is not None:
             model.options = opts
 
         all_variable_keys = (

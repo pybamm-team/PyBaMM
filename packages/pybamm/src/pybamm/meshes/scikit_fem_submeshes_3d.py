@@ -34,6 +34,17 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         self.geom_type = geom_type
         self.gen_params = gen_params
 
+    def generator_config(self) -> dict:
+        """Return the geometry type and its parameters (see
+        :meth:`pybamm.MeshGenerator.generator_config`)."""
+        return {"geom_type": self.geom_type, "gen_params": dict(self.gen_params)}
+
+    @classmethod
+    def from_generator_config(cls, config, submesh_type=None, submesh_params=None):
+        """Rebuild the generator (see
+        :meth:`pybamm.MeshGenerator.from_generator_config`)."""
+        return cls(config["geom_type"], **config.get("gen_params", {}))
+
     def _make_pouch_mesh(self, x_lim, y_lim, z_lim, h):
         """
         Create a structured pouch mesh.
@@ -303,6 +314,19 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
                 self.coord_sys = "cylindrical polar"
             else:
                 self.coord_sys = "cartesian"
+
+    def generator_config(self) -> dict:
+        """Not supported: the mesh lives in an external file.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
+        """
+        raise NotImplementedError(
+            "UserSuppliedSubmesh3D cannot be serialised: its mesh is read from "
+            f"the file '{self.file_path}', which is not part of the document"
+        )
 
     def __call__(self, lims, npts):
         skfem_mesh = ScikitFemSubMesh3D.load_mesh_from_file(

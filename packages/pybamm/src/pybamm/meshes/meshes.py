@@ -679,3 +679,49 @@ class MeshGenerator:
     def from_config(data: dict):
         """Deserialise a MeshGenerator from a dict."""
         return Serialise.deserialise_submesh_item(data, return_class_only=False)
+
+    def generator_config(self) -> dict:
+        """
+        Return the generator's own settings as a JSON-serialisable dict, from which
+        :meth:`from_generator_config` rebuilds it. Subclasses whose ``__init__``
+        differs from this class's must override both methods.
+
+        Returns
+        -------
+        dict
+            The generator's settings, beyond ``submesh_type`` and ``submesh_params``.
+
+        Raises
+        ------
+        NotImplementedError
+            If the subclass overrides ``__init__`` but not this method.
+        """
+        if type(self).__init__ is not MeshGenerator.__init__:
+            raise NotImplementedError(
+                f"{type(self).__name__} cannot be serialised: it must override "
+                "MeshGenerator.generator_config and from_generator_config"
+            )
+        return {}
+
+    @classmethod
+    def from_generator_config(
+        cls, config: dict, submesh_type=None, submesh_params=None
+    ) -> MeshGenerator:
+        """
+        Rebuild a generator from the output of :meth:`generator_config`.
+
+        Parameters
+        ----------
+        config : dict
+            The generator's settings, as returned by :meth:`generator_config`.
+        submesh_type : :class:`pybamm.SubMesh`, optional
+            The type of submesh to generate.
+        submesh_params : dict, optional
+            Parameters passed to the submesh.
+
+        Returns
+        -------
+        :class:`pybamm.MeshGenerator`
+            The rebuilt generator.
+        """
+        return cls(submesh_type, submesh_params)

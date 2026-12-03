@@ -2232,6 +2232,133 @@ class TestSubmeshTypesSerialization:
         assert restored.submesh_type is pybamm.Uniform1DSubMesh
         assert restored.submesh_params == {"npts": 7}
 
+    @pytest.mark.parametrize("geom_type", ["pouch", "cylinder"])
+    def test_submesh_types_round_trip_scikit_fem_generator_3d(self, geom_type):
+        generator = pybamm.ScikitFemGenerator3D(geom_type, h=0.05)
+        data = Serialise.serialise_submesh_types({"cell": generator})
+        restored = Serialise.load_submesh_types(json.loads(json.dumps(data)))["cell"]
+        assert type(restored) is pybamm.ScikitFemGenerator3D
+        assert restored.submesh_type is pybamm.ScikitFemSubMesh3D
+        assert restored.geom_type == geom_type
+        assert restored.gen_params == {"h": 0.05}
+
+    @pytest.mark.parametrize(
+        ("coord_sys", "element_type"),
+        [("cartesian", None), ("cylindrical polar", "tetrahedron")],
+    )
+    def test_submesh_types_round_trip_unstructured_generator(
+        self, coord_sys, element_type
+    ):
+        generator = pybamm.UnstructuredMeshGenerator(
+            coord_sys=coord_sys, element_type=element_type
+        )
+        data = Serialise.serialise_submesh_types({"cell": generator})
+        restored = Serialise.load_submesh_types(json.loads(json.dumps(data)))["cell"]
+        assert type(restored) is pybamm.UnstructuredMeshGenerator
+        assert restored.coord_sys == coord_sys
+        assert restored._element_type == element_type
+
+    def test_submesh_item_without_generator_loads_plain_meshgenerator(self):
+        # Documents written before generator subclasses were kept
+        item = {
+            "$type": "type",
+            "class": "pybamm.meshes.scikit_fem_submeshes_3d.ScikitFemSubMesh3D",
+        }
+        restored = Serialise.deserialise_submesh_item(item)
+        assert type(restored) is pybamm.MeshGenerator
+        assert restored.submesh_type is pybamm.ScikitFemSubMesh3D
+
+    def test_plain_meshgenerator_writes_no_generator(self):
+        item = Serialise.serialise_submesh_item(
+            pybamm.MeshGenerator(pybamm.Uniform1DSubMesh)
+        )
+        assert "generator" not in item
+        assert "generator_config" not in item
+
+    def test_meshgenerator_subclass_without_init_round_trips(self):
+        class Subclass(pybamm.MeshGenerator):
+            pass
+
+        item = Serialise.serialise_submesh_item(
+            Subclass(pybamm.Uniform1DSubMesh, {"npts": 3})
+        )
+        with patch(
+            "pybamm.expression_tree.operations.serialise_kernel._resolve_class",
+            side_effect=lambda path: (
+                Subclass if path.endswith("Subclass") else pybamm.Uniform1DSubMesh
+            ),
+        ):
+            restored = Serialise.deserialise_submesh_item(item)
+        assert type(restored) is Subclass
+        assert restored.submesh_params == {"npts": 3}
+
+    def test_meshgenerator_subclass_with_own_init_raises(self):
+        class Subclass(pybamm.MeshGenerator):
+            def __init__(self, setting):
+                super().__init__(pybamm.Uniform1DSubMesh)
+                self.setting = setting
+
+        with pytest.raises(NotImplementedError, match=r"must override"):
+            Serialise.serialise_submesh_types({"cell": Subclass(1)})
+
+    @pytest.mark.parametrize(
+        ("generator", "match"),
+        [
+            (
+                pybamm.UserSuppliedSubmesh3D(
+                    "cell.msh", boundary_mapping={}, domain_mapping={}
+                ),
+                r"UserSuppliedSubmesh3D cannot be serialised.*'cell\.msh'",
+            ),
+            (
+                pybamm.UserSuppliedUnstructuredMesh("cell.msh"),
+                r"UserSuppliedUnstructuredMesh cannot be serialised.*'cell\.msh'",
+            ),
+            (
+                pybamm.TaggedSubMeshGenerator("cell", "cell.msh"),
+                r"TaggedSubMeshGenerator cannot be serialised.*'cell\.msh'",
+            ),
+        ],
+    )
+    def test_file_based_generators_raise(self, generator, match):
+        with pytest.raises(NotImplementedError, match=match):
+            Serialise.serialise_submesh_types({"cell": generator})
+
+    def test_custom_model_round_trip_keeps_3d_generator(self, tmp_path):
+        options = {"cell geometry": "pouch", "dimensionality": 3}
+        model = pybamm.lithium_ion.Basic3DThermalSPM(options)
+        file_path = tmp_path / "model.json"
+        Serialise.save_custom_model(model, filename=str(file_path))
+        loaded = Serialise.load_custom_model(str(file_path))
+
+        generator = loaded.default_submesh_types["cell"]
+        assert type(generator) is pybamm.ScikitFemGenerator3D
+        assert generator.geom_type == "pouch"
+        assert generator.gen_params == model.default_submesh_types["cell"].gen_params
+
+        parameter_values = pybamm.ParameterValues("Marquis2019")
+        parameter_values.update(
+            {
+                f"{face} face heat transfer coefficient [W.m-2.K-1]": 10
+                for face in ["Left", "Right", "Front", "Back", "Bottom", "Top"]
+            },
+            check_already_exists=False,
+        )
+        var_pts = {"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 5, "r_p": 5}
+        var_pts.update({"x": None, "y": None, "z": None})
+        t_eval = [0, 600]
+        solutions = [
+            pybamm.Simulation(
+                m, parameter_values=parameter_values, var_pts=var_pts
+            ).solve(t_eval)
+            for m in (model, loaded)
+        ]
+        np.testing.assert_allclose(
+            solutions[1]["Voltage [V]"](t_eval),
+            solutions[0]["Voltage [V]"](t_eval),
+            rtol=1e-6,
+        )
+
 
 class TestSerializationErrorHandling:
     def test_invalid_schema_version_geometry(self):

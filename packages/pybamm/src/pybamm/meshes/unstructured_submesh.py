@@ -847,6 +847,21 @@ class UnstructuredMeshGenerator(MeshGenerator):
         self.coord_sys = coord_sys
         self._element_type = element_type
 
+    def generator_config(self) -> dict:
+        """Return the coordinate system and element type (see
+        :meth:`pybamm.MeshGenerator.generator_config`)."""
+        element_type = self._element_type
+        return {
+            "coord_sys": self.coord_sys,
+            "element_type": None if element_type is None else str(element_type),
+        }
+
+    @classmethod
+    def from_generator_config(cls, config, submesh_type=None, submesh_params=None):
+        """Rebuild the generator (see
+        :meth:`pybamm.MeshGenerator.from_generator_config`)."""
+        return cls(**config)
+
     def __call__(self, lims, npts):
         spatial_vars, spatial_lims = self._parse_lims(lims)
         dim = len(spatial_vars)
@@ -977,6 +992,19 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         self._cached_mesh = None
         self._cached_cells = None
         self._cached_cells_source = None
+
+    def generator_config(self) -> dict:
+        """Not supported: the mesh lives in an external file.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
+        """
+        raise NotImplementedError(
+            "UserSuppliedUnstructuredMesh cannot be serialised: its mesh is read from "
+            f"the file '{self.filepath}', which is not part of the document"
+        )
 
     def __call__(self, lims, npts):
         meshio = pybamm.import_optional_dependency("meshio")
@@ -1200,6 +1228,19 @@ class TaggedSubMeshGenerator(MeshGenerator):
         self._scale = float(scale)
         self.coord_sys = coord_sys
         self.boundary_mapping = boundary_mapping or {}
+
+    def generator_config(self) -> dict:
+        """Not supported: the mesh lives in an external file.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
+        """
+        raise NotImplementedError(
+            "TaggedSubMeshGenerator cannot be serialised: its mesh is read from "
+            f"the file '{self._mesh_path}', which is not part of the document"
+        )
 
     @classmethod
     def _read(cls, path):
