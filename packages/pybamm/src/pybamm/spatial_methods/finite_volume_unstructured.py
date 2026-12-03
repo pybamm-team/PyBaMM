@@ -298,9 +298,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             child_mesh = self.mesh[primary]
             internal_tags = set(interface_tags[primary].values())
             bcs = {
-                tag: bc_value
-                for tag, bc_value in outer_bcs.items()
-                if tag in child_mesh.boundary_faces and tag not in internal_tags
+                side: bc_value
+                for side, bc_value in outer_bcs.items()
+                if (tag := self._side_tag(child_mesh, side))
+                in child_mesh.boundary_faces
+                and tag not in internal_tags
             }
             for neighbor_name, tag in interface_tags[primary].items():
                 if tag is None:
@@ -1059,31 +1061,28 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             L = csr_matrix(L)
         return L, bc_rhs
 
-    # Axis-extreme face names (as tagged by the scikit-fem box meshes) and the
-    # box tag holding the same faces, per mesh dimension.
+    # Axis-extreme face names of the scikit-fem 3D box mesh and the 3D box tag
+    # holding the same faces.
     _BOX_FACE_ALIASES = {
-        2: {"x_min": "left", "x_max": "right", "y_min": "bottom", "y_max": "top"},
-        3: {
-            "x_min": "left",
-            "x_max": "right",
-            "y_min": "front",
-            "y_max": "back",
-            "z_min": "bottom",
-            "z_max": "top",
-        },
+        "x_min": "left",
+        "x_max": "right",
+        "y_min": "front",
+        "y_max": "back",
+        "z_min": "bottom",
+        "z_max": "top",
     }
 
     @classmethod
     def _side_tag(cls, submesh, side):
         """The ``submesh.boundary_faces`` key holding the faces of ``side``.
 
-        A side that is not itself a tag but is an axis-extreme name
-        (``x_min`` ... ``z_max``) resolves to the matching box tag; anything
-        else is returned unchanged.
+        On a 3D mesh, a side that is not itself a tag but is an axis-extreme
+        name (``x_min`` ... ``z_max``) resolves to the matching box tag;
+        anything else is returned unchanged.
         """
-        if side in submesh.boundary_faces:
+        if side in submesh.boundary_faces or submesh.dimension != 3:
             return side
-        return cls._BOX_FACE_ALIASES.get(submesh.dimension, {}).get(side, side)
+        return cls._BOX_FACE_ALIASES.get(side, side)
 
     @classmethod
     def _boundary_faces_for_side(cls, submesh, side):
