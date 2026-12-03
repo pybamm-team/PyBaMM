@@ -163,6 +163,8 @@ def _variable_kind(pv):
     node-centred unstructured data, ``"scalar"`` for a 0D time series and
     ``None`` for anything VTKQuickPlot cannot draw.
     """
+    if isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM):
+        return None
     if isinstance(pv, pybamm.ProcessedVariableUnstructuredFVM):
         return "cell"
     if isinstance(pv, pybamm.ProcessedVariableUnstructured):
@@ -287,6 +289,11 @@ class VTKQuickPlot:
 
         for name in output_variables:
             pv = self.solution[name]
+            if isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM):
+                raise pybamm.OptionError(
+                    f"VTKQuickPlot cannot plot '{name}': variables with a secondary "
+                    "unstructured mesh are not supported."
+                )
             kind = _variable_kind(pv)
             if kind in ("cell", "node"):
                 self.spatial_names.append(name)
