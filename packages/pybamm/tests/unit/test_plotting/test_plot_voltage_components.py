@@ -64,6 +64,16 @@ def test_plot_without_solution():
     with pytest.raises(ValueError, match=r"The simulation has not been solved yet."):
         sim.plot_voltage_components()
 
+    with pytest.raises(ValueError, match=r"The simulation has not been solved yet."):
+        pybamm.plot_voltage_components(sim, show_plot=False)
+
+
+def test_plot_with_invalid_input():
+    with pytest.raises(
+        TypeError, match=r"pybamm.Solution or pybamm.Simulation, not str"
+    ):
+        pybamm.plot_voltage_components("not a solution", show_plot=False)
+
 
 def test_half_cell_voltage_components():
     # Guard: half-cell models must work with plot_voltage_components (7e4c5ffdf)
