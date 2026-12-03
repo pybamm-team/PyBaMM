@@ -3063,9 +3063,10 @@ class TestInterfacePlaneMatching:
         assert collector.coordinate_axes == ("y", "z")
 
         electrode = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
-        assert not FiniteVolumeUnstructured._interface_face_match(
+        _, _, matched = FiniteVolumeUnstructured._interface_face_match(
             electrode, collector
-        )[2]
+        )
+        assert not matched
 
         neighbour = self._generate(pybamm.standard_spatial_vars.y, (0, 1))
         a_idx, b_idx, matched = FiniteVolumeUnstructured._interface_face_match(
