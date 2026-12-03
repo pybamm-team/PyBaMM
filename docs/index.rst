@@ -45,72 +45,76 @@ explore the effect of different battery designs and modeling assumptions under a
    .. grid-item-card::
       :img-top: _static/index-images/getting_started.svg
 
-      User Guide
-      ^^^^^^^^^^
+      .. card-header::
+
+         User Guide
 
       The user guide is the best place to start learning PyBaMM. It contains an installation
       guide, an introduction to the main concepts and links to additional tutorials.
 
-      +++
+      .. card-footer::
 
-      .. button-ref:: source/user_guide/index
-         :expand:
-         :color: secondary
-         :click-parent:
+         .. button-ref:: source/user_guide/index
+            :expand:
+            :color: secondary
+            :click-parent:
 
-         To the user guide
+            To the user guide
 
    .. grid-item-card::
       :img-top: _static/index-images/examples.svg
 
-      Examples
-      ^^^^^^^^
+      .. card-header::
+
+         Examples
 
       Examples and tutorials can be viewed on the GitHub examples page,
       which also provides a link to run them online through Google Colab.
 
-      +++
+      .. card-footer::
 
-      .. button-ref:: source/examples/index
-         :expand:
-         :color: secondary
-         :click-parent:
+         .. button-ref:: source/examples/index
+            :expand:
+            :color: secondary
+            :click-parent:
 
-         To the examples
+            To the examples
 
    .. grid-item-card::
       :img-top: _static/index-images/api.svg
 
-      API Documentation
-      ^^^^^^^^^^^^^^^^^
+      .. card-header::
+
+         API Documentation
 
       The reference guide contains a detailed description of the functions,
       modules, and objects included in PyBaMM. The reference describes how the
       methods work and which parameters can be used.
 
-      +++
+      .. card-footer::
 
-      .. button-ref:: source/api/index
-         :expand:
-         :color: secondary
-         :click-parent:
+         .. button-ref:: source/api/index
+            :expand:
+            :color: secondary
+            :click-parent:
 
-         To the API documentation
+            To the API documentation
 
    .. grid-item-card::
       :img-top: _static/index-images/contributor.svg
 
-      Contributor's Guide
-      ^^^^^^^^^^^^^^^^^^^
+      .. card-header::
+
+         Contributor's Guide
 
       Contributions to PyBaMM and its development are welcome! If you have ideas for
       features, bug fixes, models, spatial methods, or solvers, we would love to hear from you.
 
-      +++
+      .. card-footer::
 
-      .. button-ref:: source/user_guide/contributing
-         :expand:
-         :color: secondary
-         :click-parent:
+         .. button-ref:: source/user_guide/contributing
+            :expand:
+            :color: secondary
+            :click-parent:
 
-         To the contributor's guide
+            To the contributor's guide

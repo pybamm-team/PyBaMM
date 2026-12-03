@@ -186,6 +186,10 @@ class TestCitations:
         pybamm.lithium_ion.SPMe(build=False)
         assert "Marquis2019" in citations._papers_to_cite
 
+        citations._reset()
+        pybamm.lithium_ion.MPM(build=False)
+        assert "Marquis2019" not in citations._papers_to_cite
+
     def test_doyle_1993(self):
         citations = pybamm.citations
         citations._reset()
@@ -208,6 +212,23 @@ class TestCitations:
         pybamm.lead_acid.Full(build=False)
         assert "Sulzer2019physical" in citations._papers_to_cite
         assert "Sulzer2019physical" in citations._citation_tags
+
+    def test_richardson_2021(self):
+        # only models that compute the heat of mixing cite it
+        citations = pybamm.citations
+
+        citations._reset()
+        pybamm.lithium_ion.SPM()
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped", "particle": "uniform profile"})
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert "Richardson2021" in citations._papers_to_cite
+        assert "Richardson2021" in citations._citation_tags
 
     def test_timms_2021(self):
         # Test that calling relevant bits of code adds the right paper to citations
@@ -295,6 +316,14 @@ class TestCitations:
         pybamm.lithium_ion.SPM(build=False, options={"SEI": "constant"})
         pybamm.lithium_ion.SPMe(build=False, options={"SEI": "none"})
         pybamm.lithium_ion.SPMe(build=False, options={"SEI": "constant"})
+        pybamm.lithium_ion.SPM(
+            build=False,
+            options={
+                "particle phases": ("2", "1"),
+                "surface form": "algebraic",
+                "SEI": (("none", "constant"), "none"),
+            },
+        )
         assert "BrosaPlanella2022" not in citations._papers_to_cite
 
         pybamm.lithium_ion.SPM(build=False, options={"SEI": "ec reaction limited"})
@@ -314,6 +343,22 @@ class TestCitations:
         )
         assert "BrosaPlanella2022" in citations._papers_to_cite
         assert "BrosaPlanella2022" in citations._citation_tags
+        citations._reset()
+
+    @pytest.mark.parametrize(
+        "options, cited",
+        [
+            ({"SEI": "reaction limited"}, True),
+            ({"lithium plating": "irreversible"}, True),
+            ({"SEI": "constant"}, False),
+            ({"SEI": ("none", "constant")}, False),
+        ],
+    )
+    def test_brosaplanella_2022_per_electrode(self, options, cited):
+        citations = pybamm.citations
+        citations._reset()
+        pybamm.lithium_ion.SPM(build=False, options=options)
+        assert ("BrosaPlanella2022" in citations._papers_to_cite) == cited
         citations._reset()
 
     def test_VonKolzenberg_2020(self):
@@ -633,6 +678,21 @@ class TestCitations:
         assert "Downstream2026" in citations._papers_to_cite
         assert "Downstream2026" not in citations._unknown_citations
         assert citations._citation_tags["Downstream2026"] == {"Before loading"}
+
+    def test_parse_citation_known_by_parse_time(self, citation_database):
+        citations = pybamm.citations
+        citations._reset()
+        key = "Downstream2026"
+        citations.register(key)
+        assert key in citations._unknown_citations
+        # Fix the order that print() leaves to set iteration: raw BibTeX first
+        citations._parse_citation("@misc{Downstream2026, title={Example}}")
+        citations._papers_to_cite.discard(key)
+
+        citations._parse_citation(key)
+
+        assert key in citations._papers_to_cite
+        assert key not in citations._unknown_citations
 
     @pytest.mark.parametrize("key_first", [True, False])
     def test_key_and_raw_bibtex_registration_order(self, citation_database, key_first):
