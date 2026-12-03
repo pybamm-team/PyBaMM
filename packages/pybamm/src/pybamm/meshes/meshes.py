@@ -675,24 +675,24 @@ class MeshGenerator:
         """
         Return the constructor arguments that rebuild this generator.
 
-        A subclass must define its own ``generator_params`` and, if its
-        constructor does not take these as keyword arguments,
-        :meth:`from_generator_params`.
+        A subclass with its own constructor must define its own
+        ``generator_params`` and, if its constructor does not take these as
+        keyword arguments, :meth:`from_generator_params`.
 
         Returns
         -------
         dict
-            Keyword arguments for the generator's constructor. Empty for a plain
-            :class:`MeshGenerator`, whose state is its submesh type and params.
+            Keyword arguments for the generator's constructor. Empty for a
+            generator built by ``MeshGenerator.__init__``, whose state is its
+            submesh type and params.
 
         Raises
         ------
         pybamm.SerialisationError
-            If the generator's class does not define ``generator_params``.
+            If the generator has its own constructor but does not define
+            ``generator_params``.
         """
-        if "generator_params" not in vars(type(self)) and type(self) is not (
-            MeshGenerator
-        ):
+        if type(self).__init__ is not MeshGenerator.__init__:
             raise pybamm.SerialisationError(
                 f"{type(self).__module__}.{type(self).__qualname__} does not "
                 "define generator_params, so its settings cannot be serialised."

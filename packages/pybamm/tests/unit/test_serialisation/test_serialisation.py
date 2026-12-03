@@ -35,6 +35,24 @@ def _make_base_class_unimportable(data, name, mro=None):
     model["base_class_mro"] = [name, *(model["base_class_mro"] if mro is None else mro)]
 
 
+class _CallOnlyGenerator(pybamm.MeshGenerator):
+    """Generator that keeps MeshGenerator.__init__ and only overrides __call__."""
+
+    def __call__(self, lims, npts):
+        return super().__call__(lims, npts)
+
+
+class _ExtraParamsGenerator(pybamm.MeshGenerator):
+    """Generator whose submesh params do not come from its constructor."""
+
+    def __init__(self, label):
+        super().__init__(pybamm.Uniform1DSubMesh)
+        self.label = label
+
+    def generator_params(self):
+        return {"label": self.label}
+
+
 class TestSerialiseModels:
     def test_user_defined_model_recreaction(self):
         # Start with a base model
@@ -2281,6 +2299,21 @@ class TestSubmeshTypesSerialization:
             pybamm.SerialisationError, match=r"reads its mesh from 'mesh\.msh'"
         ):
             Serialise.serialise_submesh_types({"cell": generator})
+
+    def test_generator_subclass_with_base_constructor_round_trips(self):
+        generator = _CallOnlyGenerator(pybamm.Exponential1DSubMesh, {"side": "left"})
+        restored = self._round_trip_generator(generator)
+        assert type(restored) is _CallOnlyGenerator
+        assert restored.submesh_type is pybamm.Exponential1DSubMesh
+        assert restored.submesh_params == {"side": "left"}
+
+    def test_generator_submesh_params_outside_constructor_are_restored(self):
+        generator = _ExtraParamsGenerator("a")
+        generator.submesh_params = {"npts": 4}
+        restored = self._round_trip_generator(generator)
+        assert type(restored) is _ExtraParamsGenerator
+        assert restored.label == "a"
+        assert restored.submesh_params == {"npts": 4}
 
     def test_generator_subclass_without_params_hook_refuses_to_serialise(self):
         class CustomGenerator(pybamm.MeshGenerator):

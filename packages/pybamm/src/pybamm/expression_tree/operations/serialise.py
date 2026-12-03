@@ -1248,6 +1248,7 @@ class Serialise:
         submesh_class = _resolve_class(node["class"])
         if return_class_only:
             return submesh_class
+        params = submesh_info.get("submesh_params") or {}
         generator = submesh_info.get("generator")
         if generator is not None:
             generator_class = _resolve_class(generator["class"])
@@ -1255,10 +1256,15 @@ class Serialise:
                 raise SerialisationError(
                     f"'{generator['class']}' is not a pybamm.MeshGenerator"
                 )
-            return generator_class.from_generator_params(
+            if generator_class.__init__ is pybamm.MeshGenerator.__init__:
+                return generator_class(submesh_class, params)
+            rebuilt = generator_class.from_generator_params(
                 decode(generator.get("params") or {})
             )
-        params = submesh_info.get("submesh_params") or {}
+            # submesh params need not come from the constructor arguments
+            rebuilt.submesh_type = submesh_class
+            rebuilt.submesh_params = params
+            return rebuilt
         return pybamm.MeshGenerator(submesh_class, params)
 
     @staticmethod
