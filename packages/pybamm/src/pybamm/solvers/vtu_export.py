@@ -21,6 +21,11 @@ _TIME_CHUNK_SIZE = 64
 
 def _classify(name, processed_variable):
     """Return ``"cell"``, ``"vector"`` or ``"scalar"`` for an exportable variable."""
+    if isinstance(processed_variable, pybamm.ProcessedVariableSecondaryUnstructuredFVM):
+        raise pybamm.OptionError(
+            f"Cannot export '{name}': variables with a secondary unstructured "
+            "mesh are not supported by VTU export."
+        )
     if isinstance(processed_variable, pybamm.ProcessedVariableUnstructuredFVM):
         return "cell"
     if isinstance(

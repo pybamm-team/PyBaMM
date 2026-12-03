@@ -263,6 +263,30 @@ def _y_z_mesh():
 
 
 class TestUnstructuredGrid:
+    def test_secondary_unstructured_field_is_not_a_vtk_cell_field(self):
+        from pybamm.solvers.vtu_export import _classify
+
+        mesh = _y_z_mesh()
+        line_mesh = pybamm.SubMesh1D(np.array([0.0, 0.5, 1.0]), "cartesian")
+        field = pybamm.StateVector(
+            slice(0, 2 * mesh.npts),
+            domains={"primary": ["line"], "secondary": ["current collector"]},
+        ).with_mesh(line_mesh, secondary_mesh=mesh)
+        model = pybamm.BaseModel()
+        model._geometry = {"line": {"x": {}}, "current collector": {"y": {}, "z": {}}}
+        model.variables = {"field": field}
+        model.update_processed_variables(model.variables)
+        solution = pybamm.Solution(
+            np.array([0.0, 1.0]), np.ones((2 * mesh.npts, 2)), model, {}
+        )
+
+        with pytest.raises(pybamm.OptionError, match=r"secondary.*unstructured"):
+            _classify("field", solution["field"])
+        with pytest.raises(pybamm.OptionError, match=r"secondary.*unstructured"):
+            pybamm.VTKQuickPlot(solution, "field")
+        with pytest.raises(NotImplementedError, match=r"Query.*points"):
+            pybamm.QuickPlot(solution, ["field"])
+
     def test_linear_field_is_exact_between_centroids(self):
         mesh = _y_z_mesh()
         y, z = mesh.cell_centroids.T

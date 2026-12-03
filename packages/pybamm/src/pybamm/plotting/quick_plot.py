@@ -352,6 +352,10 @@ class QuickPlot:
                         "at points with solution[name](t, x=..., y=..., z=...)."
                     )
                 elif isinstance(
+                    first_variable, pybamm.ProcessedVariableSecondaryUnstructuredFVM
+                ):
+                    hint = "Query the variable at points with solution[name](t, x=..., y=..., z=...)."
+                elif isinstance(
                     first_variable,
                     pybamm.ProcessedVariableUnstructuredFVM
                     | pybamm.ProcessedVariableUnstructured,
