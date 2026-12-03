@@ -313,6 +313,45 @@ class TestNeumannSignConvention:
         result = method.laplacian(variable, u, bcs)
         np.testing.assert_allclose(result.evaluate(), 0, atol=1e-10)
 
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_axis_extreme_names_use_outward_normal_3d(self, axis):
+        # x_min ... z_max select the box buckets but, not being axis side
+        # names, take outward-normal values: u = coordinate needs -1 on *_min.
+        mesh = _make_hex_mesh(3, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        u = pybamm.Vector(mesh.cell_centroids[:, axis], domain="test")
+        bcs = {variable: {}}
+        for k, name in enumerate("xyz"):
+            value = 1 if k == axis else 0
+            bcs[variable][f"{name}_min"] = (pybamm.Scalar(-value), "Neumann")
+            bcs[variable][f"{name}_max"] = (pybamm.Scalar(value), "Neumann")
+        result = method.laplacian(variable, u, bcs)
+        np.testing.assert_allclose(result.evaluate(), 0, atol=1e-10)
+
+    def test_axis_extreme_names_2d(self):
+        mesh = _make_quad_mesh(4, 4)
+        method = _method_with_mesh(mesh)
+        np.testing.assert_array_equal(
+            method._boundary_faces_for_side(mesh, "y_min"),
+            mesh.boundary_faces["bottom"],
+        )
+        np.testing.assert_array_equal(
+            method._boundary_faces_for_side(mesh, "y_max"),
+            mesh.boundary_faces["top"],
+        )
+        with pytest.raises(pybamm.DiscretisationError, match="'z_min'"):
+            method._boundary_faces_for_side(mesh, "z_min")
+
+    def test_existing_tag_takes_precedence_over_alias(self):
+        mesh = _make_quad_mesh(4, 4)
+        mesh.boundary_faces["x_min"] = mesh.boundary_faces["top"]
+        method = _method_with_mesh(mesh)
+        np.testing.assert_array_equal(
+            method._boundary_faces_for_side(mesh, "x_min"),
+            mesh.boundary_faces["top"],
+        )
+
 
 # ======================================================================
 # Tests: operator caching

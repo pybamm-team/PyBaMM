@@ -319,13 +319,14 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             bcs_out[child] = bcs
         return bcs_out
 
-    @staticmethod
-    def _external_bcs(submesh, outer_bcs):
+    @classmethod
+    def _external_bcs(cls, submesh, outer_bcs):
         """The entries of ``outer_bcs`` on this mesh's exterior face tags."""
         return {
-            tag: bc
-            for tag, bc in outer_bcs.items()
-            if tag in submesh.boundary_faces and not tag.startswith("iface_")
+            side: bc
+            for side, bc in outer_bcs.items()
+            if cls._side_tag(submesh, side) in submesh.boundary_faces
+            and not side.startswith("iface_")
         }
 
     @staticmethod
@@ -1018,22 +1019,50 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             L = csr_matrix(L)
         return L, bc_rhs
 
-    @staticmethod
-    def _boundary_faces_for_side(submesh, side):
+    # Axis-extreme face names (as tagged by the scikit-fem box meshes) and the
+    # box tag holding the same faces, per mesh dimension.
+    _BOX_FACE_ALIASES = {
+        2: {"x_min": "left", "x_max": "right", "y_min": "bottom", "y_max": "top"},
+        3: {
+            "x_min": "left",
+            "x_max": "right",
+            "y_min": "front",
+            "y_max": "back",
+            "z_min": "bottom",
+            "z_max": "top",
+        },
+    }
+
+    @classmethod
+    def _side_tag(cls, submesh, side):
+        """The ``submesh.boundary_faces`` key holding the faces of ``side``.
+
+        A side that is not itself a tag but is an axis-extreme name
+        (``x_min`` ... ``z_max``) resolves to the matching box tag; anything
+        else is returned unchanged.
+        """
+        if side in submesh.boundary_faces:
+            return side
+        return cls._BOX_FACE_ALIASES.get(submesh.dimension, {}).get(side, side)
+
+    @classmethod
+    def _boundary_faces_for_side(cls, submesh, side):
         """Boundary-face indices for a BC side, raising when the tag is unknown.
 
-        BC sides map directly onto ``submesh.boundary_faces`` keys; a missing
-        key means the BC cannot be applied, so failing loudly here is what
-        stops typos and interface-consumed sides from silently dropping BCs.
+        BC sides map onto ``submesh.boundary_faces`` keys (see
+        :meth:`_side_tag`); a missing key means the BC cannot be applied, so
+        failing loudly here is what stops typos and interface-consumed sides
+        from silently dropping BCs.
         """
-        if side not in submesh.boundary_faces:
+        tag = cls._side_tag(submesh, side)
+        if tag not in submesh.boundary_faces:
             raise pybamm.DiscretisationError(
                 f"No boundary faces tagged {side!r} on this mesh (available "
                 f"tags: {sorted(submesh.boundary_faces)}). The side may be "
                 "misspelled, or its faces were absorbed into an internal "
                 "interface by interface discovery."
             )
-        return submesh.boundary_faces[side]
+        return submesh.boundary_faces[tag]
 
     @staticmethod
     def _check_bc_type(bc_type):
@@ -1078,7 +1107,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         bcs = boundary_conditions.get(symbol, {})
         if bcs:
-            missing = [tag for tag in submesh.boundary_faces if tag not in bcs]
+            covered = {self._side_tag(submesh, side) for side in bcs}
+            missing = [tag for tag in submesh.boundary_faces if tag not in covered]
             if missing:
                 pybamm.logger.warning(
                     f"Gradient of {symbol.name!r}: boundary face buckets "
