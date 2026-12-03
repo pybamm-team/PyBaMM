@@ -649,8 +649,11 @@ def assert_sub_solutions_meet(solution):
     sub_solutions = [sub for sub in solution.sub_solutions if len(sub.t)]
     for before, after in itertools.pairwise(sub_solutions):
         end = before.t[-1]
-        assert after.t[0] == np.nextafter(end, np.inf), (
-            f"a sub-solution ends at {end!r} but the next starts at {after.t[0]!r}"
+        np.testing.assert_array_equal(
+            after.t[0],
+            np.nextafter(end, np.inf),
+            err_msg=f"a sub-solution ends at {end!r} but the next starts at "
+            f"{after.t[0]!r}",
         )
 
 

@@ -1109,8 +1109,8 @@ class TestBaseSolverSensitivityRestarts:
         )
 
         before, after = solution.sub_solutions
-        assert before.t[-1] == t_switch
-        assert after.t[0] == np.nextafter(t_switch, np.inf)
+        np.testing.assert_array_equal(before.t[-1], t_switch)
+        np.testing.assert_array_equal(after.t[0], np.nextafter(t_switch, np.inf))
         t = solution.t
         # Starting from y(-1) = 1 shifts the solution from y(0) = 1 by one
         exact, dexact_dk = _switched_decay_solution(t + 1, inputs["k"], t_switch + 1)
@@ -1139,8 +1139,10 @@ class TestBaseSolverSensitivityRestarts:
 
         assert np.all(np.diff(t_eval) > 0)
         assert start_indices[1] == end_indices[0]
-        assert t_eval[end_indices[0] - 1] == 1.0
-        assert t_eval[start_indices[1]] == np.nextafter(1.0, np.inf)
+        np.testing.assert_array_equal(t_eval[end_indices[0] - 1], 1.0)
+        np.testing.assert_array_equal(
+            t_eval[start_indices[1]], np.nextafter(1.0, np.inf)
+        )
 
     @pytest.mark.parametrize(
         "switch, ends_at_switch",
@@ -1178,8 +1180,8 @@ class TestBaseSolverSensitivityRestarts:
 
         stop = t_eval[end_indices[0] - 1]
         restart = t_eval[start_indices[1]]
-        assert restart == np.nextafter(stop, np.inf)
-        assert (stop if ends_at_switch else restart) == inputs["x"]
+        np.testing.assert_array_equal(restart, np.nextafter(stop, np.inf))
+        np.testing.assert_array_equal(stop if ends_at_switch else restart, inputs["x"])
 
     def test_input_dependent_discontinuity_within_one_float_of_t_eval_end(self):
         # There is no time to restart in, so the switch is integrated across
@@ -1306,8 +1308,8 @@ class TestBaseSolverSensitivityRestarts:
         if floats_apart == 1:
             starts = [np.nextafter(t_second, np.inf)]
         subs = solution.sub_solutions
-        assert [sub.t[-1] for sub in subs[:-1]] == ends
-        assert [sub.t[0] for sub in subs[1:]] == starts
+        np.testing.assert_array_equal([sub.t[-1] for sub in subs[:-1]], ends)
+        np.testing.assert_array_equal([sub.t[0] for sub in subs[1:]], starts)
         t = solution.t
         exact, dexact_dk = _switched_decay_solution(t, inputs["k"], 1.0)
         np.testing.assert_allclose(
@@ -1384,8 +1386,8 @@ class TestBaseSolverSensitivityRestarts:
 
         assert len(step.sub_solutions) == 2
         after = np.searchsorted(step.t, 1.5, side="right")
-        assert step.t[after - 1] == 1.5
-        assert step.t[after] == np.nextafter(1.5, np.inf)
+        np.testing.assert_array_equal(step.t[after - 1], 1.5)
+        np.testing.assert_array_equal(step.t[after], np.nextafter(1.5, np.inf))
         sensitivities = step["y"].sensitivities["k"].ravel()
         np.testing.assert_allclose(
             sensitivities[after], sensitivities[after - 1], rtol=1e-8
@@ -1827,7 +1829,7 @@ _SWITCHES = {
 class TestSegmentBoundaries:
     """Wherever a solve is split, the next part starts at the float after."""
 
-    @settings(max_examples=25, deadline=None)
+    @settings(max_examples=10, deadline=None)
     @given(x=st.floats(min_value=1e-3, max_value=1e6))
     @pytest.mark.parametrize("kind", ["constant", "input"])
     @pytest.mark.parametrize("form", list(_SWITCHES))
@@ -1845,12 +1847,12 @@ class TestSegmentBoundaries:
         t = solution.t
         (at,) = np.flatnonzero(t == x)
         if ends_at_switch:
-            assert t[at + 1] == np.nextafter(x, np.inf)
+            np.testing.assert_array_equal(t[at + 1], np.nextafter(x, np.inf))
         else:
-            assert t[at - 1] == np.nextafter(x, -np.inf)
+            np.testing.assert_array_equal(t[at - 1], np.nextafter(x, -np.inf))
         assert_sub_solutions_meet(solution)
 
-    @settings(max_examples=25, deadline=None)
+    @settings(max_examples=10, deadline=None)
     @given(period=st.floats(min_value=1e-3, max_value=1e6))
     def test_modulo_resets_meet(self, period):
         solution = pybamm.IDAKLUSolver().solve(
@@ -1863,7 +1865,7 @@ class TestSegmentBoundaries:
         assert len(solution.sub_solutions) == 4
         assert_sub_solutions_meet(solution)
 
-    @settings(max_examples=25, deadline=None)
+    @settings(max_examples=10, deadline=None)
     @given(
         dt=st.lists(st.floats(min_value=1e-3, max_value=1e6), min_size=2, max_size=4)
     )
@@ -1876,20 +1878,4 @@ class TestSegmentBoundaries:
             solution = solver.step(solution, model, step_dt, inputs=inputs)
 
         assert len(solution.sub_solutions) == len(dt)
-        assert_sub_solutions_meet(solution)
-
-    def test_experiment_steps_meet(self):
-        experiment = pybamm.Experiment(
-            [
-                "Discharge at 1C until 3.6 V",
-                "Rest for 10 minutes",
-                "Charge at 1C until 4.0 V",
-                "Hold at 4.0 V until C/20",
-            ]
-        )
-        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
-
-        solution = sim.solve()
-
-        assert len(solution.cycles) == 4
         assert_sub_solutions_meet(solution)

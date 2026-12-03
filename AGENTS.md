@@ -96,7 +96,8 @@ Model (symbolic) -> ParameterValues -> Geometry -> Mesh -> Discretisation -> Sol
   **Split solves meet exactly: a part that ends at `t` is followed by one that starts at
   `np.nextafter(t, np.inf)`** (switches, modulo resets, steps, experiment steps). Fix any other
   gap where the solve is split, and compare times exactly — a time tolerance (`np.isclose`, ulp
-  counts) only hides the gap. `assert_sub_solutions_meet` in `tests/shared.py` checks it.
+  counts) only hides the gap. `assert_sub_solutions_meet` in
+  `packages/pybamm/tests/shared.py` checks it.
 - **Experiment / Simulation** (`experiment/`, `simulation.py`) — `Experiment` parses
   English-like step instructions; `Simulation` runs the pipeline, drives multi-step experiments,
   and computes summary variables.
