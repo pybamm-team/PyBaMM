@@ -2685,9 +2685,7 @@ class TestProcessModelConcatenationZStack:
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
 
     @pytest.mark.parametrize("element_type", ["quad", "triangle"])
-    def test_stack_pairs_coupled_when_mixed_with_graph_interfaces(
-        self, element_type
-    ):
+    def test_stack_pairs_coupled_when_mixed_with_graph_interfaces(self, element_type):
         """Three x-stacked boxes (paired by pybamm.Mesh, shared faces left in
         "left"/"right") under a lid touching all three (paired by face
         matching, ``iface_*``): child-level operators stay coupled across

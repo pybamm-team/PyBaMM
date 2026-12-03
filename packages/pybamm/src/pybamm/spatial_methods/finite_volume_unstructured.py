@@ -343,8 +343,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     )
                     repeats = self._get_auxiliary_domain_repeats(left_disc.domains)
                     grad = (
-                        pybamm.Matrix(self._block_diagonal(permutation, repeats))
-                        @ grad
+                        pybamm.Matrix(self._block_diagonal(permutation, repeats)) @ grad
                     )
                 bcs[tag] = (grad, "Neumann")
             bcs_out[child] = bcs
@@ -1182,8 +1181,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         ``b = (u_b - u_i) / dist`` (Dirichlet), or the outward normal with
         ``b`` the prescribed derivative (Neumann).  Boundary faces without a
         condition take ``b = 0``, matching the operators' zero-flux treatment
-        of such faces, except that with ``interface`` given the faces of the
-        mesh's other interfaces contribute no row.  Cells whose directions do not span the space get the
+        of such faces.  Cells whose directions do not span the space get the
         minimum-norm fit via the pseudo-inverse.
 
         Parameters
