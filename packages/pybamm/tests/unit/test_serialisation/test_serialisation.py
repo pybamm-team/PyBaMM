@@ -53,6 +53,13 @@ class _ExtraParamsGenerator(pybamm.MeshGenerator):
         return {"label": self.label}
 
 
+class _NeedsArgumentModel(pybamm.BaseModel):
+    """Model that cannot be built without an argument."""
+
+    def __init__(self, required):
+        super().__init__()
+
+
 class TestSerialiseModels:
     def test_user_defined_model_recreaction(self):
         # Start with a base model
@@ -768,6 +775,19 @@ class TestSerialise:
         assert loaded_model.name == "DummyModel"
         assert len(loaded_model.rhs) == 1
         assert next(iter(loaded_model.rhs.keys())).name == "a"
+
+    def test_load_reraises_when_base_class_needs_arguments(self):
+        model = pybamm.BaseModel(name="NeedsArgument")
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        model.variables = {"a": a}
+        data = Serialise.serialise_custom_model(model)
+        data["model"]["base_class"] = (
+            f"{_NeedsArgumentModel.__module__}.{_NeedsArgumentModel.__qualname__}"
+        )
+        with pytest.raises(TypeError, match=r"required"):
+            Serialise.load_custom_model(data)
 
     def test_custom_model_roundtrip_preserves_lithium_ion_base(self, tmp_path):
         from pybamm.models.full_battery_models.lithium_ion.base_lithium_ion_model import (
