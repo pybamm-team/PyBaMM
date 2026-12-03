@@ -103,10 +103,13 @@ class BaseModel:
     y_slices: None or list
         Slices of the concatenated state vector after discretisation, used to track
         different submodels in the full concatenated solution vector.
+    state_scales: dict
+        The discretised ``(scale, reference)`` of each state variable, set on
+        discretisation.
     """
 
     _DEFAULT_CONVERT_TO_FORMAT = "casadi"
-    _VALID_CONVERT_TO_FORMATS = ("python", "casadi", "jax")
+    _VALID_CONVERT_TO_FORMATS = ("python", "casadi", "jax", "rust")
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -122,8 +125,8 @@ class BaseModel:
             if isinstance(override, property):
                 setattr(cls, name, _prefer_restored(override, f"_{name}"))
 
-    # Set by discretisation, deserialisation and BaseSolver.set_up. Evaluators are
-    # CasADi functions or pybamm.EvaluatorPython/EvaluatorJax, by convert_to_format.
+    # Set by discretisation, deserialisation and BaseSolver.set_up. Evaluators are CasADi
+    # functions, pybamm.EvaluatorPython/EvaluatorJax or RustEvaluators, by convert_to_format.
     len_rhs: int
     len_alg: int
     schema_version: str
@@ -132,9 +135,9 @@ class BaseModel:
     y0S_list: list[Any] | None
     initial_conditions_eval: Callable[..., Any]
     jacp_initial_conditions_eval: Callable[..., Any] | None
-    rhs_eval: Callable[..., Any]
-    algebraic_eval: Callable[..., Any]
-    rhs_algebraic_eval: Callable[..., Any]
+    rhs_eval: Callable[..., Any] | None
+    algebraic_eval: Callable[..., Any] | None
+    rhs_algebraic_eval: Callable[..., Any] | None
     jac_rhs_eval: Callable[..., Any] | None
     jac_rhs_action_eval: Callable[..., Any] | None
     jacp_rhs_eval: Callable[..., Any] | None
@@ -190,6 +193,7 @@ class BaseModel:
         self._is_standard_form_dae = None
         # Built on first read by pybamm.solvers.observation.ObserverCache
         self._observer_cache = None
+        self._rust_lowering = None
         self._geometry = pybamm.Geometry({})
         self._symbol_processor = SymbolProcessor()
         self._solution_observable = ModelSolutionObservability.ENABLED
@@ -202,6 +206,7 @@ class BaseModel:
         self.is_discretised = False
         self.is_parameterised = False
         self.y_slices = None
+        self.state_scales = {}
         self.len_rhs_and_alg = None
 
         # Names of variables whose algebraic equation is a switching control residual --
@@ -283,14 +288,21 @@ class BaseModel:
     def name(self, value):
         self._name = value
 
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        # A copy or unpickled model lowers to a graph of its own on first use
+        state["_rust_lowering"] = None
+        return state
+
     def __setstate__(self, state: dict) -> None:
         # Pickles from before convert_to_format was a property hold it under the
         # public name, which the property shadows; copy rather than mutate state.
         if "convert_to_format" in state:
             state = dict(state)
             state["_convert_to_format"] = state.pop("convert_to_format")
-        # Older pickles carry no observer cache
+        # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
+        self._rust_lowering = None
         self.__dict__.update(state)
 
     @property
@@ -302,6 +314,7 @@ class BaseModel:
             - "python": convert to Python code for evaluating `evaluate(t, y)` on expressions.
             - "casadi": convert to CasADi expression tree for Jacobian calculation.
             - "jax": convert to JAX expression tree.
+            - "rust": convert to a compiled Rust expression graph.
 
         Default is "casadi". ``None`` is deprecated: it evaluates as "python" and
         raises a ``DeprecationWarning`` when set.
@@ -328,8 +341,8 @@ class BaseModel:
     @property
     def uses_stacked_inputs(self) -> bool:
         """Whether the converted evaluators take the inputs stacked into one
-        column vector rather than as a dict."""
-        return self._convert_to_format == "casadi"
+        vector (a CasADi column, or a flat array for "rust") rather than as a dict."""
+        return self._convert_to_format in ("casadi", "rust")
 
     @property
     def rhs(self):
@@ -1306,6 +1319,22 @@ class BaseModel:
         )
         return list(pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items))
 
+    def scale_and_reference(self, var):
+        """
+        The scale and reference of a state variable, discretised if the model is.
+
+        Parameters
+        ----------
+        var : :class:`pybamm.Variable` or :class:`pybamm.ConcatenationVariable`
+            The state variable.
+
+        Returns
+        -------
+        tuple of :class:`pybamm.Symbol`
+            The scale and the reference.
+        """
+        return self.state_scales.get(var, (var.scale, var.reference))
+
     def new_copy(self):
         """
         Creates a copy of the model, explicitly copying all the mutable attributes
@@ -1525,13 +1554,10 @@ class BaseModel:
 
             # Convert from scaled state vector to physical values
             # physical = reference + scale * y_scaled
+            scale, reference = solution_model.scale_and_reference(solution_var)
             try:
-                solution_scale = np.asarray(
-                    solution_var.scale.evaluate()
-                ) * np.ones_like(y_scaled)
-                solution_reference = np.asarray(
-                    solution_var.reference.evaluate()
-                ) * np.ones_like(y_scaled)
+                solution_scale = np.asarray(scale.evaluate()).reshape(-1)
+                solution_reference = np.asarray(reference.evaluate()).reshape(-1)
                 return solution_reference + solution_scale * y_scaled
             except (TypeError, ValueError, AttributeError):
                 # Fall back to dict lookup
@@ -1636,12 +1662,17 @@ class BaseModel:
             # be scaled and offset (otherwise, this is done when the model is
             # discretised)
             if self.is_discretised:
-                scale, reference = var.scale, var.reference
+                scale, reference = self.scale_and_reference(var)
             else:
                 scale, reference = pybamm.Scalar(1), pybamm.Scalar(0)
+            scale_value = np.asarray(scale.evaluate(inputs=inputs))
+            if scale_value.size > 1:
+                scale_value = pybamm.Vector(scale_value)
+            else:
+                scale_value = scale_value.item()
             initial_conditions[var] = (
                 pybamm.Vector(final_state_eval) - reference
-            ) / scale.evaluate(inputs=inputs)
+            ) / scale_value
 
         # Also update the concatenated initial conditions if the model is already
         # discretised
@@ -1749,11 +1780,11 @@ class BaseModel:
                         f"model and has no matching named variable to reuse."
                     ) from e
             else:
-                physical = from_var.reference + from_var.scale * pybamm.StateVector(
-                    from_slice
-                )
+                from_scale, from_reference = from_model.scale_and_reference(from_var)
+                physical = from_reference + from_scale * pybamm.StateVector(from_slice)
 
-            mapped = (physical - target_var.reference) / target_var.scale
+            scale, reference = self.scale_and_reference(target_var)
+            mapped = (physical - reference) / scale
             equations.append(mapped)
 
         mapper = pybamm.NumpyConcatenation(*equations)
@@ -2274,7 +2305,7 @@ class BaseModel:
         >>> isinstance(param_dict, dict)
         True
         >>> model.to_json("model.json")  # Save and return dict
-        {'schema_version': '1.1', ...}
+        {'schema_version': '2.0', ...}
         """
         model_json = Serialise.serialise_custom_model(self, compress=compress)
         if filename is not None:
@@ -2289,7 +2320,10 @@ class BaseModel:
             raise ValueError(f"Filename '{filename}' must end with '.json' extension.")
         try:
             with open(filename, "w") as f:
-                json.dump(data, f, indent=2, default=Serialise._json_encoder)
+                # compact, like Serialise.save_custom_model
+                json.dump(
+                    data, f, separators=(",", ":"), default=Serialise._json_encoder
+                )
         except OSError as file_err:
             file_err.add_note(f"Failed to write {label} to file '{filename}'")
             raise
@@ -2352,6 +2386,12 @@ class BaseModel:
         # Build a pristine reference with the same options.
         model_cls = type(self)
         options = model_config.get("options", {})
+        if model_config.get("options_format") == "legacy":
+            from pybamm.models.full_battery_models.battery_model_options import (
+                LegacyOptions,
+            )
+
+            options = LegacyOptions(options)
         # Only models whose constructor takes options have them in their config
         ref = model_cls(options=options) if options else model_cls()  # pyrefly: ignore[unexpected-keyword]
 
@@ -2425,9 +2465,16 @@ class BaseModel:
             model_config: dict = {
                 "type": type(self).__name__,
                 "module": mod_name,
+                "pybamm_version": pybamm.__version__,
             }
             if hasattr(self, "options"):
                 model_config["options"] = dict(self.options)
+                if isinstance(self, pybamm.BaseBatteryModel):
+                    from pybamm.models.full_battery_models.battery_model_options import (
+                        saved_options_format,
+                    )
+
+                    model_config["options_format"] = saved_options_format(self.options)
 
             # Detect user modifications to variables and events.
             # A fresh reference model is instantiated with the same options
@@ -2562,13 +2609,24 @@ class BaseModel:
             model_cls = getattr(mod, type_name, None)
             if model_cls is None:
                 raise ValueError(f"Model '{type_name}' not found in pybamm.{mod_name}")
-            options = data.get("options", {})
-            # JSON has no tuples; convert lists back to tuples
-            if options:
-                options = {
-                    k: tuple(v) if isinstance(v, list) else v
-                    for k, v in options.items()
-                }
+            # JSON has no tuples; convert (nested) lists back to tuples
+            options = Serialise._convert_options(data.get("options", {}))
+            if options and issubclass(model_cls, pybamm.BaseBatteryModel):
+                from pybamm.models.full_battery_models.battery_model_options import (
+                    UNVERSIONED_CONFIG_OPTIONS,
+                    restore_saved_options,
+                )
+
+                version = data.get("pybamm_version")
+                # without a version, only a full to_config dump is a saved config;
+                # a partial one is hand-written and checked as given
+                options_format = data.get("options_format")
+                if (
+                    options_format is not None
+                    or version is not None
+                    or UNVERSIONED_CONFIG_OPTIONS <= set(options)
+                ):
+                    options = restore_saved_options(options, version, options_format)
             model = model_cls(options=options) if options else model_cls()
             BaseModel.apply_builtin_overrides(model, data)
             return model
