@@ -4,7 +4,9 @@
 import logging
 import os
 import shutil
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import casadi
 import numpy as np
@@ -126,6 +128,50 @@ class TestAotCompile:
             np.array(g2(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
             np.array(f(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
         )
+
+    def test_concurrent_calls_compile_a_bundle_once(self, cache_dir, monkeypatch):
+        f = _make_simple_fn("test_aot_concurrent_once")
+        n_callers = 4
+        compiles = []
+        original_run = compilation_module.subprocess.run
+
+        def slow_run(*args, **kwargs):
+            compiles.append(args)
+            # Keeps the first build in progress until every caller has looked
+            # for the shared library.
+            time.sleep(0.5)
+            return original_run(*args, **kwargs)
+
+        monkeypatch.setattr(compilation_module.subprocess, "run", slow_run)
+        barrier = threading.Barrier(n_callers)
+
+        def call():
+            barrier.wait()
+            return aot_compile(f, cache_dir=cache_dir)
+
+        with ThreadPoolExecutor(n_callers) as pool:
+            results = list(pool.map(lambda _: call(), range(n_callers)))
+
+        assert len(compiles) == 1
+        for g in results:
+            assert g.class_name() == "External"
+            np.testing.assert_allclose(
+                np.array(g(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
+                np.array(f(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
+            )
+
+    def test_a_failed_build_releases_the_bundle_lock(self, cache_dir, monkeypatch):
+        f = _make_simple_fn("test_aot_failed_then_retried")
+        original_run = compilation_module.subprocess.run
+
+        def failing_run(args, *a, **kw):
+            raise compilation_module.subprocess.CalledProcessError(1, args)
+
+        monkeypatch.setattr(compilation_module.subprocess, "run", failing_run)
+        assert aot_compile(f, cache_dir=cache_dir) is f
+
+        monkeypatch.setattr(compilation_module.subprocess, "run", original_run)
+        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
 
     def test_external_input_passes_through(self, cache_dir):
         f = _make_simple_fn("test_aot_external_passthrough")
@@ -414,6 +460,19 @@ class TestAotCleanup:
 
         for p in unrelated:
             assert os.path.exists(p)
+
+    def test_sweep_keeps_lock_files(self, cache_dir):
+        # Removing a lock file another process holds would let a third take
+        # a fresh lock on a new file and compile alongside it.
+        lock = os.path.join(cache_dir, "pybamm_oldfn_0123456789abcdef.lock")
+        with open(lock, "wb"):
+            pass
+        old = time.time() - _STALE_TMP_AGE_S - 60
+        os.utime(lock, (old, old))
+
+        _maybe_sweep_stale(cache_dir)
+
+        assert os.path.exists(lock)
 
     def test_sweep_runs_at_most_once_per_cdir(self, cache_dir, monkeypatch):
         calls = []

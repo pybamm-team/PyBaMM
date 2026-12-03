@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import os
 import re
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Generator
 
 import casadi
 
@@ -150,42 +152,10 @@ def _aot_compile(
     sofile = os.path.join(cdir, stem + ext)
 
     if not os.path.exists(sofile):
-        gen = casadi.CodeGenerator(stem, {"with_header": False})
-        for fn in fns_to_compile:
-            gen.add(fn)
-        c_source = gen.dump()
-
-        bundled = {fn.name() for fn in fns_to_compile}
-        externs = set(_EXTERN_DECL.findall(c_source)) - bundled
-        if externs:
-            raise RuntimeError(
-                f"References to External sub-Function(s) {sorted(externs)} "
-                "cannot be linked. aot_compile should only be called on "
-                "top-level Functions; keep intermediate Functions as MX/SX."
-            )
-
-        # Per-attempt temp paths so concurrent compiles of the same bundle
-        # can't clobber each other, and so an interrupted build can be
-        # detected and cleaned up later.
-        suffix = f".{os.getpid()}.{uuid.uuid4().hex}"
-        tmp_cfile = os.path.join(cdir, stem + suffix + ".c")
-        tmp_sofile = os.path.join(cdir, stem + suffix + ext + ".tmp")
-        try:
-            with open(tmp_cfile, "w") as f:
-                f.write(c_source)
-            subprocess.run(
-                [compiler, *flags, "-shared", tmp_cfile, "-o", tmp_sofile],
-                check=True,
-            )
-            os.replace(tmp_sofile, sofile)
-            if os.environ.get("PYBAMM_CASADI_AOT_KEEP_C"):
-                os.replace(tmp_cfile, os.path.join(cdir, stem + ".c"))
-        finally:
-            for p in (tmp_cfile, tmp_sofile):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+        with _bundle_lock(os.path.join(cdir, stem + ".lock")):
+            # Whoever held the lock before us may have built it meanwhile.
+            if not os.path.exists(sofile):
+                _build(fns_to_compile, stem, sofile, compiler, flags)
 
     ext_fns: list[casadi.Function] = []
     for idx, fn in zip(indices_to_compile, fns_to_compile, strict=True):
@@ -194,6 +164,82 @@ def _aot_compile(
         ext_fns.append(ext_fn)
     _CACHE[key] = ext_fns
     return result
+
+
+def _build(
+    fns: list[casadi.Function],
+    stem: str,
+    sofile: str,
+    compiler: str,
+    flags: tuple[str, ...],
+) -> None:
+    """Compile ``fns`` into one shared library and install it at ``sofile``."""
+    cdir = os.path.dirname(sofile)
+    ext = _shared_ext()
+    gen = casadi.CodeGenerator(stem, {"with_header": False})
+    for fn in fns:
+        gen.add(fn)
+    c_source = gen.dump()
+
+    bundled = {fn.name() for fn in fns}
+    externs = set(_EXTERN_DECL.findall(c_source)) - bundled
+    if externs:
+        raise RuntimeError(
+            f"References to External sub-Function(s) {sorted(externs)} "
+            "cannot be linked. aot_compile should only be called on "
+            "top-level Functions; keep intermediate Functions as MX/SX."
+        )
+
+    # Per-attempt names, so builds never share temp files and a killed one is swept.
+    suffix = f".{os.getpid()}.{uuid.uuid4().hex}"
+    tmp_cfile = os.path.join(cdir, stem + suffix + ".c")
+    tmp_sofile = os.path.join(cdir, stem + suffix + ext + ".tmp")
+    try:
+        with open(tmp_cfile, "w") as f:
+            f.write(c_source)
+        subprocess.run(
+            [compiler, *flags, "-shared", tmp_cfile, "-o", tmp_sofile],
+            check=True,
+        )
+        os.replace(tmp_sofile, sofile)
+        if os.environ.get("PYBAMM_CASADI_AOT_KEEP_C"):
+            os.replace(tmp_cfile, os.path.join(cdir, stem + ".c"))
+    finally:
+        for p in (tmp_cfile, tmp_sofile):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def _bundle_lock(path: str) -> Generator[None, None, None]:
+    """Hold an exclusive lock on ``path``, shared by every process, for the block.
+
+    The OS drops the lock when its holder exits, so a killed compile frees its waiters.
+    """
+    with open(path, "a+b") as fh:
+        if sys.platform == "win32":
+            import msvcrt
+
+            fh.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    # LK_LOCK gives up after ~10 s; a compile can take minutes.
+                    continue
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
 
 
 def _maybe_sweep_stale(cdir: str) -> None:
