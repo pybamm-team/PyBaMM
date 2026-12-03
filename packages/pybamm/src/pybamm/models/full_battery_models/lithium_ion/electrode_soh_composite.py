@@ -586,7 +586,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
         if isinstance(initial_value, str) and initial_value.endswith("V"):
             V_init = float(initial_value[:-1])
             initialization_method = "voltage"
-        elif isinstance(initial_value, float):
+        elif isinstance(initial_value, int | float):
             initialization_method = "SOC"
             if initial_value > 1:
                 warnings.warn(
@@ -819,7 +819,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
         if isinstance(initial_value, str) and initial_value.endswith("V"):
             V_init = float(initial_value[:-1])
             initialization_method = "voltage"
-        elif isinstance(initial_value, float):
+        elif isinstance(initial_value, int | float):
             initialization_method = "SOC"
             if initial_value > 1:
                 warnings.warn(
