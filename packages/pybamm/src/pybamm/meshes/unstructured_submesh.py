@@ -118,6 +118,74 @@ class UnstructuredSubMesh(SubMesh):
         self.interface_data = {}
         self.coordinate_axes = None
 
+    def to_json(self):
+        """
+        Return a JSON-serialisable dict that reconstructs this submesh.
+
+        Boundary faces are stored as the vertex indices of each face rather
+        than as face indices, so they survive any change of face numbering.
+        Interface data is not stored: it couples two submeshes, and
+        :class:`pybamm.Mesh` recomputes it from the boundary faces.
+
+        Returns
+        -------
+        dict
+            The vertices, elements, coordinate system and boundary faces.
+        """
+        return {
+            "vertices": self.vertices.tolist(),
+            "elements": self.elements.tolist(),
+            "coord_sys": self.coord_sys,
+            "boundary_faces": {
+                name: self.faces[np.asarray(face_indices, dtype=int)].tolist()
+                for name, face_indices in self.boundary_faces.items()
+            },
+        }
+
+    @classmethod
+    def _from_json(cls, snippet: dict):
+        """
+        Reconstruct a submesh from the dict returned by :meth:`to_json`.
+
+        Parameters
+        ----------
+        snippet : dict
+            The serialised submesh.
+
+        Returns
+        -------
+        UnstructuredSubMesh
+            The reconstructed submesh.
+
+        Raises
+        ------
+        pybamm.GeometryError
+            If a stored boundary face is not a face of the reconstructed mesh.
+        """
+        submesh = cls(
+            np.array(snippet["vertices"], dtype=float),
+            np.array(snippet["elements"], dtype=int),
+            coord_sys=snippet["coord_sys"],
+        )
+        face_index = {
+            tuple(face): index
+            for index, face in enumerate(np.sort(submesh.faces, axis=1).tolist())
+        }
+        boundary_faces = {}
+        for name, faces in snippet["boundary_faces"].items():
+            keys = [tuple(sorted(face)) for face in faces]
+            missing = [key for key in keys if key not in face_index]
+            if missing:
+                raise pybamm.GeometryError(
+                    f"Boundary '{name}' has {len(missing)} face(s) that are not "
+                    f"faces of the mesh, e.g. vertices {list(missing[0])}."
+                )
+            boundary_faces[name] = np.array(
+                [face_index[key] for key in keys], dtype=int
+            )
+        submesh.boundary_faces = boundary_faces
+        return submesh
+
     # ------------------------------------------------------------------
     # Cell geometry
     # ------------------------------------------------------------------
@@ -1228,6 +1296,45 @@ class TaggedSubMeshGenerator(MeshGenerator):
 # ======================================================================
 # Interface data
 # ======================================================================
+
+
+def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
+    """
+    Store the interface data for two submeshes from their matched faces.
+
+    Used by graph auto-pairing (``FiniteVolumeUnstructured``) and when a saved
+    :class:`pybamm.Mesh` is loaded, which rebuilds the data from the
+    ``iface_<other>`` boundary tags that pairing left behind.
+
+    Parameters
+    ----------
+    a_mesh, b_mesh : :class:`UnstructuredSubMesh`
+        The two submeshes.
+    a_faces, b_faces : numpy.ndarray
+        Matched boundary-face indices, element-wise: ``a_faces[i]`` meets
+        ``b_faces[i]``.
+    a_name, b_name : str
+        The submeshes' domain names.
+    """
+    a_cells = a_mesh.face_owner[a_faces]
+    b_cells = b_mesh.face_owner[b_faces]
+    face_areas = a_mesh.face_areas[a_faces]
+    cell_distances = np.linalg.norm(
+        b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells], axis=1
+    )
+    for mesh, other, name, own, theirs, own_cells, their_cells in (
+        (a_mesh, b_mesh, b_name, a_faces, b_faces, a_cells, b_cells),
+        (b_mesh, a_mesh, a_name, b_faces, a_faces, b_cells, a_cells),
+    ):
+        mesh.interface_data[name] = {
+            "left_cells": own_cells,
+            "right_cells": their_cells,
+            "left_faces": own,
+            "right_faces": theirs,
+            "face_areas": face_areas,
+            "cell_distances": cell_distances,
+            "other_mesh": other,
+        }
 
 
 def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=None):

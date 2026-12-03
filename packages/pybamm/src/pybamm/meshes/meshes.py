@@ -1,6 +1,9 @@
 #
 # Native PyBaMM Meshes
 #
+from __future__ import annotations
+
+import copy
 import numbers
 import warnings
 
@@ -53,7 +56,10 @@ class Mesh(dict):
     geometry : :class: `Geometry`
         contains the geometry of the problem.
     submesh_types: dict
-        contains the types of submeshes to use (e.g. Uniform1DSubMesh)
+        contains, for each domain, the type of submesh to use (e.g.
+        Uniform1DSubMesh), a :class:`MeshGenerator`, or an already built
+        :class:`UnstructuredSubMesh`, which is copied as is and takes no
+        geometry or points
     submesh_pts: dict
         contains the number of points on each subdomain
 
@@ -62,19 +68,46 @@ class Mesh(dict):
     def __init__(self, geometry, submesh_types, var_pts):
         super().__init__()
 
-        # Save geometry
-        self.geometry = geometry
+        # A prebuilt submesh already has its extent, so it takes no geometry
+        prebuilt_submeshes = {}
+        for domain, submesh in submesh_types.items():
+            if not isinstance(submesh, pybamm.SubMesh):
+                continue
+            if not isinstance(submesh, pybamm.UnstructuredSubMesh):
+                raise pybamm.GeometryError(
+                    f"Domain '{domain}' has a prebuilt {type(submesh).__name__}, "
+                    "but only a pybamm.UnstructuredSubMesh can be passed prebuilt. "
+                    "Pass the submesh class or a pybamm.MeshGenerator instead."
+                )
+            if geometry.get(domain):
+                raise pybamm.GeometryError(
+                    f"Domain '{domain}' has a prebuilt submesh, so it cannot also "
+                    "have a geometry. Remove its entry from the geometry."
+                )
+            prebuilt_submeshes[domain] = submesh
 
-        # Preprocess var_pts
-        var_pts_input = var_pts
-        var_pts = {}
-        for key, value in var_pts_input.items():
+        # Save geometry; prebuilt domains get an empty entry because processed
+        # variables read each domain's coordinate names from it
+        if prebuilt_submeshes:
+            self.geometry = pybamm.Geometry(
+                {**geometry, **{domain: {} for domain in prebuilt_submeshes}}
+            )
+            geometry = {
+                domain: domain_geometry
+                for domain, domain_geometry in geometry.items()
+                if domain not in prebuilt_submeshes
+            }
+        else:
+            self.geometry = geometry
+
+        # A string key that is not a standard spatial variable names a custom one
+        var_name_pts = {}
+        for key, pts in var_pts.items():
             if isinstance(key, str):
-                key = getattr(pybamm.standard_spatial_vars, key)
-            var_pts[key] = value
-
-        # convert var_pts to an id dict
-        var_name_pts = {var.name: pts for var, pts in var_pts.items()}
+                standard = getattr(pybamm.standard_spatial_vars, key, None)
+                if isinstance(standard, pybamm.SpatialVariable):
+                    key = standard
+            var_name_pts[key if isinstance(key, str) else key.name] = pts
 
         for domain, generator in submesh_types.items():
             if isinstance(generator, pybamm.ScikitFemGenerator3D):
@@ -131,6 +164,8 @@ class Mesh(dict):
                             )
                         # Otherwise add to the dictionary of submesh points
                         submesh_pts[domain][var.name] = var_name_pts[var.name]
+        for domain in prebuilt_submeshes:
+            submesh_pts[domain] = {}
         self.submesh_pts = submesh_pts
 
         # evaluate any expressions in geometry
@@ -184,12 +219,28 @@ class Mesh(dict):
         for domain in geometry:
             self[domain] = submesh_types[domain](geometry[domain], submesh_pts[domain])
             self.base_domains.append(domain)
+        for domain, submesh in prebuilt_submeshes.items():
+            self[domain] = self._copy_prebuilt_submesh(submesh)
+            self.base_domains.append(domain)
 
         # compute interface data for unstructured meshes
         self._compute_unstructured_interfaces()
 
         # add ghost meshes
         self.add_ghost_meshes()
+
+    @staticmethod
+    def _copy_prebuilt_submesh(
+        submesh: pybamm.UnstructuredSubMesh,
+    ) -> pybamm.UnstructuredSubMesh:
+        """
+        Return a shallow copy of ``submesh`` with its own interface data and
+        boundary faces, which interface pairing writes into.
+        """
+        copied = copy.copy(submesh)
+        copied.interface_data = {}
+        copied.boundary_faces = dict(submesh.boundary_faces)
+        return copied
 
     @staticmethod
     def _input_names(symbol: pybamm.Symbol) -> list[str]:
@@ -535,7 +586,42 @@ class Mesh(dict):
             snippet["sub_mesh_domains"], snippet["children"], strict=True
         ):
             instance[domain] = submesh
+        # Interface data links two submeshes, so it is not serialised with either
+        instance._compute_unstructured_interfaces()
+        instance._relink_paired_interfaces()
         return instance
+
+    def _relink_paired_interfaces(self):
+        """Rebuild interfaces that graph auto-pairing found before the mesh was saved.
+
+        Auto-pairing (``FiniteVolumeUnstructured``) tags matched faces
+        ``iface_<other>`` on both submeshes, in matching order, and removes them from
+        the ``left``/``right`` tags the 1D-stack recompute reads.
+        """
+        unstructured = {
+            d: self[d]
+            for d in self.base_domains
+            if isinstance(self[d], pybamm.UnstructuredSubMesh)
+        }
+        for a_name, a_mesh in unstructured.items():
+            for tag, a_faces in a_mesh.boundary_faces.items():
+                b_name = tag.removeprefix("iface_")
+                b_mesh = unstructured.get(b_name)
+                if (
+                    tag == b_name
+                    or b_mesh is None
+                    or b_name in a_mesh.interface_data
+                    or f"iface_{a_name}" not in b_mesh.boundary_faces
+                ):
+                    continue
+                pybamm.meshes.unstructured_submesh.link_paired_interface(
+                    a_mesh,
+                    b_mesh,
+                    a_faces,
+                    b_mesh.boundary_faces[f"iface_{a_name}"],
+                    a_name,
+                    b_name,
+                )
 
 
 class SubMesh:
