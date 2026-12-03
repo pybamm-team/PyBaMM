@@ -1,11 +1,16 @@
 #
 # Tests for ahead-of-time (AOT) compilation of casadi functions
 #
+import errno
 import logging
 import os
 import shutil
+import signal
+import subprocess
+import sys
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import casadi
@@ -17,6 +22,7 @@ from pybamm.codegen.compilation import (
     _CACHE,
     _PER_ATTEMPT_TOKEN,
     _STALE_TMP_AGE_S,
+    _bundle_lock,
     _default_cache_dir,
     _maybe_sweep_stale,
     _shared_ext,
@@ -61,6 +67,57 @@ def _make_simple_fn(name="test_aot_simple"):
     y = casadi.MX.sym("y")
     expr = casadi.sin(x) + y * x
     return casadi.Function(name, [x, y], [expr])
+
+
+def _raise_build_error(*args, **kwargs):
+    raise RuntimeError("build failed")
+
+
+def _lock_file_after_failed_build(f, cache_dir):
+    """Fail one build of ``f`` in ``cache_dir`` and return the lock file it leaves."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(compilation_module, "_build", _raise_build_error)
+        assert aot_compile(f, cache_dir=cache_dir) is f
+    (lock,) = [p for p in os.listdir(cache_dir) if p.endswith(".lock")]
+    return os.path.join(cache_dir, lock)
+
+
+# msvcrt's locking modes, for the fake msvcrt the Windows lock tests run against.
+_LK_UNLCK = 0
+_LK_NBLCK = 2
+
+
+def _pretend_windows(monkeypatch, locking):
+    msvcrt = types.ModuleType("msvcrt")
+    msvcrt.LK_UNLCK = _LK_UNLCK
+    msvcrt.LK_NBLCK = _LK_NBLCK
+    msvcrt.locking = locking
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(compilation_module, "_LOCK_POLL_S", 0)
+
+
+# Run in a fresh interpreter: holds the bundle lock at argv[1], then touches argv[2].
+_HOLD_LOCK = """
+import sys, time
+from pybamm.codegen.compilation import _bundle_lock
+with _bundle_lock(sys.argv[1]):
+    open(sys.argv[2], "w").close()
+    time.sleep(60)
+"""
+
+# Forks a child inside the lock block at argv[1], leaves it, and writes the pid to argv[2].
+_FORK_WHILE_LOCKED = """
+import os, sys, time
+from pybamm.codegen.compilation import _bundle_lock
+with _bundle_lock(sys.argv[1]):
+    pid = os.fork()
+    if pid == 0:
+        time.sleep(60)
+        os._exit(0)
+with open(sys.argv[2], "w") as f:
+    f.write(str(pid))
+"""
 
 
 class TestAotCompile:
@@ -158,20 +215,9 @@ class TestAotCompile:
             np.testing.assert_allclose(
                 np.array(g(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
                 np.array(f(np.array([0.1, 0.2, 0.3]), 1.5)).flatten(),
+                rtol=1e-12,
+                atol=1e-12,
             )
-
-    def test_a_failed_build_releases_the_bundle_lock(self, cache_dir, monkeypatch):
-        f = _make_simple_fn("test_aot_failed_then_retried")
-        original_run = compilation_module.subprocess.run
-
-        def failing_run(args, *a, **kw):
-            raise compilation_module.subprocess.CalledProcessError(1, args)
-
-        monkeypatch.setattr(compilation_module.subprocess, "run", failing_run)
-        assert aot_compile(f, cache_dir=cache_dir) is f
-
-        monkeypatch.setattr(compilation_module.subprocess, "run", original_run)
-        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
 
     def test_external_input_passes_through(self, cache_dir):
         f = _make_simple_fn("test_aot_external_passthrough")
@@ -321,6 +367,227 @@ class TestAotCompile:
             "only be called on top-level Functions" in rec.message
             for rec in caplog.records
         )
+
+
+class TestBundleLock:
+    def test_a_later_call_rebuilds_after_a_failed_build(self, cache_dir, monkeypatch):
+        f = _make_simple_fn("test_aot_failed_then_retried")
+        original_run = compilation_module.subprocess.run
+
+        def failing_run(args, *a, **kw):
+            raise compilation_module.subprocess.CalledProcessError(1, args)
+
+        monkeypatch.setattr(compilation_module.subprocess, "run", failing_run)
+        assert aot_compile(f, cache_dir=cache_dir) is f
+        assert any(p.endswith(".failed") for p in os.listdir(cache_dir))
+
+        monkeypatch.setattr(compilation_module.subprocess, "run", original_run)
+        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
+        assert not any(p.endswith(".failed") for p in os.listdir(cache_dir))
+
+    def test_waiters_fall_back_when_the_build_they_waited_for_fails(
+        self, cache_dir, monkeypatch, caplog
+    ):
+        f = _make_simple_fn("test_aot_waiter_skips_failed_build")
+        building = threading.Event()
+        fail_now = threading.Event()
+        builds = []
+
+        def failing_build(*args, **kwargs):
+            builds.append(args)
+            building.set()
+            fail_now.wait(timeout=30)
+            raise RuntimeError("compiler ran out of memory")
+
+        monkeypatch.setattr(compilation_module, "_build", failing_build)
+        monkeypatch.setattr(compilation_module, "_LOCK_POLL_S", 0.01)
+        results = {}
+
+        def call(role):
+            results[role] = aot_compile(f, cache_dir=cache_dir)
+
+        with caplog.at_level(logging.INFO, logger="pybamm.logger"):
+            holder = threading.Thread(target=call, args=("holder",))
+            holder.start()
+            assert building.wait(timeout=30)
+            waiter = threading.Thread(target=call, args=("waiter",))
+            waiter.start()
+            deadline = time.monotonic() + 30
+            while "Waiting for the process holding" not in caplog.text:
+                assert time.monotonic() < deadline, "the waiter never waited"
+                time.sleep(0.01)
+            fail_now.set()
+            holder.join(timeout=30)
+            waiter.join(timeout=30)
+
+        assert len(builds) == 1
+        assert results == {"holder": f, "waiter": f}
+        assert (
+            "Another process failed to build this bundle: RuntimeError: compiler ran out of memory"
+            in caplog.text
+        )
+
+    def test_stops_waiting_for_a_lock_held_too_long(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(compilation_module, "_LOCK_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(compilation_module, "_LOCK_POLL_S", 0.01)
+        path = str(tmp_path / "bundle.lock")
+
+        with _bundle_lock(path), caplog.at_level(logging.INFO, logger="pybamm.logger"):
+            start = time.monotonic()
+            with _bundle_lock(path):
+                waited = time.monotonic() - start
+
+        assert waited >= 0.2
+        assert "Waiting for the process holding" in caplog.text
+        assert "Building without waiting further" in caplog.text
+
+    def test_waiter_builds_once_the_lock_holder_dies(self, cache_dir, tmp_path):
+        f = _make_simple_fn("test_aot_takeover")
+        lock = _lock_file_after_failed_build(f, cache_dir)
+        holding = tmp_path / "holding"
+        holder = subprocess.Popen(
+            [sys.executable, "-c", _HOLD_LOCK, lock, str(holding)]
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while not holding.exists():
+                assert holder.poll() is None, "the lock holder exited early"
+                assert time.monotonic() < deadline, "the holder never took the lock"
+                time.sleep(0.05)
+
+            results = []
+            waiter = threading.Thread(
+                target=lambda: results.append(aot_compile(f, cache_dir=cache_dir)),
+                daemon=True,
+            )
+            waiter.start()
+            waiter.join(timeout=1)
+            assert waiter.is_alive(), (
+                "aot_compile built while another process held the lock"
+            )
+
+            holder.kill()
+            holder.wait(timeout=30)
+            waiter.join(timeout=60)
+            assert not waiter.is_alive(), "the lock outlived the process holding it"
+        finally:
+            holder.kill()
+            holder.wait()
+
+        assert results[0].class_name() == "External"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="fork is POSIX-only")
+    def test_leaving_the_block_unlocks_despite_a_forked_child(self, tmp_path):
+        import fcntl
+
+        lock = str(tmp_path / "bundle.lock")
+        pid_file = tmp_path / "child.pid"
+        subprocess.run(
+            [sys.executable, "-c", _FORK_WHILE_LOCKED, lock, str(pid_file)],
+            check=True,
+            timeout=120,
+        )
+        child = int(pid_file.read_text())
+        fd = os.open(lock, os.O_RDONLY)
+        try:
+            os.kill(child, 0)  # the forked child, and its copy of the lock, still live
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pytest.fail("a forked child kept the lock after the block exited")
+        finally:
+            os.close(fd)
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_compiles_with_a_read_only_lock_file(self, cache_dir):
+        # As left by another user's failed build in a shared cache.
+        f = _make_simple_fn("test_aot_read_only_lock")
+        lock = _lock_file_after_failed_build(f, cache_dir)
+        os.chmod(lock, 0o444)
+
+        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+    def test_compiles_when_the_filesystem_cannot_lock(self, cache_dir, monkeypatch):
+        import fcntl
+
+        def flock(fd, operation):
+            raise OSError(errno.ENOSYS, "Function not implemented")
+
+        monkeypatch.setattr(fcntl, "flock", flock)
+        f = _make_simple_fn("test_aot_no_flock")
+
+        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
+
+    def test_opens_the_lock_file_for_writing_when_it_can(self, tmp_path):
+        # flock over NFS takes an exclusive lock only on a file open for writing.
+        path = str(tmp_path / "bundle.lock")
+        real_open = os.open
+        flags_used = []
+
+        def recording_open(file, flags, *args, **kwargs):
+            if file == path:
+                flags_used.append(flags)
+            return real_open(file, flags, *args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os, "open", recording_open)
+            with _bundle_lock(path):
+                pass
+
+        assert len(flags_used) == 1
+        assert flags_used[0] & os.O_RDWR
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+    def test_a_failed_unlock_keeps_the_build(self, cache_dir, monkeypatch):
+        import fcntl
+
+        real_flock = fcntl.flock
+
+        def flock(fd, operation):
+            if operation == fcntl.LOCK_UN:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_flock(fd, operation)
+
+        monkeypatch.setattr(fcntl, "flock", flock)
+        f = _make_simple_fn("test_aot_failed_unlock")
+
+        assert aot_compile(f, cache_dir=cache_dir).class_name() == "External"
+
+    def test_windows_waits_while_another_process_holds_the_lock(self, tmp_path):
+        calls = []
+
+        def locking(fd, mode, nbytes):
+            # Another process holds the lock for the first two attempts.
+            calls.append(mode)
+            if mode == _LK_NBLCK and calls.count(_LK_NBLCK) <= 2:
+                raise PermissionError(errno.EACCES, "Permission denied")
+
+        with pytest.MonkeyPatch.context() as mp:
+            _pretend_windows(mp, locking)
+            with _bundle_lock(str(tmp_path / "bundle.lock")):
+                calls.append("block")
+
+        assert calls == [_LK_NBLCK, _LK_NBLCK, _LK_NBLCK, "block", _LK_UNLCK]
+
+    def test_windows_runs_the_block_unlocked_when_locking_fails(self, tmp_path):
+        calls = []
+
+        def locking(fd, mode, nbytes):
+            calls.append(mode)
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        with pytest.MonkeyPatch.context() as mp:
+            _pretend_windows(mp, locking)
+            with _bundle_lock(str(tmp_path / "bundle.lock")):
+                calls.append("block")
+
+        assert calls == [_LK_NBLCK, "block"]
 
 
 class TestAotCleanup:
