@@ -4,7 +4,7 @@ import warnings
 import numpy as np
 
 import pybamm
-from pybamm.solvers.grid_interpolation import RectilinearGrid
+from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
 from pybamm.solvers.variable_observer import as_observer
 
 from .base_processed_variable import BaseProcessedVariable
@@ -949,75 +949,16 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
             self.t_pts,
             self._entries_raw,
             kind="linear",
-            axis=1,
+            axis=-1,
             bounds_error=False,
             fill_value="extrapolate",
         )
 
-    def _augmented_points(self):
-        """Return the interpolation point cloud (cell centroids + boundary
-        face centroids) and the index array for mapping cell values to
-        boundary face values.  Cached after first call."""
-        if not hasattr(self, "_aug_pts"):
-            mesh = self.mesh
-            bnd_start = mesh._boundary_face_start
-            bnd_centroids = mesh.face_centroids[bnd_start:]
-            self._aug_pts = np.concatenate([mesh.cell_centroids, bnd_centroids], axis=0)
-            self._aug_bnd_owners = mesh.face_owner[bnd_start:]
-        return self._aug_pts, self._aug_bnd_owners
-
-    def _get_triangulation(self):
-        """Return a cached Delaunay triangulation of the augmented point cloud."""
-        if not hasattr(self, "_cached_tri"):
-            from scipy.spatial import Delaunay
-
-            pts, _ = self._augmented_points()
-            self._cached_tri = Delaunay(pts)
-        return self._cached_tri
-
-    def _get_boundary_mask(self, query_pts):
-        """Boolean mask of query points outside the domain, or ``None`` when
-        the mesh cannot decide (2D mesh without boundary edges)."""
-        inside = self.mesh.contains_points(query_pts)
-        return None if inside is None else ~inside
-
-    def _interpolate_spatial(self, values, query_pts, fill_value=np.nan):
-        """Interpolate cell-centered data to query points.
-
-        ``values`` has one entry per cell and, optionally, one column per
-        time step; all columns are interpolated in a single pass, so the
-        nearest-neighbour tree and boundary mask are built once rather
-        than per time step.  Points outside the domain are set to
-        ``fill_value``.  NaNs in ``values`` propagate to the output.
-        """
-        from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
-
-        pts, bnd_owners = self._augmented_points()
-        vals = np.concatenate([values, values[bnd_owners]])
-
-        tri = self._get_triangulation()
-        linear = LinearNDInterpolator(tri, vals)
-        result = linear(query_pts)
-
-        # A query point outside the convex hull is NaN in every column
-        # (it is a location property), so whole rows are nearest-filled;
-        # requiring all columns avoids clobbering valid columns when the
-        # input itself contains NaNs. Points outside the domain get
-        # fill_value instead, so they are excluded before the (costly)
-        # nearest-neighbour fill rather than filled and then overwritten.
-        outside = self._get_boundary_mask(query_pts)
-        mask = np.isnan(result)
-        if result.ndim == 2:
-            mask = mask.all(axis=1)
-        if outside is not None:
-            mask &= ~outside
-        if np.any(mask):
-            nearest = NearestNDInterpolator(pts, vals)
-            result[mask] = nearest(query_pts[mask])
-        if outside is not None:
-            result[outside] = fill_value
-
-        return result
+    def _grid(self):
+        """The interpolation grid over the mesh, built on first use."""
+        if getattr(self, "_unstructured_grid", None) is None:
+            self._unstructured_grid = UnstructuredGrid(self.mesh)
+        return self._unstructured_grid
 
     def _data_at_time(self, t):
         """Return cell-centered data at time t."""
@@ -1030,51 +971,76 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     def __call__(
         self, t=None, x=None, r=None, y=None, z=None, R=None, fill_value=np.nan
     ):
-        if r is not None or R is not None:
-            raise ValueError(
-                f"Variable {self._name!r} is on an unstructured mesh, which "
-                "has no r or R coordinates."
-            )
-        if y is not None and self.mesh.dimension == 2:
-            raise ValueError(
-                f"Variable {self._name!r} is on a 2D unstructured mesh, which "
-                "has no y coordinate; its in-plane coordinates are x and z."
-            )
         data_at_t = self._data_at_time(t)
         scalar_t = t is not None and np.ndim(t) == 0
-
-        spatial_provided = any(c is not None for c in [x, y, z])
-        if not spatial_provided:
-            return data_at_t
-
-        nodes = self.mesh.vertices
-
-        def coord(values, axis):
-            if values is not None:
-                return np.asarray(values).ravel()
-            # a missing coordinate defaults to the domain midplane
-            return np.array([0.5 * (nodes[:, axis].min() + nodes[:, axis].max())])
-
-        if self.mesh.dimension == 2:
-            axes = [coord(x, 0), coord(z, 1)]
-        else:
-            axes = [coord(x, 0), coord(y, 1), coord(z, 2)]
-        grid = np.meshgrid(*axes, indexing="ij")
-        query = np.column_stack([g.ravel() for g in grid])
-        out_shape = grid[0].shape
-
         if data_at_t.ndim == 1:
             data_at_t = data_at_t[:, np.newaxis]
-        n_t = data_at_t.shape[1]
-        result = self._interpolate_spatial(
-            data_at_t, query, fill_value=fill_value
-        ).reshape(*out_shape, n_t)
-
+        result = self._grid().interpolate(
+            data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
+        )
         # scalar t drops the time axis; array-valued t (any length) keeps it
-        if scalar_t:
-            result = result[..., 0]
+        return result[..., 0] if scalar_t else result
 
-        return result
+
+class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM):
+    """
+    Processed variable on a 1D primary mesh (e.g. ``x``) whose secondary
+    domain is an unstructured mesh (e.g. a y-z current collector).
+
+    Query it with ``pv(t, x=, y=, z=)``: values are interpolated linearly in
+    the primary coordinate, then over the secondary mesh as in
+    :class:`ProcessedVariableUnstructuredFVM`. Called without coordinates it
+    returns the values with shape ``(n_primary, n_secondary[, n_t])``, as are
+    its ``entries``.
+    """
+
+    @_deprecated_leaves_keyword
+    def __init__(
+        self,
+        name: str,
+        base_variables,
+        observer,
+        solution,
+        time_integral: pybamm.ProcessedVariableTimeIntegral | None = None,
+    ):
+        if time_integral is not None:
+            raise NotImplementedError(
+                "Time integrals of unstructured-mesh variables are not yet supported."
+            )
+        ProcessedVariable.__init__(self, name, base_variables, observer, solution)
+        self.primary_mesh = self.mesh
+        self.mesh = base_variables[0].secondary_mesh
+        self._unstructured_grid = UnstructuredGrid.with_primary(
+            self.mesh,
+            self.spatial_variables["primary"][0].split("_")[0],
+            self.primary_mesh,
+            self.base_eval_size,
+        )
+        self.primary_pts = self._unstructured_grid.primary[1]
+        self.dimensions = 1 + self.mesh.dimension
+        self._time_interpolator = None
+        self.internal_boundaries = []
+
+    def _shape(self, t):
+        return [self.base_eval_size, len(t)]
+
+    def _observe_postfix(self, entries, t):
+        # entries vary fastest along the primary mesh
+        shape = (self.mesh.npts, len(self.primary_pts), len(t))
+        return np.swapaxes(entries.reshape(shape), 0, 1)
+
+    def __call__(
+        self, t=None, x=None, r=None, y=None, z=None, R=None, fill_value=np.nan
+    ):
+        data_at_t = self._data_at_time(t)
+        scalar_t = t is not None and np.ndim(t) == 0
+        if data_at_t.ndim == 2:
+            data_at_t = data_at_t[..., np.newaxis]
+        result = self._grid().interpolate(
+            data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
+        )
+        # scalar t drops the time axis; array-valued t (any length) keeps it
+        return result[..., 0] if scalar_t else result
 
 
 class ProcessedVariableVectorFieldUnstructuredFVM:
@@ -1585,6 +1551,20 @@ def process_variable(name: str, base_variables, *args, **kwargs):
                 "extract a scalar component first."
             )
         return ProcessedVariable2DFVM(name, base_variables, *args, **kwargs)
+
+    if isinstance(
+        getattr(base_variables[0], "secondary_mesh", None), pybamm.UnstructuredSubMesh
+    ):
+        return ProcessedVariableSecondaryUnstructuredFVM(
+            name, base_variables, *args, **kwargs
+        )
+    if isinstance(
+        getattr(base_variables[0], "tertiary_mesh", None), pybamm.UnstructuredSubMesh
+    ):
+        raise NotImplementedError(
+            f"Post-processing {name!r} is not yet supported: its tertiary domain "
+            "is on an unstructured mesh."
+        )
 
     if isinstance(mesh, pybamm.UnstructuredSubMesh):
         if isinstance(base_variables[0], pybamm.VectorField):

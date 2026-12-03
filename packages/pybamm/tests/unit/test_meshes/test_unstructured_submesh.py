@@ -207,6 +207,14 @@ class TestUnstructuredSubMesh:
         assert "my_boundary" in mesh.boundary_faces
         np.testing.assert_array_equal(mesh.boundary_faces["my_boundary"], [3, 4])
 
+    def test_axis_names(self):
+        nodes, elements = _unit_square_two_triangles()
+        assert UnstructuredSubMesh(nodes, elements).axis_names == ["x", "z"]
+        box = _hex_grid(*[np.linspace(0, 1, 2)] * 3)
+        assert UnstructuredSubMesh(*box).axis_names == ["x", "y", "z"]
+        with pytest.raises(pybamm.GeometryError, match="axis_names"):
+            UnstructuredSubMesh(nodes, elements, axis_names=["x", "y", "z"])
+
     def test_unsupported_element_raises(self):
         """2D cell with 5 verts, or 3D cell with 5 verts, should raise."""
         nodes = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]], dtype=float)
@@ -694,6 +702,51 @@ class TestUnstructuredMeshGenerator:
 
         assert len(left_right_bnd) == len(right_left_bnd)
         assert len(left_right_bnd) > 0
+
+    @staticmethod
+    def _current_collector(tabs, n, element_type="quad"):
+        """A 2 x 1 y-z box with the given tabs."""
+        lims = {
+            pybamm.standard_spatial_vars.y: {"min": 0.0, "max": 2.0},
+            pybamm.standard_spatial_vars.z: {"min": 0.0, "max": 1.0},
+            "tabs": tabs,
+        }
+        return UnstructuredMeshGenerator(element_type=element_type)(
+            lims, {"y": n, "z": n}
+        )
+
+    @pytest.mark.parametrize("element_type", ["quad", "triangle"])
+    @pytest.mark.parametrize("n", [3, 4, 7, 20])
+    @pytest.mark.parametrize("width", [0.3, 0.01])
+    def test_tabs_have_exact_width(self, element_type, n, width):
+        tabs = {
+            "negative": {"y_centre": 0.5, "z_centre": 1.0, "width": width},
+            "positive": {"y_centre": 2.0, "z_centre": 0.4, "width": width},
+        }
+        mesh = self._current_collector(tabs, n, element_type)
+        assert mesh.axis_names == ["y", "z"]
+
+        for tag, normal, position, centre in [
+            ("negative tab", 1, 1.0, 0.5),
+            ("positive tab", 0, 2.0, 0.4),
+        ]:
+            faces = mesh.boundary_faces[tag]
+            np.testing.assert_allclose(mesh.face_areas[faces].sum(), width)
+            centroids = mesh.face_centroids[faces]
+            np.testing.assert_allclose(centroids[:, normal], position)
+            assert np.all(np.abs(centroids[:, 1 - normal] - centre) < width / 2)
+
+        # every exterior face sits in exactly one bucket
+        tagged = np.concatenate(list(mesh.boundary_faces.values()))
+        np.testing.assert_array_equal(
+            np.sort(tagged),
+            np.arange(mesh._boundary_face_start, len(mesh.face_owner)),
+        )
+
+    def test_tab_off_the_boundary_raises(self):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": 0.5, "width": 0.1}}
+        with pytest.raises(pybamm.GeometryError, match="negative tab centre"):
+            self._current_collector(tabs, 4)
 
 
 # ======================================================================
@@ -1798,6 +1851,7 @@ class TestUnstructuredSubMeshSerialisation:
 
         assert type(loaded) is UnstructuredSubMesh
         assert loaded.coord_sys == submesh.coord_sys
+        assert loaded.axis_names == submesh.axis_names
         assert loaded.element_type == submesh.element_type
         for attribute in (
             "vertices",
@@ -1816,6 +1870,12 @@ class TestUnstructuredSubMeshSerialisation:
         assert loaded.boundary_faces.keys() == submesh.boundary_faces.keys()
         for name, faces in submesh.boundary_faces.items():
             np.testing.assert_array_equal(loaded.boundary_faces[name], faces)
+
+    def test_round_trip_keeps_axis_names(self):
+        submesh = UnstructuredSubMesh(
+            *_unit_square_two_triangles(), axis_names=["y", "z"]
+        )
+        assert self._round_trip(submesh).axis_names == ["y", "z"]
 
     def test_round_trip_triangles(self):
         submesh = UnstructuredSubMesh(*_unit_square_two_triangles())

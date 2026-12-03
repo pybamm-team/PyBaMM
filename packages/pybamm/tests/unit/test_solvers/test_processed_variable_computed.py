@@ -126,6 +126,19 @@ _OUTPUT_VARIABLE_MODELS = {
         # y and z differ, so swapping them changes the layout
         {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
     ),
+    "SPMe 2+1D FVM": (
+        lambda: pybamm.lithium_ion.SPMe(
+            {"current collector": "potential pair", "dimensionality": 2}
+        ),
+        lambda: pybamm.ParameterValues("Marquis2019"),
+        {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
+        lambda: {
+            "current collector": (
+                pybamm.UnstructuredMeshGenerator(element_type="quad"),
+                pybamm.FiniteVolumeUnstructured(),
+            )
+        },
+    ),
 }
 
 _OUTPUT_VARIABLE_CASES = [
@@ -181,6 +194,20 @@ _OUTPUT_VARIABLE_CASES = [
         id="3D-x-y-z",
     ),
     pytest.param(
+        "SPMe 2+1D FVM",
+        "Negative current collector potential [V]",
+        pybamm.ProcessedVariableUnstructuredFVM,
+        None,
+        id="2D-y-z-unstructured",
+    ),
+    pytest.param(
+        "SPMe 2+1D FVM",
+        "Electrolyte concentration [mol.m-3]",
+        pybamm.ProcessedVariableSecondaryUnstructuredFVM,
+        None,
+        id="3D-x-y-z-unstructured",
+    ),
+    pytest.param(
         "DFN",
         "Charge throughput [A.s]",
         ProcessedVariable0D,
@@ -208,7 +235,6 @@ _NOT_COMPUTABLE = {
     pybamm.ProcessedVariable2DFVM,
     ProcessedVariableRawFVM,
     pybamm.ProcessedVariableUnstructured,
-    pybamm.ProcessedVariableUnstructuredFVM,
 }
 
 
@@ -235,11 +261,20 @@ def _solve(model_key, t_start=0.0, output_variables=()):
     -------
     :class:`pybamm.Solution`
     """
-    model, parameter_values, var_pts = _OUTPUT_VARIABLE_MODELS[model_key]
+    model, parameter_values, var_pts, *methods = _OUTPUT_VARIABLE_MODELS[model_key]
+    model = model()
+    submesh_types = dict(model.default_submesh_types)
+    spatial_methods = dict(model.default_spatial_methods)
+    overrides = methods[0]() if methods else {}
+    for domain, (submesh_type, spatial_method) in overrides.items():
+        submesh_types[domain] = submesh_type
+        spatial_methods[domain] = spatial_method
     sim = pybamm.Simulation(
-        model(),
+        model,
         parameter_values=parameter_values(),
         var_pts=var_pts,
+        submesh_types=submesh_types,
+        spatial_methods=spatial_methods,
         solver=pybamm.IDAKLUSolver(output_variables=list(output_variables)),
     )
     return sim.solve([t_start, t_start + 600], t_interp=t_start + _T_INTERP)
@@ -987,6 +1022,11 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(
             joined(t=t), expected.as_computed()(t=t), **_TOLERANCES
         )
+
+    def test_tertiary_unstructured_mesh_is_not_supported(self):
+        solution = _solve("SPMe 2+1D FVM")
+        with pytest.raises(NotImplementedError, match="tertiary domain"):
+            solution["Negative particle concentration [mol.m-3]"]
 
     def test_output_variable_cases_cover_every_layout(self):
         subclasses, stack = set(), [pybamm.ProcessedVariable]

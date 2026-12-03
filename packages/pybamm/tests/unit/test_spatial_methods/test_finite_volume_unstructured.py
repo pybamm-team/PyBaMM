@@ -1308,6 +1308,64 @@ class TestFiniteVolumeUnstructuredBehavior:
             with pytest.raises(pybamm.DomainError):
                 method.spatial_variable(symbol)
 
+    @staticmethod
+    def _current_collector_method():
+        """A method on a y-z current-collector mesh with a tab on each side."""
+        y, z = pybamm.standard_spatial_vars.y, pybamm.standard_spatial_vars.z
+        tabs = {
+            "negative": {"y_centre": 0.25, "z_centre": 1.0, "width": 0.3},
+            "positive": {"y_centre": 1.0, "z_centre": 0.5, "width": 0.4},
+        }
+        mesh = pybamm.UnstructuredMeshGenerator(element_type="quad")(
+            {y: {"min": 0, "max": 1}, z: {"min": 0, "max": 1}, "tabs": tabs},
+            {"y": 7, "z": 5},
+        )
+        method = FiniteVolumeUnstructured()
+        method._mesh = _MeshMap({("current collector",): mesh})
+        return method, mesh
+
+    def test_spatial_variable_on_y_z_mesh(self):
+        method, mesh = self._current_collector_method()
+        y = pybamm.SpatialVariable("y", domain="current collector")
+        np.testing.assert_allclose(
+            method.spatial_variable(y).evaluate().reshape(-1),
+            mesh.cell_centroids[:, 0],
+        )
+        x = pybamm.SpatialVariable("x", domain="current collector")
+        with pytest.raises(pybamm.DomainError, match="'y'/'z'"):
+            method.spatial_variable(x)
+
+    @pytest.mark.parametrize("tab", ["negative tab", "positive tab"])
+    def test_tab_boundary_value_is_area_weighted_mean(self, tab):
+        method, mesh = self._current_collector_method()
+        variable = pybamm.Variable("u", domain="current collector")
+        values = np.random.default_rng(0).random(mesh.npts)
+        result = method.boundary_value_or_flux(
+            pybamm.BoundaryValue(variable, tab),
+            pybamm.Vector(values, domain="current collector"),
+        )
+        faces = mesh.boundary_faces[tab]
+        areas = mesh.face_areas[faces]
+        expected = areas @ values[mesh.face_owner[faces]] / areas.sum()
+        np.testing.assert_allclose(result.evaluate().item(), expected)
+
+    @pytest.mark.parametrize("make_mesh", [_make_2d_mesh, _make_hex_mesh])
+    def test_boundary_mass_matrix_spreads_boundary_flux(self, make_mesh):
+        # a unit flux through every exterior face totals the boundary measure
+        mesh = make_mesh()
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        mass = method.boundary_mass_matrix(variable, {}).entries
+        boundary_measure = 4.0 if mesh.dimension == 2 else 6.0
+        np.testing.assert_allclose(
+            mesh.cell_volumes @ (mass @ np.ones(mesh.npts)), boundary_measure
+        )
+        interior = np.setdiff1d(
+            np.arange(mesh.npts),
+            mesh.face_owner[mesh._boundary_face_start :],
+        )
+        np.testing.assert_array_equal(mass.diagonal()[interior], 0)
+
     def test_broadcast_variants(self):
         mesh = _make_2d_mesh(1, 1)
         aux = _make_2d_mesh(1, 1)
