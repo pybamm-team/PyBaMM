@@ -68,10 +68,14 @@ class TestBasicSPMWith3DThermal:
         fv_solution = self._solve_pouch(parameter_values, finite_volume=True)
         fem_solution = self._solve_pouch(parameter_values, finite_volume=False)
         t = np.linspace(0, fv_solution.t[-1], 20)
-        for name in ("Voltage [V]", "Volume-averaged cell temperature [K]"):
-            np.testing.assert_allclose(
-                fv_solution[name](t), fem_solution[name](t), rtol=1e-4
-            )
+        np.testing.assert_allclose(
+            fv_solution["Voltage [V]"](t), fem_solution["Voltage [V]"](t), rtol=1e-4
+        )
+        # The temperature rise is ~0.1 K, so compare it absolutely
+        name = "Volume-averaged cell temperature [K]"
+        np.testing.assert_allclose(
+            fv_solution[name](t), fem_solution[name](t), rtol=0, atol=5e-3
+        )
 
         # A spatially varying ambient temperature drives a matching gradient
         L_y = parameter_values["Electrode width [m]"]
