@@ -1233,8 +1233,13 @@ class Serialise:
                         "inherits generator_params, so its settings cannot be "
                         "serialised. Define generator_params on it."
                     )
+                if "<locals>" in generator_class.__qualname__:
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} is defined inside a "
+                        "function, so it cannot be loaded. Define it at module level."
+                    )
                 result["generator"] = {
-                    "class": _class_path(type(submesh_item)),
+                    **encode(generator_class),
                     "params": encode(submesh_item.generator_params()),
                 }
             return result
@@ -1264,10 +1269,15 @@ class Serialise:
         params = submesh_info.get("submesh_params") or {}
         generator = submesh_info.get("generator")
         if generator is not None:
-            generator_class = _resolve_class(generator["class"])
+            generator_node = normalise_legacy(dict(generator))
+            if generator_node.get(TAG) != "type":
+                raise SerialisationError(
+                    "Mesh generator entry is not a class reference"
+                )
+            generator_class = _resolve_class(generator_node["class"])
             if not issubclass(generator_class, pybamm.MeshGenerator):
                 raise SerialisationError(
-                    f"'{generator['class']}' is not a pybamm.MeshGenerator"
+                    f"'{generator_node['class']}' is not a pybamm.MeshGenerator"
                 )
             if generator_class.__init__ is pybamm.MeshGenerator.__init__:
                 return generator_class(submesh_class, params)

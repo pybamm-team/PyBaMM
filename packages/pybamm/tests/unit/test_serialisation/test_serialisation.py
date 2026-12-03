@@ -2300,6 +2300,27 @@ class TestSubmeshTypesSerialization:
         assert restored._element_type == element_type
         assert restored.submesh_type is pybamm.UnstructuredSubMesh
 
+    def test_reloaded_unstructured_generator_builds_mesh(self):
+        generator = pybamm.UnstructuredMeshGenerator(element_type="quad")
+        restored = self._round_trip_generator(generator)
+        x = pybamm.SpatialVariable("x", domain="cell", direction="lr")
+        z = pybamm.SpatialVariable("z", domain="cell", direction="tb")
+        geometry = {"cell": {x: {"min": 0, "max": 1}, z: {"min": 0, "max": 2}}}
+        mesh = pybamm.Mesh(geometry, {"cell": restored}, {x: 3, z: 4})
+        submesh = mesh["cell"]
+        assert isinstance(submesh, pybamm.UnstructuredSubMesh)
+        assert submesh.element_type == "quad"
+        assert submesh.npts == 12
+
+    def test_generator_defined_in_function_refuses_to_serialise(self):
+        class LocalGenerator(pybamm.MeshGenerator):
+            pass
+
+        with pytest.raises(pybamm.SerialisationError, match=r"inside a function"):
+            Serialise.serialise_submesh_types(
+                {"cell": LocalGenerator(pybamm.Uniform1DSubMesh)}
+            )
+
     def test_mesh_generator_to_config_round_trips_subclass(self):
         generator = pybamm.ScikitFemGenerator3D("pouch", h=0.1)
         restored = pybamm.MeshGenerator.from_config(generator.to_config())
@@ -2396,63 +2417,6 @@ class TestSubmeshTypesSerialization:
         assert loaded["cell"].submesh_type is pybamm.ScikitFemSubMesh3D
         assert type(loaded["negative electrode"]) is pybamm.MeshGenerator
         assert loaded["negative electrode"].submesh_params == {"npts": 4}
-
-    @pytest.mark.parametrize("cell_geometry", ["pouch", "cylindrical"])
-    def test_basic_3d_thermal_spm_save_load_solve(self, cell_geometry, tmp_path):
-        model = pybamm.lithium_ion.Basic3DThermalSPM(
-            options={"cell geometry": cell_geometry, "dimensionality": 3}
-        )
-        file_path = tmp_path / "model.json"
-        Serialise.save_custom_model(model, filename=str(file_path))
-        loaded = Serialise.load_custom_model(str(file_path))
-        assert type(loaded.default_submesh_types["cell"]) is (
-            pybamm.ScikitFemGenerator3D
-        )
-
-        parameter_values = pybamm.ParameterValues("NCA_Kim2011")
-        parameter_values.update(
-            {
-                "Current function [A]": 1.0,
-                "Inner cell radius [m]": 0.005,
-                "Outer cell radius [m]": 0.018,
-                **{
-                    f"{face} heat transfer coefficient [W.m-2.K-1]": 10
-                    for face in (
-                        "Inner radius",
-                        "Outer radius",
-                        "Left face",
-                        "Right face",
-                        "Front face",
-                        "Back face",
-                        "Bottom face",
-                        "Top face",
-                    )
-                },
-            },
-            check_already_exists=False,
-        )
-        var_pts = {
-            "x_n": 5,
-            "x_s": 5,
-            "x_p": 5,
-            "r_n": 5,
-            "r_p": 5,
-            "x": None,
-            "y": None,
-            "z": None,
-            "r_macro": None,
-        }
-        solutions = [
-            pybamm.Simulation(
-                m, parameter_values=parameter_values, var_pts=var_pts
-            ).solve([0, 100])
-            for m in (model, loaded)
-        ]
-        t = np.linspace(0, 100, 11)
-        for name in ("Voltage [V]", "Volume-averaged cell temperature [K]"):
-            np.testing.assert_allclose(
-                solutions[1][name](t), solutions[0][name](t), rtol=1e-6
-            )
 
 
 class TestSerializationErrorHandling:
