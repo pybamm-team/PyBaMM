@@ -2391,6 +2391,16 @@ class TestSubmeshTypesSerialization:
                 {"schema_version": "1.1", "submesh_types": {"cell": item}}
             )
 
+    def test_load_rejects_generator_entry_that_is_not_a_class_reference(self):
+        item = Serialise.serialise_submesh_item(
+            pybamm.ScikitFemGenerator3D("pouch", h=0.1)
+        )
+        item["generator"]["$type"] = "builtins.float"
+        with pytest.raises(ImportError, match=r"not a class reference"):
+            Serialise.load_submesh_types(
+                {"schema_version": "1.1", "submesh_types": {"cell": item}}
+            )
+
     def test_plain_mesh_generator_document_is_unchanged(self):
         item = Serialise.serialise_submesh_item(
             pybamm.MeshGenerator(pybamm.Uniform1DSubMesh, {"npts": 3})
