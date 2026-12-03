@@ -1211,6 +1211,7 @@ class Serialise:
         constructor arguments under "generator"; a prebuilt submesh is encoded with
         its own data."""
         from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
             _class_path,
             encode,
         )
@@ -1219,7 +1220,19 @@ class Serialise:
             result = encode(submesh_item.submesh_type)
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
-            if type(submesh_item) is not pybamm.MeshGenerator:
+            generator_class = type(submesh_item)
+            if generator_class is not pybamm.MeshGenerator:
+                # generator_params inherited past a newer __init__ would not rebuild it
+                init_owner, params_owner = (
+                    next(c for c in generator_class.__mro__ if name in vars(c))
+                    for name in ("__init__", "generator_params")
+                )
+                if not issubclass(params_owner, init_owner):
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} defines __init__ but "
+                        "inherits generator_params, so its settings cannot be "
+                        "serialised. Define generator_params on it."
+                    )
                 result["generator"] = {
                     "class": _class_path(type(submesh_item)),
                     "params": encode(submesh_item.generator_params()),

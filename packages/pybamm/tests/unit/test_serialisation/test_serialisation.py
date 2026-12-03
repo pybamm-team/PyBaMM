@@ -2322,9 +2322,23 @@ class TestSubmeshTypesSerialization:
                 self.spacing = spacing
 
         with pytest.raises(
-            pybamm.SerialisationError, match=r"does not define generator_params"
+            pybamm.SerialisationError, match=r"inherits generator_params"
         ):
             Serialise.serialise_submesh_types({"cell": CustomGenerator(2)})
+        with pytest.raises(
+            pybamm.SerialisationError, match=r"does not define generator_params"
+        ):
+            CustomGenerator(2).generator_params()
+
+    def test_generator_subclass_inheriting_params_past_new_init_refuses(self):
+        class PouchGenerator(pybamm.ScikitFemGenerator3D):
+            def __init__(self, h):
+                super().__init__("pouch", h=h)
+
+        with pytest.raises(
+            pybamm.SerialisationError, match=r"inherits generator_params"
+        ):
+            Serialise.serialise_submesh_types({"cell": PouchGenerator(0.2)})
 
     def test_load_rejects_generator_class_that_is_not_a_mesh_generator(self):
         item = Serialise.serialise_submesh_item(
