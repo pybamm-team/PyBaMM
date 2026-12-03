@@ -155,9 +155,10 @@ class TestBasicSPMWith3DThermal:
                 lumped_final_voltage, three_d_final_voltage, rtol=0.01
             )
 
-    def test_spm_3d_finite_volume_unstructured_vs_lumped_pouch(self, monkeypatch):
+    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_pouch(self, monkeypatch):
         from pybamm.meshes.unstructured_submesh import UnstructuredMeshGenerator
 
+        options = {"cell geometry": "pouch", "dimensionality": 3}
         # The cooling BC's spatially varying T_amb does not discretise on this
         # mesh yet; use a time-only T_amb (Marquis2019's is uniform anyway).
         with monkeypatch.context() as patch:
@@ -168,50 +169,47 @@ class TestBasicSPMWith3DThermal:
                     "Ambient temperature [K]", {"Time [s]": t}
                 ),
             )
-            three_d = pybamm.lithium_ion.Basic3DThermalSPM(
-                options={"cell geometry": "pouch", "dimensionality": 3}
-            )
-        lumped = pybamm.lithium_ion.SPM(options={"thermal": "lumped"})
+            finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+        finite_element = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
 
         h = 10
         parameter_values = pybamm.ParameterValues("Marquis2019")
         parameter_values.update(
-            {"Total heat transfer coefficient [W.m-2.K-1]": h}
-            | {
+            {
                 f"{face} face heat transfer coefficient [W.m-2.K-1]": h
                 for face in ("Left", "Right", "Front", "Back", "Bottom", "Top")
             }
         )
         experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
 
-        submesh_types = dict(three_d.default_submesh_types)
+        submesh_types = dict(finite_volume.default_submesh_types)
         submesh_types["cell"] = UnstructuredMeshGenerator()
-        spatial_methods = dict(three_d.default_spatial_methods)
+        spatial_methods = dict(finite_volume.default_spatial_methods)
         spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
-        var_pts = dict(three_d.default_var_pts)
+        var_pts = dict(finite_volume.default_var_pts)
         var_pts.update({"x": 4, "y": 6, "z": 6})
 
-        three_d_sol = pybamm.Simulation(
-            three_d,
+        finite_volume_sol = pybamm.Simulation(
+            finite_volume,
             parameter_values=parameter_values,
             experiment=experiment,
             submesh_types=submesh_types,
             spatial_methods=spatial_methods,
             var_pts=var_pts,
         ).solve()
-        lumped_sol = pybamm.Simulation(
-            lumped, parameter_values=parameter_values, experiment=experiment
+        finite_element_sol = pybamm.Simulation(
+            finite_element,
+            parameter_values=parameter_values,
+            experiment=experiment,
+            var_pts=var_pts | {"x": None, "y": None, "z": None},
         ).solve()
 
-        t_end = three_d_sol.t[-1]
-        np.testing.assert_allclose(lumped_sol.t[-1], t_end, rtol=0.01)
-        np.testing.assert_allclose(
-            three_d_sol["Volume-averaged cell temperature [K]"](t_end),
-            lumped_sol["Volume-averaged cell temperature [K]"](t_end),
-            rtol=0.02,
-        )
-        np.testing.assert_allclose(
-            three_d_sol["Voltage [V]"](t_end),
-            lumped_sol["Voltage [V]"](t_end),
-            rtol=0.01,
-        )
+        t_end = finite_volume_sol.t[-1]
+        np.testing.assert_allclose(finite_element_sol.t[-1], t_end, rtol=0.01)
+        temperature = "Volume-averaged cell temperature [K]"
+        ambient = parameter_values["Ambient temperature [K]"]
+        rise = [
+            sol[temperature](sol.t[-1]) - ambient
+            for sol in (finite_volume_sol, finite_element_sol)
+        ]
+        np.testing.assert_allclose(rise[0], rise[1], rtol=0.02)
