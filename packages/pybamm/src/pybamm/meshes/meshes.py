@@ -671,6 +671,51 @@ class MeshGenerator:
     def __repr__(self):
         return f"Generator for {self.submesh_type.__name__}"
 
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        A subclass must define its own ``generator_params`` and, if its
+        constructor does not take these as keyword arguments,
+        :meth:`from_generator_params`.
+
+        Returns
+        -------
+        dict
+            Keyword arguments for the generator's constructor. Empty for a plain
+            :class:`MeshGenerator`, whose state is its submesh type and params.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            If the generator's class does not define ``generator_params``.
+        """
+        if "generator_params" not in vars(type(self)) and type(self) is not (
+            MeshGenerator
+        ):
+            raise pybamm.SerialisationError(
+                f"{type(self).__module__}.{type(self).__qualname__} does not "
+                "define generator_params, so its settings cannot be serialised."
+            )
+        return {}
+
+    @classmethod
+    def from_generator_params(cls, params: dict) -> MeshGenerator:
+        """
+        Rebuild a generator from the output of :meth:`generator_params`.
+
+        Parameters
+        ----------
+        params : dict
+            Keyword arguments for the generator's constructor.
+
+        Returns
+        -------
+        MeshGenerator
+            The rebuilt generator.
+        """
+        return cls(**params)
+
     def to_config(self) -> dict:
         """Serialise this MeshGenerator to a JSON-serialisable dict (for submesh_types)."""
         return Serialise.serialise_submesh_item(self)

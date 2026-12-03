@@ -1207,13 +1207,23 @@ class Serialise:
         """Serialise a SubMesh class, MeshGenerator or prebuilt SubMesh. The class is
         encoded via the kernel's class_reference codec ({"$type": "type", "class":
         dotted-path}); a MeshGenerator's params ride alongside under
-        "submesh_params"; a prebuilt submesh is encoded with its own data."""
-        from pybamm.expression_tree.operations.serialise_kernel import encode
+        "submesh_params", and a MeshGenerator subclass adds its own class and
+        constructor arguments under "generator"; a prebuilt submesh is encoded with
+        its own data."""
+        from pybamm.expression_tree.operations.serialise_kernel import (
+            _class_path,
+            encode,
+        )
 
-        if hasattr(submesh_item, "submesh_type"):  # MeshGenerator instance
+        if isinstance(submesh_item, pybamm.MeshGenerator):
             result = encode(submesh_item.submesh_type)
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
+            if type(submesh_item) is not pybamm.MeshGenerator:
+                result["generator"] = {
+                    "class": _class_path(type(submesh_item)),
+                    "params": encode(submesh_item.generator_params()),
+                }
             return result
         return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
 
@@ -1224,6 +1234,7 @@ class Serialise:
         SubMesh from its kernel encoding (returned as is)."""
         from pybamm.expression_tree.operations.serialise_kernel import (
             TAG,
+            SerialisationError,
             _resolve_class,
             decode,
             normalise_legacy,
@@ -1237,6 +1248,16 @@ class Serialise:
         submesh_class = _resolve_class(node["class"])
         if return_class_only:
             return submesh_class
+        generator = submesh_info.get("generator")
+        if generator is not None:
+            generator_class = _resolve_class(generator["class"])
+            if not issubclass(generator_class, pybamm.MeshGenerator):
+                raise SerialisationError(
+                    f"'{generator['class']}' is not a pybamm.MeshGenerator"
+                )
+            return generator_class.from_generator_params(
+                decode(generator.get("params") or {})
+            )
         params = submesh_info.get("submesh_params") or {}
         return pybamm.MeshGenerator(submesh_class, params)
 
