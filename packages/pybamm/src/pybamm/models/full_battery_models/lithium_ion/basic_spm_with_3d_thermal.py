@@ -293,8 +293,9 @@ class Basic3DThermalSPM(BaseModel):
             # Evaluate T and lambda_eff at the boundary
             T_boundary = pybamm.boundary_value(T, face)
             lambda_eff_boundary = pybamm.boundary_value(self.param.lambda_eff(T), face)
-            # T_amb is already evaluated at the boundary coordinates
-            q_face = -h_coeff * (T_boundary - T_amb)
+            # T_amb varies over the cell; take it on the face to match T_boundary
+            T_amb_boundary = pybamm.boundary_value(T_amb, face)
+            q_face = -h_coeff * (T_boundary - T_amb_boundary)
             self.boundary_conditions[T][face] = (
                 q_face / lambda_eff_boundary,
                 "Neumann",
