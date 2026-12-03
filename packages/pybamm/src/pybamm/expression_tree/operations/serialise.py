@@ -1508,16 +1508,14 @@ class Serialise:
                 model_data.get("base_class_mro") or [],
             )
 
-        model = base_cls()
-        model.name = model_data["name"]
-        model.schema_version = schema_version
         # JSON turns tuple-valued options into lists (rejected by validation);
         # convert back. Assigning options rebuilds the options-derived param via
         # the setter, so it matches the restored options.
         opts = model_data.get("options", {})
+        is_battery_model = issubclass(base_cls, pybamm.BaseBatteryModel)
         if opts is not None:
             opts = Serialise._convert_options(opts)
-            if isinstance(model, pybamm.BaseBatteryModel):
+            if is_battery_model:
                 from pybamm.models.full_battery_models.battery_model_options import (
                     restore_saved_options,
                 )
@@ -1527,6 +1525,20 @@ class Serialise:
                     data.get("pybamm_version"),
                     model_data.get("options_format"),
                 )
+        try:
+            model = base_cls()
+        except Exception:
+            # Some models (e.g. 3D thermal) can only be built with their own options
+            if not (
+                is_battery_model
+                and opts
+                and "options" in inspect.signature(base_cls.__init__).parameters
+            ):
+                raise
+            model = base_cls(options=opts)
+        model.name = model_data["name"]
+        model.schema_version = schema_version
+        if opts is not None:
             model.options = opts
 
         all_variable_keys = (
