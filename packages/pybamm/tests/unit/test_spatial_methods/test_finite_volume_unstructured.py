@@ -3045,7 +3045,7 @@ class TestInterfacePlaneMatching:
         assert self._generate(x_n, (0, 1)).coordinate_axes == ("x", "z")
         assert self._generate(y, (0, 1)).coordinate_axes == ("y", "z")
 
-        # direction takes precedence over the name token
+        # direction names the axis only when the name token is not x/y/z
         through = pybamm.SpatialVariable(
             "w", "current collector", coord_sys="cartesian", direction="fb"
         )
@@ -3053,6 +3053,28 @@ class TestInterfacePlaneMatching:
 
         unnamed = pybamm.SpatialVariable("w", "current collector")
         assert self._generate(unnamed, (0, 1)).coordinate_axes is None
+
+    def test_y_with_lr_direction_is_a_y_axis(self):
+        # direction="lr" selects mesh column 0, which holds y on a y-z mesh
+        y_lr = pybamm.SpatialVariable(
+            "y", "current collector", coord_sys="cartesian", direction="lr"
+        )
+        collector = self._generate(y_lr, (1, 2))
+        assert collector.coordinate_axes == ("y", "z")
+
+        electrode = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
+        assert not FiniteVolumeUnstructured._interface_face_match(
+            electrode, collector
+        )[2]
+
+        neighbour = self._generate(pybamm.standard_spatial_vars.y, (0, 1))
+        a_idx, b_idx, matched = FiniteVolumeUnstructured._interface_face_match(
+            neighbour, collector
+        )
+        assert matched
+        np.testing.assert_allclose(
+            neighbour.face_centroids[a_idx], collector.face_centroids[b_idx]
+        )
 
     def test_coincident_meshes_in_different_planes_are_not_paired(self):
         # The x-z electrode's x=1 edge and the y-z collector's y=1 edge have

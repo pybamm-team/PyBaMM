@@ -1334,16 +1334,19 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
 
 
 def _coordinate_axes(spatial_vars):
-    """Physical axis of each spatial variable, from its ``direction`` or,
-    failing that, its leading name token (e.g. ``x_n`` -> ``"x"``).
+    """Physical axis of each spatial variable, from its leading name token
+    (e.g. ``x_n`` -> ``"x"``) or, when that is not x/y/z, its ``direction``.
 
     Returns ``None`` if any variable's axis cannot be identified.
     """
     direction_axes = {"lr": "x", "fb": "y", "tb": "z"}
     axes = []
     for var in spatial_vars:
-        direction = getattr(var, "direction", None)
-        axis = direction_axes.get(direction) or var.name.split("_")[0]
+        # direction picks a mesh column, not a physical axis: a y-z mesh's
+        # y variable is SpatialVariable("y", ..., direction="lr")
+        axis = var.name.split("_")[0]
+        if axis not in ("x", "y", "z"):
+            axis = direction_axes.get(getattr(var, "direction", None))
         if axis not in ("x", "y", "z"):
             return None
         axes.append(axis)
