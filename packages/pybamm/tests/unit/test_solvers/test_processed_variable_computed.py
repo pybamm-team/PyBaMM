@@ -123,19 +123,19 @@ _OUTPUT_VARIABLE_MODELS = {
             {"current collector": "potential pair", "dimensionality": 2}
         ),
         lambda: pybamm.ParameterValues("Marquis2019"),
-        # y and z differ, so swapping them changes the layout
         {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
     ),
-    "SPMe 2+1D FVM": (
+    "SPMe 2+1D FEM": (
         lambda: pybamm.lithium_ion.SPMe(
             {"current collector": "potential pair", "dimensionality": 2}
         ),
         lambda: pybamm.ParameterValues("Marquis2019"),
+        # y and z differ, so swapping them changes the layout
         {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
         lambda: {
             "current collector": (
-                pybamm.UnstructuredMeshGenerator(element_type="quad"),
-                pybamm.FiniteVolumeUnstructured(),
+                pybamm.ScikitUniform2DSubMesh,
+                pybamm.ScikitFiniteElement(),
             )
         },
     ),
@@ -173,7 +173,7 @@ _OUTPUT_VARIABLE_CASES = [
         id="2D-r-x-sparse",
     ),
     pytest.param(
-        "SPMe 2+1D",
+        "SPMe 2+1D FEM",
         "Negative current collector potential [V]",
         ProcessedVariable2DSciKitFEM,
         None,
@@ -187,21 +187,21 @@ _OUTPUT_VARIABLE_CASES = [
         id="3D-r-R-x",
     ),
     pytest.param(
-        "SPMe 2+1D",
+        "SPMe 2+1D FEM",
         "Electrolyte concentration [mol.m-3]",
         ProcessedVariable3DSciKitFEM,
         None,
         id="3D-x-y-z",
     ),
     pytest.param(
-        "SPMe 2+1D FVM",
+        "SPMe 2+1D",
         "Negative current collector potential [V]",
         pybamm.ProcessedVariableUnstructuredFVM,
         None,
         id="2D-y-z-unstructured",
     ),
     pytest.param(
-        "SPMe 2+1D FVM",
+        "SPMe 2+1D",
         "Electrolyte concentration [mol.m-3]",
         pybamm.ProcessedVariableSecondaryUnstructuredFVM,
         None,
@@ -1024,7 +1024,7 @@ class TestProcessedVariableComputed:
         )
 
     def test_tertiary_unstructured_mesh_is_not_supported(self):
-        solution = _solve("SPMe 2+1D FVM")
+        solution = _solve("SPMe 2+1D")
         with pytest.raises(NotImplementedError, match="tertiary domain"):
             solution["Negative particle concentration [mol.m-3]"]
 
