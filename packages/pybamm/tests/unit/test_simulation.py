@@ -1,4 +1,3 @@
-import itertools
 import os
 
 import numpy as np
@@ -1830,26 +1829,19 @@ class TestSimulationInitialSocSensitivities:
             return {var: (plus[var](t) - minus[var](t)) / (2 * h) for var in variables}
 
         for name, value in inputs.items():
-            # small steps amplify solver noise and large ones add truncation error, so
-            # use the neighbouring pair of steps that agree best
+            # solver error divided by the step makes a difference's error jump around
+            # between steps, so the sensitivity must match the difference at one step
             differences = [
                 central_difference(name, value, step * value)
                 for step in [1e-6, 1e-5, 1e-4, 1e-3]
             ]
             for var in variables:
-                gaps = [
-                    np.max(np.abs(coarse[var] - fine[var]))
-                    for fine, coarse in itertools.pairwise(differences)
+                errors = [
+                    np.max(np.abs(sensitivities[var, name] - difference[var]))
+                    / np.max(np.abs(difference[var]))
+                    for difference in differences
                 ]
-                best = int(np.argmin(gaps))
-                finite_difference = differences[best][var]
-                scale = np.max(np.abs(finite_difference))
-                np.testing.assert_allclose(
-                    sensitivities[var, name],
-                    finite_difference,
-                    rtol=1e-6,
-                    atol=1e-6 * scale + gaps[best] + 1e-12,
-                )
+                assert min(errors) < 1e-6, (var, name, errors)
 
     def test_multiple_input_sets(self):
         input_sets = [
