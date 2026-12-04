@@ -335,6 +335,27 @@ class TestNeumannSignConvention:
         with pytest.raises(pybamm.DiscretisationError, match="'x_min'"):
             method._boundary_faces_for_side(mesh, "x_min")
 
+    def test_alias_and_box_tag_on_same_faces_raise(self):
+        mesh = _make_hex_mesh(3, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        u = pybamm.StateVector(slice(0, mesh.npts), domains={"primary": ["test"]})
+        bc = (pybamm.Scalar(1), "Neumann")
+        bcs = {variable: {"left": bc, "x_min": bc}}
+        match = r"'left' and 'x_min' both apply to the faces tagged 'left'"
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.laplacian(variable, u, bcs)
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.gradient(variable, u, bcs)
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.div_D_grad(
+                pybamm.Variable("div", domain="test"),
+                variable,
+                pybamm.Scalar(1),
+                u,
+                bcs,
+            )
+
     def test_existing_tag_takes_precedence_over_alias(self):
         mesh = _make_hex_mesh(3, 3, 3)
         mesh.boundary_faces["x_min"] = mesh.boundary_faces["top"]
