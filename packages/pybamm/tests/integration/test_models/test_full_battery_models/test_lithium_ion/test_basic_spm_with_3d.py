@@ -172,12 +172,17 @@ class TestBasicSPMWith3DThermal:
             finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
         finite_element = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
 
-        h = 10
+        # Cool only y_min ("Back") and z_max ("Top"), so a face placed on the
+        # wrong axis or end changes the temperature field.
         parameter_values = pybamm.ParameterValues("Marquis2019")
         parameter_values.update(
             {
-                f"{face} face heat transfer coefficient [W.m-2.K-1]": h
-                for face in ("Left", "Right", "Front", "Back", "Bottom", "Top")
+                f"{face} face heat transfer coefficient [W.m-2.K-1]": 0
+                for face in ("Left", "Right", "Front", "Bottom")
+            }
+            | {
+                "Back face heat transfer coefficient [W.m-2.K-1]": 1000,
+                "Top face heat transfer coefficient [W.m-2.K-1]": 1000,
             }
         )
         experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
@@ -189,27 +194,48 @@ class TestBasicSPMWith3DThermal:
         var_pts = dict(finite_volume.default_var_pts)
         var_pts.update({"x": 4, "y": 6, "z": 6})
 
-        finite_volume_sol = pybamm.Simulation(
+        finite_volume_sim = pybamm.Simulation(
             finite_volume,
             parameter_values=parameter_values,
             experiment=experiment,
             submesh_types=submesh_types,
             spatial_methods=spatial_methods,
             var_pts=var_pts,
-        ).solve()
-        finite_element_sol = pybamm.Simulation(
+        )
+        finite_volume_sim.solve()
+        finite_element_sim = pybamm.Simulation(
             finite_element,
             parameter_values=parameter_values,
             experiment=experiment,
             var_pts=var_pts | {"x": None, "y": None, "z": None},
-        ).solve()
+        )
+        finite_element_sim.solve()
 
-        t_end = finite_volume_sol.t[-1]
-        np.testing.assert_allclose(finite_element_sol.t[-1], t_end, rtol=0.01)
-        temperature = "Volume-averaged cell temperature [K]"
+        # Probe both fields at the outermost finite-volume cell centroids
+        centroids = finite_volume_sim.mesh["cell"].cell_centroids
+        low, high = centroids.min(axis=0), centroids.max(axis=0)
+        middle = (low + high) / 2
         ambient = parameter_values["Ambient temperature [K]"]
-        rise = [
-            sol[temperature](sol.t[-1]) - ambient
-            for sol in (finite_volume_sol, finite_element_sol)
-        ]
-        np.testing.assert_allclose(rise[0], rise[1], rtol=0.02)
+
+        def summary(sim):
+            solution = sim.solution
+            t_end = solution.t[-1]
+            temperature = solution["Cell temperature [K]"]
+
+            def at(axis, end):
+                point = middle.copy()
+                point[axis] = end[axis]
+                x, y, z = point
+                return float(np.squeeze(temperature(t_end, x=x, y=y, z=z)))
+
+            rise = solution["Volume-averaged cell temperature [K]"](t_end) - ambient
+            # far end minus cooled end along y and z
+            return t_end, rise, at(1, high) - at(1, low), at(2, low) - at(2, high)
+
+        fv_t_end, fv_rise, fv_dy, fv_dz = summary(finite_volume_sim)
+        fe_t_end, fe_rise, fe_dy, fe_dz = summary(finite_element_sim)
+
+        np.testing.assert_allclose(fv_t_end, fe_t_end, rtol=0.01)
+        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.15)
+        assert fv_dy > 0 and fv_dz > 0
+        np.testing.assert_allclose([fv_dy, fv_dz], [fe_dy, fe_dz], rtol=0.2)
