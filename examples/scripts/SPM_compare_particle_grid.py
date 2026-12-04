@@ -37,6 +37,7 @@ particle_discretisations = {
 
 param = pybamm.lithium_ion.SPM().default_parameter_values
 solutions = {}
+meshes = {}
 for name, (submesh, spatial_method) in particle_discretisations.items():
     model = pybamm.lithium_ion.SPM(name=name)
     submesh_types = model.default_submesh_types
@@ -55,19 +56,34 @@ for name, (submesh, spatial_method) in particle_discretisations.items():
         var_pts=var_pts,
     )
     solutions[name] = sim.solve(np.linspace(0, 3600, 100))
+    meshes[name] = sim.mesh
 
-# Evaluate every solution on the same radii, from the centre to the surface
-r_n = np.linspace(0, param["Negative particle radius [m]"], 101)
-r_p = np.linspace(0, param["Positive particle radius [m]"], 101)
+# Evaluate every solution on the same radii, from the centre to the surface, and
+# mark each discretisation's own nodes
+radii = {
+    "negative": np.linspace(0, param["Negative particle radius [m]"], 101),
+    "positive": np.linspace(0, param["Positive particle radius [m]"], 101),
+}
 
 
 def plot(t):
-    _, (ax_n, ax_p) = plt.subplots(1, 2, figsize=(15, 8))
+    _, axes = plt.subplots(1, 2, figsize=(15, 8))
     for name, solution in solutions.items():
-        c_n = solution["X-averaged negative particle concentration [mol.m-3]"]
-        c_p = solution["X-averaged positive particle concentration [mol.m-3]"]
-        ax_n.plot(r_n, c_n(t=t, r=r_n), label=name)
-        ax_p.plot(r_p, c_p(t=t, r=r_p), label=name)
+        for ax, (electrode, r) in zip(axes, radii.items(), strict=True):
+            c = solution[f"X-averaged {electrode} particle concentration [mol.m-3]"]
+            nodes = meshes[name][f"{electrode} particle"].nodes
+            (line,) = ax.plot(r, c(t=t, r=r), label=name)
+            # The default's few nodes are drawn larger and on top of the others
+            default = particle_discretisations[name] == (None, None)
+            ax.plot(
+                nodes,
+                c(t=t, r=nodes),
+                "o",
+                color=line.get_color(),
+                markersize=9 if default else 4,
+                zorder=3 if default else 2,
+            )
+    ax_n, ax_p = axes
     ax_n.set_xlabel(r"$r_n$ [m]")
     ax_n.set_ylabel("Negative particle concentration [mol.m-3]")
     ax_p.set_xlabel(r"$r_p$ [m]")
