@@ -380,12 +380,14 @@ class TestInterpolantToRust:
         with pytest.raises(pybamm.ModelError, match=r"degree 4.*convert_to_format"):
             interp.to_rust(ExprGraph(), {})
 
-    def _check_interp_parity(self, interpolator):
+    def _check_interp_parity(self, interpolator, num_derivatives=0):
         # Non-uniform grid so coefficients are non-trivial.
         x = np.array([0.0, 0.5, 1.0, 2.0, 3.5, 5.0])
         y = np.array([0.0, 0.4, 1.1, 3.9, 12.0, 24.0])
         sv = pybamm.StateVector(slice(0, 1))
-        interp = pybamm.Interpolant(x, y, sv, interpolator=interpolator)
+        interp = pybamm.Interpolant(
+            x, y, sv, interpolator=interpolator, _num_derivatives=num_derivatives
+        )
 
         g = ExprGraph()
         rust_symbols = {}
@@ -401,6 +403,11 @@ class TestInterpolantToRust:
 
     def test_1d_pchip_matches_evaluate(self):
         self._check_interp_parity("pchip")
+
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    @pytest.mark.parametrize("num_derivatives", [1, 2])
+    def test_1d_derivative_matches_evaluate(self, interpolator, num_derivatives):
+        self._check_interp_parity(interpolator, num_derivatives)
 
     def test_1d_cubic_vector_child(self):
         x = np.linspace(0.0, 4.0, 20)
