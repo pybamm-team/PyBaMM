@@ -57,6 +57,8 @@ def _decay_model(factor):
     model.initial_conditions = {u: 1}
     model.variables = {"u": u, "w": factor * u}
     pybamm.Discretisation().process_model(model)
+    # CasADi whatever the default, since most of these tests read CasADi leaves
+    model.convert_to_format = "casadi"
     return model
 
 
@@ -129,6 +131,7 @@ class TestObserverCache:
             "Q squared": pybamm.ExplicitTimeIntegral(u, pybamm.Scalar(0)) ** 2,
         }
         pybamm.Discretisation().process_model(model)
+        model.convert_to_format = "casadi"
         solver = pybamm.IDAKLUSolver()
         convert = pybamm.Solution._convert_to_casadi
 
@@ -278,9 +281,7 @@ class TestNativeReading:
         assert _lowering_for(model, {"unused": 3.0, "k": 0, "c": 1}) is first
 
     def test_observing_an_input_the_model_lacks_leaves_its_graph_alone(self):
-        model = pybamm.lithium_ion.SPM()
-        model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model)
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
         solution = sim.solve([0, 600])
         lowering = RustModelLowering.current(sim.built_model)
 
