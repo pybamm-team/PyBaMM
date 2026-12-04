@@ -318,6 +318,7 @@ class TestVTKHelpers:
 class TestVTKQuickPlot:
     def test_secondary_unstructured_variable_raises(self):
         solution = get_secondary_unstructured_solution_for_testing()
+        assert _variable_kind(solution["field"]) is None
         with pytest.raises(pybamm.OptionError, match=r"secondary unstructured"):
             pybamm.VTKQuickPlot(solution, "field")
 
