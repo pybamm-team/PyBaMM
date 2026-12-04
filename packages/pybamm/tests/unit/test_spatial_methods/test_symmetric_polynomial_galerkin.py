@@ -312,6 +312,36 @@ class TestSymmetricPolynomialGalerkin:
         np.testing.assert_allclose(values[:, 0], expected, rtol=1e-9)
         pybamm.QuickPlot(solution, [name]).plot(t)
 
+    def test_spatial_variable_with_input_radius(self):
+        domains = {"primary": "negative particle", "secondary": "negative electrode"}
+        r = pybamm.SpatialVariable("r_n", domains=domains, coord_sys="spherical polar")
+        x = pybamm.SpatialVariable("x_n", domain=["negative electrode"])
+        geometry = {
+            "negative particle": {r: {"min": 0, "max": pybamm.InputParameter("R")}},
+            "negative electrode": {x: {"min": 0, "max": 1}},
+        }
+        submesh_types = {
+            "negative particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "negative electrode": pybamm.Uniform1DSubMesh,
+        }
+        mesh = pybamm.Mesh(geometry, submesh_types, {r: 6, x: ELECTRODE_POINTS})
+        disc = pybamm.Discretisation(
+            mesh,
+            {
+                "negative particle": pybamm.SymmetricPolynomialGalerkin(),
+                "negative electrode": pybamm.FiniteVolume(),
+            },
+        )
+        submesh = mesh["negative particle"]
+        edge = pybamm.SpatialVariableEdge(
+            "r_n", domains=domains, coord_sys="spherical polar"
+        )
+        for symbol, points in [(r, submesh.nodes), (edge, submesh.edges)]:
+            values = disc.process_symbol(symbol).evaluate(inputs={"R": RADIUS})
+            np.testing.assert_allclose(
+                values.flatten(), np.tile(RADIUS * points, ELECTRODE_POINTS)
+            )
+
     def test_input_particle_radius(self):
         name = "Negative particle radius [m]"
         t = np.linspace(0, 3600, 13)
