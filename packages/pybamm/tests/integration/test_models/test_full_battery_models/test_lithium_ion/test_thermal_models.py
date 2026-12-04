@@ -731,7 +731,7 @@ class TestThermal:
         parameter_values = pybamm.ParameterValues("ORegan2022")
         experiment = pybamm.Experiment(["Discharge at 1C for 30 minutes"])
         heat = []
-        for n in [20, 80]:
+        for n in [30, 80]:
             model = pybamm.lithium_ion.SPM(
                 {"thermal": "lumped", "heat of mixing": "true"}
             )
