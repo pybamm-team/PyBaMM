@@ -284,7 +284,7 @@ class TestUnstructuredGrid:
             _classify("field", solution["field"])
         with pytest.raises(pybamm.OptionError, match=r"secondary.*unstructured"):
             pybamm.VTKQuickPlot(solution, "field")
-        with pytest.raises(NotImplementedError, match=r"Query.*points"):
+        with pytest.raises(NotImplementedError, match=r"\(t, x=\.\.\., y=\.\.\., z"):
             pybamm.QuickPlot(solution, ["field"])
 
     def test_linear_field_is_exact_between_centroids(self):
@@ -345,6 +345,18 @@ class TestUnstructuredGrid:
         np.testing.assert_array_equal(edges.primary[1], primary_mesh.edges)
         with pytest.raises(pybamm.ShapeError, match="primary mesh size"):
             UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 7 * mesh.npts)
+
+    def test_primary_axis_extrapolates_to_its_bounds(self):
+        mesh = _y_z_mesh()
+        primary_mesh = pybamm.Uniform1DSubMesh(
+            {"x_n": {"min": 0.0, "max": 1.0}}, {"x_n": 4}
+        )
+        grid = UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 4 * mesh.npts)
+        values = np.repeat(primary_mesh.nodes[:, None, None], mesh.npts, axis=1)
+        result = grid.interpolate(
+            values, {"x": [0.0, 1.0, 1.5], "y": [1.0], "z": [0.5]}, fill_value=-1.0
+        )
+        np.testing.assert_allclose(result[:, 0, 0, 0], [0.0, 1.0, -1.0], atol=1e-14)
 
     def test_errors(self):
         grid = UnstructuredGrid(_y_z_mesh())
