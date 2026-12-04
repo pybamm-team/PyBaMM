@@ -1,6 +1,9 @@
 #
 # One-dimensional submeshes
 #
+from __future__ import annotations
+
+import copy
 import functools
 import itertools
 
@@ -80,6 +83,30 @@ class SubMesh1D(SubMesh):
     def plot_points(self) -> npt.NDArray[np.float64]:
         """The points to plot values at."""
         return self.edges
+
+    def at_inputs(self, inputs: dict) -> SubMesh1D:
+        """
+        This submesh in physical coordinates. A submesh whose length depends on input
+        parameters stores its points on the unit interval, so they are scaled by the
+        length and shifted by the minimum evaluated at ``inputs``.
+        """
+        length = getattr(self, "length", None)
+        if length is None:
+            return self
+
+        def evaluate(value):
+            if isinstance(value, pybamm.Symbol):
+                value = value.evaluate(inputs=inputs)
+            return float(np.squeeze(value))
+
+        scale, offset = evaluate(length), evaluate(self.min)
+        submesh = copy.copy(self)
+        submesh.length = None
+        submesh.edges = offset + scale * self.edges
+        submesh.nodes = offset + scale * self.nodes
+        submesh.d_edges = scale * self.d_edges
+        submesh.d_nodes = scale * self.d_nodes
+        return submesh
 
     def read_lims(self, lims):
         # Separate limits and tabs

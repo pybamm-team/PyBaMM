@@ -72,7 +72,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.all_inputs = solution.all_inputs
         self.all_inputs_stacked = solution.all_inputs_stacked
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.cumtrapz_ic = cumtrapz_ic

@@ -29,6 +29,11 @@ class BaseProcessedVariable(abc.ABC):
         """
         return self.as_computed()._concat(other.as_computed(), new_sol)
 
+    def _mesh_at_inputs(self, mesh):
+        """``mesh`` in physical coordinates for this solution's inputs."""
+        at_inputs = getattr(mesh, "at_inputs", None)
+        return mesh if at_inputs is None else at_inputs(self.all_inputs[0])
+
     def _first_axis_for_interp(self, points, entries):
         """
         The grid points and entries to interpolate on along the first axis. Values at
@@ -36,8 +41,13 @@ class BaseProcessedVariable(abc.ABC):
         through it; otherwise each end is extended linearly by one point, so that
         interpolation reaches the boundaries.
         """
-        if self.mesh.basis is not None and len(points) == self.mesh.npts:
-            return self.mesh.basis, entries
+        if self.mesh.basis is not None:
+            if len(points) == self.mesh.npts:
+                return self.mesh.basis, entries
+            # the edges of a symmetric particle carry radial fluxes, which vanish at
+            # the centre
+            points = np.concatenate([[0.0], points])
+            entries = np.concatenate([np.zeros_like(entries[:1]), entries])
         points = np.concatenate(
             [[2 * points[0] - points[1]], points, [2 * points[-1] - points[-2]]]
         )

@@ -82,7 +82,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self.all_inputs_stacked = solution.all_inputs_stacked
         self.sensitivity_names = solution.sensitivity_names
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.time_integral = time_integral

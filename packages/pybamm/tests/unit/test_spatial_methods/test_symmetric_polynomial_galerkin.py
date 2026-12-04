@@ -252,6 +252,13 @@ class TestSymmetricPolynomialGalerkin:
         with pytest.raises(pybamm.DiscretisationError, match="Uniform1DSubMesh"):
             method._operators("negative electrode")
 
+        spatial_methods = {
+            "negative particle": pybamm.FiniteVolume(),
+            "negative electrode": pybamm.FiniteVolume(),
+        }
+        with pytest.raises(pybamm.DiscretisationError, match="Set submesh_types"):
+            pybamm.Discretisation(mesh, spatial_methods)
+
     def test_operators_are_cached(self):
         disc, _ = get_discretisation()
         method = disc.spatial_methods["negative particle"]
@@ -345,15 +352,27 @@ class TestSymmetricPolynomialGalerkin:
     def test_input_particle_radius(self):
         name = "Negative particle radius [m]"
         t = np.linspace(0, 3600, 13)
-        voltages = []
+        flux = "X-averaged negative particle flux [mol.m-2.s-1]"
+        concentration = "X-averaged negative particle concentration [mol.m-3]"
+        results = []
         for symbolic in [True, False]:
             parameter_values = pybamm.ParameterValues("Chen2020")
             radius = parameter_values[name]
             if symbolic:
                 parameter_values.update({name: "[input]"})
             sim = pybamm.Simulation(
-                pybamm.lithium_ion.SPM(), parameter_values=parameter_values
+                pybamm.lithium_ion.SPMe(), parameter_values=parameter_values
             )
             solution = sim.solve([0, 3600], inputs={name: radius} if symbolic else {})
-            voltages.append(solution["Voltage [V]"](t))
-        np.testing.assert_allclose(voltages[0], voltages[1], rtol=1e-10)
+            r = np.array([0, radius / 2, radius])
+            results.append(
+                [
+                    solution["Voltage [V]"](t),
+                    solution[flux](t=1500, r=r),
+                    solution[concentration](t=1500, r=r),
+                    solution[concentration].first_dim_pts,
+                ]
+            )
+            assert solution[flux](t=1500, r=0) == 0
+        for symbolic, numeric in zip(*results, strict=True):
+            np.testing.assert_allclose(symbolic, numeric, rtol=1e-10)

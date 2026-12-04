@@ -81,6 +81,20 @@ class Discretisation:
             self._spatial_methods = spatial_methods
             for domain, method in self._spatial_methods.items():
                 method.build(mesh)
+                submesh = mesh.get((domain,))
+                n_edges = getattr(submesh, "n_edges", None)
+                if (
+                    isinstance(method, pybamm.FiniteVolume)
+                    and n_edges is not None
+                    and n_edges != submesh.npts + 1
+                ):
+                    raise pybamm.DiscretisationError(
+                        f"{type(method).__name__} needs a submesh with an edge "
+                        f"between each pair of nodes, but '{domain}' has a "
+                        f"{type(submesh).__name__} with {submesh.npts} nodes and "
+                        f"{n_edges} edges. Set submesh_types for '{domain}' too, "
+                        "for example to Uniform1DSubMesh."
+                    )
                 # Check zero-dimensional methods are only applied to zero-dimensional
                 # meshes
                 if isinstance(
