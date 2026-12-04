@@ -124,6 +124,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
         if isinstance(var_pybamm, pybamm.VectorField):
+            _check_vector_field(name, var_pybamm)
             vars_casadi[i] = [
                 cache.casadi_leaf(
                     solution, f"{name}[{k}]", component, inputs, ys.shape
@@ -141,6 +142,31 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         solution,
         time_integral=time_integral,
     )
+
+
+def _check_vector_field(name: str, var_pybamm: pybamm.VectorField) -> None:
+    """Reject a vector field that reads a time integral.
+
+    Parameters
+    ----------
+    name : str
+        The variable's name.
+    var_pybamm : :class:`pybamm.VectorField`
+        The variable's discretised expression.
+
+    Raises
+    ------
+    NotImplementedError
+        If a component of ``var_pybamm`` holds an ``ExplicitTimeIntegral`` or a
+        ``DiscreteTimeSum``.
+    """
+    if var_pybamm.has_symbol_of_classes(
+        (pybamm.ExplicitTimeIntegral, pybamm.DiscreteTimeSum)
+    ):
+        raise NotImplementedError(
+            f"Cannot process variable '{name}': a vector field's components "
+            "cannot hold a time integral."
+        )
 
 
 def build_variables(
@@ -303,6 +329,7 @@ def _build_native_variable(
         var_pybamm = vars_pybamm[i]
         check_variable_in_solve(solution, name, var_pybamm)
         if isinstance(var_pybamm, pybamm.VectorField):
+            _check_vector_field(name, var_pybamm)
             leaves[i] = [
                 segment.leaf(f"{name}[{k}]", component)[0]
                 for k, component in enumerate(var_pybamm.components)

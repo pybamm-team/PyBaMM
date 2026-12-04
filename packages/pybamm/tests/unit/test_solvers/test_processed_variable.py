@@ -2662,6 +2662,30 @@ class TestProcessedVariableUnstructuredFVM:
         assert list(quick_plot._unstructured_grids[("u",)]) == ["x", "z"]
         pybamm.close_plots()
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_with_time_integral_raises(self, convert_to_format):
+        geometry, _, disc, var, _ = self._make_setup(dim=2, n=4)
+        one = pybamm.PrimaryBroadcast(pybamm.Scalar(1), "negative electrode")
+        model = pybamm.BaseModel()
+        model.rhs = {var: pybamm.Scalar(0)}
+        model.initial_conditions = {var: pybamm.Scalar(0)}
+        model.variables = {
+            "u": var,
+            "flux": pybamm.VectorField(
+                2 * pybamm.ExplicitTimeIntegral(one, pybamm.Scalar(0)), one
+            ),
+        }
+        model_disc = disc.process_model(model, inplace=False)
+        model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
+        t_sol = np.array([0.0, 1.0])
+        solution = pybamm.Solution(
+            t_sol, np.zeros((model_disc.len_rhs_and_alg, 2)), model_disc, {}
+        )
+
+        with pytest.raises(NotImplementedError, match=r"'flux'.*time integral"):
+            solution["flux"]
+
     def test_vector_field_3d(self):
         geometry, submesh, disc, _, _ = self._make_setup(dim=3, n=3)
         domain = "negative electrode"
