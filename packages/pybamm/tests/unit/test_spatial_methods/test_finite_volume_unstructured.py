@@ -1341,11 +1341,10 @@ class TestFiniteVolumeUnstructuredBehavior:
         )
 
     @pytest.mark.parametrize("with_box", [False, True])
-    def test_build_buckets_stack_pairs_next_to_discovered_interfaces(
+    def test_build_keeps_stack_pairs_on_named_sides_next_to_discovered_interfaces(
         self, with_box, caplog
     ):
-        # Stack pairs get buckets at build, so the mesh does not depend on
-        # which models are discretised; a plain stack keeps its 1D scheme
+        # stack pairs keep their shared faces in "left"/"right", not iface_*
         left = _make_2d_mesh(2, 2, x_range=(0, 1))
         middle = _make_2d_mesh(2, 2, x_range=(1, 2))
         right = _make_2d_mesh(2, 2, x_range=(2, 3))
@@ -1362,12 +1361,10 @@ class TestFiniteVolumeUnstructuredBehavior:
             name: sorted(t for t in mesh.boundary_faces if t.startswith("iface_"))
             for (name,), mesh in meshes.items()
         }
-        if with_box:
-            assert iface["left"] == ["iface_box", "iface_middle"]
-            assert iface["middle"] == ["iface_left", "iface_right"]
-            assert iface["right"] == ["iface_middle"]
-        else:
-            assert not any(iface.values())
+        assert iface["left"] == (["iface_box"] if with_box else [])
+        assert not iface["middle"]
+        assert not iface["right"]
+        assert {"left", "right"} <= set(middle.boundary_faces)
 
         # every face of the left mesh has a condition: no gradient warning
         method = _method_with_mesh(left)
@@ -1565,9 +1562,9 @@ class TestFiniteVolumeUnstructuredBehavior:
         with caplog.at_level("WARNING", logger="pybamm"):
             rhs_tab, negative_bcs = discretised_rhs(with_tab=True)
         np.testing.assert_allclose(rhs_tab, rhs, atol=1e-12)
-        # the electrode's own conditions: coupled to the separator, not the box
+        # coupled to the separator through its stack side, not to the box
         assert "top" in negative_bcs
-        assert "iface_separator" in negative_bcs
+        assert negative_bcs["right"][1] == "Neumann"
         assert "iface_tab region" not in negative_bcs
         assert "coupled" not in caplog.text
 

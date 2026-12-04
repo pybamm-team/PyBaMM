@@ -99,7 +99,6 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         # Discover interfaces between all unstructured submesh pairs so
         # internal BCs work for arbitrary topology, not just 1D stacks.
         self._auto_compute_all_interfaces(mesh)
-        self._add_stack_interface_buckets(mesh)
         # Tags come from the generator, not the constructor: a hand-built
         # mesh with none that touches no other domain is likely a mistake
         for dom in mesh:
@@ -217,39 +216,6 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             seen.add((a, b))
             # returns False when the pair shares no conformal interface
             self._compute_pair_interface(ma, mb, a, b)
-
-    @staticmethod
-    def _add_stack_interface_buckets(mesh):
-        """Give each interface of a domain connected to a discovered
-        ``iface_*`` bucket its own bucket.
-
-        Pairs made by :class:`pybamm.Mesh`'s 1D-stack pairing carry
-        ``interface_data`` but no bucket, so concatenations routed through
-        :meth:`set_internal_bcs_for_concat` would leave them uncoupled.
-        Domains with no discovered interface keep the 1D-stack scheme.
-        """
-        from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
-
-        meshes = {
-            raw[0]: mesh[raw]
-            for raw in mesh
-            if isinstance(raw, tuple)
-            and len(raw) == 1
-            and isinstance(mesh[raw], UnstructuredSubMesh)
-        }
-        pending = [
-            name
-            for name, sm in meshes.items()
-            if any(tag.startswith("iface_") for tag in sm.boundary_faces)
-        ]
-        seen = set(pending)
-        while pending:
-            sm = meshes[pending.pop()]
-            for neighbor, data in sm.interface_data.items():
-                sm.boundary_faces.setdefault(f"iface_{neighbor}", data["left_faces"])
-                if neighbor in meshes and neighbor not in seen:
-                    seen.add(neighbor)
-                    pending.append(neighbor)
 
     # ------------------------------------------------------------------
     # internal BC assembly for arbitrary-topology Concatenation
