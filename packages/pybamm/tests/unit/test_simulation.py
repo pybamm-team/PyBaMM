@@ -1784,8 +1784,7 @@ def _initial_soc_simulation(names, model=None, **kwargs):
         model or pybamm.lithium_ion.SPM(),
         parameter_values=parameter_values,
         var_pts={"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 8, "r_p": 8},
-        # The tests compare sensitivities to finite differences, which divide the
-        # solver error by the step, so solve tightly and error-control both
+        # finite differences divide the solver error by the step, so solve tightly
         solver=pybamm.IDAKLUSolver(
             rtol=1e-12, atol=1e-14, options={"sensitivity_error_control": True}
         ),
@@ -1821,8 +1820,7 @@ class TestSimulationInitialSocSensitivities:
         rtol = 100 * sim.solver.rtol / step
         for name, value in inputs.items():
             h = step * value
-            # a fresh simulation per solve, since a reused one warm-starts the
-            # initial state solve and its tolerance would enter the difference
+            # fresh simulations: a reused one warm-starts the initial state solve
             plus, minus = (
                 _initial_soc_simulation(inputs).solve(
                     [0, 600],
