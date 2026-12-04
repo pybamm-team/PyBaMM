@@ -154,30 +154,35 @@ class UnstructuredGrid:
     The cells of an unstructured mesh, optionally preceded by a 1D primary axis,
     for interpolating cell-centred values to arbitrary points.
 
-    Values are interpolated linearly along the primary axis, then linearly over
-    a Delaunay triangulation of the cell and boundary-face centroids. Points
+    Values are interpolated linearly along the primary axis, extrapolating out to
+    its bounds, then linearly over a Delaunay triangulation of the cell and boundary-face centroids. Points
     inside the domain but outside that triangulation take the nearest value.
 
     Parameters
     ----------
     mesh : :class:`pybamm.UnstructuredSubMesh`
         The mesh whose cells hold the values.
-    primary : tuple of (str, array_like), optional
-        The name and points of a 1D axis that comes before the mesh cells in
-        the values, e.g. ``("x", x_nodes)`` for an x-dependent variable on a
-        y-z mesh.
+    primary : tuple of (str, array_like) or (str, array_like, (float, float)), optional
+        The name, points and optionally ``(lower, upper)`` bounds of a 1D axis
+        that comes before the mesh cells in the values, e.g.
+        ``("x", x_nodes, (0, L))`` for an x-dependent variable on a y-z mesh.
+        The bounds default to the extent of the points.
     """
 
     def __init__(
         self,
         mesh: pybamm.UnstructuredSubMesh,
-        primary: tuple[str, npt.ArrayLike] | None = None,
+        primary: tuple[str, npt.ArrayLike]
+        | tuple[str, npt.ArrayLike, tuple[float, float]]
+        | None = None,
     ):
         self.mesh = mesh
         self.primary = None
         self.axis_names = list(mesh.axis_names)
         if primary is not None:
-            self.primary = (primary[0], np.asarray(primary[1], dtype=np.float64))
+            points = np.asarray(primary[1], dtype=np.float64)
+            bounds = primary[2] if len(primary) > 2 else (points.min(), points.max())
+            self.primary = (primary[0], points, bounds)
             self.axis_names.insert(0, primary[0])
         self._points = None
         self._boundary_owners = None
@@ -214,7 +219,8 @@ class UnstructuredGrid:
         n_primary, remainder = divmod(size, mesh.npts)
         for points in (primary_mesh.nodes, primary_mesh.edges):
             if remainder == 0 and n_primary == len(points):
-                return cls(mesh, primary=(primary_name, points))
+                bounds = (primary_mesh.edges[0], primary_mesh.edges[-1])
+                return cls(mesh, primary=(primary_name, points, bounds))
         raise pybamm.ShapeError(
             f"{size} entries is not the primary mesh size times the unstructured "
             f"secondary mesh size ({mesh.npts})"
@@ -270,11 +276,10 @@ class UnstructuredGrid:
         if self.primary is not None:
             from scipy.interpolate import interp1d
 
-            name, points = self.primary
+            name, points, (lower, upper) = self.primary
             query = self._query_axis(queries.get(name), points)
-            values = interp1d(
-                points, values, axis=0, bounds_error=False, fill_value=fill_value
-            )(query)
+            values = interp1d(points, values, axis=0, fill_value="extrapolate")(query)
+            values[(query < lower) | (query > upper)] = fill_value
             n_primary_queries = len(query)
             values = np.moveaxis(values, 0, 1).reshape(self.mesh.npts, -1)
 
