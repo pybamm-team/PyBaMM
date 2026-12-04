@@ -24,7 +24,8 @@ class AlgebraicSolver(pybamm.BaseSolver):
         "lsq", least-squares minimization is used. The method for least-squares can be
         specified in the form "lsq_methodname"
     tol : float, optional
-        The tolerance for the solver (default is 1e-6).
+        Maximum absolute residual of each original algebraic equation
+        (default is 1e-6).
     extra_options : dict, optional
         Any options to pass to the rootfinder. Vary depending on which method is chosen.
         Please consult `SciPy documentation
@@ -209,7 +210,6 @@ class AlgebraicSolver(pybamm.BaseSolver):
                         else:
                             raise e from e
                     integration_time += timer.time()
-                    success |= sol.success
                 # Methods which use minimize are specified as either "minimize",
                 # which uses the default method, or with "minimize__methodname"
                 elif self.method.startswith("minimize"):
@@ -280,7 +280,8 @@ class AlgebraicSolver(pybamm.BaseSolver):
                     # it and use the norm of the residual instead
 
                 y0_alg = sol.x
-                success |= np.all(abs(sol.fun) < self.tol)
+                residual = root_fun(y0_alg)
+                success = np.all(abs(residual) < self.tol)
                 if success:
                     y_alg[:, idx] = y0_alg
                     break
@@ -289,7 +290,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
                     raise pybamm.SolverError(
                         "Could not find acceptable solution: solver terminated "
                         "unsuccessfully and maximum solution error "
-                        f"({np.max(abs(sol.fun))}) above tolerance ({self.tol})"
+                        f"({np.max(abs(residual))}) above tolerance ({self.tol})"
                     )
                 itr += 1
 

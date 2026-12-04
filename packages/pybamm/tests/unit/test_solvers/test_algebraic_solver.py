@@ -93,6 +93,43 @@ class TestAlgebraicSolver:
         ):
             solver._integrate(model, np.array([0]))
 
+    @pytest.mark.parametrize(
+        "method", ["lm", "lsq", "lsq__dogbox", "lsq__lm", "minimize"]
+    )
+    @pytest.mark.parametrize("convert_to_format", ["python", "casadi"])
+    def test_rejects_nonroot_original_residual(self, method, convert_to_format):
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        x = pybamm.Variable("x")
+        # No real root: the minimum residual is 5e-4, but its square is below tol.
+        model.algebraic = {x: x**2 + 0.0005}
+        model.initial_conditions = {x: 0.0}
+        solver = pybamm.AlgebraicSolver(method=method, tol=1e-6)
+
+        with pytest.raises(pybamm.SolverError, match="maximum solution error"):
+            solver.solve(model, [0])
+
+    def test_least_squares_rejects_stationary_nonroot(self):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        # Roots are 0.3 and 0.7; the guess 0.5 has zero derivative, not zero residual.
+        model.algebraic = {x: (x - 0.5) ** 2 - 0.04}
+        model.initial_conditions = {x: 0.5}
+
+        with pytest.raises(pybamm.SolverError, match="maximum solution error"):
+            pybamm.AlgebraicSolver("lsq", tol=1e-6).solve(model, [0])
+
+    @pytest.mark.parametrize("method", ["lm", "lsq", "minimize"])
+    def test_checks_every_original_residual(self, method):
+        model = pybamm.BaseModel()
+        x, y = pybamm.Variable("x"), pybamm.Variable("y")
+        # The first equation is solved exactly; only the second has no real root.
+        model.algebraic = {x: x - 1, y: y**2 + 0.0005}
+        model.initial_conditions = {x: 1.0, y: 0.0}
+
+        with pytest.raises(pybamm.SolverError, match="maximum solution error"):
+            pybamm.AlgebraicSolver(method, tol=1e-6).solve(model, [0])
+
     def test_with_jacobian(self):
         A = np.array([[4, 3], [1, -1]])
         b = np.array([0, 7])
@@ -214,6 +251,48 @@ class TestAlgebraicSolver:
             atol=1e-6,
         )
 
+    @pytest.mark.parametrize(
+        "stopping",
+        [pytest.param("gtol", id="gradient"), pytest.param("xtol", id="step")],
+    )
+    @pytest.mark.parametrize(
+        "has_root",
+        [pytest.param(True, id="root"), pytest.param(False, id="bounded-nonroot")],
+    )
+    def test_least_squares_stopping_requires_a_root(
+        self, stopping, has_root, monkeypatch
+    ):
+        # x = target is feasible at 0.75, but lies outside the bounds at 2.
+        # Either xtol or gtol may stop the optimizer without finding a root.
+        target = 0.75 if has_root else 2.0
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x", bounds=(0, 1))
+        model.algebraic = {x: x - target}
+        model.initial_conditions = {x: 0.5}
+        model.variables = {"x": x}
+        options = {}
+        if stopping == "xtol":
+            options["gtol"] = None
+            if not has_root:
+                options["xtol"] = 0.01
+        solver = pybamm.AlgebraicSolver("lsq", tol=1e-6, extra_options=options)
+        terminations = []
+        least_squares = optimize.least_squares
+
+        def record_termination(*args, **kwargs):
+            result = least_squares(*args, **kwargs)
+            terminations.append(result.message)
+            return result
+
+        monkeypatch.setattr(optimize, "least_squares", record_termination)
+        if has_root:
+            solution = solver.solve(model, [0])
+            assert float(solution["x"](0)) == pytest.approx(target, abs=solver.tol)
+        else:
+            with pytest.raises(pybamm.SolverError, match="maximum solution error"):
+                solver.solve(model, [0])
+        assert any(f"`{stopping}`" in message for message in terminations)
+
     def test_model_solver_minimize(self):
         # Create model
         model = pybamm.BaseModel()
@@ -313,16 +392,21 @@ class TestAlgebraicSolver:
 
     def test_model_solver_minimize_with_bounds(self):
         # Note: we need a better test case to test this functionality properly
-        # Create model
+        # The root at 3*pi/2 is flat and comfortably inside the bounds.
         model = pybamm.BaseModel()
         var1 = pybamm.Variable("var1", bounds=(0, 10))
         model.algebraic = {var1: pybamm.sin(var1) + 1}
         model.initial_conditions = {var1: pybamm.Scalar(3)}
         model.variables = {"var1": var1}
 
-        # Solve
-        solver = pybamm.AlgebraicSolver("minimize", tol=1e-16)
+        # tol checks the equation residual; ftol controls the squared objective.
+        # Tight ftol is needed to reach an equation residual below 1e-8.
+        solver = pybamm.AlgebraicSolver(
+            "minimize", tol=1e-8, extra_options={"ftol": 1e-16}
+        )
         solution = solver.solve(model)
+        residual = model.concatenated_algebraic.evaluate(t=0, y=solution.all_ys[0])
+        assert np.max(np.abs(residual)) < solver.tol
         np.testing.assert_allclose(
             model.get_processed_variable("var1").evaluate(t=None, y=solution.all_ys[0]),
             3 * np.pi / 2,
