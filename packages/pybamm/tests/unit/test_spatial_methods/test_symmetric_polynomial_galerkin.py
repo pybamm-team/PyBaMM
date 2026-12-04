@@ -90,7 +90,10 @@ class TestSymmetricPolynomialGalerkin:
                 evaluate(disc, pybamm.surf(c), c, y), RADIUS ** (2 * k), rtol=1e-12
             )
             np.testing.assert_allclose(
-                evaluate(disc, pybamm.boundary_value(c, "left"), c, y), 0, atol=1e-12
+                evaluate(disc, pybamm.boundary_value(c, "left"), c, y),
+                0,
+                # rounding scales with the polynomial's largest value, at the surface
+                atol=1e-12 * RADIUS ** (2 * k),
             )
 
     def test_surface_value_reads_only_the_surface_node(self):

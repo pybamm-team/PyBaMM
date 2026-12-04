@@ -1833,8 +1833,9 @@ class TestIDAKLUSolver:
         sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
         sol = sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
 
+        # two separate solves agree to the solver's tolerance
         np.testing.assert_allclose(
-            sol[var_name].data, sol_ref[var_name].data, rtol=1e-6, atol=1e-10
+            sol[var_name].data, sol_ref[var_name].data, rtol=solver.rtol, atol=1e-10
         )
         np.testing.assert_allclose(
             np.asarray(sol[var_name].sensitivities["Current function [A]"]),
