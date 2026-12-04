@@ -1698,8 +1698,9 @@ class TestIDAKLUSolver:
         }
 
         # construct model
+        # the flux on the electrolyte edges has structural zeros at the boundaries
         solver = pybamm.IDAKLUSolver(
-            output_variables=["Negative particle flux [mol.m-2.s-1]"],
+            output_variables=["Electrolyte flux [mol.m-2.s-1]"],
         )
         model = pybamm.lithium_ion.DFN()
         params = model.default_parameter_values
@@ -2470,7 +2471,9 @@ class TestIDAKLUSolver:
         assert hold.termination == "event: |dI/dt| < 1e-05 A/s [experiment]"
         t = hold.t
         current = hold["Current [A]"](t)
-        np.testing.assert_allclose(np.abs(np.gradient(current, t)[-1]), 1e-5, rtol=0.05)
+        # second order at the end point, where the last solver step can be long
+        slope = np.gradient(current, t, edge_order=2)[-1]
+        np.testing.assert_allclose(np.abs(slope), 1e-5, rtol=0.05)
 
     @pytest.mark.parametrize(
         ("output_variables", "options"),

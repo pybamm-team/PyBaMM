@@ -637,6 +637,11 @@ class SubMesh:
     def __init__(self):
         pass
 
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.npts + 1
+
     @classmethod
     def to_config(cls) -> dict:
         """Serialise this SubMesh class to a JSON-serialisable dict (for submesh_types)."""

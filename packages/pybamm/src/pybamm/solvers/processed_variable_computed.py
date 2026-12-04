@@ -124,7 +124,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         n = self.mesh.npts
         base_shape = self.base_eval_shape[0]
-        if base_shape in [n, n + 1]:
+        if base_shape in [n, self.mesh.n_edges]:
             return self.initialise_1D, 1
 
         first_dim_nodes = self.mesh.nodes
@@ -178,7 +178,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             values, grid = state["_interp_args"]
             # Saved as coordinates, so saved files do not depend on the grid's class
             if isinstance(grid, RectilinearGrid):
-                state["_interp_args"] = (values, grid.coords)
+                state["_interp_args"] = (values, {**grid.coords, **grid.bases})
         return state
 
     def __setstate__(self, state):
@@ -294,15 +294,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         elif entries.shape[0] == len(edges):
             space = edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        space, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self._entries = entries
@@ -329,9 +322,6 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         # assign attributes for reference
         pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
-
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
 
         # set up interpolation
         self._interp_args = (
@@ -363,21 +353,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             axis_swaps=[(0, 2), (0, 1)],
         )
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_pts, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -459,7 +436,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # set up interpolation

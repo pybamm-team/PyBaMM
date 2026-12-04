@@ -124,9 +124,25 @@ class TestNoWideRowEscapesTheSplit:
 
 
 class TestConstantEntriesCarryTheirWeight:
-    def test_a_dfn_proves_most_of_its_entries_constant(self):
-        stats, n_states = _stats_for_model(pybamm.lithium_ion.DFN())
-        assert stats["n_constant_entries"] > stats["nnz"] // 2
+    def test_a_dfn_proves_every_nonzero_constant_entry_constant(self):
+        built, rust_model = build_rust_model(pybamm.lithium_ion.DFN())
+        stats, n_states = rust_model.jacobian_stats(), built.len_rhs_and_alg
+        y0 = np.asarray(built.y0_list[0]).flatten()
+        rng = np.random.default_rng(0)
+        entries = []
+        for scale in [0, 0.05, 0.05, 0.05]:
+            y = y0 * (1 + scale * rng.standard_normal(n_states))
+            data = np.zeros(rust_model.nnz)
+            rust_model.assemble_jacobian_csc_into(
+                0.0, np.ascontiguousarray(y), 0.0, np.array([]), data
+            )
+            entries.append(data)
+        unchanged = np.all(np.array(entries) == entries[0], axis=0)
+        # an entry that moves with the state is never proven constant
+        assert stats["n_constant_entries"] <= np.count_nonzero(unchanged)
+        assert stats["n_constant_entries"] >= np.count_nonzero(
+            unchanged & (entries[0] != 0)
+        )
         assert stats["n_swept_columns"] < n_states
 
     def test_the_pouch_stops_colouring_against_its_constant_rows(self):

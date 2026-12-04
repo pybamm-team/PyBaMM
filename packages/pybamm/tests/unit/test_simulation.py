@@ -1,3 +1,4 @@
+import itertools
 import os
 
 import numpy as np
@@ -1811,8 +1812,8 @@ class TestSimulationInitialSocSensitivities:
             for var in variables
             for name in inputs
         }
-        for name, value in inputs.items():
-            h = 1e-5 * value
+
+        def central_difference(name, value, h):
             plus, minus = (
                 sim.solve(
                     [0, 600],
@@ -1822,14 +1823,28 @@ class TestSimulationInitialSocSensitivities:
                 )
                 for sign in [1, -1]
             )
+            return {var: (plus[var](t) - minus[var](t)) / (2 * h) for var in variables}
+
+        for name, value in inputs.items():
+            # small steps amplify solver noise and large ones add truncation error, so
+            # use the neighbouring pair of steps that agree best
+            differences = [
+                central_difference(name, value, step * value)
+                for step in [1e-6, 1e-5, 1e-4, 1e-3]
+            ]
             for var in variables:
-                finite_difference = (plus[var](t) - minus[var](t)) / (2 * h)
+                gaps = [
+                    np.max(np.abs(coarse[var] - fine[var]))
+                    for fine, coarse in itertools.pairwise(differences)
+                ]
+                best = int(np.argmin(gaps))
+                finite_difference = differences[best][var]
                 scale = np.max(np.abs(finite_difference))
                 np.testing.assert_allclose(
                     sensitivities[var, name],
                     finite_difference,
                     rtol=1e-6,
-                    atol=1e-6 * scale + 1e-12,
+                    atol=1e-6 * scale + gaps[best] + 1e-12,
                 )
 
     def test_multiple_input_sets(self):
