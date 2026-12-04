@@ -39,3 +39,16 @@ class TestPlotThermalComponents:
         sol = sim.solve([0, 3600])
         with pytest.raises(NotImplementedError):
             pybamm.plot_thermal_components(sol)
+
+    def test_plot_without_solution(self):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM({"thermal": "lumped"}))
+        with pytest.raises(
+            ValueError, match=r"The simulation has not been solved yet."
+        ):
+            pybamm.plot_thermal_components(sim, show_plot=False)
+
+    def test_plot_with_invalid_input(self):
+        with pytest.raises(
+            TypeError, match=r"pybamm.Solution or pybamm.Simulation, not str"
+        ):
+            pybamm.plot_thermal_components("not a solution", show_plot=False)

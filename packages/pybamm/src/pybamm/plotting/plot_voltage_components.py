@@ -43,8 +43,15 @@ def plot_voltage_components(
     # Check if the input is a Simulation and extract Solution
     if isinstance(input_data, BaseSimulation):
         solution = input_data.solution
+        if solution is None:
+            raise ValueError("The simulation has not been solved yet.")
     elif isinstance(input_data, Solution):
         solution = input_data
+    else:
+        raise TypeError(
+            "input_data must be a pybamm.Solution or pybamm.Simulation, "
+            f"not {type(input_data).__name__}"
+        )
 
     # Remove phase name if the electrode is not composite
     electrode_phases = list(electrode_phases)

@@ -40,8 +40,15 @@ def plot_thermal_components(
     # Check if the input is a Simulation and extract Solution
     if isinstance(input_data, BaseSimulation):
         solution = input_data.solution
+        if solution is None:
+            raise ValueError("The simulation has not been solved yet.")
     elif isinstance(input_data, Solution):
         solution = input_data
+    else:
+        raise TypeError(
+            "input_data must be a pybamm.Solution or pybamm.Simulation, "
+            f"not {type(input_data).__name__}"
+        )
     plt = import_optional_dependency("matplotlib.pyplot")
 
     # Set a default value for alpha, the opacity
