@@ -75,9 +75,7 @@ class TestSimulation:
 
         assert len(sim.built_model.rhs) == 1
         for name in ["q", "q alias"]:
-            np.testing.assert_allclose(
-                sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3
-            )
+            np.testing.assert_allclose(sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3)
 
     def test_solve_remove_independent_variables_from_rhs_hold_step(self):
         experiment = pybamm.Experiment(["Hold at 4.1V for 10 minutes"])
