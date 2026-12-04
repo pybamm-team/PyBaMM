@@ -6,12 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use numpy::ndarray::{Array2, ShapeBuilder};
-use numpy::{
-    AllowTypeChange, PyArray1, PyArray2, PyArrayLike1, PyArrayMethods, PyReadonlyArray1,
-    PyReadonlyArray2,
-};
-use pyo3::exceptions::PyValueError;
+use numpy::{PyArray1, PyArray2};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
@@ -22,10 +17,12 @@ use pybamm_core::{
     tangent_wrt_states,
 };
 
-use crate::arrays;
+use crate::arrays::{RealMatrix, RealOutput, RealVector, column_major};
+use crate::errors::{BindingResult, InvalidInputError};
 use crate::expr::ExprGraph;
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
+use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// Target working-set size (~1 MiB) for a lane-batched trajectory tile.
@@ -59,7 +56,7 @@ impl OutputLayout {
     /// Pair each output name with its length, refusing lengths that don't sum to `output_len`.
     fn new(names: Vec<String>, lens: Vec<usize>, output_len: usize) -> PyResult<Self> {
         if names.len() != lens.len() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "output layout: {} name(s) but {} length(s)",
                 names.len(),
                 lens.len()
@@ -70,12 +67,12 @@ impl OutputLayout {
             .iter()
             .try_fold(0_usize, |sum, &len| sum.checked_add(len))
         else {
-            return Err(PyValueError::new_err(
+            return Err(InvalidInputError::new_err(
                 "output layout: the declared lengths overflow",
             ));
         };
         if total != output_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "output layout: the declared lengths tile {total} value(s) but the \
                  compiled tape produces {output_len}"
             )));
@@ -134,12 +131,7 @@ impl CompiledFunction {
         n_states_override: Option<usize>,
         vp_len: Option<usize>,
     ) -> PyResult<Self> {
-        let g = graph.try_borrow(py).map_err(|_| {
-            PyValueError::new_err(format!(
-                "{}: graph borrow conflict while compiling",
-                name.as_deref().unwrap_or("<anonymous>")
-            ))
-        })?;
+        let g = graph.get().read(py)?;
         // Scan before simplifying, which can shrink the reachable state extent.
         let reads = ReadExtents::scan(g.arena(), root);
         let n_states = resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
@@ -179,9 +171,7 @@ impl CompiledFunction {
         n_states_override: Option<usize>,
     ) -> PyResult<Self> {
         let (root, lens) = {
-            let mut g = graph
-                .try_borrow_mut(py)
-                .map_err(|_| PyValueError::new_err("compile_outputs: graph borrow conflict"))?;
+            let mut g = graph.get().write(py)?;
             // Checked before the concat exists, so a refused call leaves the graph as it was.
             let reads = ReadExtents::scan_all(g.arena(), ids.iter().copied());
             resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
@@ -189,6 +179,7 @@ impl CompiledFunction {
             let root = g.concat_of(&ids);
             // The concat tape only reports the total length; one size pass covers every output.
             let sizes = infer_sizes(g.arena(), &g.arena().topological_order(root));
+            drop(g);
             (root, ids.iter().map(|id| sizes[id.index()]).collect())
         };
         let mut this = Self::build(py, graph, root, name, n_states_override, None)?;
@@ -205,14 +196,7 @@ impl CompiledFunction {
         root: NodeId,
         metadata: FunctionMetadata,
     ) -> PyResult<Self> {
-        let reads = graph
-            .try_borrow(py)
-            .map(|g| ReadExtents::scan(g.arena(), root))
-            .map_err(|_| {
-                PyValueError::new_err(
-                    "from_shared: graph borrow conflict while preparing bundle view",
-                )
-            })?;
+        let reads = ReadExtents::scan(graph.get().read(py)?.arena(), root);
         // Bundle views carry the full system width, which must cover what the root reads.
         resolve_n_states(
             reads.n_states(),
@@ -236,6 +220,7 @@ impl CompiledFunction {
     /// Evaluate at one point into `out`, after checking every argument's length.
     fn eval_inner(
         &self,
+        py: Python<'_>,
         t: f64,
         y: &[f64],
         p: &[f64],
@@ -250,17 +235,20 @@ impl CompiledFunction {
                     .metadata
                     .check_len("y_dot", yd.len(), self.metadata.n_states)?,
                 None => {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(InvalidInputError::new_err(format!(
                         "{}: expression uses y_dot; pass y_dot=",
                         self.metadata.display_name()
                     )));
                 },
             }
         }
-        let mut scratch = self.pool.acquire_buffer(self.expr.scratch_len());
-        self.expr
-            .eval_into(&mut scratch, t, y, y_dot.unwrap_or(&[]), p, out);
-        self.pool.release(scratch);
+        let slots = self.expr.scratch_len();
+        release::detach_if_long(py, slots, || {
+            let mut scratch = self.pool.acquire_buffer(slots);
+            self.expr
+                .eval_into(&mut scratch, t, y, y_dot.unwrap_or(&[]), p, out);
+            self.pool.release(scratch);
+        });
         Ok(())
     }
 
@@ -271,7 +259,7 @@ impl CompiledFunction {
             DiffTarget::Params => &self.tangent_p,
         };
         cell.get_or_try_init(py, || {
-            let source = self.source(py, "tangent derivation")?;
+            let source = self.source(py)?;
             let rewrite: fn(&mut Arena, NodeId) -> NodeId = match wrt {
                 DiffTarget::States => tangent_wrt_states,
                 DiffTarget::Params => tangent_wrt_params,
@@ -293,13 +281,8 @@ impl CompiledFunction {
     /// Re-simplifying it, as the primal tape was, keeps each derivative in step with the
     /// primal. That repeats work once per derivative, rather than holding the simplified
     /// graph for the function's lifetime.
-    fn source(&self, py: Python<'_>, during: &str) -> PyResult<Dag> {
-        let g = self.graph.try_borrow(py).map_err(|_| {
-            PyValueError::new_err(format!(
-                "{}: graph borrow conflict during {during}",
-                self.metadata.display_name()
-            ))
-        })?;
+    fn source(&self, py: Python<'_>) -> PyResult<Dag> {
+        let g = self.graph.get().read(py)?;
         Ok(dce(DagRef::new(g.arena(), self.root)))
     }
 
@@ -308,7 +291,7 @@ impl CompiledFunction {
         match wrt {
             "y" => Ok(DiffTarget::States),
             "p" => Ok(DiffTarget::Params),
-            other => Err(PyValueError::new_err(format!(
+            other => Err(InvalidInputError::new_err(format!(
                 "{}: wrt must be 'y' or 'p', got {other:?}",
                 self.metadata.display_name()
             ))),
@@ -323,14 +306,15 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let packed = self.metadata.extract_p(p)?;
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
         let mut out = vec![0.0; self.metadata.output_len];
-        let y_dot = y_dot.as_ref().map(arrays::values);
-        self.eval_inner(t, &arrays::values(&y), &packed, y_dot.as_deref(), &mut out)?;
+        let y_dot = y_dot.as_ref().map(RealVector::values);
+        self.eval_inner(py, t, &y.values(), &packed, y_dot.as_deref(), &mut out)?;
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -340,9 +324,9 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         self.__call__(py, t, y, p, y_dot)
     }
@@ -351,31 +335,20 @@ impl CompiledFunction {
     #[pyo3(signature = (t, y, p, out, y_dot = None))]
     fn eval_into(
         &self,
+        py: Python<'_>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        out: &Bound<'_, PyArray1<f64>>,
-        y_dot: Option<PyReadonlyArray1<'_, f64>>,
+        mut out: RealOutput<'_>,
+        y_dot: Option<RealVector<'_>>,
     ) -> PyResult<()> {
-        // Fails when `out` is read-only or overlaps `y` or `y_dot`, which are already borrowed
-        let mut out = out.try_readwrite().map_err(|err| {
-            PyValueError::new_err(format!(
-                "{}: out must be a writeable array that shares no memory with y, p or \
-                 y_dot ({err})",
-                self.metadata.display_name()
-            ))
-        })?;
-        let packed = self.metadata.extract_p(p)?;
-        let out_slice = out.as_slice_mut().map_err(|_| {
-            PyValueError::new_err(format!(
-                "{}: out must be contiguous",
-                self.metadata.display_name()
-            ))
-        })?;
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let out = out.values()?;
         self.metadata
-            .check_len("out", out_slice.len(), self.metadata.output_len)?;
-        let y_dot = y_dot.as_ref().map(arrays::values);
-        self.eval_inner(t, &arrays::values(&y), &packed, y_dot.as_deref(), out_slice)
+            .check_len("out", out.len(), self.metadata.output_len)?;
+        let y_dot = y_dot.as_ref().map(RealVector::values);
+        self.eval_inner(py, t, &y.values(), &packed, y_dot.as_deref(), out)
     }
 
     /// Pack a {name: value} mapping into the stacked input layout.
@@ -424,7 +397,7 @@ impl CompiledFunction {
     /// One view (not a copy) per declared output, sliced along the leading axis.
     fn split<'py>(&self, values: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let Some(layout) = self.layout.as_ref() else {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: split needs named outputs; this function was compiled from a \
                  single expression",
                 self.metadata.display_name()
@@ -435,14 +408,14 @@ impl CompiledFunction {
             .and_then(|shape| shape.get_item(0))
             .and_then(|rows| rows.extract())
             .map_err(|_| {
-                PyValueError::new_err(format!(
+                InvalidInputError::new_err(format!(
                     "{}: split expects an array with a leading axis of {} row(s)",
                     self.metadata.display_name(),
                     self.metadata.output_len
                 ))
             })?;
         if n_rows != self.metadata.output_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: split expects {} row(s), got {}",
                 self.metadata.display_name(),
                 self.metadata.output_len,
@@ -498,51 +471,58 @@ impl CompiledFunction {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
-        vy: PyReadonlyArray1<'_, f64>,
-        vp: Option<PyReadonlyArray1<'_, f64>>,
+        vy: RealVector<'_>,
+        vp: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         self.metadata.reject_y_dot("jvp")?;
-        let packed = self.metadata.extract_p(p)?;
-        let (y, vy) = (arrays::values(&y), arrays::values(&vy));
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let (y, vy) = (y.values(), vy.values());
         self.metadata
             .check_len("y", y.len(), self.metadata.n_states)?;
         self.metadata
             .check_len("vy", vy.len(), self.metadata.n_states)?;
-        let vp = vp.as_ref().map(arrays::values);
+        let vp = vp.as_ref().map(RealVector::values);
         let vp = vp.as_deref();
         if let Some(vp) = vp {
             self.metadata.check_vp(vp.len())?;
         }
 
         let ty = self.tangent_entry(py, DiffTarget::States)?;
-        let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
-        let tangent = TangentInputs {
-            dy: Some(&*vy),
-            dp: None,
-        };
-        let mut out: Vec<f64> = ty
-            .expr
-            .eval_with_tangent(&mut scratch, t, &y, &[], &packed, &tangent)
-            .to_vec();
-        ty.pool.release(scratch);
-
-        if let Some(vp) = vp {
-            let tp = self.tangent_entry(py, DiffTarget::Params)?;
-            let mut scratch_p = tp.pool.acquire_buffer(tp.expr.scratch_len());
-            let tangent_p = TangentInputs {
-                dy: None,
-                dp: Some(vp),
+        let tp = vp
+            .map(|_| self.tangent_entry(py, DiffTarget::Params))
+            .transpose()?;
+        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
+        let out = release::detach_if_long(py, slots, || {
+            let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
+            let tangent = TangentInputs {
+                dy: Some(&*vy),
+                dp: None,
             };
-            let contrib =
-                tp.expr
-                    .eval_with_tangent(&mut scratch_p, t, &y, &[], &packed, &tangent_p);
-            for (o, c) in out.iter_mut().zip(contrib) {
-                *o += *c;
+            let mut out: Vec<f64> = ty
+                .expr
+                .eval_with_tangent(&mut scratch, t, &y, &[], &packed, &tangent)
+                .to_vec();
+            ty.pool.release(scratch);
+
+            if let (Some(tp), Some(vp)) = (tp, vp) {
+                let mut scratch_p = tp.pool.acquire_buffer(tp.expr.scratch_len());
+                let tangent_p = TangentInputs {
+                    dy: None,
+                    dp: Some(vp),
+                };
+                let contrib =
+                    tp.expr
+                        .eval_with_tangent(&mut scratch_p, t, &y, &[], &packed, &tangent_p);
+                for (o, c) in out.iter_mut().zip(contrib) {
+                    *o += *c;
+                }
+                tp.pool.release(scratch_p);
             }
-            tp.pool.release(scratch_p);
-        }
+            out
+        });
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -556,7 +536,7 @@ impl CompiledFunction {
             DiffTarget::Params => &self.jac_p,
         };
         cell.get_or_try_init(py, || {
-            let source = self.source(py, "jacobian derivation")?;
+            let source = self.source(py)?;
             let n_rows = self.metadata.output_len;
             let data = py.detach(|| {
                 let simplified = simplify_pipeline(source);
@@ -585,29 +565,28 @@ impl CompiledFunction {
     fn eval_trajectory<'py>(
         &self,
         py: Python<'py>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        y_traj: PyReadonlyArray2<'_, f64>,
+        ts: RealVector<'_>,
+        y_traj: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("eval_trajectory")?;
-        let packed = self.metadata.extract_p(p)?;
-        let ts = arrays::values(&ts);
-        let y_view = y_traj.as_array();
-        let (n_rows, n_t) = y_view.dim();
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let ts = ts.values();
+        let (n_rows, n_t) = y_traj.shape();
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
-        let y_cols = arrays::columns(&y_view);
+        let y_cols = y_traj.columns();
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
-        let out = py
-            .detach(|| {
-                eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
-                    let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
-                    expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
-                })
+        let out = release::detach_if_long(py, expr.scratch_len().saturating_mul(n_t), || {
+            eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
+                let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
+                expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
             })
-            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        })
+        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_t))
     }
 
@@ -619,32 +598,32 @@ impl CompiledFunction {
     fn jvp_trajectory<'py>(
         &self,
         py: Python<'py>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        y_traj: PyReadonlyArray2<'_, f64>,
+        ts: RealVector<'_>,
+        y_traj: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
-        vy_traj: PyReadonlyArray2<'_, f64>,
-        vp: Option<PyReadonlyArray1<'_, f64>>,
+        vy_traj: RealMatrix<'_>,
+        vp: Option<RealVector<'_>>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("jvp_trajectory")?;
-        let packed = self.metadata.extract_p(p)?;
-        let vp = vp.as_ref().map(arrays::values);
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let vp = vp.as_ref().map(RealVector::values);
         let vp = vp.as_deref();
         if let Some(vp) = vp {
             self.metadata.check_vp(vp.len())?;
         }
-        let ts = arrays::values(&ts);
-        let (y_view, vy_view) = (y_traj.as_array(), vy_traj.as_array());
-        let (n_rows, n_t) = y_view.dim();
+        let ts = ts.values();
+        let (n_rows, n_t) = y_traj.shape();
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
-        if vy_view.dim() != (n_rows, n_t) {
-            return Err(PyValueError::new_err(format!(
+        if vy_traj.shape() != (n_rows, n_t) {
+            return Err(InvalidInputError::new_err(format!(
                 "{}: vy_traj shape must be (n_states, n_t) = ({n_rows}, {n_t}), got {:?}",
                 self.metadata.display_name(),
-                vy_view.dim()
+                vy_traj.shape()
             )));
         }
-        let (y_cols, vy_cols) = (arrays::columns(&y_view), arrays::columns(&vy_view));
+        let (y_cols, vy_cols) = (y_traj.columns(), vy_traj.columns());
 
         let ty = self.tangent_entry(py, DiffTarget::States)?;
         let tp = vp
@@ -655,7 +634,8 @@ impl CompiledFunction {
         let mut out = vec![0.0_f64; out_len * n_t];
         let mut scratch_y = ty.pool.acquire_buffer(ty.expr.scratch_len());
         let mut scratch_p = tp.map(|t| t.pool.acquire_buffer(t.expr.scratch_len()));
-        py.detach(|| {
+        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
+        release::detach_if_long(py, slots.saturating_mul(n_t), || {
             for (j, &t) in ts.iter().enumerate() {
                 let y = column(&y_cols, n_rows, j);
                 let dst = &mut out[j * out_len..(j + 1) * out_len];
@@ -698,60 +678,62 @@ impl CompiledFunction {
     fn eval_trajectory_hermite<'py>(
         &self,
         py: Python<'py>,
-        t_query: PyArrayLike1<'_, f64, AllowTypeChange>,
-        ts: PyArrayLike1<'_, f64, AllowTypeChange>,
-        ys: PyReadonlyArray2<'_, f64>,
-        yps: PyReadonlyArray2<'_, f64>,
+        t_query: RealVector<'_>,
+        ts: RealVector<'_>,
+        ys: RealMatrix<'_>,
+        yps: RealMatrix<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         self.metadata.reject_y_dot("eval_trajectory_hermite")?;
-        let packed = self.metadata.extract_p(p)?;
-        let (t_query, ts) = (arrays::values(&t_query), arrays::values(&ts));
-        let (y_view, yp_view) = (ys.as_array(), yps.as_array());
-        let (n_rows, n_knots) = y_view.dim();
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let (t_query, ts) = (t_query.values(), ts.values());
+        let (n_rows, n_knots) = ys.shape();
         self.metadata
             .check_trajectory("ys", n_rows, n_knots, ts.len())?;
-        if yp_view.dim() != (n_rows, n_knots) {
-            return Err(PyValueError::new_err(format!(
+        if yps.shape() != (n_rows, n_knots) {
+            return Err(InvalidInputError::new_err(format!(
                 "{}: yps shape must equal ys shape ({n_rows}, {n_knots}), got {:?}",
                 self.metadata.display_name(),
-                yp_view.dim()
+                yps.shape()
             )));
         }
         self.metadata.check_knots(&ts)?;
-        let (y_cols, yp_cols) = (arrays::columns(&y_view), arrays::columns(&yp_view));
+        let (y_cols, yp_cols) = (ys.columns(), yps.columns());
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
         let n_query = t_query.len();
         // Reconstructed state columns for one tile, (n_states, k) F-contiguous.
         let mut states = Vec::with_capacity(n_rows * lane_tile(expr.scratch_len()).min(n_query));
-        let out = py
-            .detach(|| {
-                eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
-                    states.clear();
-                    for &t in &t_query[lanes.clone()] {
-                        let i = locate_interval(&ts, t);
-                        let h = ts[i + 1] - ts[i];
-                        let s = (t - ts[i]) / h;
-                        let (s2, s3) = (s * s, s * s * s);
-                        // cubic-Hermite basis; derivative terms scaled by the step h
-                        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
-                        let h10 = s3 - 2.0 * s2 + s;
-                        let h01 = -2.0 * s3 + 3.0 * s2;
-                        let h11 = s3 - s2;
-                        let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
-                        let (yp0, yp1) =
-                            (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
-                        states.extend((0..n_rows).map(|m| {
+        // Each query also rebuilds a state column, work the tape's slots do not count.
+        let slots = expr.scratch_len().saturating_add(n_rows);
+        let out = release::detach_if_long(py, slots.saturating_mul(n_query), || {
+            eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
+                states.clear();
+                for &t in &t_query[lanes.clone()] {
+                    let i = locate_interval(&ts, t);
+                    let h = ts[i + 1] - ts[i];
+                    let s = (t - ts[i]) / h;
+                    let (s2, s3) = (s * s, s * s * s);
+                    // cubic-Hermite basis; derivative terms scaled by the step h
+                    let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+                    let h10 = s3 - 2.0 * s2 + s;
+                    let h01 = -2.0 * s3 + 3.0 * s2;
+                    let h11 = s3 - s2;
+                    let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
+                    let (yp0, yp1) = (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
+                    states.extend(
+                        (0..n_rows).map(|m| {
                             h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m]
-                        }));
-                    }
-                    let k = lanes.len();
-                    expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
-                })
+                        }),
+                    );
+                }
+                let k = lanes.len();
+                expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
             })
-            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        })
+        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
         column_major(py, out, (out_len, n_query))
     }
 
@@ -798,11 +780,9 @@ impl CompiledFunction {
         vp_len: usize,
         output_names: Option<Vec<String>>,
         output_lens: Option<Vec<usize>>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let root = {
-            let g = graph
-                .try_borrow(py)
-                .map_err(|_| PyValueError::new_err("_rebuild: graph borrow conflict"))?;
+            let g = graph.get().read(py)?;
             let root = g.checked_root(root)?;
             g.check_supported([root])?;
             root
@@ -814,9 +794,10 @@ impl CompiledFunction {
             },
             (None, None) => None,
             _ => {
-                return Err(PyValueError::new_err(
+                return Err(InvalidInputError::new_err(
                     "_rebuild: output_names and output_lens must be given together",
-                ));
+                )
+                .into());
             },
         };
         Ok(this)
@@ -885,17 +866,6 @@ fn eval_tiled(
     Ok(out)
 }
 
-/// `values` as an `(n_rows, n_cols)` F-contiguous array.
-fn column_major(
-    py: Python<'_>,
-    values: Vec<f64>,
-    (n_rows, n_cols): (usize, usize),
-) -> PyResult<Bound<'_, PyArray2<f64>>> {
-    let array = Array2::from_shape_vec((n_rows, n_cols).f(), values)
-        .map_err(|err| PyValueError::new_err(format!("trajectory shape error: {err}")))?;
-    Ok(PyArray2::from_owned_array(py, array))
-}
-
 /// Column `j` of the column-major `columns`, each `n_rows` long.
 fn column(columns: &[f64], n_rows: usize, j: usize) -> &[f64] {
     &columns[j * n_rows..(j + 1) * n_rows]
@@ -916,8 +886,9 @@ fn resolve_n_states(
     requested: Option<usize>,
     name: Option<&str>,
 ) -> PyResult<usize> {
-    pybamm_core::resolve_state_count(requested, scanned)
-        .map_err(|err| PyValueError::new_err(format!("{}: {err}", name.unwrap_or("<anonymous>"))))
+    pybamm_core::resolve_state_count(requested, scanned).map_err(|err| {
+        InvalidInputError::new_err(format!("{}: {err}", name.unwrap_or("<anonymous>")))
+    })
 }
 
 #[cfg(test)]

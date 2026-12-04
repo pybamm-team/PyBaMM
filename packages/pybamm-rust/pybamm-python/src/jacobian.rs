@@ -5,16 +5,17 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
 
 use pybamm_core::{DiffTarget, JacobianData, JacobianScratch};
 
-use crate::arrays;
+use crate::arrays::RealVector;
+use crate::errors::InvalidInputError;
 use crate::function_metadata::FunctionMetadata;
+use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// `scipy.sparse.csc_matrix`, imported on first assembly rather than on every one.
@@ -28,6 +29,8 @@ pub struct CompiledJacobian {
     /// CSC pattern as int32, the index type scipy adopts without converting.
     indptr: Box<[i32]>,
     indices: Box<[i32]>,
+    /// Tape slots one assembly writes, which decides whether it releases the GIL.
+    slots: usize,
 }
 
 impl std::fmt::Debug for CompiledJacobian {
@@ -41,12 +44,18 @@ impl std::fmt::Debug for CompiledJacobian {
     }
 }
 
+/// Tape slots one assembly of `data` writes: its widest tape, swept once per colour.
+pub fn assembly_slots(data: &JacobianData) -> usize {
+    data.max_scratch_len()
+        .saturating_mul(data.n_colors().max(1))
+}
+
 fn to_i32(values: &[usize]) -> PyResult<Box<[i32]>> {
     values
         .iter()
         .map(|&x| {
             i32::try_from(x).map_err(|_| {
-                PyValueError::new_err("jacobian pattern exceeds the int32 index range")
+                InvalidInputError::new_err("jacobian pattern exceeds the int32 index range")
             })
         })
         .collect()
@@ -58,6 +67,7 @@ impl CompiledJacobian {
             scratch_pool: ScratchPool::default(),
             indptr: to_i32(data.csc().colptr())?,
             indices: to_i32(data.csc().rowind())?,
+            slots: assembly_slots(&data),
             data,
             metadata,
         })
@@ -71,11 +81,12 @@ impl CompiledJacobian {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let packed = self.metadata.extract_p(p)?;
-        let y = arrays::values(&y);
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let y = y.values();
         self.metadata
             .check_len("y", y.len(), self.metadata.n_states)?;
 
@@ -84,7 +95,7 @@ impl CompiledJacobian {
             .scratch_pool
             .acquire(|| JacobianScratch::new(&self.data));
         let data = &self.data;
-        py.detach(|| {
+        release::detach_if_long(py, self.slots, || {
             data.assemble_into(
                 &mut scratch,
                 data.layout(),

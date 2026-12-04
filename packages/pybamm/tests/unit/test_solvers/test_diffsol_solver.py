@@ -1,11 +1,17 @@
 """General ``DiffsolSolver`` behaviour on small models."""
 
+import _thread
+import concurrent.futures
+import contextlib
 import multiprocessing
 import pickle
 import re
+import signal
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -686,6 +692,12 @@ class TestDiffsolSolverOptions:
         now = (solver._rust_model, solver._prepared_solver, solver._output_assembly)
         assert all(got is want for got, want in zip(now, kept, strict=True))
 
+    @pytest.mark.parametrize("rtol", ["tight", None])
+    def test_a_relative_tolerance_that_is_no_number_is_rejected(self, rtol):
+        solver = pybamm.DiffsolSolver(rtol=rtol)
+        with pytest.raises(pybamm.SolverError, match=r"rtol must be a number"):
+            solver.solve(_decay_model(), np.linspace(0, 1, 5))
+
 
 def _solve_both_ways(inputs_list, num_threads, t_eval, with_event=True):
     """The same sweep solved at ``num_threads`` and serially."""
@@ -718,6 +730,18 @@ class TestDiffsolNumThreads:
     @staticmethod
     def _sweep(n):
         return [{"k": 0.3 * (i + 1)} for i in range(n)]
+
+    def test_a_batch_that_cannot_start_raises_a_solver_error(self):
+        class NoPool:
+            def solve_batch(self, *args, **kwargs):
+                raise pybamm.rust.IntegrationError("could not build a rayon pool")
+
+        model = _decay_model(with_input=True)
+        solver = pybamm.DiffsolSolver(options={"num_threads": 2})
+        solver.solve(model, [0, 1], inputs=self._sweep(2))
+        solver._prepared_solver = NoPool()
+        with pytest.raises(pybamm.SolverError, match=r"could not build a rayon pool"):
+            solver.solve(model, [0, 1], inputs=self._sweep(2))
 
     @pytest.mark.parametrize("num_threads", [1, 2, 8])
     @pytest.mark.parametrize("with_event", [False, True])
@@ -965,6 +989,20 @@ class TestDiffsolUnsupportedModels:
 
         with pytest.raises(NotImplementedError, match=r"use pybamm\.IDAKLUSolver"):
             pybamm.DiffsolSolver().solve(model, np.linspace(0, 1, 5))
+
+    def test_an_expression_the_rust_core_refuses_keeps_its_class(self):
+        model = pybamm.BaseModel()
+        v = pybamm.Variable("v")
+        k = pybamm.InputParameter("k")
+        # Python lowers the product, but the core takes only a constant matrix on the left
+        model.rhs = {v: -((k * pybamm.Matrix([[1.0]])) @ v)}
+        model.initial_conditions = {v: 1.0}
+        pybamm.Discretisation().process_model(model)
+
+        with pytest.raises(
+            pybamm.rust.UnsupportedExpressionError, match=r"use pybamm\.IDAKLUSolver"
+        ):
+            pybamm.DiffsolSolver().solve(model, [0, 1], inputs={"k": 1.0})
 
 
 class TestDiffsolSensitivityConfigErrors:
@@ -1234,6 +1272,10 @@ class TestDiffsolTimeDiscontinuities:
         )
 
 
+# The native solver's ``t_stop`` when a solve has no discontinuity to stop at
+_NO_STOPS = np.array([], dtype=np.float64)
+
+
 def _native_prepared_solver(with_sens=False):
     """``dy/dt = -k*y`` natively, with two outputs against its single state."""
     from pybamm.rust import CompiledModel, ExprGraph, PreparedSolver
@@ -1256,11 +1298,10 @@ def _native_prepared_solver(with_sens=False):
 
 class TestNativeSolveRequest:
     _T_EVAL = np.linspace(0.0, 1.0, 11)
-    _NO_STOPS = np.array([], dtype=np.float64)
 
     def _solve(self, solver, **flags):
         return solver.solve(
-            self._T_EVAL, self._NO_STOPS, np.array([1.0]), np.array([1.0]), **flags
+            self._T_EVAL, _NO_STOPS, np.array([1.0]), np.array([1.0]), **flags
         )
 
     def test_the_row_space_follows_the_outputs_flag(self):
@@ -1295,7 +1336,7 @@ class TestNativeSolveRequest:
 
         results = solver.solve_batch(
             self._T_EVAL,
-            self._NO_STOPS,
+            _NO_STOPS,
             np.ones((len(rates), 1)),
             np.array(rates).reshape(-1, 1),
             1,
@@ -1307,7 +1348,7 @@ class TestNativeSolveRequest:
         for i, (result, rate) in enumerate(zip(results, rates, strict=True)):
             serial = solver.solve(
                 self._T_EVAL,
-                self._NO_STOPS,
+                _NO_STOPS,
                 np.array([1.0]),
                 np.array([rate]),
                 outputs=True,
@@ -1318,6 +1359,127 @@ class TestNativeSolveRequest:
             np.testing.assert_array_equal(
                 result.yS[0], serial.yS[0], err_msg=f"set {i} sensitivities"
             )
+
+
+def _two_state_model():
+    """``dy_i/dt = -k_i * y_i`` for two states, each with its own rate input."""
+    from pybamm.rust import CompiledModel, ExprGraph
+
+    g = ExprGraph()
+    y = g.state_vector(0, 2)
+    rates = g.concat([g.input_parameter("k0"), g.input_parameter("k1")])
+    return CompiledModel.from_expr(
+        g,
+        g.mul(g.mul(g.scalar(-1.0), rates), y),
+        np.ones(2),
+        np.arange(3),
+        np.arange(2),
+    )
+
+
+def _two_state_prepared_solver():
+    from pybamm.rust import PreparedSolver
+
+    return PreparedSolver(_two_state_model(), 1e-10, 1e-10)
+
+
+class TestNativeSolveOutcome:
+    _T_EVAL = np.linspace(0.0, 1.0, 11)
+
+    def _solve(self, solver, y0=None, inputs=None, **flags):
+        y0 = np.array([1.0, 2.0]) if y0 is None else np.asarray(y0, dtype=float)
+        inputs = (
+            np.array([0.5, 2.0]) if inputs is None else np.asarray(inputs, dtype=float)
+        )
+        return solver.solve(self._T_EVAL, _NO_STOPS, y0, inputs, **flags)
+
+    def test_every_read_returns_the_same_object(self):
+        result = self._solve(
+            _native_prepared_solver(with_sens=True), [1.0], [1.0], sensitivities=True
+        )
+        for name in ("t", "y", "y_start", "statistics", "yS", "yS_start"):
+            assert getattr(result, name) is getattr(result, name), name
+        assert isinstance(result.yS, tuple)
+        # Each array is a view of the solver's own buffer, which it keeps alive
+        assert result.y.flags.owndata is False
+        assert result.y.flags.f_contiguous
+
+    def test_array_likes_solve_like_float64_arrays(self):
+        solver = _two_state_prepared_solver()
+        expected = self._solve(solver)
+        result = solver.solve(
+            list(self._T_EVAL), [], [1, 2], np.array([0.5, 2.0], dtype=np.float32)
+        )
+        np.testing.assert_allclose(result.y, expected.y, rtol=1e-12)
+
+    @pytest.mark.parametrize("order", ["C", "F"])
+    def test_a_batch_reads_its_rows_in_either_memory_order(self, order):
+        solver = _two_state_prepared_solver()
+        y0 = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        inputs = np.array([[0.5, 1.0], [1.5, 2.0], [2.5, 3.0]])
+
+        results = solver.solve_batch(
+            self._T_EVAL,
+            _NO_STOPS,
+            np.asarray(y0, order=order),
+            np.asarray(inputs, order=order),
+            1,
+        )
+
+        for i, result in enumerate(results):
+            serial = self._solve(solver, y0[i], inputs[i])
+            np.testing.assert_array_equal(result.y, serial.y, err_msg=f"set {i}")
+
+    def test_threads_share_one_prepared_solver(self):
+        solver = _two_state_prepared_solver()
+        rates = [(0.1 * i, 0.2 * i) for i in range(1, 17)]
+        serial = [self._solve(solver, inputs=rate).y for rate in rates]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            threaded = list(
+                pool.map(lambda rate: self._solve(solver, inputs=rate), rates)
+            )
+
+        for i, result in enumerate(threaded):
+            np.testing.assert_array_equal(result.y, serial[i], err_msg=f"set {i}")
+            assert result.y is result.y
+
+
+class TestNativeAbsoluteTolerance:
+    @pytest.mark.parametrize(
+        "atol",
+        [1e-10, np.float32(1e-10), np.full(2, 1e-10), [1e-10, 1e-10]],
+        ids=["float", "NumPy scalar", "array", "list"],
+    )
+    def test_a_real_number_or_one_per_state_is_taken(self, atol):
+        from pybamm.rust import PreparedSolver
+
+        model = _two_state_model()
+        y0, inputs = np.array([1.0, 2.0]), np.array([0.5, 2.0])
+        t_eval = np.linspace(0.0, 1.0, 11)
+        expected = PreparedSolver(model, 1e-10, 1e-10).solve(
+            t_eval, _NO_STOPS, y0, inputs
+        )
+        result = PreparedSolver(model, 1e-10, atol).solve(t_eval, _NO_STOPS, y0, inputs)
+        np.testing.assert_allclose(result.y, expected.y, rtol=1e-8)
+
+    @pytest.mark.parametrize(
+        ("atol", "message"),
+        [
+            (np.array([1j, 1e-10]), r"dtype complex128"),
+            (np.full((2, 1), 1e-10), r"got a 2-D array of dtype float64"),
+            (
+                "tight",
+                r"expected a real number or a 1-D array of real numbers, got str",
+            ),
+        ],
+        ids=["complex", "2-D", "str"],
+    )
+    def test_anything_else_is_invalid_input(self, atol, message):
+        from pybamm.rust import InvalidInputError, PreparedSolver
+
+        with pytest.raises(InvalidInputError, match=message):
+            PreparedSolver(_two_state_model(), 1e-10, atol)
 
 
 def _structurally_singular_prepared_solver():
@@ -1340,27 +1502,157 @@ def _structurally_singular_prepared_solver():
     return PreparedSolver(model, 1e-6, 1e-6)
 
 
+def _oscillator_prepared_solver():
+    """``y'' = -w2 * y``, which a long span makes take seconds of tiny steps."""
+    from pybamm.rust import (
+        CompiledModel,
+        ExprGraph,
+        PreparedSolver,
+        default_solver_options,
+    )
+
+    g = ExprGraph()
+    y, dy = g.state_vector(0, 1), g.state_vector(1, 2)
+    w2 = g.input_parameter("w2")
+    model = CompiledModel.from_expr(
+        g,
+        g.concat([dy, g.mul(g.mul(g.scalar(-1.0), w2), y)]),
+        np.ones(2),
+        np.arange(3),
+        np.arange(2),
+    )
+    options = default_solver_options() | {"max_number_timesteps": 10**9}
+    return PreparedSolver(model, 1e-10, 1e-10, options=options)
+
+
+class _CtrlC(BaseException):
+    """Ctrl-C in these tests: like KeyboardInterrupt, no ``except Exception`` catches it,
+    but one arriving late fails the test rather than stopping the whole session."""
+
+
+def _raise_ctrl_c(signum, frame):
+    raise _CtrlC
+
+
+@contextlib.contextmanager
+def _ctrl_c_after(seconds):
+    """Deliver Ctrl-C to the main thread after ``seconds``, as a terminal does."""
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("Python runs signal handlers on the main thread only")
+    previous = signal.signal(signal.SIGINT, _raise_ctrl_c)
+    timer = threading.Timer(seconds, _thread.interrupt_main)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        signal.signal(signal.SIGINT, previous)
+
+
+class TestNativeSolveInterrupt:
+    # About ten seconds of integration when nothing stops it
+    _SPAN = np.array([0.0, 1500.0])
+    _Y0 = np.array([1.0, 0.0])
+    _W2 = np.array([(2 * np.pi * 100) ** 2])
+
+    def test_ctrl_c_stops_a_solve(self):
+        solver = _oscillator_prepared_solver()
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve(self._SPAN, _NO_STOPS, self._Y0, self._W2)
+        assert time.perf_counter() - start < 3.0
+        # The solver is left fit for the next solve
+        short = solver.solve(np.array([0.0, 0.01]), _NO_STOPS, self._Y0, self._W2)
+        assert short.flag == 0
+
+    def test_ctrl_c_stops_a_solve_beside_a_thread_holding_the_gil(self):
+        solver = _oscillator_prepared_solver()
+        stop = threading.Event()
+
+        def spin():
+            # Pure Python, so it holds the GIL until the interpreter switches it out
+            while not stop.is_set():
+                pass
+
+        spinner = threading.Thread(target=spin)
+        spinner.start()
+        try:
+            start = time.perf_counter()
+            with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+                solver.solve(self._SPAN, _NO_STOPS, self._Y0, self._W2)
+            # Polls slowed by the busy thread are deferred, but never past a second
+            assert time.perf_counter() - start < 3.0
+        finally:
+            stop.set()
+            spinner.join()
+
+    def test_ctrl_c_stops_every_set_of_a_batch(self):
+        solver = _oscillator_prepared_solver()
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve_batch(
+                self._SPAN,
+                _NO_STOPS,
+                np.tile(self._Y0, (4, 1)),
+                np.tile(self._W2, (4, 1)),
+                2,
+            )
+        assert time.perf_counter() - start < 3.0
+
+    def test_ctrl_c_reaches_the_diffsol_solver_caller(self):
+        model = pybamm.BaseModel()
+        y, dy = pybamm.Variable("y"), pybamm.Variable("dy")
+        model.rhs = {y: dy, dy: -((2 * np.pi * 100) ** 2) * y}
+        model.initial_conditions = {y: 1, dy: 0}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.DiffsolSolver(
+            rtol=1e-10, atol=1e-10, options={"max_number_timesteps": 10**9}
+        )
+        solver.solve(model, [0, 0.01])
+        start = time.perf_counter()
+        with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
+            solver.solve(model, [0, 1500])
+        assert time.perf_counter() - start < 3.0
+        # The solver is left fit for the next solve
+        np.testing.assert_allclose(solver.solve(model, [0, 0.01]).t[-1], 0.01)
+
+    def test_a_solve_on_another_thread_is_left_to_finish(self):
+        solver = _oscillator_prepared_solver()
+        # A few tenths of a second, far longer than Ctrl-C takes to arrive
+        span = np.array([0.0, 60.0])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(solver.solve, span, _NO_STOPS, self._Y0, self._W2)
+            # Python hands Ctrl-C to the main thread alone, here as it waits on the solve
+            with _ctrl_c_after(0.05), pytest.raises(_CtrlC):
+                running.result()
+            finished = running.result()
+        assert finished.flag == 0
+        assert finished.t[-1] == span[-1]
+
+
 class TestNativeSolverPanics:
     # z's empty column makes diffsol's sparse LU panic as it factorises
     _T_EVAL = np.linspace(0.0, 1.0, 5)
-    _NO_STOPS = np.array([], dtype=np.float64)
     _Y0 = np.array([1.0, 0.0])
 
-    def test_a_panic_raises_runtime_error(self):
+    def test_a_panic_raises_an_integration_error(self):
         solver = _structurally_singular_prepared_solver()
-        with pytest.raises(RuntimeError, match=r"panicked.*factorise"):
-            solver.solve(self._T_EVAL, self._NO_STOPS, self._Y0, np.array([]))
+        with pytest.raises(pybamm.rust.IntegrationError, match=r"panicked.*factorise"):
+            solver.solve(self._T_EVAL, _NO_STOPS, self._Y0, np.array([]))
 
     def test_panicking_sets_each_return_an_error_in_a_batch(self):
         solver = _structurally_singular_prepared_solver()
         results = solver.solve_batch(
             self._T_EVAL,
-            self._NO_STOPS,
+            _NO_STOPS,
             np.vstack([self._Y0, self._Y0]),
             np.zeros((2, 0)),
             2,
         )
         assert len(results) == 2
         for result in results:
-            assert isinstance(result, RuntimeError)
+            assert isinstance(result, pybamm.rust.IntegrationError)
             assert "factorise" in str(result)
