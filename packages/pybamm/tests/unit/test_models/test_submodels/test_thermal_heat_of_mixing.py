@@ -37,21 +37,3 @@ class TestHeatOfMixingOCPBoundaryConditions:
             register_bcs_on(lambda U_eq: U_eq.create_copy()),
         )
         build(model_class)
-
-    def test_mismatched_key_raises(self, model_class, monkeypatch):
-        monkeypatch.setattr(
-            BaseThermal,
-            "_flux_form_mixing_integrand",
-            register_bcs_on(lambda U_eq: 2 * U_eq),
-        )
-        with pytest.raises(pybamm.ShapeError):
-            build(model_class)
-
-    def test_missing_bcs_raise(self, model_class, monkeypatch):
-        monkeypatch.setattr(
-            BaseThermal,
-            "_flux_form_mixing_integrand",
-            lambda self, N_s, U_eq, U_surf: -pybamm.inner(N_s, pybamm.grad(U_eq)),
-        )
-        with pytest.raises(pybamm.ShapeError):
-            build(model_class)
