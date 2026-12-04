@@ -208,6 +208,13 @@ _OUTPUT_VARIABLE_CASES = [
         id="3D-x-y-z-unstructured",
     ),
     pytest.param(
+        "SPMe 2+1D",
+        "X-averaged negative particle concentration [mol.m-3]",
+        pybamm.ProcessedVariableSecondaryUnstructuredFVM,
+        None,
+        id="3D-r-y-z-unstructured",
+    ),
+    pytest.param(
         "DFN",
         "Charge throughput [A.s]",
         ProcessedVariable0D,

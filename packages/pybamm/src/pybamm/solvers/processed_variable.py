@@ -977,8 +977,6 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     ):
         data_at_t = self._data_at_time(t)
         scalar_t = t is not None and np.ndim(t) == 0
-        if data_at_t.ndim == 1:
-            data_at_t = data_at_t[:, np.newaxis]
         result = self._grid().interpolate(
             data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
         )
@@ -1037,8 +1035,6 @@ class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM
     ):
         data_at_t = self._data_at_time(t)
         scalar_t = t is not None and np.ndim(t) == 0
-        if data_at_t.ndim == 2:
-            data_at_t = data_at_t[..., np.newaxis]
         result = self._grid().interpolate(
             data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
         )
