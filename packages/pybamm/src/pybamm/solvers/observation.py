@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from itertools import accumulate, pairwise
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import casadi
 import numpy as np
@@ -28,6 +28,10 @@ from pybamm.solvers.variable_observer import (
     check_variable_in_solve,
     pack_sensitivity_dict,
 )
+
+if TYPE_CHECKING:
+    from pybamm.rust import CompiledFunction
+    from pybamm.solvers.variable_observer import NativeLeaf
 
 
 class ObserverCache:
@@ -235,7 +239,9 @@ class _NativeSegment:
 
     def leaf(
         self, name: str, var_pybamm: pybamm.Symbol
-    ) -> tuple[object, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None]:
+    ) -> tuple[
+        CompiledFunction, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None
+    ]:
         """The leaf of ``var_pybamm``, its integrand and time integral, or None."""
 
         def build():
@@ -248,7 +254,7 @@ class _NativeSegment:
 
         return self.lowering.cached(("leaf", name, var_pybamm.id, self.n_states), build)
 
-    def shared_leaf(self, vars_pybamm: dict[str, pybamm.Symbol]) -> object:
+    def shared_leaf(self, vars_pybamm: dict[str, pybamm.Symbol]) -> CompiledFunction:
         """One tape over a set of variables, compiled on first use."""
         return self.lowering.cached(
             (
@@ -261,7 +267,7 @@ class _NativeSegment:
 
     def post_sum_leaf(
         self, name: str, time_integral: pybamm.ProcessedVariableTimeIntegral | None
-    ) -> object | None:
+    ) -> CompiledFunction | None:
         """The post-sum tape a time integral's sensitivities need, or None."""
         if time_integral is None or time_integral.post_sum_node is None:
             return None
@@ -320,22 +326,28 @@ def _placeholder_states(solution: pybamm.Solution) -> list[int] | None:
 
 
 def _build_native_variable(
-    solution, name, vars_pybamm, segments
+    solution: pybamm.Solution,
+    name: str,
+    vars_pybamm: list[pybamm.Symbol],
+    segments: Sequence[_NativeSegment],
 ) -> BaseProcessedVariable:
     """A lazily evaluated variable whose leaves are native tapes."""
     time_integral = None
-    leaves = [None] * len(segments)
+    leaves: list[NativeLeaf | list[CompiledFunction]] = []
     for i, segment in enumerate(segments):
         var_pybamm = vars_pybamm[i]
         check_variable_in_solve(solution, name, var_pybamm)
         if isinstance(var_pybamm, pybamm.VectorField):
             _check_vector_field(name, var_pybamm)
-            leaves[i] = [
-                segment.leaf(f"{name}[{k}]", component)[0]
-                for k, component in enumerate(var_pybamm.components)
-            ]
+            leaves.append(
+                [
+                    segment.leaf(f"{name}[{k}]", component)[0]
+                    for k, component in enumerate(var_pybamm.components)
+                ]
+            )
         else:
-            leaves[i], vars_pybamm[i], time_integral = segment.leaf(name, var_pybamm)
+            leaf, vars_pybamm[i], time_integral = segment.leaf(name, var_pybamm)
+            leaves.append(leaf)
     observer = NativeObserver(
         leaves,
         _placeholder_states(solution),
@@ -347,7 +359,10 @@ def _build_native_variable(
 
 
 def _build_native_set(
-    solution, names, vars_pybamm, segments
+    solution: pybamm.Solution,
+    names: Sequence[str],
+    vars_pybamm: Mapping[str, list[pybamm.Symbol]],
+    segments: Sequence[_NativeSegment],
 ) -> dict[str, BaseProcessedVariable]:
     """Lazily evaluated variables reading one shared native tape per segment."""
     shared_outputs = []

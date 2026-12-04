@@ -18,9 +18,9 @@ from pybamm.solvers.variable_observer import (
     SegmentSelector,
     SharedOutputLeaf,
     SharedOutputs,
+    _chain_rule_sensitivities,
     _sweep_sensitivities,
     as_observer,
-    chain_rule_sensitivities,
     pack_sensitivity_dict,
 )
 
@@ -494,8 +494,8 @@ class TestSharedOutputs:
         ts, ys, dy_dp = self._sweep_arguments()
 
         # sensitivity_names is rebuilt per variable: equal, but not the same list.
-        chain_rule_sensitivities(leaf_a, ts, ys, {}, dy_dp, ["p", "q"])
-        chain_rule_sensitivities(leaf_b, ts, ys, {}, dy_dp, ["p", "q"])
+        _chain_rule_sensitivities(leaf_a, ts, ys, {}, dy_dp, ["p", "q"])
+        _chain_rule_sensitivities(leaf_b, ts, ys, {}, dy_dp, ["p", "q"])
         assert len(function.jvp_calls) == 2
 
     def test_each_leaf_takes_its_own_rows_of_the_set_s_sweep(self):
@@ -507,11 +507,11 @@ class TestSharedOutputs:
             len(ts), function.output_len, len(names)
         )
         np.testing.assert_array_equal(
-            chain_rule_sensitivities(leaf_a, ts, ys, {}, dy_dp, names),
+            _chain_rule_sensitivities(leaf_a, ts, ys, {}, dy_dp, names),
             blocks[:, 0:2, :].reshape(2 * len(ts), len(names)),
         )
         np.testing.assert_array_equal(
-            chain_rule_sensitivities(leaf_b, ts, ys, {}, dy_dp, names),
+            _chain_rule_sensitivities(leaf_b, ts, ys, {}, dy_dp, names),
             blocks[:, 2:3, :].reshape(len(ts), len(names)),
         )
 

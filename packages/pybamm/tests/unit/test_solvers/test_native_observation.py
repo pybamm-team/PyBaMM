@@ -5,7 +5,7 @@ import pytest
 
 from pybamm.rust import ExprGraph
 from pybamm.solvers.rust_lowering import RustModelLowering
-from pybamm.solvers.variable_observer import chain_rule_sensitivities
+from pybamm.solvers.variable_observer import _chain_rule_sensitivities
 
 # Default tolerances split the backends' step sequences on D_n; 1e-11 converges both.
 _TWO_PARAM_SOLVER_TOL = 1e-11
@@ -139,7 +139,7 @@ class TestNativeChainRuleKernel:
         out_len = cf.output_len
         Jy = cf.jacobian("y")
         Jp = cf.jacobian("p")
-        S = chain_rule_sensitivities(cf, ts, ys, p, dy_dp, ["a", "b"])
+        S = _chain_rule_sensitivities(cf, ts, ys, p, dy_dp, ["a", "b"])
         assert S.shape == (n_t * out_len, n_p)
         for k in range(n_p):
             e_k = np.zeros(n_p)
@@ -167,13 +167,13 @@ class TestNativeChainRuleKernel:
                 f_contiguous.append(vy.flags.f_contiguous)
                 return cf.jvp_trajectory(ts, ys, p, vy, vp=vp)
 
-        recorded = chain_rule_sensitivities(
+        recorded = _chain_rule_sensitivities(
             RecordingFunction(), ts, ys, p, dy_dp, ["a", "b"]
         )
 
         assert f_contiguous == [True] * n_p
         np.testing.assert_array_equal(
-            recorded, chain_rule_sensitivities(cf, ts, ys, p, dy_dp, ["a", "b"])
+            recorded, _chain_rule_sensitivities(cf, ts, ys, p, dy_dp, ["a", "b"])
         )
 
     def test_preserves_zero_derivative_width(self):
@@ -185,7 +185,7 @@ class TestNativeChainRuleKernel:
         ts = np.linspace(0.0, 1.0, n_t)
         ys = np.zeros((n_states, n_t))
         dy_dp = np.ones((n_t * n_states, 1))
-        S = chain_rule_sensitivities(cf, ts, ys, np.array([5.0]), dy_dp, ["a"])
+        S = _chain_rule_sensitivities(cf, ts, ys, np.array([5.0]), dy_dp, ["a"])
         assert S.shape == (n_t * 3, 1)
         np.testing.assert_array_equal(S, np.ones((n_t * 3, 1)))
 
