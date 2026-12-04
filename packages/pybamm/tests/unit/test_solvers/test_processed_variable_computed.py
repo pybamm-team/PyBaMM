@@ -123,8 +123,21 @@ _OUTPUT_VARIABLE_MODELS = {
             {"current collector": "potential pair", "dimensionality": 2}
         ),
         lambda: pybamm.ParameterValues("Marquis2019"),
+        {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
+    ),
+    "SPMe 2+1D FEM": (
+        lambda: pybamm.lithium_ion.SPMe(
+            {"current collector": "potential pair", "dimensionality": 2}
+        ),
+        lambda: pybamm.ParameterValues("Marquis2019"),
         # y and z differ, so swapping them changes the layout
         {"x_n": 3, "x_s": 2, "x_p": 3, "r_n": 4, "r_p": 4, "y": 3, "z": 4},
+        lambda: {
+            "current collector": (
+                pybamm.ScikitUniform2DSubMesh,
+                pybamm.ScikitFiniteElement(),
+            )
+        },
     ),
 }
 
@@ -160,7 +173,7 @@ _OUTPUT_VARIABLE_CASES = [
         id="2D-r-x-sparse",
     ),
     pytest.param(
-        "SPMe 2+1D",
+        "SPMe 2+1D FEM",
         "Negative current collector potential [V]",
         ProcessedVariable2DSciKitFEM,
         None,
@@ -174,11 +187,32 @@ _OUTPUT_VARIABLE_CASES = [
         id="3D-r-R-x",
     ),
     pytest.param(
-        "SPMe 2+1D",
+        "SPMe 2+1D FEM",
         "Electrolyte concentration [mol.m-3]",
         ProcessedVariable3DSciKitFEM,
         None,
         id="3D-x-y-z",
+    ),
+    pytest.param(
+        "SPMe 2+1D",
+        "Negative current collector potential [V]",
+        pybamm.ProcessedVariableUnstructuredFVM,
+        None,
+        id="2D-y-z-unstructured",
+    ),
+    pytest.param(
+        "SPMe 2+1D",
+        "Electrolyte concentration [mol.m-3]",
+        pybamm.ProcessedVariableSecondaryUnstructuredFVM,
+        None,
+        id="3D-x-y-z-unstructured",
+    ),
+    pytest.param(
+        "SPMe 2+1D",
+        "X-averaged negative particle concentration [mol.m-3]",
+        pybamm.ProcessedVariableSecondaryUnstructuredFVM,
+        None,
+        id="3D-r-y-z-unstructured",
     ),
     pytest.param(
         "DFN",
@@ -208,7 +242,6 @@ _NOT_COMPUTABLE = {
     pybamm.ProcessedVariable2DFVM,
     ProcessedVariableRawFVM,
     pybamm.ProcessedVariableUnstructured,
-    pybamm.ProcessedVariableUnstructuredFVM,
 }
 
 
@@ -235,11 +268,20 @@ def _solve(model_key, t_start=0.0, output_variables=()):
     -------
     :class:`pybamm.Solution`
     """
-    model, parameter_values, var_pts = _OUTPUT_VARIABLE_MODELS[model_key]
+    model, parameter_values, var_pts, *methods = _OUTPUT_VARIABLE_MODELS[model_key]
+    model = model()
+    submesh_types = dict(model.default_submesh_types)
+    spatial_methods = dict(model.default_spatial_methods)
+    overrides = methods[0]() if methods else {}
+    for domain, (submesh_type, spatial_method) in overrides.items():
+        submesh_types[domain] = submesh_type
+        spatial_methods[domain] = spatial_method
     sim = pybamm.Simulation(
-        model(),
+        model,
         parameter_values=parameter_values(),
         var_pts=var_pts,
+        submesh_types=submesh_types,
+        spatial_methods=spatial_methods,
         solver=pybamm.IDAKLUSolver(output_variables=list(output_variables)),
     )
     return sim.solve([t_start, t_start + 600], t_interp=t_start + _T_INTERP)
@@ -987,6 +1029,45 @@ class TestProcessedVariableComputed:
         np.testing.assert_allclose(
             joined(t=t), expected.as_computed()(t=t), **_TOLERANCES
         )
+
+    @staticmethod
+    def _particle_size_on_unstructured_mesh(time_indep):
+        from pybamm.meshes.unstructured_submesh import _make_quad_grid
+
+        nodes, elements = _make_quad_grid(np.linspace(0, 2, 3), np.linspace(0, 1, 3))
+        mesh = pybamm.UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+        size_mesh = pybamm.SubMesh1D(np.array([0.0, 0.5, 1.0]), "cartesian")
+        n = 2 * mesh.npts
+        var = pybamm.StateVector(
+            slice(0, n),
+            domains={
+                "primary": ["negative particle size"],
+                "secondary": ["current collector"],
+            },
+        ).with_mesh(size_mesh, secondary_mesh=mesh)
+        t_sol = np.array([0.0, 1.0])
+        u_sol = np.ones((n, 2))
+        return pybamm.ProcessedVariableComputed(
+            [var],
+            [to_casadi(var, u_sol)],
+            [u_sol.T],
+            pybamm.Solution(t_sol, u_sol, pybamm.BaseModel(), {}),
+            time_indep=time_indep,
+        )
+
+    def test_particle_size_primary_on_unstructured_secondary(self):
+        processed_var = self._particle_size_on_unstructured_mesh(time_indep=False)
+        assert processed_var._unstructured_grid.axis_names == ["R", "y", "z"]
+        with pytest.raises(NotImplementedError, match="Time integrals"):
+            self._particle_size_on_unstructured_mesh(time_indep=True)
+
+    def test_tertiary_unstructured_mesh_is_not_supported(self):
+        name = "Negative particle concentration [mol.m-3]"
+        solution = _solve("SPMe 2+1D")
+        with pytest.raises(NotImplementedError, match="tertiary domain"):
+            solution[name]
+        with pytest.raises(NotImplementedError, match="tertiary domain"):
+            _solve("SPMe 2+1D", output_variables=(name,))
 
     def test_output_variable_cases_cover_every_layout(self):
         subclasses, stack = set(), [pybamm.ProcessedVariable]

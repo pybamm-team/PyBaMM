@@ -35,12 +35,12 @@ def plot_grid(
     Returns
     -------
     dict
-        One 1D array per axis, keyed ``"x"`` then ``"z"``.
+        One 1D array per axis, keyed by the mesh axis names.
     """
     vertices = variable.mesh.vertices
     return {
         name: np.linspace(vertices[:, k].min(), vertices[:, k].max(), n_points)
-        for k, name in enumerate(("x", "z"))
+        for k, name in enumerate(variable.mesh.axis_names)
     }
 
 
