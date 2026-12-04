@@ -1,12 +1,11 @@
 //! Models shared by the solver's test modules.
 
 use crate::arena::Arena;
-use crate::model::CompiledModel;
 use crate::model::test_fixtures::{
-    compile, compile_with_sens, differential_then_algebraic_mass, identity_mass_matrix, input,
+    compile, compile_with, differential_then_algebraic_mass, identity_mass_matrix, input,
 };
+use crate::model::{CompiledModel, CompiledModelOptions};
 use crate::node::Node;
-use crate::observable::ObservableKind;
 use crate::params::ParamIdx;
 
 /// `dy/dt = -y` on one state, with no inputs and so no sensitivity parameters.
@@ -32,15 +31,13 @@ pub fn decay_with_output_and_event() -> CompiledModel {
     let output = arena.alloc(Node::Mul(two, y));
     let threshold = arena.alloc(Node::Scalar(0.4));
     let event = arena.alloc(Node::Sub(y, threshold));
-    let mass = identity_mass_matrix(1);
-    let mut model = compile_with_sens(&arena, rhs, mass, 1, 1, &[ParamIdx::new(0)]);
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[output])
-        .expect("a valid output");
-    model
-        .set_observables(ObservableKind::Events, &arena, &[event])
-        .expect("a valid event");
-    model
+    let options = CompiledModelOptions {
+        sensitivities: &[ParamIdx::new(0)],
+        outputs: &[output],
+        events: &[event],
+        ..CompiledModelOptions::default()
+    };
+    compile_with(&arena, rhs, identity_mass_matrix(1), 1, 1, options)
 }
 
 /// `dv/dt = -v` with `0 = v - 1`: `z` appears in no equation, so `M - cJ` has an empty column.

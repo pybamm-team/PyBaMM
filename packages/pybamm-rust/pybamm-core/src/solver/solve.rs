@@ -682,7 +682,7 @@ impl<'p> Recorder<'p> {
         });
         let dy = store_yp.then(|| start.dy.clone());
         let rows = if with_output {
-            Rows::Outputs(OutputBatchWindow::new(prepared.n_states(), trajectory))
+            Rows::Outputs(OutputBatchWindow::new(prepared, trajectory))
         } else {
             Rows::States(trajectory)
         };
@@ -804,11 +804,10 @@ impl<'p> Recorder<'p> {
     }
 }
 
-/// Interpolation points staged before one batched output evaluation.
-const OUTPUT_BATCH_LANES: usize = 128;
-
 /// Staging buffer for the batched output-variable path, filling an outputs trajectory.
 struct OutputBatchWindow {
+    /// Columns staged before one batched evaluation: one walk of the outputs tape.
+    lanes: usize,
     staged_t: Vec<f64>,
     /// `(n_states, k)` F-contiguous staged states.
     staged_y: Vec<f64>,
@@ -818,11 +817,13 @@ struct OutputBatchWindow {
 }
 
 impl OutputBatchWindow {
-    fn new(n_states: usize, trajectory: DenseTrajectory) -> Self {
+    fn new(prepared: &PreparedSolver, trajectory: DenseTrajectory) -> Self {
+        let lanes = prepared.compiled().output_batch_lanes();
         Self {
-            staged_t: Vec::with_capacity(OUTPUT_BATCH_LANES),
-            staged_y: Vec::with_capacity(n_states * OUTPUT_BATCH_LANES),
-            window_out: vec![0.0; trajectory.n_rows * OUTPUT_BATCH_LANES],
+            lanes,
+            staged_t: Vec::with_capacity(lanes),
+            staged_y: Vec::with_capacity(prepared.n_states() * lanes),
+            window_out: vec![0.0; trajectory.n_rows * lanes],
             trajectory,
         }
     }
@@ -831,7 +832,7 @@ impl OutputBatchWindow {
     fn push(&mut self, eqn: &Equations<'_>, t: f64, y: &[f64]) {
         self.staged_t.push(t);
         self.staged_y.extend_from_slice(y);
-        if self.staged_t.len() == OUTPUT_BATCH_LANES {
+        if self.staged_t.len() == self.lanes {
             self.flush(eqn);
         }
     }
@@ -1586,8 +1587,11 @@ mod tests {
 
     use super::*;
     use crate::arena::{Arena, NodeId};
+    use crate::model::CompiledModelOptions;
     use crate::model::test_fixtures::differential_then_algebraic_mass;
-    use crate::model::test_fixtures::{compile, compile_with_sens, identity_mass_matrix, input};
+    use crate::model::test_fixtures::{
+        compile, compile_with, compile_with_sens, identity_mass_matrix, input, observing,
+    };
     use crate::node::{CsrData, Node, Shape};
     use crate::observable::ObservableKind;
     use crate::params::ParamIdx;
@@ -1635,17 +1639,15 @@ mod tests {
         let target = arena.alloc(Node::Mul(v, sign));
         let constraint = arena.alloc(Node::Sub(z, target));
         let rhs = arena.alloc(Node::Concat(vec![dvdt, constraint]));
+        let events = [z];
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[z],
+            events: if terminate { &events } else { &[] },
+            ..CompiledModelOptions::default()
+        };
         let mass = differential_then_algebraic_mass();
-        let mut model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[z])
-            .expect("a valid output");
-        if terminate {
-            model
-                .set_observables(ObservableKind::Events, &arena, &[z])
-                .expect("a valid event");
-        }
-        model
+        compile_with(&arena, rhs, mass, 2, 1, options)
     }
 
     #[test]
@@ -2614,19 +2616,18 @@ mod tests {
             let d1 = arena.alloc(Node::Mul(neg_two_a, y1));
             arena.alloc(Node::Concat(vec![d0, d1]))
         };
-        let mass = identity_mass_matrix(2);
-        let mut model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
         let out0 = arena.alloc(Node::Mul(two, y0));
         let out1 = arena.alloc(Node::Add(y0, y1));
         let out2 = arena.alloc(Node::Mul(two, y1));
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[out0, out1, out2])
-            .expect("valid outputs");
         let threshold = arena.alloc(Node::Scalar(0.4));
         let event = arena.alloc(Node::Sub(y0, threshold));
-        model
-            .set_observables(ObservableKind::Events, &arena, &[event])
-            .expect("a valid event");
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[out0, out1, out2],
+            events: &[event],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, 1, options);
 
         PreparedSolver::new(
             model,
@@ -2735,7 +2736,7 @@ mod tests {
     fn an_outputs_request_keeps_every_column_across_batch_windows() {
         // Two full windows and a partial one, ending before the event at t = ln 2.5.
         let prepared = build_decay_param_output_event();
-        let n_points = 2 * OUTPUT_BATCH_LANES + 3;
+        let n_points = 2 * prepared.compiled().output_batch_lanes() + 3;
         let t_eval: Vec<f64> = (0..n_points).map(|i| i as f64 * 1e-3).collect();
         let set = InputSet::new(&[1.0], &[1.0]);
 
@@ -2829,14 +2830,12 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let neg = arena.alloc(Node::Scalar(-1.0));
         let rhs = arena.alloc(Node::Mul(neg, y));
-        let mut model = compile(&arena, rhs, identity_mass_matrix(1), 1, 0);
         let events = [0.1, 0.5].map(|threshold| {
             let threshold = arena.alloc(Node::Scalar(threshold));
             arena.alloc(Node::Sub(y, threshold))
         });
-        model
-            .set_observables(ObservableKind::Events, &arena, &events)
-            .expect("valid events");
+        let options = observing(ObservableKind::Events, &events);
+        let model = compile_with(&arena, rhs, identity_mass_matrix(1), 1, 0, options);
         let prepared =
             PreparedSolver::new(model, SolverConfig::new(1e-10, &[1e-10])).expect("prepare");
         let t_eval: Vec<f64> = (0..=30).map(|i| f64::from(i) * 0.1).collect();

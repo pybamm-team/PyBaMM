@@ -48,7 +48,7 @@ fn build_dense_decay_model(sens: &[ParamIdx]) -> CompiledModel {
         PackedWidth::new(N_PARAMS),
         CompiledModelOptions {
             sensitivities: sens,
-            algebraic: None,
+            ..CompiledModelOptions::default()
         },
     )
     .expect("a valid fixture")

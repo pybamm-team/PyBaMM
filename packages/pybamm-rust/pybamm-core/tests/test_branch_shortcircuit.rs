@@ -5,7 +5,7 @@ use pybamm_core::arena::{Arena, NodeId};
 use pybamm_core::eval::{CompiledExpr, TangentInputs};
 use pybamm_core::ir::{Instruction, TypedIr};
 use pybamm_core::node::{CsrData, Node, Shape};
-use pybamm_core::{DagRef, SplitCompiledExpr, simplify, tangent_wrt_states};
+use pybamm_core::{DagRef, SplitCompiledExpr, Wrt, simplify, tangent_wrt};
 
 /// `cond(sel, [chain(y, 1), chain(y, 8), chain(y, 16)])` over an `InputParameter` selector.
 fn uneven_branches() -> (Arena, NodeId, Vec<usize>) {
@@ -538,7 +538,7 @@ fn jvp_over_dispatched_blocks_matches_the_split_eval_tape() {
         selector: sel,
         branches: vec![b0, b1, b2],
     });
-    let jac = tangent_wrt_states(&mut arena, cond);
+    let jac = tangent_wrt(&mut arena, cond, Wrt::States);
     let jac = simplify(&mut arena, jac);
 
     let scheduled = CompiledExpr::new(DagRef::new(&arena, jac));
@@ -623,7 +623,7 @@ fn split_eval_blocks_respect_the_primal_tangent_partition() {
         selector: sel,
         branches: vec![b1, b2],
     });
-    let tangent_root = tangent_wrt_states(&mut arena, cond);
+    let tangent_root = tangent_wrt(&mut arena, cond, Wrt::States);
 
     let compiled = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
     let (ir, split) = (compiled.ir(), compiled.split_info());
@@ -698,7 +698,7 @@ fn split_eval_matches_monolithic_for_every_selector() {
         selector: sel,
         branches: vec![b1, b2, b3],
     });
-    let tangent_root = tangent_wrt_states(&mut arena, cond);
+    let tangent_root = tangent_wrt(&mut arena, cond, Wrt::States);
 
     let mono = CompiledExpr::new(DagRef::new(&arena, tangent_root));
     let split = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));

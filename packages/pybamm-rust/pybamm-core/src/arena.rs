@@ -264,6 +264,11 @@ impl Dag {
         self.root = root;
     }
 
+    /// The arena and root, apart.
+    pub(crate) fn into_parts(self) -> (Arena, NodeId) {
+        (self.arena, self.root)
+    }
+
     /// Borrow the pair.
     pub const fn as_ref(&self) -> DagRef<'_> {
         DagRef {
@@ -301,7 +306,8 @@ impl<'a> DagRef<'a> {
     }
 }
 
-/// How far into `y`, `y_dot` and the packed inputs the sub-DAG at a root reads.
+/// How far into `y`, `y_dot`, the packed inputs and the tangent seeds the sub-DAG at a root
+/// reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReadExtents {
     /// One past the highest element of `y` read.
@@ -310,13 +316,17 @@ pub struct ReadExtents {
     pub y_dot: Option<usize>,
     /// One past the highest packed input element read.
     pub inputs: usize,
+    /// One past the highest element of the state seed `dy` read.
+    pub seed_y: usize,
+    /// One past the highest parameter index of the parameter seed `dp` read.
+    pub seed_p: usize,
 }
 
 impl ReadExtents {
     /// Scan the nodes `root` reaches.
     ///
-    /// Tangent leaves read the seeds `dy` and `dp`, not `y`, `y_dot` or the inputs, so they are
-    /// not counted.
+    /// Tangent leaves read the seeds `dy` and `dp`, not `y`, `y_dot` or the inputs, so they count
+    /// toward `seed_y` and `seed_p` alone.
     pub fn scan(arena: &Arena, root: NodeId) -> Self {
         Self::scan_all(arena, [root])
     }
@@ -338,23 +348,57 @@ impl ReadExtents {
             if !reached[at] {
                 continue;
             }
-            match node {
-                Node::StateVector { end, .. } => extents.y = extents.y.max(*end),
-                Node::StateVectorDot { end, .. } => {
-                    extents.y_dot = Some(extents.y_dot.unwrap_or(0).max(*end));
-                },
-                Node::InputParameter { offset, width, .. } => {
-                    extents.inputs = extents.inputs.max(offset.saturating_add(*width));
-                },
-                Node::InputInterpolant1DLinear { data, .. }
-                | Node::InputInterpolant1DLinearDeriv { data, .. } => {
-                    extents.inputs = extents.inputs.max(data.input_extent());
-                },
-                _ => {},
-            }
+            extents = extents.union(Self::of_node(node));
             node.for_each_child(|child| reached[child.index()] = true);
         }
         extents
+    }
+
+    /// What every node of `arena` reaches, in node order, from one ascending pass.
+    pub(crate) fn of_each(arena: &Arena) -> Vec<Self> {
+        let mut extents: Vec<Self> = Vec::with_capacity(arena.len());
+        for node in arena.nodes() {
+            let mut reached = Self::of_node(node);
+            node.for_each_child(|child| reached = reached.union(extents[child.index()]));
+            extents.push(reached);
+        }
+        extents
+    }
+
+    /// What `node` reads itself, apart from its children.
+    fn of_node(node: &Node) -> Self {
+        let mut extents = Self::default();
+        match node {
+            Node::StateVector { end, .. } => extents.y = *end,
+            Node::StateVectorDot { end, .. } => extents.y_dot = Some(*end),
+            Node::InputParameter { offset, width, .. } => {
+                extents.inputs = offset.saturating_add(*width);
+            },
+            Node::InputInterpolant1DLinear { data, .. }
+            | Node::InputInterpolant1DLinearDeriv { data, .. } => {
+                extents.inputs = data.input_extent();
+            },
+            Node::TangentStateVector { end, .. } => extents.seed_y = *end,
+            Node::TangentParameter { index } => extents.seed_p = index + 1,
+            Node::InputInterpolant1DLinearTangent { data, .. } => {
+                extents.seed_p = data.index_extent();
+            },
+            _ => {},
+        }
+        extents
+    }
+
+    /// What either reads.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            y: self.y.max(other.y),
+            // `None` orders below every `Some`.
+            y_dot: self.y_dot.max(other.y_dot),
+            inputs: self.inputs.max(other.inputs),
+            seed_y: self.seed_y.max(other.seed_y),
+            seed_p: self.seed_p.max(other.seed_p),
+        }
     }
 
     /// The state count both `y` and `y_dot` must cover.
@@ -569,7 +613,8 @@ mod tests {
             ReadExtents {
                 y: 5,
                 y_dot: Some(1),
-                inputs: 3
+                inputs: 3,
+                ..ReadExtents::default()
             }
         );
         assert_eq!(extents.n_states(), 5);
@@ -617,10 +662,35 @@ mod tests {
             ReadExtents {
                 y: 7,
                 y_dot: Some(2),
-                inputs: 0
+                ..ReadExtents::default()
             }
         );
         assert_eq!(ReadExtents::scan_all(&arena, []), ReadExtents::default());
+        let each = ReadExtents::scan(&arena, late).union(ReadExtents::scan(&arena, early));
+        assert_eq!(each, ReadExtents::scan_all(&arena, [late, early]));
+    }
+
+    #[test]
+    fn every_nodes_extents_match_a_scan_from_it() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 1, end: 4 });
+        let rate = arena.alloc(Node::StateVectorDot { start: 0, end: 0 });
+        let p = arena.alloc(Node::InputParameter {
+            name: "p".into(),
+            index: 2,
+            offset: 5,
+            width: 2,
+        });
+        let seed = arena.alloc(Node::TangentParameter { index: 2 });
+        let shared = arena.alloc(Node::Mul(y, p));
+        let first = arena.alloc(Node::Add(shared, rate));
+        let _second = arena.alloc(Node::Mul(shared, seed));
+        let each = ReadExtents::of_each(&arena);
+        for (at, &extents) in each.iter().enumerate() {
+            let id = NodeId::from(u32::try_from(at).expect("a small arena"));
+            assert_eq!(extents, ReadExtents::scan(&arena, id), "node {at}");
+        }
+        assert_eq!(each[first.index()].y_dot, Some(0));
     }
 
     #[test]
