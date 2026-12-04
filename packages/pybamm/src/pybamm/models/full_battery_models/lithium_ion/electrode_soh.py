@@ -377,6 +377,7 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._get_initial_soc_model = lru_cache()(self.__get_initial_soc_model)
 
     def __getstate__(self):
         """
@@ -386,6 +387,7 @@ class ElectrodeSOHSolver:
         result["_get_electrode_soh_sims_full"] = None  # Exclude LRU cache
         result["_get_electrode_soh_sims_split"] = None  # Exclude LRU cache
         result["_get_energy_ocv_function"] = None  # Exclude LRU cache
+        result["_get_initial_soc_model"] = None  # Exclude LRU cache
         return result
 
     def __setstate__(self, state):
@@ -400,6 +402,7 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._get_initial_soc_model = lru_cache()(self.__get_initial_soc_model)
 
     def _get_lims_ocp(self, direction):
         parameter_values = self.parameter_values
@@ -850,26 +853,12 @@ class ElectrodeSOHSolver:
                     stacklevel=2,
                 )
 
-            # Solve simple model for initial soc based on target voltage
-            soc_model = pybamm.BaseModel()
-            soc = pybamm.Variable("soc")
-            soc_model.algebraic = _initial_soc_equations(
-                soc, limits, V_init, self.param, self.options, direction
-            )
-            # initial guess for soc linearly interpolates between 0 and 1
-            # based on V linearly interpolating between V_max and V_min
-            guesses = {
-                "soc": (V_init - V_min) / (V_max - V_min),
-                "Un(soc)": 0,
-                "Up(soc)": V_max,
-            }
-            soc_model.initial_conditions = {
-                var: guesses[var.name] for var in soc_model.algebraic
-            }
-            soc_model.variables = {var.name: var for var in soc_model.algebraic}
-            parameter_values.process_model(soc_model)
-            soc_solution = pybamm.AlgebraicSolver(tol=tol).solve(
-                soc_model, [0], inputs=inputs
+            soc_model, solver = self._get_initial_soc_model(direction, tol)
+            soc_inputs = {k: details[k] for k in ["x_0", "x_100", "y_100", "y_0"]}
+            soc_solution = solver.solve(
+                soc_model,
+                [0],
+                inputs={**(inputs or {}), **soc_inputs, "V_init": V_init},
             )
             details.update(
                 {name: soc_solution[name].data[0] for name in soc_model.variables}
@@ -900,6 +889,38 @@ class ElectrodeSOHSolver:
         x, y = _soc_stoichiometries(initial_soc, *limits)
         details.update({"soc": initial_soc, "x": x, "y": y})
         return details
+
+    def __get_initial_soc_model(self, direction, tol):
+        """
+        Processed model for the SOC at which the open-circuit voltage is the input
+        "V_init", with the stoichiometry limits as inputs so that it can be reused,
+        and the solver for it.
+        """
+        param = self.param
+        limits = tuple(
+            pybamm.InputParameter(name) for name in ["x_0", "x_100", "y_100", "y_0"]
+        )
+        V_init = pybamm.InputParameter("V_init")
+        V_min = param.ocp_soc_0
+        V_max = param.ocp_soc_100
+        soc_model = pybamm.BaseModel()
+        soc = pybamm.Variable("soc")
+        soc_model.algebraic = _initial_soc_equations(
+            soc, limits, V_init, param, self.options, direction
+        )
+        # initial guess for soc linearly interpolates between 0 and 1
+        # based on V linearly interpolating between V_max and V_min
+        guesses = {
+            "soc": (V_init - V_min) / (V_max - V_min),
+            "Un(soc)": 0,
+            "Up(soc)": V_max,
+        }
+        soc_model.initial_conditions = {
+            var: guesses[var.name] for var in soc_model.algebraic
+        }
+        soc_model.variables = {var.name: var for var in soc_model.algebraic}
+        self.parameter_values.process_model(soc_model)
+        return soc_model, pybamm.AlgebraicSolver(tol=tol)
 
     def _solve_min_max(self, inputs=None):
         """
@@ -1018,17 +1039,29 @@ class ElectrodeSOHSolver:
             Up = sol["Up"].data[0]
         else:
             T_init = parameter_values["Initial temperature [K]"]
+            # x and y are inputs so that the processed expressions are reused
+            ocp_inputs = {**(inputs or {}), "x": x, "y": y}
             Un = parameter_values.evaluate(
                 get_initial_ocp(
-                    self.param.n.prim, x, T_init, direction, "negative", self.options
+                    self.param.n.prim,
+                    pybamm.InputParameter("x"),
+                    T_init,
+                    direction,
+                    "negative",
+                    self.options,
                 ),
-                inputs=inputs,
+                inputs=ocp_inputs,
             )
             Up = parameter_values.evaluate(
                 get_initial_ocp(
-                    self.param.p.prim, y, T_init, direction, "positive", self.options
+                    self.param.p.prim,
+                    pybamm.InputParameter("y"),
+                    T_init,
+                    direction,
+                    "positive",
+                    self.options,
                 ),
-                inputs=inputs,
+                inputs=ocp_inputs,
             )
         details.update({"Un": Un, "Up": Up})
         return details
