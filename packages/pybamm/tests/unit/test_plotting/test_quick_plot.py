@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from tests import get_secondary_unstructured_solution_for_testing
 
 
 class TestQuickPlot:
@@ -653,6 +654,13 @@ class TestQuickPlot:
             np.union1d(solution.t, solution.t_additive),
             rtol=1e-14,
         )
+
+    def test_secondary_unstructured_variable_hint_names_its_coordinates(self):
+        solution = get_secondary_unstructured_solution_for_testing()
+        with pytest.raises(
+            NotImplementedError, match=r"\(t, x=\.\.\., y=\.\.\., z=\.\.\.\)"
+        ):
+            pybamm.QuickPlot(solution, ["field"])
 
 
 class TestQuickPlotAxes:

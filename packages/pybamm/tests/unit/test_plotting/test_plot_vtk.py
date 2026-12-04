@@ -16,6 +16,7 @@ from pybamm.plotting.plot_vtk import (
     _variable_kind,
     _viridis_lut,
 )
+from tests import get_secondary_unstructured_solution_for_testing
 
 vtk = pytest.importorskip("vtk")
 
@@ -315,6 +316,11 @@ class TestVTKHelpers:
 
 
 class TestVTKQuickPlot:
+    def test_secondary_unstructured_variable_raises(self):
+        solution = get_secondary_unstructured_solution_for_testing()
+        with pytest.raises(pybamm.OptionError, match=r"secondary unstructured"):
+            pybamm.VTKQuickPlot(solution, "field")
+
     def test_initialisation_accepts_solution_simulation_and_options(self, monkeypatch):
         solution, _ = _cell_solution()
 
