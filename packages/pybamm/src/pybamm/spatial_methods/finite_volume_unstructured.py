@@ -235,22 +235,24 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         -------
         dict or None
             ``{child: boundary conditions}``, or ``None`` when no child mesh
-            has an ``iface_*`` bucket, which selects the 1D-stack routine.
+            has an ``iface_*`` bucket or interface data for another child,
+            which selects the 1D-stack routine.
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
-        # Skip if no graph-discovered interfaces — caller falls back to the
-        # default 1D-stack pairwise logic.
-        has_iface = False
+        # Without a paired interface the caller falls back to the 1D-stack
+        # routine, which only sets "left"/"right" on each child
+        names = {c.domain[0] for c in children}
+        paired = False
         for c in children:
-            primary = c.domain[0]
-            sm = self.mesh[primary]
-            if isinstance(sm, UnstructuredSubMesh) and any(
-                k.startswith("iface_") for k in sm.boundary_faces
+            sm = self.mesh[c.domain[0]]
+            if isinstance(sm, UnstructuredSubMesh) and (
+                any(k.startswith("iface_") for k in sm.boundary_faces)
+                or not names.isdisjoint(sm.interface_data)
             ):
-                has_iface = True
+                paired = True
                 break
-        if not has_iface:
+        if not paired:
             return None
 
         bcs_out = {}

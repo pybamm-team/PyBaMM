@@ -3085,6 +3085,9 @@ class TestProcessModelConcatenationXStack:
 
         for child in children:
             assert set(transverse) <= set(disc.bcs[child])
+            # stack pairs couple through their named sides, not iface_* tags
+            assert {"left", "right"} <= set(disc.bcs[child])
+            assert not any(tag.startswith("iface_") for tag in disc.bcs[child])
         centroids = [mesh[name].cell_centroids for name in self._NAMES]
         u = np.concatenate(
             [c[:, -1] + (c[:, 0] if field == "x + z" else 0) for c in centroids]
@@ -3111,7 +3114,7 @@ class TestProcessModelConcatenationXStack:
             results.append(model.concatenated_rhs.evaluate(t=0, y=u))
         np.testing.assert_allclose(results[0], results[1], atol=1e-10)
 
-    def test_single_domain_variable_keeps_interface_tags(self):
+    def test_single_domain_variable_keeps_shared_faces(self):
         # A variable on one child is not coupled, so its "right" condition and
         # its "entire" boundary still include the faces shared with the next
         sides = {
@@ -3120,7 +3123,8 @@ class TestProcessModelConcatenationXStack:
         }
         mesh, disc, _, _ = self._discretise(False, "quad", sides, self._per_child)
         negative = mesh["negative electrode"]
-        assert "iface_separator" in negative.boundary_faces
+        assert "separator" in negative.interface_data
+        assert not any(tag.startswith("iface_") for tag in negative.boundary_faces)
 
         c_s_n = pybamm.Variable("c_s_n", "negative electrode")
         disc.set_variable_slices([c_s_n])
