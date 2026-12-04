@@ -776,6 +776,16 @@ class TestSerialise:
         assert len(loaded_model.rhs) == 1
         assert next(iter(loaded_model.rhs.keys())).name == "a"
 
+    def test_load_builds_model_with_saved_options_when_defaults_fail(self):
+        options = {"cell geometry": "pouch", "dimensionality": 3}
+        model = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+        loaded = Serialise.load_custom_model(Serialise.serialise_custom_model(model))
+        assert type(loaded) is pybamm.lithium_ion.Basic3DThermalSPM
+        assert loaded.options["cell geometry"] == "pouch"
+        assert type(loaded.default_submesh_types["cell"]) is (
+            pybamm.ScikitFemGenerator3D
+        )
+
     def test_load_reraises_when_base_class_needs_arguments(self):
         model = pybamm.BaseModel(name="NeedsArgument")
         a = pybamm.Variable("a")
