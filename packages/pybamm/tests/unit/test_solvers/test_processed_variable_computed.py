@@ -1030,6 +1030,37 @@ class TestProcessedVariableComputed:
             joined(t=t), expected.as_computed()(t=t), **_TOLERANCES
         )
 
+    @staticmethod
+    def _particle_size_on_unstructured_mesh(time_indep):
+        from pybamm.meshes.unstructured_submesh import _make_quad_grid
+
+        nodes, elements = _make_quad_grid(np.linspace(0, 2, 3), np.linspace(0, 1, 3))
+        mesh = pybamm.UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+        size_mesh = pybamm.SubMesh1D(np.array([0.0, 0.5, 1.0]), "cartesian")
+        n = 2 * mesh.npts
+        var = pybamm.StateVector(
+            slice(0, n),
+            domains={
+                "primary": ["negative particle size"],
+                "secondary": ["current collector"],
+            },
+        ).with_mesh(size_mesh, secondary_mesh=mesh)
+        t_sol = np.array([0.0, 1.0])
+        u_sol = np.ones((n, 2))
+        return pybamm.ProcessedVariableComputed(
+            [var],
+            [to_casadi(var, u_sol)],
+            [u_sol.T],
+            pybamm.Solution(t_sol, u_sol, pybamm.BaseModel(), {}),
+            time_indep=time_indep,
+        )
+
+    def test_particle_size_primary_on_unstructured_secondary(self):
+        processed_var = self._particle_size_on_unstructured_mesh(time_indep=False)
+        assert processed_var._unstructured_grid.axis_names == ["R", "y", "z"]
+        with pytest.raises(NotImplementedError, match="Time integrals"):
+            self._particle_size_on_unstructured_mesh(time_indep=True)
+
     def test_tertiary_unstructured_mesh_is_not_supported(self):
         name = "Negative particle concentration [mol.m-3]"
         solution = _solve("SPMe 2+1D")
