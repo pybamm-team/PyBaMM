@@ -56,6 +56,16 @@ class Latexify:
         self.filename = filename
         self.newline = newline
 
+    def _spans_a_range(self, var):
+        """
+        Whether any domain of the variable spans a range of a spatial variable. A point
+        domain, such as a 0D current collector, does not.
+        """
+        geometry = self.model.default_geometry
+        return any(
+            "min" in rng for domain in var.domain for rng in geometry[domain].values()
+        )
+
     def _get_geometry_displays(self, var):
         """
         Returns min range from the first domain and max range from the last domain of
@@ -63,7 +73,7 @@ class Latexify:
         """
         geo = []
 
-        if not var.domain:
+        if not self._spans_a_range(var):
             return geo
 
         rng_min = None
@@ -76,15 +86,11 @@ class Latexify:
             name = re.findall(r"(.)_*.*", str(var_name))[0]
             if "min" in rng:
                 rng_min = get_rng_min_max_name(rng, "min")
-            else:
-                continue
 
         # Take range maximum from the last domain
         for rng in self.model.default_geometry[var.domain[-1]].values():
             if "max" in rng:
                 rng_max = get_rng_min_max_name(rng, "max")
-            else:
-                continue
 
         geo_latex = rf"\quad {rng_min} < {name} < {rng_max}"
         geo.append(geo_latex)
@@ -201,11 +207,7 @@ class Latexify:
                     lhs = 0
 
                 # Override derivative to partial derivative
-                if (
-                    len(var.domain) != 0
-                    and var.domain != "current collector"
-                    and eqn_type == "rhs"
-                ):
+                if eqn_type == "rhs" and self._spans_a_range(var):
                     lhs.force_partial = True
 
                 # Boundary conditions equations

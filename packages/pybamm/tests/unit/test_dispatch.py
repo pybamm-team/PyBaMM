@@ -40,6 +40,12 @@ class TestDispatch:
 
         assert "SPM" in str(model)
 
+    @pytest.mark.parametrize("name", list(pybamm.dispatch.models))
+    def test_every_model_entry_point_loads(self, name):
+        """Test that every registered model entry point resolves to a model class"""
+        model_class = pybamm.dispatch.models._get_class(name)
+        assert issubclass(model_class, pybamm.BaseModel)
+
     def test_getitem_returns_instance(self):
         """Test that __getitem__ returns an instantiated model"""
         model_instance = pybamm.dispatch.models["SPM"]
