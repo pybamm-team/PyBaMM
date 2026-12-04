@@ -228,17 +228,16 @@ class MSMRDiffusion(BaseParticle):
         D_eff = self._get_effective_diffusivity(x * c_max, T, current)
         f = self.param.F / (self.param.R * T)
         N_s = c_max * x * (1 - x) * f * D_eff * pybamm.grad(U)
-
         variables.update(
             {
-                f"{Domain} {phase_name}particle flux symbol [mol.m-2.s-1]": N_s,
                 f"{Domain} {phase_name}particle rhs [V.s-1]": -(1 / (R_broad_nondim**2))
-                * pybamm.div(N_s, no_simplification=True)
+                * pybamm.div(N_s)
                 / c_max
                 / dxdU,
                 f"{Domain} {phase_name}particle bc [V.m-1]": j
                 * R_nondim
-                / self.param.F,
+                / self.param.F
+                / pybamm.surf(c_max * x * (1 - x) * f * D_eff),
             }
         )
 
@@ -307,13 +306,9 @@ class MSMRDiffusion(BaseParticle):
                     "potential distribution [V]"
                 ]
 
-        N_s = variables[f"{Domain} {phase_name}particle flux symbol [mol.m-2.s-1]"]
         rbc = variables[f"{Domain} {phase_name}particle bc [V.m-1]"]
         self.boundary_conditions = {
-            U: {
-                "left": (pybamm.Scalar(0), ("Flux", N_s)),
-                "right": (rbc, ("Flux", N_s)),
-            }
+            U: {"left": (pybamm.Scalar(0), "Neumann"), "right": (rbc, "Neumann")}
         }
 
     def set_initial_conditions(self, variables):

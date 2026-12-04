@@ -202,14 +202,14 @@ class FickianDiffusion(BaseParticle):
 
         variables.update(
             {
-                f"{Domain} {phase_name}particle flux symbol [mol.m-2.s-1]": N_s,
                 f"{Domain} {phase_name}particle rhs [mol.m-3.s-1]": -(
                     1 / (R_broad_nondim**2)
                 )
-                * pybamm.div(N_s, no_simplification=True),
-                f"{Domain} {phase_name}particle bc [mol.m-4]": j
+                * pybamm.div(N_s),
+                f"{Domain} {phase_name}particle bc [mol.m-4]": -j
                 * R_nondim
-                / self.param.F,
+                / self.param.F
+                / pybamm.surf(D_eff),
             }
         )
 
@@ -288,13 +288,9 @@ class FickianDiffusion(BaseParticle):
                     "concentration distribution [mol.m-3]"
                 ]
 
-        N_s = variables[f"{Domain} {phase_name}particle flux symbol [mol.m-2.s-1]"]
         rbc = variables[f"{Domain} {phase_name}particle bc [mol.m-4]"]
         self.boundary_conditions = {
-            c_s: {
-                "left": (pybamm.Scalar(0), ("Flux", N_s)),
-                "right": (rbc, ("Flux", N_s)),
-            }
+            c_s: {"left": (pybamm.Scalar(0), "Neumann"), "right": (rbc, "Neumann")}
         }
 
     def set_initial_conditions(self, variables):
