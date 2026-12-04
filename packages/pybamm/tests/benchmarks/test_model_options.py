@@ -26,11 +26,10 @@ def _build_model(parameter, model_class, option, value, additional_params=None):
     model = model_class({option: value})
     param.process_model(model)
     var_pts = {
+        **model.default_var_pts,
         "x_n": 20,
         "x_s": 20,
         "x_p": 20,
-        "r_n": 30,
-        "r_p": 30,
         "y": 10,
         "z": 10,
     }

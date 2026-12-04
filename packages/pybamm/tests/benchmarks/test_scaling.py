@@ -19,11 +19,10 @@ def half_charged_parameters():
 @pytest.mark.parametrize("points", [20, 80])
 def test_dfn_mesh_cold_solve(benchmark, record_scaling, points):
     var_pts = {
+        **pybamm.lithium_ion.DFN().default_var_pts,
         "x_n": points,
         "x_s": points,
         "x_p": points,
-        "r_n": points,
-        "r_p": points,
     }
 
     def setup():

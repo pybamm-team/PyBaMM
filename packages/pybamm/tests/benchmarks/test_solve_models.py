@@ -35,13 +35,12 @@ def _build_and_discretise(model_class, parameters):
     param.process_model(model)
     param.process_geometry(geometry)
 
-    # set mesh
+    # set mesh, with the default particle points, whose meaning depends on the method
     var_pts = {
+        **model.default_var_pts,
         "x_n": 20,
         "x_s": 20,
         "x_p": 20,
-        "r_n": 30,
-        "r_p": 30,
         "y": 10,
         "z": 10,
     }
