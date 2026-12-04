@@ -189,8 +189,15 @@ class Discretisation:
         # set variables (we require the full variable not just id)
 
         # Search Equations for Independence
+        explicit_time_integrals = {}
         if self._remove_independent_variables_from_rhs_flag:
+            processed_before = model.get_processed_variables_dict()
             model = self.remove_independent_variables_from_rhs(model)
+            explicit_time_integrals = {
+                name: var
+                for name, var in model.get_processed_variables_dict().items()
+                if processed_before.get(name) is not var
+            }
         # Find those RHS's that are constant
         if self.spatial_methods == {}:
             for var in itertools.chain(model.rhs, model.algebraic):
@@ -264,6 +271,12 @@ class Discretisation:
                     variables_to_process[name] = var
             processed_variables = self.process_dict(variables_to_process)
             model_disc.update_processed_variables(processed_variables)
+        elif explicit_time_integrals:
+            # Lazy processing skips names already in _variables_processed, so the
+            # integrals of removed rhs variables have to be discretised here
+            model_disc.update_processed_variables(
+                self.process_dict(explicit_time_integrals)
+            )
 
         # Process parabolic and elliptic equations
         pybamm.logger.verbose(f"Discretise model equations for {model.name}")
