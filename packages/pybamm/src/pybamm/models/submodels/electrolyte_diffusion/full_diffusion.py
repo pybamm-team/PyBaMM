@@ -194,10 +194,10 @@ class Full(BaseElectrolyteDiffusion):
         c_e = variables["Electrolyte concentration [mol.m-3]"]
         c_e_conc = variables["Electrolyte concentration concatenation [mol.m-3]"]
 
-        if self.options.whole_cell_domains[0] == "negative electrode":
-            # left bc at anode/current collector interface
-            lbc = (pybamm.Scalar(0), "Neumann")
-        elif self.options.whole_cell_domains[0] == "separator":
+        # if "negative electrode" is the leftmost domain,
+        # left bc at anode/current collector interface
+        lbc = (pybamm.Scalar(0), "Neumann")
+        if self.options.whole_cell_domains[0] == "separator":
             # left bc at anode/separator interface
             i_boundary_cc = variables["Current collector current density [A.m-2]"]
             N_e = variables["Electrolyte flux [mol.m-2.s-1]"]
