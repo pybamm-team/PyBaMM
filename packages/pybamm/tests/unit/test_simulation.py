@@ -1785,7 +1785,11 @@ def _initial_soc_simulation(names, model=None, **kwargs):
         model or pybamm.lithium_ion.SPM(),
         parameter_values=parameter_values,
         var_pts={"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 8, "r_p": 8},
-        solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12),
+        # The tests compare sensitivities to finite differences, so the
+        # sensitivities need the same error control as the states
+        solver=pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, options={"sensitivity_error_control": True}
+        ),
         **kwargs,
     )
 
