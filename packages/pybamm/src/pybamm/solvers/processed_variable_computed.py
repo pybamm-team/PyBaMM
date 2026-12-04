@@ -286,15 +286,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def initialise_1D(self):
         entries = self.unroll_1D()
 
-        # Get node and edge values
+        # The values are at the nodes or, as the shape check allowed, the edges
         nodes = self.mesh.nodes
-        edges = self.mesh.edges
-        if entries.shape[0] == len(nodes):
-            space = nodes
-        elif entries.shape[0] == len(edges):
-            space = edges
+        space = nodes if entries.shape[0] == len(nodes) else self.mesh.edges
 
-        space, entries_for_interp = self._first_axis_for_interp(space, entries)
+        pts_for_interp, entries_for_interp = self._first_axis_for_interp(space, entries)
         self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
@@ -320,7 +316,6 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             self.x_sol = space
 
         # assign attributes for reference
-        pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
 
         # set up interpolation
@@ -337,10 +332,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         first_dim_edges = self.mesh.edges
         second_dim_nodes = self.base_variables[0].secondary_mesh.nodes
         second_dim_edges = self.base_variables[0].secondary_mesh.edges
-        if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes):
-            first_dim_pts = first_dim_nodes
-        elif self.base_eval_size // len(second_dim_nodes) == len(first_dim_edges):
-            first_dim_pts = first_dim_edges
+        first_dim_pts = (
+            first_dim_nodes
+            if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes)
+            else first_dim_edges
+        )
 
         second_dim_pts = second_dim_nodes
         first_dim_size = len(first_dim_pts)
@@ -353,7 +349,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             axis_swaps=[(0, 2), (0, 1)],
         )
 
-        first_dim_pts, entries_for_interp = self._first_axis_for_interp(
+        first_dim_for_interp, entries_for_interp = self._first_axis_for_interp(
             first_dim_pts, entries
         )
 
@@ -432,7 +428,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         # assign attributes for reference
         self._entries = entries
-        first_dim_pts_for_interp = first_dim_pts
+        first_dim_pts_for_interp = first_dim_for_interp
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
