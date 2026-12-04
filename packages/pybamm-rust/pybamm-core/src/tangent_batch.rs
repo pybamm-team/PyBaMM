@@ -8,12 +8,13 @@ use std::ops::Range;
 use crate::accumulate::dispatch;
 use crate::branch_regions::active_branch;
 use crate::eval::{
-    PrimalCache, SplitCompiledExpr, TangentInputs, check_scratch, split_read_write,
-    split_two_read_write, unary_apply, with_binary_op, with_unary_op,
+    PrimalCache, SplitCompiledExpr, TangentInputs, check_scratch, lerp, locate_fraction,
+    split_read_write, split_two_read_write, unary_apply, with_binary_op, with_unary_op,
 };
 use crate::eval_batch::broadcast_lanes;
 use crate::ir::ids::BufSlot;
 use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, SplitEvalInfo, TypedIr, UnaryOp};
+use crate::node::Ordinate;
 use crate::params::ParamIdx;
 use crate::products::CsrTangentLanesProduct;
 
@@ -172,6 +173,8 @@ fn walk_costs(expr: &SplitCompiledExpr) -> (usize, [usize; 2]) {
             | Instruction::Binary { len, .. }
             | Instruction::Unary { len, .. }
             | Instruction::Index { len, .. }
+            | Instruction::InputInterp1DLinearTangent { len, .. }
+            | Instruction::ExprInterp1DLinear { len, .. }
             | Instruction::Conditional { out_len: len, .. } => (len.index(), 0),
             Instruction::LoadTangentParameter { .. } => (1, 0),
             Instruction::Concat {
@@ -223,8 +226,14 @@ pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
     let tangent = |slot: BufSlot| slot.index() >= split.primal_buffer_size;
     let section = &ir.instructions()[split.primal_end..];
     let seeds = |is_load: fn(&Instruction) -> bool| section.iter().any(is_load);
-    if seeds(|i| matches!(i, Instruction::LoadTangentState { .. }))
-        && seeds(|i| matches!(i, Instruction::LoadTangentParameter { .. }))
+    let reads_parameter_seeds = |instr: &Instruction| {
+        matches!(
+            instr,
+            Instruction::LoadTangentParameter { .. }
+                | Instruction::InputInterp1DLinearTangent { .. }
+        )
+    };
+    if seeds(|i| matches!(i, Instruction::LoadTangentState { .. })) && seeds(reads_parameter_seeds)
     {
         return false;
     }
@@ -232,6 +241,10 @@ pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
         Instruction::LoadTangentState { .. }
         | Instruction::LoadTangentParameter { .. }
         | Instruction::Concat { .. } => true,
+        // Its argument is primal, so every lane reads the same segment's seeds.
+        Instruction::InputInterp1DLinearTangent { src, .. } => !tangent(src),
+        // Likewise, over each lane's own ordinates.
+        Instruction::ExprInterp1DLinear { values, src, .. } => tangent(values) && !tangent(src),
         Instruction::Unary { src, .. } | Instruction::Index { src, .. } => tangent(src),
         Instruction::MatMul { vec_src, .. } => tangent(vec_src),
         Instruction::Binary { a, b, .. } => tangent(a) || tangent(b),
@@ -352,6 +365,8 @@ fn writes_nothing(instr: &Instruction, consts: &ConstPool) -> bool {
         Instruction::LoadTangentState { width: len, .. }
         | Instruction::Index { len, .. }
         | Instruction::Unary { len, .. }
+        | Instruction::InputInterp1DLinearTangent { len, .. }
+        | Instruction::ExprInterp1DLinear { len, .. }
         | Instruction::Binary { len, .. } => len.index() == 0,
         Instruction::Concat {
             sources_idx,
@@ -479,7 +494,69 @@ fn exec<const K: usize>(
             }
         },
 
+        Instruction::InputInterp1DLinearTangent {
+            interp_idx,
+            src,
+            dst,
+            len,
+        } => {
+            let interp = &consts.input_interpolants[interp_idx.index()];
+            let dst = tangent_base::<K>(dst.index(), primal_len);
+            let (out, _) = tan[dst..dst + len.index() * K].as_chunks_mut::<K>();
+            let zeros = [0.0; K];
+            for (lanes, &x) in out.iter_mut().zip(&primal[src.index()..]) {
+                // One knot search per element serves the seeds of every lane.
+                let (lo, t) = locate_fraction(&interp.knots, x);
+                // A constant ordinate carries no seed.
+                let [below, above] = [lo, lo + 1].map(|knot| match interp.ordinates[knot] {
+                    Ordinate::Input { index, .. } => &seeds[index * K..][..K],
+                    Ordinate::Constant(_) => &zeros[..],
+                });
+                for ((o, &y0), &y1) in lanes.iter_mut().zip(below).zip(above) {
+                    *o = lerp(y0, y1, t);
+                }
+            }
+        },
+
+        Instruction::ExprInterp1DLinear {
+            interp_idx,
+            values,
+            src,
+            dst,
+            len,
+        } => {
+            let knots = &consts.expr_interpolants[interp_idx.index()].knots;
+            let xs = &primal[src.index()..][..len.index()];
+            let [values, dst] =
+                [values, dst].map(|slot| tangent_base::<K>(slot.index(), primal_len));
+            expr_interp_tangent_lanes::<K>(tan, knots, values, xs, dst);
+        },
+
         other => unreachable!("instruction {other:?} has no batched form"),
+    }
+}
+
+/// Interpolate each element of `xs` over every lane's tangent ordinates at `values` into `dst`.
+///
+/// Out of line, so the batched walk is compiled as it is without one.
+#[inline(never)]
+fn expr_interp_tangent_lanes<const K: usize>(
+    tan: &mut [f64],
+    knots: &[f64],
+    values: usize,
+    xs: &[f64],
+    dst: usize,
+) {
+    let (ordinates, out) = split_read_write(tan, values, knots.len() * K, dst, xs.len() * K);
+    let (ordinates, _) = ordinates.as_chunks::<K>();
+    let (out, _) = out.as_chunks_mut::<K>();
+    for (lanes, &x) in out.iter_mut().zip(xs) {
+        // One knot search per element serves every lane's ordinates.
+        let (lo, t) = locate_fraction(knots, x);
+        let (below, above) = (&ordinates[lo], &ordinates[lo + 1]);
+        for ((o, &y0), &y1) in lanes.iter_mut().zip(below).zip(above) {
+            *o = lerp(y0, y1, t);
+        }
     }
 }
 
@@ -636,36 +713,47 @@ pub(crate) fn unit_param_columns(
     stride: usize,
     out: &mut [f64],
 ) {
+    // Each seed buffer is zeroed once, and a walk clears the seeds it set: zeroing per walk
+    // would cost the square of the column count.
+    dp.fill(0.0);
+    let mut zeroed_lanes = 0;
     let mut k = 0;
     while k < params.len() {
         let lanes = plan.lanes(params.len() - k);
         if lanes == 1 {
-            dp.fill(0.0);
-            dp[params[k].index()] = 1.0;
+            let seed = params[k].index();
+            dp[seed] = 1.0;
             let tangent = TangentInputs {
                 dy: None,
                 dp: Some(dp),
             };
             let result = primal.eval_tangent(&tangent);
             out[k * stride..][..result.len()].copy_from_slice(result);
+            dp[seed] = 0.0;
             k += 1;
             continue;
         }
+        if zeroed_lanes != lanes {
+            seed_lanes.clear();
+            seed_lanes.resize(dp.len() * lanes, 0.0);
+            zeroed_lanes = lanes;
+        }
         // Surplus lanes of a part-empty walk keep zero seeds, and nothing reads them.
-        let carried = lanes.min(params.len() - k);
-        seed_lanes.clear();
-        seed_lanes.resize(dp.len() * lanes, 0.0);
-        for (lane, param) in params[k..k + carried].iter().enumerate() {
+        let carried = &params[k..k + lanes.min(params.len() - k)];
+        for (lane, param) in carried.iter().enumerate() {
             seed_lanes[param.index() * lanes + lane] = 1.0;
         }
         let result = primal.eval_tangent_batch(lanes, tangent_lanes, seed_lanes);
-        for lane in 0..carried {
+        for lane in 0..carried.len() {
             let lane_values = result.iter().skip(lane).step_by(lanes);
             for (dst, &value) in out[(k + lane) * stride..].iter_mut().zip(lane_values) {
                 *dst = value;
             }
         }
-        k += carried;
+        for (lane, param) in carried.iter().enumerate() {
+            seed_lanes[param.index() * lanes + lane] = 0.0;
+        }
+        k += carried.len();
     }
 }
 
@@ -762,6 +850,147 @@ mod tests {
         );
         let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&got), bits(&want));
+    }
+
+    /// Assert the first `n_columns` parameter columns of `root`, walked by a plan that batches
+    /// them as `widths`, are bitwise what one scalar sweep each writes.
+    fn assert_planned_columns_match_scalar_sweeps(
+        arena: &Arena,
+        root: NodeId,
+        (y, inputs): (&[f64], &[f64]),
+        n_columns: usize,
+        widths: &[usize],
+    ) {
+        let tangent = simplify_pipeline(tangent_dag(DagRef::new(arena, root), tangent_wrt_params));
+        let expr = SplitCompiledExpr::compile(tangent.as_ref());
+        assert!(expr.is_batchable(), "a dp tape batches");
+        let n_out = expr.ir().output_len();
+        let mut tape = vec![0.0; expr.scratch_len()];
+        let plan = LanePlan::from_costs(100, [Some(260), Some(230)]);
+        assert_eq!(walks(plan, n_columns), widths);
+        let mut tangent_lanes = vec![0.0; tangent_scratch_len(&expr, plan.widest())];
+        // Stale from an earlier call, as a reused workspace's buffers are.
+        let mut dp = vec![f64::NAN; inputs.len()];
+        let mut seed_lanes = vec![f64::NAN; 5];
+
+        let params: Vec<ParamIdx> = (0..n_columns).map(ParamIdx::from_usize).collect();
+        let mut got = vec![f64::NAN; n_columns * n_out];
+        let mut primal = expr.eval_primal(&mut tape, 0.0, y, &[], inputs);
+        unit_param_columns(
+            &mut primal,
+            plan,
+            &params,
+            &mut dp,
+            &mut tangent_lanes,
+            &mut seed_lanes,
+            n_out,
+            &mut got,
+        );
+
+        let mut unit = vec![0.0; inputs.len()];
+        for (column, param) in got.chunks_exact(n_out).zip(&params) {
+            unit.fill(0.0);
+            unit[param.index()] = 1.0;
+            let tangent = TangentInputs {
+                dy: None,
+                dp: Some(&unit),
+            };
+            let want = primal.eval_tangent(&tangent);
+            assert_eq!(
+                column.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "column of parameter {param:?} among {n_columns}"
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_columns_ignore_the_seeds_earlier_walks_and_calls_left() {
+        let n_params = 11;
+        let mut arena = Arena::new();
+        let root = parametric_rhs(&mut arena, n_params);
+        let point: (&[f64], &[f64]) = (&[0.3, -1.7], &[0.25; 11]);
+        // Each narrower walk follows a wider one, whose seeds it must not read.
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 11, &[8, 4]);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
+    }
+
+    #[test]
+    fn an_input_interpolants_ordinate_columns_batch_bit_for_bit() {
+        // `[q * table(y0), table(y)]`, ten ordinates registered after `q` in reverse and, beside
+        // `y0`, a constant.
+        let n_knots = 11_usize;
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let q = arena.alloc(Node::InputParameter {
+            name: "q".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let knots: Vec<f64> = (0..n_knots).map(|i| 0.1 * i as f64).collect();
+        let slots: Vec<usize> = (1..=n_knots).rev().collect();
+        let mut ordinates = crate::node::input_ordinates(&slots, &slots);
+        ordinates[4] = Ordinate::Constant(2.5);
+        let data = crate::node::InputInterpolantData::try_new(knots, ordinates);
+        let data = Box::new(data.expect("valid table"));
+        let of_y0 = arena.alloc(Node::InputInterpolant1DLinear {
+            data: data.clone(),
+            child: y0,
+        });
+        let of_y = arena.alloc(Node::InputInterpolant1DLinear { data, child: y });
+        let scaled = arena.alloc(Node::Mul(q, of_y0));
+        let root = arena.alloc(Node::Concat(vec![scaled, of_y]));
+
+        // One state between knots, the other past the last one.
+        let inputs: Vec<f64> = (0..=n_knots).map(|i| (i as f64).sin() + 2.0).collect();
+        let point: (&[f64], &[f64]) = (&[0.37, 1.4], &inputs);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 12, &[8, 4]);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
+    }
+
+    #[test]
+    fn an_expr_interpolants_value_columns_batch_bit_for_bit() {
+        // `[q * table(y0), table(y)]` over eleven values: parameters registered after `q`, one
+        // of them, beside `y0`, a product of two others.
+        let n_knots = 11_usize;
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let input = |arena: &mut Arena, index: usize| {
+            arena.alloc(Node::InputParameter {
+                name: format!("p{index}"),
+                index,
+                offset: index,
+                width: 1,
+            })
+        };
+        let q = input(&mut arena, 0);
+        let mut entries: Vec<NodeId> = (1..=n_knots).map(|i| input(&mut arena, i)).collect();
+        entries[4] = arena.alloc(Node::Mul(entries[3], entries[5]));
+        let values = arena.alloc(Node::Concat(entries));
+        let knots: Vec<f64> = (0..n_knots).map(|i| 0.1 * i as f64).collect();
+        let data = crate::node::ExprInterpolantData::try_new(knots).expect("valid knots");
+        let data = Box::new(data);
+        let of_y0 = arena.alloc(Node::ExprInterpolant1DLinear {
+            data: data.clone(),
+            values,
+            child: y0,
+        });
+        let of_y = arena.alloc(Node::ExprInterpolant1DLinear {
+            data,
+            values,
+            child: y,
+        });
+        let scaled = arena.alloc(Node::Mul(q, of_y0));
+        let root = arena.alloc(Node::Concat(vec![scaled, of_y]));
+
+        // One state between knots, the other past the last one.
+        let inputs: Vec<f64> = (0..=n_knots).map(|i| (i as f64).sin() + 2.0).collect();
+        let point: (&[f64], &[f64]) = (&[0.37, 1.4], &inputs);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 12, &[8, 4]);
+        assert_planned_columns_match_scalar_sweeps(&arena, root, point, 9, &[8, 1]);
     }
 
     #[test]

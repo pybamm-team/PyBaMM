@@ -391,6 +391,142 @@ class TestJvp:
             f.jvp(0.0, y, p, vy, vp=np.zeros(3))
 
 
+class TestInterpolantOfExprs:
+    KNOTS = (0.0, 0.1, 0.3, 0.7)
+    ORDINATES = (0.2, -1.3, 2.9, 0.05)
+    # The ordinates are registered out of knot order, with another input among them.
+    REGISTRATION_ORDER = ("v2", "scale", "v0", "v3", "v1")
+
+    def _fitted(self, n_states=1):
+        """scale * table(y), the table's ordinates the scalar inputs v0..v3."""
+        g = ExprGraph()
+        inputs = {name: g.input_parameter(name) for name in self.REGISTRATION_ORDER}
+        values = [inputs[f"v{i}"] for i in range(len(self.KNOTS))]
+        table = g.interpolant_1d_linear(self.KNOTS, values, g.state_vector(0, n_states))
+        return g.compile(g.mul(inputs["scale"], table))
+
+    def _inputs(self, scale=1.0):
+        return {"scale": scale, **{f"v{i}": v for i, v in enumerate(self.ORDINATES)}}
+
+    def test_matches_the_fixed_table_of_its_ordinates(self):
+        g = ExprGraph()
+        fixed = g.compile(
+            g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, g.state_vector(0, 5))
+        )
+        fitted = self._fitted(n_states=5)
+        # Below, on, between and past the knots.
+        y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        np.testing.assert_array_equal(
+            fitted(0.0, y, self._inputs()), fixed(0.0, y, np.zeros(0))
+        )
+
+    def test_each_ordinate_carries_its_own_sensitivity(self):
+        fitted = self._fitted()
+        assert fitted.input_names == self.REGISTRATION_ORDER
+        # A quarter of the way along the segment between knots 1 and 2.
+        y, weight = np.array([0.15]), 0.25
+        p = fitted.pack(self._inputs(scale=2.0))
+        value = float(fitted(0.0, y, p)[0])
+        by_name = {
+            "scale": value / 2.0,
+            "v0": 0.0,
+            "v1": 2.0 * (1 - weight),
+            "v2": 2.0 * weight,
+            "v3": 0.0,
+        }
+        expected = [by_name[name] for name in fitted.input_names]
+        np.testing.assert_allclose(
+            fitted.jacobian("p")(0.0, y, p).toarray(), [expected], rtol=1e-13
+        )
+        slope = (self.ORDINATES[2] - self.ORDINATES[1]) / (
+            self.KNOTS[2] - self.KNOTS[1]
+        )
+        np.testing.assert_allclose(
+            fitted.jacobian("y")(0.0, y, p).toarray(), [[2.0 * slope]], rtol=1e-13
+        )
+
+    def test_constant_values_mix_with_inputs(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        values = [g.input_parameter("v0"), g.scalar(self.ORDINATES[1])]
+        values += [g.input_parameter(f"v{i}") for i in (2, 3)]
+        mixed = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+        inputs = mixed.pack({f"v{i}": self.ORDINATES[i] for i in (0, 2, 3)})
+        # One graph registers the inputs, so the fixed table takes the same vector.
+        np.testing.assert_array_equal(
+            mixed(0.0, points, inputs), fixed(0.0, points, inputs)
+        )
+
+    def test_expression_values_match_the_fixed_table_and_differentiate(self):
+        g = ExprGraph()
+        a, b = (g.input_parameter(name) for name in "ab")
+        values = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        y = g.state_vector(0, 1)
+        table = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        p = table.pack({"a": 0.2, "b": -1.5})
+        ordinates = (0.2, 0.2 - 1.5, 0.2 * -1.5, 0.05)
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, ordinates, y))
+        # A quarter of the way along the segment between knots 1 and 2.
+        point, weight = np.array([0.15]), 0.25
+        np.testing.assert_allclose(table(0.0, point, p), fixed(0.0, point, p))
+        # a and b each move both ordinates beside the point, through a + b and a * b.
+        expected = [
+            (1 - weight) + weight * -1.5,
+            (1 - weight) + weight * 0.2,
+        ]
+        np.testing.assert_allclose(
+            table.jacobian("p")(0.0, point, p).toarray(), [expected], rtol=1e-13
+        )
+
+    def test_tables_of_each_kind_pickle_with_their_values(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        a, b = (g.input_parameter(name) for name in "ab")
+        some_fixed = [a, g.scalar(-1.3), b, g.scalar(0.05)]
+        expressions = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        constants = [g.scalar(value) for value in self.ORDINATES]
+        tables = [
+            g.interpolant_1d_linear(self.KNOTS, values, y)
+            for values in (some_fixed, expressions, constants)
+        ]
+        fn = g.compile(g.concat(tables))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        p = fn.pack({"a": 0.2, "b": 2.9})
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+
+        out = fn(0.0, points, p)
+        # Constants alone make the fixed table of the same values.
+        np.testing.assert_array_equal(out[8:], fixed(0.0, points, p))
+        np.testing.assert_array_equal(
+            pickle.loads(pickle.dumps(fn))(0.0, points, p), out
+        )
+        restored = pickle.loads(pickle.dumps(g))
+        assert restored.n_nodes == g.n_nodes
+
+    def test_a_refused_value_leaves_the_graph_unchanged(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        wide, one = g.state_vector(0, 2), g.scalar(1.0)
+        before = g.n_nodes
+        with pytest.raises(ValueError, match=r"value 0 has width 2, not 1"):
+            g.interpolant_1d_linear([0.0, 1.0], [wide, one], y)
+        assert g.n_nodes == before
+
+    def test_values_must_be_scalars_one_per_knot(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        a, b = (g.input_parameter(name) for name in "ab")
+        wide = g.input_parameter("wide", 2)
+        with pytest.raises(ValueError, match=r"value 1 has width 2, not 1"):
+            g.interpolant_1d_linear([0.0, 1.0], [a, wide], y)
+        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+            g.interpolant_1d_linear([0.0, 1.0], [a, b, a], y)
+        with pytest.raises(ValueError, match=r"at least 2 knots"):
+            g.interpolant_1d_linear([0.0], [a], y)
+
+
 class TestJacobian:
     def test_wrt_y_matches_fd(self):
         _, f = _make_fn()

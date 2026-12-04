@@ -92,6 +92,11 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         expression = self.child.create_copy()
         for child in expression.pre_order():
             if isinstance(child, pybamm.Interpolant):
+                if child.y is None:
+                    raise NotImplementedError(
+                        f"Interpolant '{child.name}' has symbolic y, which cannot "
+                        "be written as Python source"
+                    )
                 # Replace Interpolant with a constructor call that preserves all data
                 # This works for 1D, 2D, and 3D interpolants
                 # Format x arrays (list of arrays, one per dimension)

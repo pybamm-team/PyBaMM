@@ -708,6 +708,19 @@ class TestBaseModel:
         ):
             model.check_well_posedness(post_discretisation=True)
 
+    def test_check_well_posedness_finds_a_shared_time_derivative(self):
+        # Each node is checked once, however many terms share it
+        c = pybamm.Variable("c")
+        d = pybamm.Variable("d")
+        rate = d.diff(pybamm.t)
+        model = pybamm.BaseModel()
+        model.rhs = {c: rate * c + rate, d: -1}
+        model.initial_conditions = {c: 1, d: 1}
+        with pytest.raises(
+            pybamm.ModelError, match=r"time derivative of variable found \(d'\)"
+        ):
+            model.check_well_posedness()
+
     def test_check_well_posedness_initial_boundary_conditions(self):
         # Well-posed model - Dirichlet
         whole_cell = ["negative electrode", "separator", "positive electrode"]

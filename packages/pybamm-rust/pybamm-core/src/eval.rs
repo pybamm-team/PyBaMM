@@ -6,7 +6,7 @@
 use crate::accumulate::dispatch;
 use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
-use crate::ir::ids::{InterpSourceIdx, NdInterpolantIdx};
+use crate::ir::ids::{BufSlot, InterpSourceIdx, NdInterpolantIdx};
 use crate::ir::{
     BinaryOp, BroadcastKind, ConstPool, Instruction, Slot, SplitEvalInfo, TypedIr, UnaryOp,
 };
@@ -132,18 +132,73 @@ fn locate_segment(knots: &[f64], x: f64) -> usize {
     lo
 }
 
-/// Linear interpolation, extending the boundary segment outside the domain (no flat clamp).
-///
+/// The segment of `knots` (at least two) holding `x`, and how far along it `x` lies: past 1
+/// or below 0 outside the domain, where the boundary segment extends.
+#[inline(always)]
+pub(crate) fn locate_fraction(knots: &[f64], x: f64) -> (usize, f64) {
+    let lo = locate_segment(knots, x);
+    (lo, (x - knots[lo]) / (knots[lo + 1] - knots[lo]))
+}
+
 /// Unfused `y0 + t * (y1 - y0)`, bit for bit what `CasADi`'s `interpn_linear` computes.
+///
+/// The one blend behind every linear interpolant, whatever holds its ordinates.
+#[inline(always)]
+pub(crate) fn lerp(y0: f64, y1: f64, t: f64) -> f64 {
+    y0 + t * (y1 - y0)
+}
+
+/// Linear interpolation over knots (at least two) whose ordinates `ordinate` reads by knot,
+/// extending the boundary segment outside the domain (no flat clamp).
+#[inline(always)]
+pub(crate) fn interp_linear_1d_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64) -> f64 {
+    let (lo, t) = locate_fraction(knots, x);
+    lerp(ordinate(lo), ordinate(lo + 1), t)
+}
+
+/// Slope of [`interp_linear_1d_by`] at `x`, as [`InterpolantData`] pre-computes its slopes.
+#[inline(always)]
+pub(crate) fn interp_linear_1d_slope_by(
+    knots: &[f64],
+    x: f64,
+    ordinate: impl Fn(usize) -> f64,
+) -> f64 {
+    let lo = locate_segment(knots, x);
+    (ordinate(lo + 1) - ordinate(lo)) / (knots[lo + 1] - knots[lo])
+}
+
+/// Interpolate (or, with `slope`, differentiate) each element over the ordinates at `values`.
+///
+/// `slots` are `[values, src, dst]`. Out of line, so the interpreter's loop is compiled as it is
+/// without one.
+#[inline(never)]
+pub(crate) fn expr_interp_apply(
+    buf: &mut [f64],
+    knots: &[f64],
+    [values, src, dst]: [usize; 3],
+    len: usize,
+    slope: bool,
+) {
+    let (ordinates, xs, out) =
+        split_two_read_write(buf, (values, knots.len()), (src, len), (dst, len));
+    for (o, &x) in out.iter_mut().zip(xs) {
+        let ordinate = |knot: usize| ordinates[knot];
+        *o = if slope {
+            interp_linear_1d_slope_by(knots, x, ordinate)
+        } else {
+            interp_linear_1d_by(knots, x, ordinate)
+        };
+    }
+}
+
+/// Linear interpolation of a table's own ordinates; a single knot is a constant.
 #[inline(always)]
 pub(crate) fn interp_linear_1d(table: &InterpolantData, x: f64) -> f64 {
     let (x_data, y_data) = (&table.x_data, &table.y_data);
     if x_data.len() == 1 {
         return y_data[0];
     }
-    let lo = locate_segment(x_data, x);
-    let t = (x - x_data[lo]) / (x_data[lo + 1] - x_data[lo]);
-    y_data[lo] + t * (y_data[lo + 1] - y_data[lo])
+    interp_linear_1d_by(x_data, x, |knot| y_data[knot])
 }
 
 /// Slope of the linear interpolant at `x`, from the table's pre-computed slopes.
@@ -810,6 +865,70 @@ fn eval_instructions(
                 unary_apply(buf, f, src.index(), dst.index(), len.index());
             },
 
+            Instruction::InputInterp1DLinear {
+                interp_idx,
+                src,
+                dst,
+                len,
+            } => {
+                let interp = &consts.input_interpolants[interp_idx.index()];
+                let inputs = ctx.primal().inputs;
+                let f = |x| interp_linear_1d_by(&interp.knots, x, |k| interp.ordinate(inputs, k));
+                unary_apply(buf, f, src.index(), dst.index(), len.index());
+            },
+
+            Instruction::InputInterp1DLinearDeriv {
+                interp_idx,
+                src,
+                dst,
+                len,
+            } => {
+                let interp = &consts.input_interpolants[interp_idx.index()];
+                let inputs = ctx.primal().inputs;
+                let ordinate = |k| interp.ordinate(inputs, k);
+                let f = |x| interp_linear_1d_slope_by(&interp.knots, x, ordinate);
+                unary_apply(buf, f, src.index(), dst.index(), len.index());
+            },
+
+            Instruction::ExprInterp1DLinear {
+                interp_idx,
+                values,
+                src,
+                dst,
+                len,
+            }
+            | Instruction::ExprInterp1DLinearDeriv {
+                interp_idx,
+                values,
+                src,
+                dst,
+                len,
+            } => {
+                let slope = matches!(
+                    instructions[pc],
+                    Instruction::ExprInterp1DLinearDeriv { .. }
+                );
+                let knots = &consts.expr_interpolants[interp_idx.index()].knots;
+                let slots = [values, src, dst].map(BufSlot::index);
+                expr_interp_apply(buf, knots, slots, len.index(), slope);
+            },
+
+            Instruction::InputInterp1DLinearTangent {
+                interp_idx,
+                src,
+                dst,
+                len,
+            } => {
+                let interp = &consts.input_interpolants[interp_idx.index()];
+                // No parameter seeds is a zero seed, as for `LoadTangentParameter`.
+                if let Some(dp) = ctx.tangent.and_then(|tangent| tangent.dp) {
+                    let f = |x| interp_linear_1d_by(&interp.knots, x, |k| interp.seed(dp, k));
+                    unary_apply(buf, f, src.index(), dst.index(), len.index());
+                } else {
+                    buf[dst.index()..dst.index() + len.index()].fill(0.0);
+                }
+            },
+
             Instruction::Interp1DCubic {
                 interp_idx,
                 src,
@@ -1156,7 +1275,8 @@ mod tests {
     use crate::ir::Slot;
     use crate::ir::ids::{BufSlot, Width};
     use crate::node::{
-        ArrayData, CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Node, Shape,
+        ArrayData, CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData,
+        InterpolantData, NdInterpolantData, Node, Ordinate, Shape,
     };
     use crate::params::ParamIdx;
 
@@ -1533,6 +1653,158 @@ mod tests {
                 want.to_bits(),
                 "at x={x}: {got:e} vs CasADi {want:e}"
             );
+        }
+    }
+
+    #[test]
+    fn an_input_interpolant_is_the_fixed_table_of_its_ordinates_bit_for_bit() {
+        // A repeated interior knot, read on, beside, between and outside the knots.
+        let knots = [0.0, 0.1, 0.3, 0.3, 0.7];
+        let ordinates = [0.2, -1.3, 2.9, 0.05, 1.75];
+        let xs = [
+            -0.4,
+            0.0,
+            0.079_896_907_216_494_84,
+            0.1,
+            0.2,
+            0.3_f64.next_down(),
+            0.3,
+            0.5,
+            0.7,
+            1.9,
+        ];
+        // The ordinates sit out of knot order, among two inputs the table does not read; knot
+        // 2's is a constant, so the slot it would have read holds a NaN.
+        let offsets = [3, 5, 6, 1, 4];
+        let mut inputs = vec![9.0, 0.0, -9.0, 0.0, 0.0, 0.0, 0.0];
+        for (&offset, &ordinate) in offsets.iter().zip(&ordinates) {
+            inputs[offset] = ordinate;
+        }
+        inputs[offsets[2]] = f64::NAN;
+        let mut table_ordinates = crate::node::input_ordinates(&offsets, &offsets);
+        table_ordinates[2] = Ordinate::Constant(ordinates[2]);
+        let fixed = Box::new(
+            InterpolantData::try_new(knots.to_vec(), ordinates.to_vec()).expect("valid table"),
+        );
+        let input = Box::new(
+            InputInterpolantData::try_new(knots.to_vec(), table_ordinates).expect("valid table"),
+        );
+
+        let n = xs.len();
+        let mut arena = Arena::new();
+        let x = arena.alloc(Node::StateVector { start: 0, end: n });
+        let pairs = [
+            (
+                Node::Interpolant1DLinear {
+                    data: fixed.clone(),
+                    child: x,
+                },
+                Node::InputInterpolant1DLinear {
+                    data: input.clone(),
+                    child: x,
+                },
+            ),
+            (
+                Node::Interpolant1DLinearDeriv {
+                    data: fixed,
+                    child: x,
+                },
+                Node::InputInterpolant1DLinearDeriv {
+                    data: input,
+                    child: x,
+                },
+            ),
+        ];
+        for (fixed, input) in pairs {
+            let (fixed, input) = (arena.alloc(fixed), arena.alloc(input));
+            let root = arena.alloc(Node::Concat(vec![fixed, input]));
+            let compiled = CompiledExpr::new(DagRef::new(&arena, root));
+            let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+
+            let mut scratch = vec![0.0; compiled.scratch_len()];
+            let out = compiled.eval(&mut scratch, 0.0, &xs, &[], &inputs);
+            assert_eq!(bits(&out[n..]), bits(&out[..n]));
+
+            // Lane 1 reads the points in reverse, so each lane locates its own segments.
+            let k = 2;
+            let y_cols: Vec<f64> = xs.iter().chain(xs.iter().rev()).copied().collect();
+            let mut scratch = vec![0.0; compiled.scratch_len() * k];
+            let lanes = compiled
+                .eval_batch(&mut scratch, k, &[0.0; 2], &y_cols, n, &inputs)
+                .expect("a primal tape batches");
+            let lane = |l: usize| lanes.iter().skip(l).step_by(k).copied().collect::<Vec<_>>();
+            assert_eq!(bits(&lane(0)), bits(out));
+            let reversed: Vec<f64> = out[..n].iter().rev().copied().collect();
+            assert_eq!(bits(&lane(1)[n..]), bits(&reversed));
+        }
+    }
+
+    #[test]
+    fn an_expr_interpolant_is_the_fixed_table_of_its_values_bit_for_bit() {
+        // A repeated interior knot, read on, beside, between and outside the knots.
+        let knots = [0.0, 0.1, 0.3, 0.3, 0.7];
+        let ordinates = [0.2, -1.3, 2.9, 0.05, 1.75];
+        let xs = [-0.4, 0.0, 0.1, 0.2, 0.3_f64.next_down(), 0.3, 0.5, 0.7, 1.9];
+        let (n, n_states) = (xs.len(), xs.len() + knots.len());
+        let fixed = Box::new(
+            InterpolantData::try_new(knots.to_vec(), ordinates.to_vec()).expect("valid table"),
+        );
+        let data = Box::new(ExprInterpolantData::try_new(knots.to_vec()).expect("valid knots"));
+
+        // The values follow the points in the state, so each lane carries its own.
+        let mut arena = Arena::new();
+        let x = arena.alloc(Node::StateVector { start: 0, end: n });
+        let values = arena.alloc(Node::StateVector {
+            start: n,
+            end: n_states,
+        });
+        let pairs = [
+            (
+                Node::Interpolant1DLinear {
+                    data: fixed.clone(),
+                    child: x,
+                },
+                Node::ExprInterpolant1DLinear {
+                    data: data.clone(),
+                    values,
+                    child: x,
+                },
+            ),
+            (
+                Node::Interpolant1DLinearDeriv {
+                    data: fixed,
+                    child: x,
+                },
+                Node::ExprInterpolant1DLinearDeriv {
+                    data,
+                    values,
+                    child: x,
+                },
+            ),
+        ];
+        for (fixed, expr) in pairs {
+            let (fixed, expr) = (arena.alloc(fixed), arena.alloc(expr));
+            let root = arena.alloc(Node::Concat(vec![fixed, expr]));
+            let compiled = CompiledExpr::new(DagRef::new(&arena, root));
+            let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+
+            let y: Vec<f64> = xs.iter().chain(&ordinates).copied().collect();
+            let mut scratch = vec![0.0; compiled.scratch_len()];
+            let out = compiled.eval(&mut scratch, 0.0, &y, &[], &[]);
+            assert_eq!(bits(&out[n..]), bits(&out[..n]));
+
+            // Lane 1 doubles every ordinate, which doubles its table exactly.
+            let k = 2;
+            let doubled = ordinates.iter().map(|v| 2.0 * v);
+            let y_cols: Vec<f64> = y.iter().copied().chain(xs).chain(doubled).collect();
+            let mut scratch = vec![0.0; compiled.scratch_len() * k];
+            let lanes = compiled
+                .eval_batch(&mut scratch, k, &[0.0; 2], &y_cols, n_states, &[])
+                .expect("a primal tape batches");
+            let lane = |l: usize| lanes.iter().skip(l).step_by(k).copied().collect::<Vec<_>>();
+            assert_eq!(bits(&lane(0)), bits(out));
+            let twice: Vec<f64> = out[..n].iter().map(|v| 2.0 * v).collect();
+            assert_eq!(bits(&lane(1)[n..]), bits(&twice));
         }
     }
 
