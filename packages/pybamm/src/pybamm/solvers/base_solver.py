@@ -850,7 +850,18 @@ class BaseSolver:
                 discontinuity_events.append(
                     process_time(event.expression, f"event_{n}")
                 )
-            elif event.event_type == pybamm.EventType.SWITCH and (
+                continue
+            # A vector event would crash compiled solvers; the rust lowering
+            # checks the events it compiles. `.shape` re-evaluates StateVectors
+            shape = event.expression.shape_for_testing
+            if not skip_event_lowering and np.prod(shape) != 1:
+                raise pybamm.SolverError(
+                    f"Event '{event.name}' must evaluate to a scalar, but its "
+                    f"expression has shape {shape}. Reduce it "
+                    "to one value, e.g. with pybamm.min, pybamm.max or an "
+                    "average."
+                )
+            if event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
                 and self.mode == "fast with events"
                 and model.algebraic != {}
