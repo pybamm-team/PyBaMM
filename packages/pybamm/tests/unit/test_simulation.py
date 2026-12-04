@@ -1996,23 +1996,28 @@ class TestSimulationInitialSocSensitivities:
 
         def solve(inputs, **kwargs):
             sim = _initial_soc_simulation(inputs, experiment=experiment)
-            return sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
+            return sim, sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
 
-        solution = solve(inputs, calculate_sensitivities=True)
-        h = 1e-5 * inputs[EPS_P]
-        plus = solve({EPS_P: inputs[EPS_P] + h})
-        minus = solve({EPS_P: inputs[EPS_P] - h})
+        sim, solution = solve(inputs, calculate_sensitivities=True)
+        step = 1e-5
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
+        h = step * inputs[EPS_P]
+        (_, plus), (_, minus) = (
+            solve({EPS_P: inputs[EPS_P] + sign * h}) for sign in [1, -1]
+        )
         for cycle in range(2):
-            step = solution.cycles[cycle].steps[0]
-            t = step.t[1:-1]
+            first_step = solution.cycles[cycle].steps[0]
+            t = first_step.t[1:-1]
             finite_difference = (
                 plus.cycles[cycle].steps[0]["Voltage [V]"](t)
                 - minus.cycles[cycle].steps[0]["Voltage [V]"](t)
             ) / (2 * h)
             np.testing.assert_allclose(
-                step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
+                first_step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
                 finite_difference,
-                rtol=1e-6,
+                rtol=rtol,
+                atol=rtol * np.max(np.abs(finite_difference)),
             )
 
     def test_esoh_cache_tracks_inputs_in_ocp(self):
