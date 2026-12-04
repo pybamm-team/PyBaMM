@@ -298,9 +298,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             child_mesh = self.mesh[primary]
             internal_tags = set(interface_tags[primary].values())
             bcs = {
-                tag: bc_value
-                for tag, bc_value in outer_bcs.items()
-                if tag in child_mesh.boundary_faces and tag not in internal_tags
+                side: bc_value
+                for side, bc_value in outer_bcs.items()
+                if (tag := self._side_tag(child_mesh, side))
+                in child_mesh.boundary_faces
+                and tag not in internal_tags
             }
             for neighbor_name, tag in interface_tags[primary].items():
                 if tag is None:
@@ -358,13 +360,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 return tag
         return None
 
-    @staticmethod
-    def _external_bcs(submesh, outer_bcs, internal_tags=()):
+    @classmethod
+    def _external_bcs(cls, submesh, outer_bcs, internal_tags=()):
         """The entries of ``outer_bcs`` on this mesh's exterior face tags."""
         return {
-            tag: bc
-            for tag, bc in outer_bcs.items()
-            if tag in submesh.boundary_faces
+            side: bc
+            for side, bc in outer_bcs.items()
+            if (tag := cls._side_tag(submesh, side)) in submesh.boundary_faces
             and not tag.startswith("iface_")
             and tag not in internal_tags
         }
@@ -958,6 +960,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         # Boundary conditions
         bc_rhs = pybamm.Vector(np.zeros(n * repeats))
         if bcs:
+            self._check_distinct_sides(submesh, bcs)
             for side, (bc_value, bc_type) in bcs.items():
                 self._check_bc_type(bc_type)
                 fi_arr = self._boundary_faces_for_side(submesh, side)
@@ -1023,6 +1026,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         diag_correction = np.zeros(n)
         cross_diag = np.zeros((d, n))
 
+        self._check_distinct_sides(submesh, bcs)
         for side, (bc_value, bc_type) in bcs.items():
             self._check_bc_type(bc_type)
             face_indices = self._boundary_faces_for_side(submesh, side)
@@ -1059,22 +1063,66 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             L = csr_matrix(L)
         return L, bc_rhs
 
-    @staticmethod
-    def _boundary_faces_for_side(submesh, side):
+    # Axis-extreme face names of the scikit-fem 3D box mesh and the 3D box tag
+    # holding the same faces.
+    _BOX_FACE_ALIASES = {
+        "x_min": "left",
+        "x_max": "right",
+        "y_min": "front",
+        "y_max": "back",
+        "z_min": "bottom",
+        "z_max": "top",
+    }
+
+    @classmethod
+    def _side_tag(cls, submesh, side):
+        """The ``submesh.boundary_faces`` key holding the faces of ``side``.
+
+        On a 3D mesh, a side that is not itself a tag but is an axis-extreme
+        name (``x_min`` ... ``z_max``) resolves to the matching box tag;
+        anything else is returned unchanged.
+        """
+        if side in submesh.boundary_faces or submesh.dimension != 3:
+            return side
+        return cls._BOX_FACE_ALIASES.get(side, side)
+
+    @classmethod
+    def _boundary_faces_for_side(cls, submesh, side):
         """Boundary-face indices for a BC side, raising when the tag is unknown.
 
-        BC sides map directly onto ``submesh.boundary_faces`` keys; a missing
-        key means the BC cannot be applied, so failing loudly here is what
-        stops typos and interface-consumed sides from silently dropping BCs.
+        BC sides map onto ``submesh.boundary_faces`` keys (see
+        :meth:`_side_tag`); a missing key means the BC cannot be applied, so
+        failing loudly here is what stops typos and interface-consumed sides
+        from silently dropping BCs.
         """
-        if side not in submesh.boundary_faces:
+        tag = cls._side_tag(submesh, side)
+        if tag not in submesh.boundary_faces:
             raise pybamm.DiscretisationError(
                 f"No boundary faces tagged {side!r} on this mesh (available "
                 f"tags: {sorted(submesh.boundary_faces)}). The side may be "
                 "misspelled, or its faces were absorbed into an internal "
                 "interface by interface discovery."
             )
-        return submesh.boundary_faces[side]
+        return submesh.boundary_faces[tag]
+
+    @classmethod
+    def _check_distinct_sides(cls, submesh, bcs):
+        """Raise if two BC sides resolve to the same face tag.
+
+        Raises
+        ------
+        pybamm.DiscretisationError
+            If, e.g., both ``"left"`` and ``"x_min"`` are given.
+        """
+        seen = {}
+        for side in bcs:
+            tag = cls._side_tag(submesh, side)
+            if tag in seen:
+                raise pybamm.DiscretisationError(
+                    f"Boundary conditions {seen[tag]!r} and {side!r} both "
+                    f"apply to the faces tagged {tag!r}; give only one."
+                )
+            seen[tag] = side
 
     @staticmethod
     def _check_bc_type(bc_type):
@@ -1119,7 +1167,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         bcs = boundary_conditions.get(symbol, {})
         if bcs:
-            missing = [tag for tag in submesh.boundary_faces if tag not in bcs]
+            covered = {self._side_tag(submesh, side) for side in bcs}
+            missing = [tag for tag in submesh.boundary_faces if tag not in covered]
             if missing:
                 pybamm.logger.warning(
                     f"Gradient of {symbol.name!r}: boundary face buckets "
@@ -1146,6 +1195,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """Per-face row kind (see the ``_ROW_*`` constants)."""
         kinds = np.full(len(submesh.face_owner), self._ROW_NO_BC, dtype=int)
         kinds[: submesh.n_internal_faces] = self._ROW_INTERNAL
+        self._check_distinct_sides(submesh, bcs)
         for side, (_, bc_type) in bcs.items():
             self._check_bc_type(bc_type)
             faces = self._boundary_faces_for_side(submesh, side)
