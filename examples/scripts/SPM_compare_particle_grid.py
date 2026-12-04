@@ -68,27 +68,28 @@ radii = {
 
 def plot(t):
     _, axes = plt.subplots(1, 2, figsize=(15, 8))
-    for name, solution in solutions.items():
+    for (name, solution), marker in zip(solutions.items(), "osD^", strict=True):
+        # The default's few nodes are drawn larger and on top of the others
+        default = particle_discretisations[name] == (None, None)
         for ax, (electrode, r) in zip(axes, radii.items(), strict=True):
             c = solution[f"X-averaged {electrode} particle concentration [mol.m-3]"]
             nodes = meshes[name][f"{electrode} particle"].nodes
-            (line,) = ax.plot(r, c(t=t, r=r), label=name)
-            # The default's few nodes are drawn larger and on top of the others
-            default = particle_discretisations[name] == (None, None)
+            r_and_nodes = np.union1d(r, nodes)
             ax.plot(
-                nodes,
-                c(t=t, r=nodes),
-                "o",
-                color=line.get_color(),
-                markersize=9 if default else 4,
+                r_and_nodes,
+                c(t=t, r=r_and_nodes),
+                marker=marker,
+                markevery=list(np.searchsorted(r_and_nodes, nodes)),
+                markersize=9 if default else 5,
                 zorder=3 if default else 2,
+                label=name,
             )
     ax_n, ax_p = axes
     ax_n.set_xlabel(r"$r_n$ [m]")
     ax_n.set_ylabel("Negative particle concentration [mol.m-3]")
     ax_p.set_xlabel(r"$r_p$ [m]")
     ax_p.set_ylabel("Positive particle concentration [mol.m-3]")
-    ax_p.legend()
+    ax_n.legend(title="Markers are each discretisation's nodes")
     plt.show()
 
 
