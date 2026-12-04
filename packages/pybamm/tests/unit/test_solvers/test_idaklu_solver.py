@@ -1697,8 +1697,7 @@ class TestIDAKLUSolver:
             "Separator porosity": 0.3,
         }
 
-        # construct model
-        # the flux on the electrolyte edges has structural zeros at the boundaries
+        # electrolyte flux is sparse: structural zeros at the boundary edges
         solver = pybamm.IDAKLUSolver(
             output_variables=["Electrolyte flux [mol.m-2.s-1]"],
         )
@@ -1818,24 +1817,40 @@ class TestIDAKLUSolver:
         model_ref.convert_to_format = "casadi"
         params_ref = model_ref.default_parameter_values
         params_ref.update({"Current function [A]": "[input]"})
+        rtol, atol = 1e-8, 1e-10
         sim_ref = pybamm.Simulation(
-            model_ref, solver=pybamm.IDAKLUSolver(), parameter_values=params_ref
+            model_ref,
+            solver=pybamm.IDAKLUSolver(rtol=rtol, atol=atol),
+            parameter_values=params_ref,
         )
+        # both solves output the same times, whatever steps they take
+        t_interp = np.linspace(0, 100, 11)
         sol_ref = sim_ref.solve(
-            [0, 100], inputs=input_parameters, calculate_sensitivities=True
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
         )
 
         model = pybamm.lithium_ion.DFN()
         model.convert_to_format = "rust"
         params = model.default_parameter_values
         params.update({"Current function [A]": "[input]"})
-        solver = pybamm.IDAKLUSolver(output_variables=[var_name])
+        solver = pybamm.IDAKLUSolver(rtol=rtol, atol=atol, output_variables=[var_name])
         sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
-        sol = sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
+        sol = sim.solve(
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
+        )
 
-        # two separate solves agree to the solver's tolerance
+        # two separate solves agree to within a small multiple of their tolerances
         np.testing.assert_allclose(
-            sol[var_name].data, sol_ref[var_name].data, rtol=solver.rtol, atol=1e-10
+            sol[var_name].data,
+            sol_ref[var_name].data,
+            rtol=100 * rtol,
+            atol=100 * atol,
         )
         np.testing.assert_allclose(
             np.asarray(sol[var_name].sensitivities["Current function [A]"]),
