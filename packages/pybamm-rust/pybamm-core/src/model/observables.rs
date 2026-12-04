@@ -124,6 +124,16 @@ impl CompiledModel {
         self.events.reads_y_dot()
     }
 
+    /// Whether each event component reads `y_dot`: each event's flag once per component, so
+    /// `total_event_len` flags in all.
+    pub(crate) fn event_components_read_y_dot(&self) -> impl Iterator<Item = bool> + '_ {
+        self.events
+            .reads_y_dot()
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &reads)| std::iter::repeat_n(reads, self.events.len_at(i)))
+    }
+
     /// Length of the upsampling observables concatenated: 0 until they are set.
     #[inline]
     pub const fn upsampling_len(&self) -> usize {

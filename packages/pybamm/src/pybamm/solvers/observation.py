@@ -1,20 +1,17 @@
 """How a :class:`pybamm.Solution` reads its variables.
 
-:func:`build_variable` turns a variable name into a processed variable over a
-Solution's sub-solutions, its *segments*, reading each segment through its own
-model. A *leaf* is one segment's compiled form of one variable; each model keeps
-its leaves in an :class:`ObserverCache`, so every solution of it reuses them.
+:func:`build_variable` reads each of a Solution's segments through its own model. A
+*leaf*, one segment's compiled form of one variable, is cached for every solution of
+the model: on a Rust model's lowering, or else in an :class:`ObserverCache`.
 
-:class:`OutputAssembly` is the ``output_variables`` counterpart: the solver has
-already computed those variables, so it owns the payload's row layout and
-populates the Solution eagerly.
+:class:`OutputAssembly` lays out the ``output_variables`` the solver computed itself.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from itertools import accumulate, pairwise
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import casadi
 import numpy as np
@@ -22,18 +19,26 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.solvers.base_processed_variable import BaseProcessedVariable
+from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import (
     CasadiObserver,
+    NativeObserver,
+    SharedOutputLeaf,
+    SharedOutputs,
     check_variable_in_solve,
     pack_sensitivity_dict,
 )
 
+if TYPE_CHECKING:
+    from pybamm.rust import CompiledFunction
+    from pybamm.solvers.variable_observer import NativeLeaf
+
 
 class ObserverCache:
-    """The compiled leaves of one model's variables, keyed by variable name.
+    """The CasADi leaves of one model's variables, keyed by variable name.
 
-    A name is assumed to keep one expression for the model's lifetime. Each leaf
-    is built for the input layout and solution options (such as ``compile`` and
+    A name is assumed to keep one expression for the model's lifetime. Each leaf is
+    built for the input layout and solution options (such as ``compile`` and
     ``cse``) of the first solve that reads it, and later solves reuse it as is.
     """
 
@@ -112,6 +117,9 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     vars_pybamm = [
         model.get_processed_variable_or_event(name) for model in solution.all_models
     ]
+    segments = _native_segments(solution)
+    if segments is not None:
+        return _build_native_variable(solution, name, vars_pybamm, segments)
     vars_casadi = [None] * len(solution.all_models)
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
@@ -120,6 +128,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
         if isinstance(var_pybamm, pybamm.VectorField):
+            _check_vector_field(name, var_pybamm)
             vars_casadi[i] = [
                 cache.casadi_leaf(
                     solution, f"{name}[{k}]", component, inputs, ys.shape
@@ -139,13 +148,251 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     )
 
 
+def _check_vector_field(name: str, var_pybamm: pybamm.VectorField) -> None:
+    """Reject a vector field that reads a time integral.
+
+    Parameters
+    ----------
+    name : str
+        The variable's name.
+    var_pybamm : :class:`pybamm.VectorField`
+        The variable's discretised expression.
+
+    Raises
+    ------
+    NotImplementedError
+        If a component of ``var_pybamm`` holds an ``ExplicitTimeIntegral`` or a
+        ``DiscreteTimeSum``.
+    """
+    if var_pybamm.has_symbol_of_classes(
+        (pybamm.ExplicitTimeIntegral, pybamm.DiscreteTimeSum)
+    ):
+        raise NotImplementedError(
+            f"Cannot process variable '{name}': a vector field's components "
+            "cannot hold a time integral."
+        )
+
+
+def build_variables(
+    solution: pybamm.Solution, names: Sequence[str]
+) -> dict[str, BaseProcessedVariable]:
+    """The processed variables ``names`` of ``solution``, built as one set.
+
+    On a natively read solution, non-time-integral variables share one tape per
+    segment, so their common subexpressions are evaluated once.
+    """
+    segments = _native_segments(solution)
+    if segments is None:
+        return {name: build_variable(solution, name) for name in names}
+    vars_pybamm = {
+        name: [
+            model.get_processed_variable_or_event(name) for model in solution.all_models
+        ]
+        for name in names
+    }
+    shared = [
+        name
+        for name in names
+        if not any(
+            isinstance(var, pybamm.VectorField)
+            or segment.time_integral(name, var) is not None
+            for var, segment in zip(vars_pybamm[name], segments, strict=True)
+        )
+    ]
+    if len(shared) < 2:
+        return {name: build_variable(solution, name) for name in names}
+    variables = {
+        name: build_variable(solution, name) for name in names if name not in shared
+    }
+    variables.update(_build_native_set(solution, shared, vars_pybamm, segments))
+    return {name: variables[name] for name in names}
+
+
+class _NativeSegment:
+    """One segment's native leaves, compiled on its model's Rust graph.
+
+    Each is cached by the expression it compiles as well as its name, as a name
+    may come to mean another expression.
+
+    Parameters
+    ----------
+    lowering : :class:`pybamm.solvers.rust_lowering.RustModelLowering`
+        The lowering of the segment's model.
+    n_states : int
+        The number of states the segment's leaves read.
+    """
+
+    def __init__(self, lowering: RustModelLowering, n_states: int):
+        self.lowering = lowering
+        self.n_states = n_states
+
+    def time_integral(
+        self, name: str, var_pybamm: pybamm.Symbol
+    ) -> pybamm.ProcessedVariableTimeIntegral | None:
+        """The time integral ``var_pybamm`` reads, or None, found on first use."""
+        return self.lowering.cached(
+            ("time integral", name, var_pybamm.id, self.n_states),
+            lambda: pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
+                var_pybamm, self.n_states
+            ),
+        )
+
+    def leaf(
+        self, name: str, var_pybamm: pybamm.Symbol
+    ) -> tuple[
+        CompiledFunction, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None
+    ]:
+        """The leaf of ``var_pybamm``, its integrand and time integral, or None."""
+
+        def build():
+            time_integral = self.time_integral(name, var_pybamm)
+            integrand = (
+                var_pybamm if time_integral is None else time_integral.sum_node.child
+            )
+            leaf = self.lowering.function(integrand, name, n_states=self.n_states)
+            return leaf, integrand, time_integral
+
+        return self.lowering.cached(("leaf", name, var_pybamm.id, self.n_states), build)
+
+    def shared_leaf(self, vars_pybamm: dict[str, pybamm.Symbol]) -> CompiledFunction:
+        """One tape over a set of variables, compiled on first use."""
+        return self.lowering.cached(
+            (
+                "set",
+                tuple((name, var.id) for name, var in vars_pybamm.items()),
+                self.n_states,
+            ),
+            lambda: self.lowering.outputs_function(vars_pybamm, n_states=self.n_states),
+        )
+
+    def post_sum_leaf(
+        self, name: str, time_integral: pybamm.ProcessedVariableTimeIntegral | None
+    ) -> CompiledFunction | None:
+        """The post-sum tape a time integral's sensitivities need, or None."""
+        if time_integral is None or time_integral.post_sum_node is None:
+            return None
+        post_sum_node = time_integral.post_sum_node
+        # Its states are the integral's values
+        n_integral = time_integral.sum_node.evaluate_for_shape().shape[0]
+        return self.lowering.cached(
+            ("post sum", name, post_sum_node.id),
+            lambda: self.lowering.function(
+                post_sum_node, "post_sum", n_states=n_integral
+            ),
+        )
+
+
+def _native_segments(solution: pybamm.Solution) -> list[_NativeSegment] | None:
+    """Each segment's native reader, when every segment's model is a Rust model."""
+    models = solution.all_models
+    if any(model.convert_to_format != "rust" for model in models):
+        return None
+    placeholder_states = _placeholder_states(solution)
+    return [
+        _NativeSegment(
+            _lowering_for(model, inputs),
+            ys.shape[0] if placeholder_states is None else placeholder_states[i],
+        )
+        for i, (model, ys, inputs) in enumerate(
+            zip(models, solution.all_ys, solution.all_inputs, strict=True)
+        )
+    ]
+
+
+def _lowering_for(model: pybamm.BaseModel, inputs: dict) -> RustModelLowering:
+    """The lowering to read ``model`` through with ``inputs``.
+
+    It is the model's own when it takes these inputs in any order, as leaves take
+    their inputs by name, and one made for the model if it has none. Other inputs
+    read through a lowering of their own, cached on the model's, which stays in
+    place.
+    """
+    lowering = RustModelLowering.current(model)
+    if lowering is None:
+        return RustModelLowering.of(model, inputs)
+    names = frozenset(inputs)
+    if set(lowering.input_name_order) == names:
+        return lowering
+    return lowering.cached(
+        ("lowering", names), lambda: RustModelLowering(model, inputs)
+    )
+
+
+def _placeholder_states(solution: pybamm.Solution) -> list[int] | None:
+    """Each segment's state count when the solve stored no states, else None."""
+    if not solution.variables_returned:
+        return None
+    return [model.len_rhs_and_alg for model in solution.all_models]
+
+
+def _build_native_variable(
+    solution: pybamm.Solution,
+    name: str,
+    vars_pybamm: list[pybamm.Symbol],
+    segments: Sequence[_NativeSegment],
+) -> BaseProcessedVariable:
+    """A lazily evaluated variable whose leaves are native tapes."""
+    time_integral = None
+    leaves: list[NativeLeaf | list[CompiledFunction]] = []
+    for i, segment in enumerate(segments):
+        var_pybamm = vars_pybamm[i]
+        check_variable_in_solve(solution, name, var_pybamm)
+        if isinstance(var_pybamm, pybamm.VectorField):
+            _check_vector_field(name, var_pybamm)
+            leaves.append(
+                [
+                    segment.leaf(f"{name}[{k}]", component)[0]
+                    for k, component in enumerate(var_pybamm.components)
+                ]
+            )
+        else:
+            leaf, vars_pybamm[i], time_integral = segment.leaf(name, var_pybamm)
+            leaves.append(leaf)
+    observer = NativeObserver(
+        leaves,
+        _placeholder_states(solution),
+        segments[0].post_sum_leaf(name, time_integral),
+    )
+    return pybamm.process_variable(
+        name, vars_pybamm, observer, solution, time_integral=time_integral
+    )
+
+
+def _build_native_set(
+    solution: pybamm.Solution,
+    names: Sequence[str],
+    vars_pybamm: Mapping[str, list[pybamm.Symbol]],
+    segments: Sequence[_NativeSegment],
+) -> dict[str, BaseProcessedVariable]:
+    """Lazily evaluated variables reading one shared native tape per segment."""
+    shared_outputs = []
+    for i, segment in enumerate(segments):
+        for name in names:
+            check_variable_in_solve(solution, name, vars_pybamm[name][i])
+        function = segment.shared_leaf({name: vars_pybamm[name][i] for name in names})
+        shared_outputs.append(SharedOutputs(function))
+    placeholder_states = _placeholder_states(solution)
+    return {
+        name: pybamm.process_variable(
+            name,
+            vars_pybamm[name],
+            NativeObserver(
+                [SharedOutputLeaf(shared, name) for shared in shared_outputs],
+                placeholder_states,
+            ),
+            solution,
+        )
+        for name in names
+    }
+
+
 class OutputAssembly:
     """The row layout of an ``output_variables`` payload, and its attachment.
 
     A solve run with ``output_variables`` propagates no state trajectory: the
     solver evaluates the requested variables itself and returns one row per
-    non-zero of each variable's CasADi function, in variable order, so a vector
-    variable spans several consecutive rows.
+    non-zero of each variable's CasADi function (per value, for :meth:`dense`),
+    in variable order, so a vector variable spans several consecutive rows.
 
     Parameters
     ----------
@@ -167,18 +414,43 @@ class OutputAssembly:
         time_integrals: Mapping[str, pybamm.ProcessedVariableTimeIntegral]
         | None = None,
     ):
-        self._names = tuple(names)
-        self._casadi_fns = {name: casadi_fns[name] for name in self._names}
-        self._time_integrals = dict(time_integrals or {})
+        names = tuple(names)
+        self._casadi_fns = {name: casadi_fns[name] for name in names}
         lens = []
         # name -> sparsity of the variables whose rows are sparse
         self._sparse = {}
-        for name in self._names:
+        for name in names:
             sparsity = self._casadi_fns[name].sparsity_out(0)
             lens.append(sparsity.nnz())
             if sparsity.nnz() != sparsity.numel():
                 self._sparse[name] = sparsity
-        offsets = list(accumulate(lens, initial=0))
+        self._set_layout(names, lens, time_integrals)
+
+    @classmethod
+    def dense(
+        cls,
+        names: Sequence[str],
+        lens: Sequence[int],
+        *,
+        time_integrals: Mapping[str, pybamm.ProcessedVariableTimeIntegral]
+        | None = None,
+    ) -> OutputAssembly:
+        """The layout of a payload that carries every value of each variable."""
+        assembly = cls.__new__(cls)
+        assembly._casadi_fns = {}
+        assembly._sparse = {}
+        assembly._set_layout(tuple(names), lens, time_integrals)
+        return assembly
+
+    def _set_layout(self, names, lens, time_integrals) -> None:
+        if len(names) != len(lens):
+            raise pybamm.SolverError(
+                f"Output layout mismatch: {len(names)} output variables but "
+                f"{len(lens)} row lengths."
+            )
+        self._names = names
+        self._time_integrals = dict(time_integrals or {})
+        offsets = list(accumulate((int(length) for length in lens), initial=0))
         self._n_rows = offsets[-1]
         # One slice of payload rows per output variable
         self._rows = tuple(slice(start, end) for start, end in pairwise(offsets))
@@ -241,7 +513,7 @@ class OutputAssembly:
                 )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
-                [self._casadi_fns[name]],
+                [self._casadi_fns.get(name)],
                 [values],
                 solution,
                 time_integral=time_integral,
