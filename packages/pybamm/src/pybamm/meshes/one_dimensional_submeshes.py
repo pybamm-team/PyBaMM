@@ -99,9 +99,9 @@ class SubMesh1D(SubMesh):
                 value = value.evaluate(inputs=inputs)
             return float(np.squeeze(value))
 
-        scale, offset = evaluate(length), evaluate(self.min)
+        scale, offset = evaluate(length), evaluate(getattr(self, "min", 0))
         submesh = copy.copy(self)
-        submesh.length = None
+        vars(submesh).pop("length")
         submesh.edges = offset + scale * self.edges
         submesh.nodes = offset + scale * self.nodes
         submesh.d_edges = scale * self.d_edges
