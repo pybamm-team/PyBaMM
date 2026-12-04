@@ -1534,10 +1534,7 @@ def _equation_to_diffeq(
         )  # pragma: no cover
 
     elif isinstance(equation, pybamm.InputParameter):
-        name = to_variable_name(equation.name)
-        if use_model_index and equation.name == pybamm.Simulation._STEP_VALUE_INPUT:
-            return f"{name}_i[N]"
-        return name
+        return to_variable_name(equation.name)
     elif isinstance(equation, pybamm.Time):
         return "t"
     else:
@@ -1568,8 +1565,6 @@ def equation_to_diffeq(
 
 def to_variable_name(name: str) -> str:
     """Convert a name to a valid diffeq variable name"""
-    if name == pybamm.Simulation._STEP_VALUE_INPUT:
-        return DiffSLExport.STEP_VALUE_TENSOR_NAME
     convert_to_underscore = [" ", "-", "(", ")", "[", "]", "{", "}", "/", "\\", "."]
     name = name.lower()
     for char in convert_to_underscore:
