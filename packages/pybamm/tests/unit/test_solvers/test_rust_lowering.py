@@ -52,6 +52,17 @@ class TestOutputLengths:
         with pytest.raises(pybamm.SolverError, match=r"'field' is a tensor field"):
             lowering.compile_model(output_variables=["field"])
 
+    def test_idaklu_and_diffsol_agree_on_output_lengths(self):
+        t_eval = np.linspace(0, 100, 5)
+
+        idaklu = pybamm.IDAKLUSolver(output_variables=_OUTPUTS)
+        idaklu.solve(_built_model(), t_eval)
+
+        diffsol = pybamm.DiffsolSolver(output_variables=_OUTPUTS)
+        diffsol.solve(_built_model(), t_eval)
+
+        assert idaklu._setup["output_assembly"]._rows == diffsol._output_assembly._rows
+
 
 class TestInputRegistration:
     def test_graph_input_order_follows_the_inputs_dict(self):
@@ -212,7 +223,7 @@ class TestModelViews:
 
     @pytest.mark.parametrize(
         "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        [pybamm.IDAKLUSolver, pybamm.DiffsolSolver, pybamm.ScipySolver],
     )
     def test_every_solver_views_the_compiled_model(self, solver_class):
         """An unbound events slot would silently skip the event-violation check."""
@@ -224,6 +235,13 @@ class TestModelViews:
 
         assert model.rhs_eval._cf is compiled.rhs
         assert len(model.terminate_events_eval) == len(events)
+
+    def test_a_dae_compiles_its_algebraic_block_for_every_solver(self):
+        model = _built_model(options={"surface form": "algebraic"})
+
+        compiled = _set_up(model, pybamm.DiffsolSolver())
+
+        assert compiled.n_algebraic == model.len_alg > 0
 
 
 class TestSetUpFailures:
@@ -269,7 +287,7 @@ class TestSetUpFailures:
 class TestOneGraphPerModel:
     @pytest.mark.parametrize(
         "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        [pybamm.IDAKLUSolver, pybamm.DiffsolSolver, pybamm.ScipySolver],
     )
     def test_set_up_compiles_on_the_model_s_graph(self, solver_class):
         model = _built_model()
@@ -324,8 +342,9 @@ class TestOneGraphPerModel:
         "make_solver",
         [
             lambda: pybamm.IDAKLUSolver(options={"calc_ic": False}),
+            lambda: pybamm.DiffsolSolver(calc_ic=False),
         ],
-        ids=["IDAKLUSolver"],
+        ids=["IDAKLUSolver", "DiffsolSolver"],
     )
     def test_the_newton_root_solver_reuses_the_compiled_model(
         self, monkeypatch, make_solver

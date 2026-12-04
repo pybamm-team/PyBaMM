@@ -386,6 +386,27 @@ class TestObservationCacheAcrossSolves:
         )
 
 
+class TestDiffsolObservationCache:
+    def test_compiled_fn_reused_across_solves(self):
+        import pybamm
+
+        model = pybamm.lithium_ion.SPM()
+        model.events = []
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model, solver=pybamm.DiffsolSolver())
+
+        sol1 = sim.solve(np.linspace(0, 600, 50))
+        fn1 = sol1["Terminal voltage [V]"]._observer.leaves[0]
+        lowering = RustModelLowering.current(sol1.all_models[0])
+        assert lowering.compiled is sim._solver._rust_model
+        nodes_after_first = lowering.graph.n_nodes
+
+        sol2 = sim.solve(np.linspace(0, 600, 50))
+        assert sol2["Terminal voltage [V]"]._observer.leaves[0] is fn1
+        assert RustModelLowering.current(sol2.all_models[0]) is lowering
+        assert lowering.graph.n_nodes == nodes_after_first
+
+
 class TestBatchedNativeObservation:
     """`update([...])` shares one tape per segment across the whole set."""
 
