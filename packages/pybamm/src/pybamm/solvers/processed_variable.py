@@ -911,7 +911,7 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
         time_integral: pybamm.ProcessedVariableTimeIntegral | None = None,
     ):
         mesh = base_variables[0].mesh
-        if base_variables[0].size != mesh.npts:
+        if not self._size_matches_mesh(base_variables[0]):
             raise NotImplementedError(
                 "Post-processing of unstructured-mesh variables with "
                 f"auxiliary domains is not yet supported: variable {name!r} "
@@ -934,6 +934,10 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
         )
         self._time_interpolator = None
         self.internal_boundaries = []
+
+    @staticmethod
+    def _size_matches_mesh(variable):
+        return variable.size == variable.mesh.npts
 
     def _shape(self, t):
         return [self.mesh.npts, len(t)]
@@ -1003,11 +1007,7 @@ class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM
         solution,
         time_integral: pybamm.ProcessedVariableTimeIntegral | None = None,
     ):
-        if time_integral is not None:
-            raise NotImplementedError(
-                "Time integrals of unstructured-mesh variables are not yet supported."
-            )
-        ProcessedVariable.__init__(self, name, base_variables, observer, solution)
+        super().__init__(name, base_variables, observer, solution, time_integral)
         self.primary_mesh = self.mesh
         self.mesh = base_variables[0].secondary_mesh
         self._unstructured_grid = UnstructuredGrid.with_primary(
@@ -1018,8 +1018,11 @@ class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM
         )
         self.primary_pts = self._unstructured_grid.primary[1]
         self.dimensions = 1 + self.mesh.dimension
-        self._time_interpolator = None
-        self.internal_boundaries = []
+
+    @staticmethod
+    def _size_matches_mesh(variable):
+        # UnstructuredGrid.with_primary checks the size against both meshes
+        return True
 
     def _shape(self, t):
         return [self.base_eval_size, len(t)]

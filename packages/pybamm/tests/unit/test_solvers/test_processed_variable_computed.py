@@ -1024,9 +1024,12 @@ class TestProcessedVariableComputed:
         )
 
     def test_tertiary_unstructured_mesh_is_not_supported(self):
+        name = "Negative particle concentration [mol.m-3]"
         solution = _solve("SPMe 2+1D FVM")
         with pytest.raises(NotImplementedError, match="tertiary domain"):
-            solution["Negative particle concentration [mol.m-3]"]
+            solution[name]
+        with pytest.raises(NotImplementedError, match="tertiary domain"):
+            _solve("SPMe 2+1D FVM", output_variables=(name,))
 
     def test_output_variable_cases_cover_every_layout(self):
         subclasses, stack = set(), [pybamm.ProcessedVariable]
