@@ -629,6 +629,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
+    # Set by each subclass
+    npts: int
+
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
