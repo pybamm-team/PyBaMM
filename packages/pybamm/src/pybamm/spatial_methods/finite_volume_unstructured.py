@@ -329,7 +329,23 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     ),
                 )
                 # grad is outward-normal; named sides take coordinate values
-                bcs[tag] = (self._neumann_sign(tag) * grad, "Neumann")
+                grad = self._neumann_sign(tag) * grad
+                faces = child_mesh.interface_data[neighbor_name]["left_faces"]
+                bucket = child_mesh.boundary_faces[tag]
+                if not np.array_equal(bucket, faces):
+                    # grad follows the interface face order, BCs the bucket's
+                    position = {int(face): i for i, face in enumerate(faces)}
+                    columns = [position[int(face)] for face in bucket]
+                    n_faces = len(columns)
+                    permutation = csr_matrix(
+                        (np.ones(n_faces), (np.arange(n_faces), columns)),
+                        shape=(n_faces, n_faces),
+                    )
+                    repeats = self._get_auxiliary_domain_repeats(left_disc.domains)
+                    grad = (
+                        pybamm.Matrix(self._block_diagonal(permutation, repeats)) @ grad
+                    )
+                bcs[tag] = (grad, "Neumann")
             bcs_out[child] = bcs
         return bcs_out
 
@@ -353,8 +369,6 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         faces = np.asarray(submesh.interface_data[neighbor_name]["left_faces"])
         for tag, bucket in submesh.boundary_faces.items():
             if len(bucket) == len(faces) and np.isin(bucket, faces).all():
-                # interface order, so per-face values line up element-wise
-                submesh.boundary_faces[tag] = faces
                 return tag
         return None
 
@@ -1232,6 +1246,16 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         normal_rows = (row_kind == self._ROW_NEUMANN) | (row_kind == self._ROW_NO_BC)
         direction[normal_rows] = submesh.face_normals[row_face[normal_rows]]
         length[normal_rows] = 1.0
+        if interface is not None:
+            # Faces on the mesh's other interfaces are not zero-flux: with no
+            # condition given they get an empty row rather than b = 0.
+            elsewhere = np.setdiff1d(
+                np.concatenate(
+                    [data["left_faces"] for data in submesh.interface_data.values()]
+                ),
+                interface_faces,
+            ).astype(int)
+            direction[elsewhere[kinds[elsewhere] == self._ROW_NO_BC]] = 0.0
 
         counts = np.bincount(cell, minlength=n)
         if np.any(counts != counts[0]):

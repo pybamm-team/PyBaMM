@@ -2574,11 +2574,11 @@ class TestProcessModelConcatenationZStack:
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
 
     @staticmethod
-    def _box_discretisation(boxes):
-        """Quad meshes (3 cells per unit length) for ``{name: (x_min, x_max,
+    def _box_discretisation(boxes, element_type="quad"):
+        """Meshes (3 cells per unit length) for ``{name: (x_min, x_max,
         z_min, z_max)}`` boxes, discretised with FiniteVolumeUnstructured."""
         gen = pybamm.meshes.unstructured_submesh.UnstructuredMeshGenerator(
-            element_type="quad"
+            element_type=element_type
         )
         geometry, points = {}, {}
         for name, (x_min, x_max, z_min, z_max) in boxes.items():
@@ -2599,7 +2599,8 @@ class TestProcessModelConcatenationZStack:
     @staticmethod
     def _child_laplacian_residual(mesh, disc, names, right_value):
         """Residual of ``div(grad(child))`` per child for ``u = x``, with
-        Dirichlet ``0`` / ``right_value`` on the outer left / right."""
+        Dirichlet ``0`` / ``right_value`` on the outer left / right. The
+        discretisation keeps the children's boundary conditions."""
         children = [pybamm.Variable(f"u_{name}", domain=[name]) for name in names]
         var = pybamm.concatenation(*children)
         model = pybamm.BaseModel()
@@ -2621,18 +2622,76 @@ class TestProcessModelConcatenationZStack:
         u = np.concatenate([mesh[name].cell_centroids[:, 0] for name in names])
         return model_disc.concatenated_rhs.evaluate(t=0, y=u).flatten()
 
-    def test_stack_pairs_coupled_when_mixed_with_graph_interfaces(self):
+    _LID_BOXES = {
+        "a": (0, 1, 0, 1),
+        "b": (1, 2, 0, 1),
+        "c": (2, 3, 0, 1),
+        "lid": (0, 3, 1, 2),
+    }
+
+    @staticmethod
+    def _stack_interface_gradients(mesh, disc, reverse_bucket=False):
+        """Internal gradients on the faces shared by ``a`` and ``b`` in the
+        ``_LID_BOXES`` geometry for a random state, as two
+        ``{face height: value}`` dicts (``a`` side, ``b`` side)."""
+        if reverse_bucket:
+            mesh["b"].boundary_faces["left"] = mesh["b"].boundary_faces["left"][::-1]
+        names = list(TestProcessModelConcatenationZStack._LID_BOXES)
+        TestProcessModelConcatenationZStack._child_laplacian_residual(
+            mesh, disc, names, 3
+        )
+        y = np.random.default_rng(0).random(sum(mesh[name].npts for name in names))
+        gradients = []
+        for name, side in (("a", "right"), ("b", "left")):
+            child = next(key for key in disc.bcs if key.domain == [name])
+            values = disc.bcs[child][side][0].evaluate(t=0, y=y).flatten()
+            heights = mesh[name].face_centroids[mesh[name].boundary_faces[side], 1]
+            gradients.append(dict(zip(np.round(heights, 12), values, strict=True)))
+        return gradients
+
+    @pytest.mark.parametrize("element_type", ["quad", "triangle"])
+    def test_stack_interface_gradient_matches_on_both_sides(self, element_type):
+        """Named sides carry coordinate-direction values, so both sides of a
+        stack interface next to graph interfaces see the same d/dx (the
+        outward fluxes are opposite), face by face."""
+        mesh, disc = self._box_discretisation(self._LID_BOXES, element_type)
+        from_a, from_b = self._stack_interface_gradients(mesh, disc)
+        assert from_a.keys() == from_b.keys()
+        for height, value in from_a.items():
+            assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_stack_interface_gradient_follows_bucket_order(self):
+        """A side bucket ordered differently from the interface data keeps
+        its order, and the internal gradient is permuted to match it."""
+        mesh, disc = self._box_discretisation(self._LID_BOXES)
+        bucket = mesh["b"].boundary_faces["left"][::-1].copy()
+        from_a, from_b = self._stack_interface_gradients(
+            mesh, disc, reverse_bucket=True
+        )
+        np.testing.assert_array_equal(mesh["b"].boundary_faces["left"], bucket)
+        assert len(set(from_a.values())) > 1
+        for height, value in from_a.items():
+            assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    @pytest.mark.parametrize("element_type", ["quad", "triangle"])
+    def test_partial_stack_keeps_outer_bcs_on_graph_path(self, element_type):
+        """A concatenation over the first two of three boxes under a lid
+        takes the graph path (both have ``iface_lid``) and keeps its outer
+        "right" condition on the face shared with the third box."""
+        mesh, disc = self._box_discretisation(self._LID_BOXES, element_type)
+        assert "iface_lid" in mesh["a"].boundary_faces
+        assert "iface_lid" in mesh["b"].boundary_faces
+        rhs = self._child_laplacian_residual(mesh, disc, ["a", "b"], 2)
+        np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
+
+    @pytest.mark.parametrize("element_type", ["quad", "triangle"])
+    def test_stack_pairs_coupled_when_mixed_with_graph_interfaces(self, element_type):
         """Three x-stacked boxes (paired by pybamm.Mesh, shared faces left in
         "left"/"right") under a lid touching all three (paired by face
         matching, ``iface_*``): child-level operators stay coupled across
         the stack interfaces instead of seeing the exterior left/right BCs."""
-        boxes = {
-            "a": (0, 1, 0, 1),
-            "b": (1, 2, 0, 1),
-            "c": (2, 3, 0, 1),
-            "lid": (0, 3, 1, 2),
-        }
-        mesh, disc = self._box_discretisation(boxes)
+        boxes = self._LID_BOXES
+        mesh, disc = self._box_discretisation(boxes, element_type)
         assert "b" in mesh["a"].interface_data
         assert "iface_b" not in mesh["a"].boundary_faces
         assert "iface_lid" in mesh["a"].boundary_faces
