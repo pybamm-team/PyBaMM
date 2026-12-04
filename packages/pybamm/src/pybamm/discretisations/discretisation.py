@@ -1564,10 +1564,15 @@ class Discretisation:
             vars_to_update[var.name] = explicit_integral
             # edge case where a variable appears
             # in variables twice under different names
+            # (with delayed variable processing the aliases are not processed
+            # yet, so look in model.variables as well)
             vars_to_update.update(
                 {
                     key: explicit_integral
-                    for key, value in model.variables_matching_keys().items()
+                    for key, value in itertools.chain(
+                        model.variables_matching_keys().items(),
+                        model.variables.items(),
+                    )
                     if value == var
                 }
             )

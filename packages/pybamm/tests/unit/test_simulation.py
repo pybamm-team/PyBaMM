@@ -65,7 +65,7 @@ class TestSimulation:
         q = pybamm.Variable("q")
         model.rhs = {x: -x, q: x}
         model.initial_conditions = {x: 1, q: 0}
-        model.variables = {"x": x, "q": q}
+        model.variables = {"x": x, "q": q, "q alias": q}
         sim = pybamm.Simulation(
             model,
             discretisation_kwargs={"remove_independent_variables_from_rhs": True},
@@ -74,7 +74,10 @@ class TestSimulation:
         sol = sim.solve([0, 2], t_interp=t_interp)
 
         assert len(sim.built_model.rhs) == 1
-        np.testing.assert_allclose(sol["q"].entries[-1], 1 - np.exp(-2), rtol=1e-3)
+        for name in ["q", "q alias"]:
+            np.testing.assert_allclose(
+                sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3
+            )
 
     def test_solve_remove_independent_variables_from_rhs_hold_step(self):
         experiment = pybamm.Experiment(["Hold at 4.1V for 10 minutes"])
