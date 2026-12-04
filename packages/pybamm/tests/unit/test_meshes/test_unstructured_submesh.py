@@ -743,6 +743,13 @@ class TestUnstructuredMeshGenerator:
             np.arange(mesh._boundary_face_start, len(mesh.face_owner)),
         )
 
+    def test_tab_centre_within_tolerance_of_the_edge(self):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": 1 - 1e-7, "width": 0.3}}
+        mesh = self._current_collector(tabs, 4)
+        np.testing.assert_allclose(
+            mesh.face_areas[mesh.boundary_faces["negative tab"]].sum(), 0.3
+        )
+
     def test_tab_off_the_boundary_raises(self):
         tabs = {"negative": {"y_centre": 0.5, "z_centre": 0.5, "width": 0.1}}
         with pytest.raises(pybamm.GeometryError, match="negative tab centre"):

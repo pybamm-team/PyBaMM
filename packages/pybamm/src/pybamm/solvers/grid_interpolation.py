@@ -155,8 +155,9 @@ class UnstructuredGrid:
     for interpolating cell-centred values to arbitrary points.
 
     Values are interpolated linearly along the primary axis, extrapolating out to
-    its bounds, then linearly over a Delaunay triangulation of the cell and boundary-face centroids. Points
-    inside the domain but outside that triangulation take the nearest value.
+    its bounds, then linearly over a Delaunay triangulation of the cell and
+    boundary-face centroids. Points inside the domain but outside that
+    triangulation take the nearest value.
 
     Parameters
     ----------

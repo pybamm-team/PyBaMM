@@ -1644,7 +1644,7 @@ def _locate_tabs(tabs, spatial_vars, edges):
             {
                 "tag": f"{name} tab",
                 "normal": normal,
-                "position": centre[normal],
+                "position": (upper if on_upper[normal] else lower)[normal],
                 "along": along,
                 "ends": ends,
                 "tol": tol,

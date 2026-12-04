@@ -105,6 +105,12 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         """The interpolation grid of a variable on an unstructured mesh, or None."""
         base_var = self.base_variables[0]
         secondary = getattr(base_var, "secondary_mesh", None)
+        tertiary = getattr(base_var, "tertiary_mesh", None)
+        if isinstance(tertiary, pybamm.UnstructuredSubMesh):
+            raise NotImplementedError(
+                "Post-processing variables whose tertiary domain is on an "
+                "unstructured mesh is not yet supported."
+            )
         if isinstance(self.mesh, pybamm.UnstructuredSubMesh):
             grid = UnstructuredGrid(self.mesh)
         elif isinstance(secondary, pybamm.UnstructuredSubMesh):
