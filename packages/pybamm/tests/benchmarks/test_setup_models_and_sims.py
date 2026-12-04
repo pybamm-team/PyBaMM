@@ -27,17 +27,9 @@ _PARAMS = [
 
 
 def _compute_discretisation(model, param):
-    var_pts = {
-        **model.default_var_pts,
-        "x_n": 20,
-        "x_s": 20,
-        "x_p": 20,
-        "y": 10,
-        "z": 10,
-    }
     geometry = model.default_geometry
     param.process_geometry(geometry)
-    mesh = pybamm.Mesh(geometry, model.default_submesh_types, var_pts)
+    mesh = pybamm.Mesh(geometry, model.default_submesh_types, model.default_var_pts)
     return pybamm.Discretisation(mesh, model.default_spatial_methods)
 
 
