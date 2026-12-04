@@ -97,7 +97,9 @@ Model (symbolic) -> ParameterValues -> Geometry -> Mesh -> Discretisation -> Sol
   `np.nextafter(t, np.inf)`** (switches, modulo resets, steps, experiment steps). Fix any other
   gap where the solve is split, and compare times exactly — a time tolerance (`np.isclose`, ulp
   counts) only hides the gap. `assert_sub_solutions_meet` in
-  `packages/pybamm/tests/shared.py` checks it.
+  `packages/pybamm/tests/shared.py` checks it. The one exception is a part that would start
+  at a jump in an algebraic state on a solver that cannot restart inside a part
+  (`CasadiSolver`): it starts one float later.
 - **Experiment / Simulation** (`experiment/`, `simulation.py`) — `Experiment` parses
   English-like step instructions; `Simulation` runs the pipeline, drives multi-step experiments,
   and computes summary variables.

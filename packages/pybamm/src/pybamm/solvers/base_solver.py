@@ -22,6 +22,8 @@ from pybamm.models.base_model import ModelSolutionObservability
 from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
@@ -829,7 +831,7 @@ class BaseSolver:
         terminate_events = []
         interpolant_extrapolation_events = []
         # Evaluated before the solver is called, for each input set
-        discontinuity_events: list[tuple[_Heaviside | None, Any]] = [
+        discontinuity_events: list[tuple[_Heaviside | None, Callable[..., Any]]] = [
             (symbol, process_time(expr, f"switch_event_{n}"))
             for n, (symbol, expr) in enumerate(switches.items())
         ]
@@ -1622,15 +1624,26 @@ class BaseSolver:
                 return np.array(value.elements())
             return np.ravel(value)
 
+        # Only a solver that restarts at each time in t_eval restarts inside a segment
+        restarts_in_segment = self.supports_t_eval_discontinuities
+        # An integrator fails on a jump in an algebraic state inside a segment
+        jump_in_segment = (
+            restarts_in_segment or self._algebraic_solver or model.len_alg == 0
+        )
+
         # Adjacent floats either side of each discontinuity, the switch time on the
-        # side whose value the switch takes there (the earlier side for an event)
+        # side whose value the switch takes there
         stops, restarts = [], []
         for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            if switch is None:
-                t_next = np.nextafter(t_discon, np.inf)
-            else:
+            if switch is not None:
                 t_next = switch._t_discon_next(t_discon)
+            else:
+                # An event's side is unknown, so its time restarts on its own if it can
+                t_next = np.nextafter(t_discon, np.inf)
+                if restarts_in_segment:
+                    stops.append(np.nextafter(t_discon, -np.inf))
+                    restarts.append(t_discon)
             stops.append(np.minimum(t_discon, t_next))
             restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
@@ -1673,11 +1686,10 @@ class BaseSolver:
                 )
                 end_indices.append(lower + 1)
                 start_indices.append(lower + 1)
-            else:
-                # No time to stop in since the segment started, so start it after
-                t_eval = np.concatenate(
-                    [t_eval[:segment_start], [after], t_eval[upper:]]
-                )
+            elif before == t_eval[segment_start]:
+                # The segment starts at the stop, and keeps it if it can hold the jump
+                keep = segment_start + 1 if jump_in_segment else segment_start
+                t_eval = np.concatenate([t_eval[:keep], [after], t_eval[upper:]])
         end_indices.append(len(t_eval))
 
         return start_indices, end_indices, t_eval
