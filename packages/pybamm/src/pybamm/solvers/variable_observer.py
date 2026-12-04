@@ -8,8 +8,10 @@ the forward chain rule for sensitivities.
 from __future__ import annotations
 
 import bisect
+import threading
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 import casadi
 import numpy as np
@@ -17,6 +19,12 @@ import numpy.typing as npt
 from pybammsolvers import idaklu
 
 import pybamm
+
+if TYPE_CHECKING:
+    from pybamm.rust import CompiledFunction
+
+#: A tape's inputs: a ``{name: value}`` mapping, or the packed parameter vector.
+_Inputs: TypeAlias = Mapping[str, Any] | npt.NDArray[np.float64]
 
 
 class SegmentSelector:
@@ -87,6 +95,10 @@ class VariableObserver(ABC):
     def leaves(self) -> list:
         """The variable's per-sub-solution evaluable leaves, in solve order."""
 
+    @abstractmethod
+    def with_leaves(self, leaves: list) -> VariableObserver:
+        """An observer of this kind over ``leaves``, one per sub-solution."""
+
     def segments(
         self,
         variable: pybamm.ProcessedVariable,
@@ -139,6 +151,9 @@ class CasadiObserver(VariableObserver):
     @property
     def leaves(self) -> list:
         return self._leaves
+
+    def with_leaves(self, leaves: list) -> CasadiObserver:
+        return CasadiObserver(leaves)
 
     def _serialise(self, idxs):
         """Serialised leaves for `idxs`, memoised by leaf identity.
@@ -269,6 +284,313 @@ class CasadiObserver(VariableObserver):
         return pack_sensitivity_dict(S_var, sensitivity_names)
 
 
+class NativeObserver(VariableObserver):
+    """Observation through compiled Rust tapes lowered into the retained graph.
+
+    Parameters
+    ----------
+    leaves : list
+        One tape per sub-solution. A vector field's observer holds a list of
+        tapes per sub-solution, one per component, and is read per component.
+    placeholder_states : sequence of int, optional
+        Each segment's state count for an outputs-only solve, which stores no
+        states; None when the states are real.
+    post_sum_leaf : :class:`pybamm.rust.CompiledFunction`, optional
+        The tape of a time integral's post-sum expression, which its
+        sensitivities need.
+    """
+
+    def __init__(
+        self,
+        leaves: list[NativeLeaf | list[CompiledFunction]],
+        placeholder_states: Sequence[int] | None = None,
+        post_sum_leaf: CompiledFunction | None = None,
+    ) -> None:
+        self._leaves = leaves
+        self._placeholder_states = placeholder_states
+        self._post_sum_leaf = post_sum_leaf
+
+    @property
+    def leaves(self) -> list[NativeLeaf | list[CompiledFunction]]:
+        return self._leaves
+
+    def with_leaves(self, leaves: list) -> NativeObserver:
+        return NativeObserver(leaves, self._placeholder_states)
+
+    def _states(
+        self, variable: pybamm.ProcessedVariable, idxs: Iterable[int]
+    ) -> list[npt.NDArray[np.float64]]:
+        """The states of segments ``idxs``; zeros of that shape if none are stored."""
+        if self._placeholder_states is None:
+            return [variable.all_ys[idx] for idx in idxs]
+        return [
+            np.zeros((self._placeholder_states[idx], variable.all_ts[idx].size))
+            for idx in idxs
+        ]
+
+    def _setup(
+        self,
+        variable: pybamm.ProcessedVariable,
+        t: npt.NDArray[np.float64],
+        full_range: bool,
+    ) -> tuple[list, list, list | None, list, list]:
+        """Per-segment ``(ts, ys, yps, inputs, leaves)``; inputs stay dicts."""
+        idxs = self.segments(variable, t, full_range)
+        ts = [variable.all_ts[idx] for idx in idxs]
+        ys = self._states(variable, idxs)
+        yps = (
+            [variable.all_yps[idx] for idx in idxs]
+            if variable.hermite_interpolation
+            else None
+        )
+        inputs = [variable.all_inputs[idx] for idx in idxs]
+        leaves = [self._leaves[idx] for idx in idxs]
+        return ts, ys, yps, inputs, leaves
+
+    def observe_raw(
+        self, variable: pybamm.ProcessedVariable
+    ) -> npt.NDArray[np.float64]:
+        # eval_trajectory returns (output_len, n_t), so reshape in order="F"
+        t = variable.t_pts
+        ts, ys, _, inputs, leaves = self._setup(variable, t, full_range=True)
+        cols = [
+            np.asarray(leaf.eval_trajectory(t_i, y_i, inp_i))
+            for leaf, t_i, y_i, inp_i in zip(leaves, ts, ys, inputs, strict=True)
+        ]
+        return np.concatenate(cols, axis=1).reshape(variable._shape(t), order="F")
+
+    def observe_hermite(
+        self, variable: pybamm.ProcessedVariable, t: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        # Route query times to segments as observe.cpp's knot-window scan does
+        ts, ys, yps, inputs, leaves = self._setup(variable, t, full_range=False)
+        # Only a solution that stored y' is Hermite-interpolated
+        yps = cast(list, yps)
+        n_segments = len(ts)
+        cols = []
+        i = 0
+        n = len(t)
+        for seg_idx, (leaf, t_i, y_i, yp_i, inp_i) in enumerate(
+            zip(leaves, ts, ys, yps, inputs, strict=True)
+        ):
+            # Every selected segment holds a query time, so neither guard fires
+            if i >= n:
+                break  # pragma: no cover
+            is_last_segment = seg_idx == n_segments - 1
+            if is_last_segment:
+                j = n
+            else:
+                j = i + np.searchsorted(t[i:], t_i[-1], side="right")
+            if j <= i:
+                continue  # pragma: no cover
+            # Copy: the caller may mutate t, and a shared leaf holds its arguments
+            query = np.array(t[i:j])
+            if t_i.size < 2:
+                # A single knot: hold its state constant and evaluate directly
+                y_query = np.repeat(y_i, len(query), axis=1)
+                cols.append(np.asarray(leaf.eval_trajectory(query, y_query, inp_i)))
+            else:
+                cols.append(
+                    np.asarray(
+                        leaf.eval_trajectory_hermite(query, t_i, y_i, yp_i, inp_i)
+                    )
+                )
+            i = j
+        return np.concatenate(cols, axis=1).reshape(variable._shape(t), order="F")
+
+    def sensitivities(
+        self, variable: pybamm.ProcessedVariable
+    ) -> dict[str, npt.NDArray[np.float64]]:
+        sensitivity_names = variable.sensitivity_names
+        # A vector field's observer is read per component, so each leaf is one tape
+        leaves = cast("list[NativeLeaf]", self._leaves)
+        all_ys = self._states(variable, range(len(leaves)))
+        all_dy_dp = variable.all_solution_sensitivities["all"]
+        if self._placeholder_states is not None:
+            # Placeholder states are constants, so they carry no sensitivity
+            all_dy_dp = [np.zeros((ys.size, len(sensitivity_names))) for ys in all_ys]
+        segments = list(
+            zip(leaves, variable.all_ts, all_ys, variable.all_inputs, strict=True)
+        )
+        sensitivities = _native_sensitivities(segments, all_dy_dp, sensitivity_names)
+        if variable.time_integral is not None:
+            # The value sums over every segment at once, so its sensitivity must too
+            sensitivities = _native_postfix_sensitivities(
+                variable.time_integral,
+                variable._name,
+                variable.t_pts,
+                self.observe_raw(variable),
+                sensitivities,
+                variable.all_inputs[0],
+                sensitivity_names,
+                self._post_sum_leaf,
+            )
+        return pack_sensitivity_dict(sensitivities, sensitivity_names)
+
+
+def _row_spans(function: CompiledFunction) -> dict[str, slice]:
+    """``{name: slice}`` over the rows of a tape of named outputs; none if unnamed."""
+    names = function.output_names or ()
+    lengths = function.output_lens or ()
+    spans = {}
+    offset = 0
+    for name, length in zip(names, lengths, strict=True):
+        spans[name] = slice(offset, offset + length)
+        offset += length
+    return spans
+
+
+def _same_argument(previous: object, current: object) -> bool:
+    """Whether two call arguments select the same evaluation; unknowns differ."""
+    if previous is current:
+        return True
+    if isinstance(previous, np.ndarray) and isinstance(current, np.ndarray):
+        return previous.shape == current.shape and np.array_equal(previous, current)
+    if isinstance(previous, dict) and isinstance(current, dict):
+        return previous.keys() == current.keys() and all(
+            _same_argument(previous[key], current[key]) for key in previous
+        )
+    if isinstance(previous, list | tuple) and isinstance(current, list | tuple):
+        return len(previous) == len(current) and all(
+            _same_argument(was, now) for was, now in zip(previous, current, strict=True)
+        )
+    if np.isscalar(previous) and np.isscalar(current):
+        return previous == current
+    return False
+
+
+class SharedOutputs:
+    """One segment's tape over several variables, evaluated once for all of them.
+
+    A result is held until every leaf has read its rows. Held arguments must be
+    arrays PyBaMM owns and never mutates; copy a caller's array first. Concurrent
+    reads are safe: each caller gets the result of its own arguments.
+    """
+
+    def __init__(self, function: CompiledFunction) -> None:
+        self.function = function
+        self._spans = _row_spans(function)
+        self._lock = threading.Lock()
+        self._call: tuple[str, tuple[Any, ...]] | None = None
+        self._result: npt.NDArray[np.float64] | None = None
+        self._unread = 0
+
+    def __getstate__(self) -> dict:
+        """Pickle the tape, never a held result."""
+        return {"function": self.function}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__init__(state["function"])
+
+    def span(self, name: str) -> slice:
+        """The rows ``name`` owns in this tape's output."""
+        return self._spans[name]
+
+    def _hold(
+        self,
+        call: tuple[str, tuple[Any, ...]],
+        compute: Callable[[], npt.NDArray[np.float64]],
+    ) -> npt.NDArray[np.float64]:
+        """``compute()``'s result, reused while an identical call is still held."""
+        with self._lock:
+            if self._call is not None and _same_argument(self._call, call):
+                # _result is set and cleared together with _call
+                result = cast(npt.NDArray[np.float64], self._result)
+                self._keep_for(self._unread - 1)
+                return result
+        # Unlocked, so calls on other arguments run in parallel; each keeps its own
+        result = compute()
+        with self._lock:
+            self._call = call
+            self._result = result
+            self._keep_for(len(self._spans) - 1)
+        return result
+
+    def _keep_for(self, unread: int) -> None:
+        """Hold the current call for ``unread`` more reads, releasing it at zero."""
+        self._unread = unread
+        if unread <= 0:
+            self._call = None
+            self._result = None
+
+    def evaluate(self, method: str, args: tuple[Any, ...]) -> npt.NDArray[np.float64]:
+        """``method(*args)`` on the shared tape, reusing an identical held call."""
+        return self._hold(
+            (method, args),
+            lambda: np.asarray(getattr(self.function, method)(*args)),
+        )
+
+    def chain_rule(
+        self,
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        inputs: _Inputs,
+        dy_dp: npt.NDArray[np.float64],
+        sens_names: Sequence[str],
+    ) -> npt.NDArray[np.float64]:
+        """The whole set's ``dvar/dp`` for one sub-solution, swept once.
+
+        Shape ``(n_t * function.output_len, n_p)``, time-outer / output-inner.
+        """
+        args = (ts, ys, inputs, dy_dp, sens_names)
+        return self._hold(
+            ("chain_rule", args), lambda: _sweep_sensitivities(self.function, *args)
+        )
+
+
+class SharedOutputLeaf:
+    """One variable's rows of a :class:`SharedOutputs` tape, used as its own tape."""
+
+    def __init__(self, shared: SharedOutputs, name: str) -> None:
+        self._shared = shared
+        self._name = name
+        self._rows = shared.span(name)
+
+    @property
+    def output_len(self) -> int:
+        return self._rows.stop - self._rows.start
+
+    def eval_trajectory(
+        self,
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        inputs: _Inputs,
+    ) -> npt.NDArray[np.float64]:
+        return self._shared.evaluate("eval_trajectory", (ts, ys, inputs))[self._rows]
+
+    def eval_trajectory_hermite(
+        self,
+        t_query: npt.NDArray[np.float64],
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        yps: npt.NDArray[np.float64],
+        inputs: _Inputs,
+    ) -> npt.NDArray[np.float64]:
+        return self._shared.evaluate(
+            "eval_trajectory_hermite", (t_query, ts, ys, yps, inputs)
+        )[self._rows]
+
+    def chain_rule(
+        self,
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        inputs: _Inputs,
+        dy_dp: npt.NDArray[np.float64],
+        sens_names: Sequence[str],
+    ) -> npt.NDArray[np.float64]:
+        """This variable's rows of the set's chain-rule sweep."""
+        full = self._shared.chain_rule(ts, ys, inputs, dy_dp, sens_names)
+        n_p = len(sens_names)
+        # The tape's width, not -1, which an empty segment leaves undetermined
+        n_rows = self._shared.function.output_len
+        rows = full.reshape(len(ts), n_rows, n_p)[:, self._rows, :]
+        return rows.reshape(len(ts) * self.output_len, n_p)
+
+
+#: One sub-solution's native tape: a variable's own, or its rows of a shared one.
+NativeLeaf: TypeAlias = "CompiledFunction | SharedOutputLeaf"
+
+
 def as_observer(leaves: VariableObserver | list) -> VariableObserver:
     """Coerce leaves to an observer.
 
@@ -316,6 +638,114 @@ def check_variable_in_solve(
             "solve. Please re-run the solve with `output_variables` set to "
             "include this variable."
         )
+
+
+def _native_sensitivities(
+    segments: Sequence[
+        tuple[
+            NativeLeaf,
+            npt.NDArray[np.float64],
+            npt.NDArray[np.float64],
+            _Inputs,
+        ]
+    ],
+    dy_dp_segments: Sequence[npt.NDArray[np.float64]],
+    sensitivity_names: Sequence[str],
+) -> npt.NDArray[np.float64]:
+    """Forward sensitivities ``(N, n_p)`` of a natively observed variable.
+
+    ``segments`` holds one ``(leaf, ts, ys, inputs)`` per sub-solution, stacked in
+    solve order.
+    """
+    return np.vstack(
+        [
+            _chain_rule_sensitivities(leaf, ts, ys, inputs, dy_dp, sensitivity_names)
+            for (leaf, ts, ys, inputs), dy_dp in zip(
+                segments, dy_dp_segments, strict=True
+            )
+        ]
+    )
+
+
+def _native_postfix_sensitivities(
+    time_integral: pybamm.ProcessedVariableTimeIntegral,
+    var_name: str,
+    t_pts: npt.NDArray[np.float64],
+    entries: npt.NDArray[np.float64],
+    sensitivities: npt.NDArray[np.float64],
+    inputs: Mapping[str, Any],
+    sensitivity_names: Sequence[str],
+    post_sum_leaf: CompiledFunction | None,
+) -> npt.NDArray[np.float64]:
+    """Sensitivities ``(n_integral, n_p)`` of a time integral's value, natively."""
+    time_integral.check_discrete_times(var_name, t_pts)
+
+    # The initial condition is a constant, so it adds nothing to a sensitivity
+    integral_sensitivities = time_integral.sum_over_time(sensitivities, t_pts)
+    if time_integral.post_sum_node is None:
+        return integral_sensitivities
+    # A post-sum node is always compiled into a tape alongside it
+    post_sum_leaf = cast("CompiledFunction", post_sum_leaf)
+
+    integral = np.ascontiguousarray(
+        time_integral.postfix_sum(entries, t_pts), dtype=np.float64
+    ).ravel()
+    p_stacked = post_sum_leaf.pack(inputs)
+    dpost_dy = post_sum_leaf.jacobian("y")(0.0, integral, p_stacked).toarray()
+    dpost_dp_all = post_sum_leaf.jacobian("p")(0.0, integral, p_stacked).toarray()
+    input_names = list(post_sum_leaf.input_names)
+    dpost_dp = np.zeros((dpost_dy.shape[0], len(sensitivity_names)))
+    for k, name in enumerate(sensitivity_names):
+        if name in input_names:
+            dpost_dp[:, k] = dpost_dp_all[:, input_names.index(name)]
+    return dpost_dy @ integral_sensitivities + dpost_dp
+
+
+def _chain_rule_sensitivities(
+    cf: NativeLeaf,
+    ts: npt.NDArray[np.float64],
+    ys: npt.NDArray[np.float64],
+    inputs: _Inputs,
+    dy_dp: npt.NDArray[np.float64],
+    sens_names: Sequence[str],
+) -> npt.NDArray[np.float64]:
+    """Variable sensitivities ``dvar/dp`` for one sub-solution via jvp_trajectory.
+
+    ``dy_dp`` is ``(n_t * n_states, n_p)`` and the result ``(n_t * output_len, n_p)``,
+    both time-outer, with columns ordered as ``sens_names``.
+    """
+    if isinstance(cf, SharedOutputLeaf):
+        return cf.chain_rule(ts, ys, inputs, dy_dp, sens_names)
+    return _sweep_sensitivities(cf, ts, ys, inputs, dy_dp, sens_names)
+
+
+def _sweep_sensitivities(
+    cf: CompiledFunction,
+    ts: npt.NDArray[np.float64],
+    ys: npt.NDArray[np.float64],
+    inputs: _Inputs,
+    dy_dp: npt.NDArray[np.float64],
+    sens_names: Sequence[str],
+) -> npt.NDArray[np.float64]:
+    """One forward sweep per sensitivity parameter over ``cf``'s whole output."""
+    n_states, n_t = ys.shape
+    out_len = cf.output_len
+    input_names = cf.input_names
+    sensitivities = np.empty((n_t * out_len, len(sens_names)))
+    for k, name in enumerate(sens_names):
+        # Column-major (n_states, n_t), which Rust borrows; a C-order transpose costs a
+        # strided copy here and another as Rust gathers its columns
+        vy_k = np.ascontiguousarray(dy_dp[:, k]).reshape(n_t, n_states).T
+        if name in input_names:
+            vp = np.zeros(cf.vp_len)
+            vp[input_names.index(name)] = 1.0
+            col = cf.jvp_trajectory(ts, ys, inputs, vy_k, vp=vp)
+        else:
+            # variable has no direct dependence on this parameter; dvar_dp == 0
+            col = cf.jvp_trajectory(ts, ys, inputs, vy_k)
+        # (out_len, n_t) -> time-outer / output-inner flat column
+        sensitivities[:, k] = np.asarray(col).T.reshape(-1)
+    return sensitivities
 
 
 def pack_sensitivity_dict(

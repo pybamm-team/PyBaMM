@@ -851,10 +851,10 @@ class BaseSolver:
                     process_time(event.expression, f"event_{n}")
                 )
                 continue
-            # A vector event would crash compiled solvers. `.shape` would
-            # evaluate StateVectors anew for every experiment-step model
+            # A vector event would crash compiled solvers; the rust lowering
+            # checks the events it compiles. `.shape` re-evaluates StateVectors
             shape = event.expression.shape_for_testing
-            if np.prod(shape) != 1:
+            if not skip_event_lowering and np.prod(shape) != 1:
                 raise pybamm.SolverError(
                     f"Event '{event.name}' must evaluate to a scalar, but its "
                     f"expression has shape {shape}. Reduce it "
