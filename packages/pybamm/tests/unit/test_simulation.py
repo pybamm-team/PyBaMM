@@ -1784,10 +1784,10 @@ def _initial_soc_simulation(names, model=None, **kwargs):
         model or pybamm.lithium_ion.SPM(),
         parameter_values=parameter_values,
         var_pts={"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 8, "r_p": 8},
-        # The tests compare sensitivities to finite differences, so the
-        # sensitivities need the same error control as the states
+        # The tests compare sensitivities to finite differences, which divide the
+        # solver error by the step, so solve tightly and error-control both
         solver=pybamm.IDAKLUSolver(
-            rtol=1e-10, atol=1e-12, options={"sensitivity_error_control": True}
+            rtol=1e-12, atol=1e-14, options={"sensitivity_error_control": True}
         ),
         **kwargs,
     )
@@ -1816,9 +1816,15 @@ class TestSimulationInitialSocSensitivities:
             for name in inputs
         }
 
-        def central_difference(name, value, h):
+        step = 1e-4
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
+        for name, value in inputs.items():
+            h = step * value
+            # a fresh simulation per solve, since a reused one warm-starts the
+            # initial state solve and its tolerance would enter the difference
             plus, minus = (
-                sim.solve(
+                _initial_soc_simulation(inputs).solve(
                     [0, 600],
                     t_interp=t,
                     inputs={**inputs, name: value + sign * h},
@@ -1826,22 +1832,14 @@ class TestSimulationInitialSocSensitivities:
                 )
                 for sign in [1, -1]
             )
-            return {var: (plus[var](t) - minus[var](t)) / (2 * h) for var in variables}
-
-        for name, value in inputs.items():
-            # solver error divided by the step makes a difference's error jump around
-            # between steps, so the sensitivity must match the difference at one step
-            differences = [
-                central_difference(name, value, step * value)
-                for step in [1e-6, 1e-5, 1e-4, 1e-3]
-            ]
             for var in variables:
-                errors = [
-                    np.max(np.abs(sensitivities[var, name] - difference[var]))
-                    / np.max(np.abs(difference[var]))
-                    for difference in differences
-                ]
-                assert min(errors) < 1e-6, (var, name, errors)
+                finite_difference = (plus[var](t) - minus[var](t)) / (2 * h)
+                np.testing.assert_allclose(
+                    sensitivities[var, name],
+                    finite_difference,
+                    rtol=rtol,
+                    atol=rtol * np.max(np.abs(finite_difference)),
+                )
 
     def test_multiple_input_sets(self):
         input_sets = [
