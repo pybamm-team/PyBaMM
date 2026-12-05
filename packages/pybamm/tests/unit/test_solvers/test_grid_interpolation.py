@@ -6,7 +6,7 @@ from hypothesis import given
 from scipy.interpolate import RegularGridInterpolator
 
 import pybamm
-from pybamm.solvers.grid_interpolation import RectilinearGrid
+from pybamm.solvers.grid_interpolation import Basis, RectilinearGrid
 from tests.strategies.grids import grid_interpolation_cases
 
 
@@ -251,3 +251,21 @@ class TestRectilinearGrid:
         )
         assert grid._increasing["t"] is checked
         assert "x" not in grid._increasing
+
+    def test_basis_axis_is_evaluated_through_its_matrix(self):
+        nodes = np.array([0.0, 0.5, 1.0])
+        basis = Basis(
+            nodes, lambda r: np.vander(r, 3) @ np.linalg.inv(np.vander(nodes)), (0, 1)
+        )
+        t = np.array([0.0, 1.0])
+        values = (nodes**2)[:, None] + t
+        grid = RectilinearGrid({"r": basis, "t": t})
+        r = np.array([-0.1, 0.0, 0.25, 0.75, 1.0, 1.1])
+        np.testing.assert_allclose(
+            grid.interpolate(values, {"r": r, "t": 0.5}),
+            [np.nan, 0.5, 0.5625, 1.0625, 1.5, np.nan],
+        )
+        assert grid.interpolate(values, {"r": 0.25, "t": 0.5}).shape == ()
+        np.testing.assert_allclose(
+            grid.interpolate(values, {"r": r}, "extrapolate")[[0, -1], 0], [0.01, 1.21]
+        )

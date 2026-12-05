@@ -82,7 +82,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self.all_inputs_stacked = solution.all_inputs_stacked
         self.sensitivity_names = solution.sensitivity_names
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.time_integral = time_integral
@@ -577,15 +577,8 @@ class ProcessedVariable1D(ProcessedVariable):
         elif entries.shape[0] == len(edges):
             space = edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        space, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self.spatial_variable_names = {
@@ -597,9 +590,6 @@ class ProcessedVariable1D(ProcessedVariable):
         # assign attributes for reference
         pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
-
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
 
         # save attributes for interpolation
         coords_for_interp = {self.first_dimension: pts_for_interp, "t": t}
@@ -680,21 +670,8 @@ class ProcessedVariable2D(ProcessedVariable):
 
         second_dim_pts = second_dim_nodes
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_pts, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -740,7 +717,7 @@ class ProcessedVariable2D(ProcessedVariable):
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # save attributes for interpolation
@@ -1605,7 +1582,7 @@ def process_variable(name: str, base_variables, *args, **kwargs):
     n = mesh.npts
     base_shape = base_eval_shape[0]
     # Try some shapes that could make the variable a 1D variable
-    if base_shape in [n, n + 1]:
+    if base_shape in [n, mesh.n_edges]:
         return ProcessedVariable1D(name, base_variables, *args, **kwargs)
 
     # Try some shapes that could make the variable a 2D variable

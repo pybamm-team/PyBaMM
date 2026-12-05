@@ -1,11 +1,17 @@
 #
 # One-dimensional submeshes
 #
+from __future__ import annotations
+
+import copy
+import functools
 import itertools
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
+from pybamm.solvers.grid_interpolation import Basis
 
 from .meshes import SubMesh
 
@@ -60,6 +66,48 @@ class SubMesh1D(SubMesh):
             # tabs have already been calculated by a serialised model
             self.tabs = tabs
 
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.edges.size
+
+    @property
+    def basis(self) -> Basis | None:
+        """
+        How to evaluate values at the nodes anywhere in the submesh, or None to
+        interpolate them linearly.
+        """
+        return None
+
+    @property
+    def plot_points(self) -> npt.NDArray[np.float64]:
+        """The points to plot values at."""
+        return self.edges
+
+    def at_inputs(self, inputs: dict) -> SubMesh1D:
+        """
+        This submesh in physical coordinates. A submesh whose length depends on input
+        parameters stores its points on the unit interval, so they are scaled by the
+        length and shifted by the minimum evaluated at ``inputs``.
+        """
+        length = getattr(self, "length", None)
+        if length is None:
+            return self
+
+        def evaluate(value):
+            if isinstance(value, pybamm.Symbol):
+                value = value.evaluate(inputs=inputs)
+            return float(np.squeeze(value))
+
+        scale, offset = evaluate(length), evaluate(getattr(self, "min", 0))
+        submesh = copy.copy(self)
+        vars(submesh).pop("length")
+        submesh.edges = offset + scale * self.edges
+        submesh.nodes = offset + scale * self.nodes
+        submesh.d_edges = scale * self.d_edges
+        submesh.d_nodes = scale * self.d_nodes
+        return submesh
+
     def read_lims(self, lims):
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
@@ -85,6 +133,10 @@ class SubMesh1D(SubMesh):
 
         if hasattr(self, "tabs"):
             json_dict["tabs"] = self.tabs
+
+        if hasattr(self, "length"):
+            json_dict["length"] = _limit_to_json(self.length)
+            json_dict["min"] = _limit_to_json(self.min)
 
         return json_dict
 
@@ -451,3 +503,157 @@ class SpectralVolume1DSubMesh(SubMesh1D):
         # "edges" and "nodes" properties. This makes some of the
         # code of FiniteVolume directly applicable.
         super().__init__(cv_edges, coord_sys=coord_sys, tabs=tabs)
+
+
+class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
+    """
+    A submesh of a sphere :math:`0 \\le r \\le R` for
+    :class:`pybamm.SymmetricPolynomialGalerkin`.
+
+    The first ``npts - 1`` nodes are the points of the Gauss rule given by
+    :meth:`gauss_rule`, and the last node is the surface. The edges, where fluxes are
+    evaluated, are the points of the rule with ``2 (npts - 1)`` points followed by the
+    surface, so there are ``2 npts - 1`` edges rather than ``npts + 1``. A radius
+    that depends on input parameters is kept as ``length``, and the points are then
+    those of the unit sphere.
+
+    Parameters
+    ----------
+    lims : dict
+        A dictionary that contains the limits of the spatial variables
+    npts : dict
+        A dictionary that contains the number of points to be used on each
+        spatial variable. Here npts is the number of nodes, which is also the number
+        of states per particle, and must be at least 2.
+    """
+
+    supports_symbolic_limits = True
+
+    def __init__(self, lims: dict, npts: dict):
+        spatial_var, spatial_lims, tabs = self.read_lims(lims)
+        if spatial_var.coord_sys != "spherical polar" or spatial_lims["min"] != 0:
+            raise pybamm.GeometryError(
+                "SymmetricPolynomialGalerkin1DSubMesh needs a sphere starting at r = 0"
+            )
+        n_interior = npts[spatial_var.name] - 1
+        if n_interior < 1:
+            raise pybamm.GeometryError(
+                "SymmetricPolynomialGalerkin1DSubMesh needs at least 2 points"
+            )
+        radius = spatial_lims["max"]
+        if isinstance(radius, pybamm.Symbol):
+            self.length, self.min, radius = radius, 0, 1.0
+        flux_points = self.gauss_rule(2 * n_interior)[0]
+        edges = radius * np.append(flux_points, 1.0)
+        super().__init__(edges, coord_sys=spatial_var.coord_sys, tabs=tabs)
+        self._set_nodes()
+
+    def _set_nodes(self):
+        n_interior = (self.edges.size - 1) // 2
+        self.nodes = self.edges[-1] * np.append(self.gauss_rule(n_interior)[0], 1.0)
+        self.d_nodes = np.diff(self.nodes)
+        self.npts = self.nodes.size
+
+    @staticmethod
+    @functools.cache
+    def gauss_rule(n: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """
+        The ``n``-point Gauss rule for the volume average over the unit sphere of a
+        function of :math:`x^2`. The average of :math:`f(x^2)` is the integral of
+        :math:`\\frac{3}{2} x^2 f(x^2)` over :math:`[-1, 1]`, which the Gauss-Legendre
+        rule with ``2 n + 1`` points takes exactly for polynomials :math:`f` up to
+        degree ``2 n - 1``; its node at zero has no weight and its negative nodes
+        mirror the positive ones. The arrays are shared between calls, so they are
+        read-only.
+
+        Parameters
+        ----------
+        n : int
+            The number of points
+
+        Returns
+        -------
+        x : :class:`numpy.ndarray`
+            The points, in increasing order in :math:`(0, 1)`
+        w : :class:`numpy.ndarray`
+            The weights, which sum to 1
+        """
+        x, w = np.polynomial.legendre.leggauss(2 * n + 1)
+        x, w = x[n + 1 :], 3 * w[n + 1 :] * x[n + 1 :] ** 2
+        x.setflags(write=False)
+        w.setflags(write=False)
+        return x, w
+
+    @staticmethod
+    @functools.cache
+    def lagrange_series(n: int) -> npt.NDArray[np.float64]:
+        """
+        The Lagrange polynomials on the nodes of the unit sphere with ``n`` Gauss
+        points, as columns of Legendre series in :math:`2 x^2 - 1`. The array is shared
+        between calls, so it is read-only.
+        """
+        nodes = np.append(SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(n)[0], 1.0)
+        series = np.linalg.inv(np.polynomial.legendre.legvander(2 * nodes**2 - 1, n))
+        series.setflags(write=False)
+        return series
+
+    def interpolation_matrix(self, r: npt.ArrayLike) -> npt.NDArray[np.float64]:
+        """
+        The matrix taking the values at the nodes to the values at ``r`` of the
+        polynomial in :math:`r^2` through them.
+        """
+        return _symmetric_polynomial_matrix(self.npts - 1, self.nodes[-1], r)
+
+    @property
+    def basis(self) -> Basis:
+        """The polynomial through the nodal values, for evaluating a solution."""
+        matrix = functools.partial(
+            _symmetric_polynomial_matrix, self.npts - 1, float(self.nodes[-1])
+        )
+        return Basis(self.nodes, matrix, (0.0, self.nodes[-1]))
+
+    @property
+    def plot_points(self) -> npt.NDArray[np.float64]:
+        """Evenly spaced radii, ten per degree of the polynomial in r, for plotting."""
+        return np.linspace(0, self.nodes[-1], 20 * (self.npts - 1) + 1)
+
+    @classmethod
+    def _from_json(cls, snippet: dict):
+        instance = cls.__new__(cls)
+        super(SymmetricPolynomialGalerkin1DSubMesh, instance).__init__(
+            np.array(snippet["edges"]), snippet["coord_sys"], tabs=snippet.get("tabs")
+        )
+        instance._set_nodes()
+        if "length" in snippet:
+            instance.length = _limit_from_json(snippet["length"])
+            instance.min = _limit_from_json(snippet["min"])
+        return instance
+
+
+def _symmetric_polynomial_matrix(
+    n: int, radius: float, r: npt.ArrayLike
+) -> npt.NDArray[np.float64]:
+    """
+    :meth:`SymmetricPolynomialGalerkin1DSubMesh.interpolation_matrix` for the submesh
+    with ``n`` Gauss points and radius ``radius``. A function rather than a method,
+    so a :class:`Basis` holding it pickles without the submesh.
+    """
+    u = 2 * (np.asarray(r, dtype=float) / radius) ** 2 - 1
+    series = SymmetricPolynomialGalerkin1DSubMesh.lagrange_series(n)
+    return np.polynomial.legendre.legvander(u, n) @ series
+
+
+def _limit_to_json(limit):
+    from pybamm.expression_tree.operations.serialise import convert_symbol_to_json
+
+    if isinstance(limit, pybamm.Symbol):
+        return convert_symbol_to_json(limit)
+    return float(limit)
+
+
+def _limit_from_json(limit):
+    from pybamm.expression_tree.operations.serialise import convert_symbol_from_json
+
+    if isinstance(limit, dict):
+        return convert_symbol_from_json(limit)
+    return limit
