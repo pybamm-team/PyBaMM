@@ -77,6 +77,28 @@ class TestSimulation:
         for name in ["q", "q alias"]:
             np.testing.assert_allclose(sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3)
 
+    def test_solve_remove_independent_variables_alias_with_parameter_scale(self):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        q = pybamm.Variable(
+            "q",
+            scale=pybamm.Parameter("q scale"),
+            reference=pybamm.Parameter("q reference"),
+        )
+        model.rhs = {x: -x, q: x}
+        model.initial_conditions = {x: 1, q: 0}
+        model.variables = {"x": x, "q": q, "q alias": q}
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"q scale": 3, "q reference": 0.2}),
+            discretisation_kwargs={"remove_independent_variables_from_rhs": True},
+        )
+        sol = sim.solve([0, 2], t_interp=np.linspace(0, 2, 201))
+
+        assert len(sim.built_model.rhs) == 1
+        for name in ["q", "q alias"]:
+            np.testing.assert_allclose(sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3)
+
     def test_solve_remove_independent_variables_from_rhs_hold_step(self):
         experiment = pybamm.Experiment(["Hold at 4.1V for 10 minutes"])
         solutions = []

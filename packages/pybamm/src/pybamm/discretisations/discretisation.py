@@ -1565,15 +1565,23 @@ class Discretisation:
             # edge case where a variable appears
             # in variables twice under different names
             # (with delayed variable processing the aliases are not processed
-            # yet, so look in model.variables as well)
+            # yet; their raw Variable can still hold parameters, e.g. in its
+            # scale, so match those by name and domains)
             vars_to_update.update(
                 {
                     key: explicit_integral
-                    for key, value in itertools.chain(
-                        model.variables_matching_keys().items(),
-                        model.variables.items(),
-                    )
+                    for key, value in model.variables_matching_keys().items()
                     if value == var
+                }
+            )
+            vars_to_update.update(
+                {
+                    key: explicit_integral
+                    for key, value in model.variables.items()
+                    if key not in vars_to_update
+                    and isinstance(value, pybamm.Variable)
+                    and value.name == var.name
+                    and value.domains == var.domains
                 }
             )
 
