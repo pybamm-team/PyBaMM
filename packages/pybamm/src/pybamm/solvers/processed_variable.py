@@ -921,12 +921,6 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
                 f"has {base_variables[0].size} entries but the mesh has "
                 f"{mesh.npts} cells."
             )
-        if time_integral is not None:
-            # silently returning the integrand would be wrong; the postfix
-            # sum assumes time on axis 0, which only holds for 0D variables
-            raise NotImplementedError(
-                "Time integrals of unstructured-mesh variables are not yet supported."
-            )
         self.dimensions = 3 if mesh.dimension == 3 else 2
         super().__init__(
             name,
@@ -1555,7 +1549,54 @@ class ProcessedVariableUnstructured(ProcessedVariable):
         return result.reshape(final_shape).squeeze()
 
 
+def _is_0d_variable(base_var: pybamm.Symbol) -> bool:
+    mesh = base_var.mesh
+    domain = base_var.domain
+    if isinstance(mesh, pybamm.ScikitFemSubMesh3D | pybamm.UnstructuredSubMesh):
+        return False
+    if (
+        mesh
+        and "current collector" in domain
+        and isinstance(mesh, pybamm.ScikitSubMesh2D)
+    ):
+        return False
+    if (
+        hasattr(base_var, "secondary_mesh")
+        and "current collector" in base_var.domains["secondary"]
+        and isinstance(base_var.secondary_mesh, pybamm.ScikitSubMesh2D)
+    ):
+        return False
+    if mesh and hasattr(mesh, "edges_lr") and hasattr(mesh, "edges_tb"):
+        return False
+    base_eval_shape = base_var.shape
+    return len(base_eval_shape) == 0 or base_eval_shape[0] == 1
+
+
+def check_spatial_time_integral(
+    name: str, base_var: pybamm.Symbol, time_integral: object | None
+) -> None:
+    if isinstance(base_var, pybamm.VectorField) and base_var.has_symbol_of_classes(
+        (pybamm.ExplicitTimeIntegral, pybamm.DiscreteTimeSum)
+    ):
+        raise NotImplementedError(
+            "Time integrals of spatially varying variables are not yet supported: "
+            f"variable '{name}' has a vector field component holding a time integral."
+        )
+    if time_integral is not None and not _is_0d_variable(base_var):
+        raise NotImplementedError(
+            "Time integrals of spatially varying variables are not yet supported "
+            f"(variable '{name}')."
+        )
+
+
 def process_variable(name: str, base_variables, *args, **kwargs):
+    time_integral = (
+        kwargs.get("time_integral")
+        if "time_integral" in kwargs
+        else (args[2] if len(args) > 2 else None)
+    )
+    check_spatial_time_integral(name, base_variables[0], time_integral)
+
     mesh = base_variables[0].mesh
     domain = base_variables[0].domain
 
