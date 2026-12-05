@@ -3318,6 +3318,28 @@ class TestSimulationExperiment:
         with pytest.raises(pybamm.ModelError, match=r"Cannot use 'Heating power"):
             sim.solve(inputs={"Heating power [W]": 1})
 
+        # In unified mode, a control whose parameter value is non-scalar raises a
+        # clear ModelError rather than a Conditional shape mismatch
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.control(
+                    {"Negative particle diffusivity [m2.s-1]": 3e-14}, duration=60
+                ),
+                "Discharge at 2 A for 1 minute",
+            ]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=pybamm.ParameterValues("Chen2020"),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"Control 'Negative particle diffusivity \[m2\.s-1\]' must be a scalar",
+        ):
+            sim.solve()
+
     @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
     def test_control_steps_with_start_times(self, experiment_model_mode):
         # The padding rest holds the controls at their parameter values
