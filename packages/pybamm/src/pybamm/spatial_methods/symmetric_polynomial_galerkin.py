@@ -146,7 +146,15 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         def at_points(node, new_leaves):
             if _is_elementwise(node):
                 return pybamm.rebuild(node, new_leaves)
-            return node if node.size == 1 else matrix @ node
+            if node.size == 1:
+                return node
+            if node.size != matrix.shape[1]:
+                raise pybamm.DiscretisationError(
+                    f"SymmetricPolynomialGalerkin cannot evaluate '{node.name}' at "
+                    f"other points: it has {node.size} entries, but the nodes of its "
+                    f"domain have {matrix.shape[1]}"
+                )
+            return matrix @ node
 
         return pybamm.tree_map(
             at_points, discretised_symbol, is_leaf=lambda s: not _is_elementwise(s)

@@ -134,6 +134,10 @@ class SubMesh1D(SubMesh):
         if hasattr(self, "tabs"):
             json_dict["tabs"] = self.tabs
 
+        if hasattr(self, "length"):
+            json_dict["length"] = _limit_to_json(self.length)
+            json_dict["min"] = _limit_to_json(self.min)
+
         return json_dict
 
     def create_ghost_cell(self, side):
@@ -598,14 +602,15 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
         The matrix taking the values at the nodes to the values at ``r`` of the
         polynomial in :math:`r^2` through them.
         """
-        u = 2 * (np.asarray(r, dtype=float) / self.nodes[-1]) ** 2 - 1
-        n = self.npts - 1
-        return np.polynomial.legendre.legvander(u, n) @ self.lagrange_series(n)
+        return _symmetric_polynomial_matrix(self.npts - 1, self.nodes[-1], r)
 
     @property
     def basis(self) -> Basis:
         """The polynomial through the nodal values, for evaluating a solution."""
-        return Basis(self.nodes, self.interpolation_matrix, (0.0, self.nodes[-1]))
+        matrix = functools.partial(
+            _symmetric_polynomial_matrix, self.npts - 1, float(self.nodes[-1])
+        )
+        return Basis(self.nodes, matrix, (0.0, self.nodes[-1]))
 
     @property
     def plot_points(self) -> npt.NDArray[np.float64]:
@@ -619,4 +624,36 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
             np.array(snippet["edges"]), snippet["coord_sys"], tabs=snippet.get("tabs")
         )
         instance._set_nodes()
+        if "length" in snippet:
+            instance.length = _limit_from_json(snippet["length"])
+            instance.min = _limit_from_json(snippet["min"])
         return instance
+
+
+def _symmetric_polynomial_matrix(
+    n: int, radius: float, r: npt.ArrayLike
+) -> npt.NDArray[np.float64]:
+    """
+    :meth:`SymmetricPolynomialGalerkin1DSubMesh.interpolation_matrix` for the submesh
+    with ``n`` Gauss points and radius ``radius``. A function rather than a method,
+    so a :class:`Basis` holding it pickles without the submesh.
+    """
+    u = 2 * (np.asarray(r, dtype=float) / radius) ** 2 - 1
+    series = SymmetricPolynomialGalerkin1DSubMesh.lagrange_series(n)
+    return np.polynomial.legendre.legvander(u, n) @ series
+
+
+def _limit_to_json(limit):
+    from pybamm.expression_tree.operations.serialise import convert_symbol_to_json
+
+    if isinstance(limit, pybamm.Symbol):
+        return convert_symbol_to_json(limit)
+    return float(limit)
+
+
+def _limit_from_json(limit):
+    from pybamm.expression_tree.operations.serialise import convert_symbol_from_json
+
+    if isinstance(limit, dict):
+        return convert_symbol_from_json(limit)
+    return limit

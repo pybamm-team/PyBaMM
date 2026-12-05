@@ -32,7 +32,16 @@ class BaseProcessedVariable(abc.ABC):
     def _mesh_at_inputs(self, mesh):
         """``mesh`` in physical coordinates for this solution's inputs."""
         at_inputs = getattr(mesh, "at_inputs", None)
-        return mesh if at_inputs is None else at_inputs(self.all_inputs[0])
+        if at_inputs is None:
+            return mesh
+        meshes = [at_inputs(inputs) for inputs in self.all_inputs]
+        if any(not np.array_equal(m.edges, meshes[0].edges) for m in meshes[1:]):
+            raise ValueError(
+                "The mesh depends on input parameters that differ between the input "
+                "sets of this solution, so its variables have no single set of "
+                "coordinates. Process the solution of each input set separately."
+            )
+        return meshes[0]
 
     def _first_axis_for_interp(self, points, entries):
         """
@@ -44,10 +53,10 @@ class BaseProcessedVariable(abc.ABC):
         if self.mesh.basis is not None:
             if len(points) == self.mesh.npts:
                 return self.mesh.basis, entries
-            # the edges of a symmetric particle carry radial fluxes, which vanish at
-            # the centre
+            # the edges stop short of the centre, so extend them to it linearly
+            slope = (entries[1:2] - entries[:1]) / (points[1] - points[0])
+            entries = np.concatenate([entries[:1] - points[0] * slope, entries])
             points = np.concatenate([[0.0], points])
-            entries = np.concatenate([np.zeros_like(entries[:1]), entries])
         points = np.concatenate(
             [[2 * points[0] - points[1]], points, [2 * points[-1] - points[-2]]]
         )
