@@ -545,6 +545,27 @@ class TestRustSolverGuards:
         ):
             solver.solve(model, [0], inputs={"b": np.ones(width)})
 
+    def test_inputs_read_before_discretising_take_their_mesh_width(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u", domain="negative electrode")
+        a = pybamm.InputParameter("a", domain="negative electrode")
+        model.rhs = {u: -a * u}
+        model.initial_conditions = {u: 1}
+        model.variables = {"u": u}
+        # Caches the input before discretisation gives it the mesh's width
+        assert model.input_parameters == [a]
+        disc = get_discretisation_for_testing()
+        disc.process_model(model)
+        model.convert_to_format = "rust"
+
+        decay_rates = np.linspace(1, 2, disc.mesh["negative electrode"].npts)
+        solution = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10).solve(
+            model, [0, 1], inputs={"a": decay_rates}
+        )
+        np.testing.assert_allclose(
+            solution["u"](1.0).ravel(), np.exp(-decay_rates), rtol=1e-6
+        )
+
     def test_a_vector_input_only_variables_use_must_be_given(self):
         model = pybamm.BaseModel()
         v = pybamm.Variable("v")
