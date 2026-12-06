@@ -1578,7 +1578,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """Values at the face centroids of a boundary side, extrapolated from
         the owner cells to the order set by ``symbol.order`` or the
         ``extrapolation`` option (see :meth:`_boundary_face_value_matrix`);
-        corner sides return the single closest boundary cell."""
+        corner sides use the boundary cell closest to the corner."""
         if isinstance(symbol, pybamm.BoundaryGradient):
             raise NotImplementedError(
                 "BoundaryGradient is not implemented for unstructured meshes; "
@@ -1592,7 +1592,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         if side in self._CORNER_SIDES:
             return self._corner_boundary_value(
-                submesh, n, repeats, side, discretised_child
+                submesh, n, repeats, side, discretised_child, self._value_order(symbol)
             )
 
         face_indices = self._boundary_faces_for_side(submesh, side)
@@ -1716,12 +1716,15 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             matrices.append(to_neighbours - to_self)
         return matrices
 
-    def _corner_boundary_value(self, submesh, n, repeats, side, discretised_child):
+    def _corner_boundary_value(
+        self, submesh, n, repeats, side, discretised_child, order="constant"
+    ):
         """Extract the value from the boundary cell closest to a corner of
         the (x, z) bounding box.
 
-        Zeroth-order (cell value) regardless of the ``extrapolation`` option.
-        Candidates are restricted to cells owning boundary faces on the two
+        ``"constant"`` takes the cell value. ``"linear"`` instead extrapolates to
+        the face of the left/right side closest to the corner, as
+        :meth:`boundary_value_or_flux` does for that side. Candidates are restricted to cells owning boundary faces on the two
         named sides, so interior cells of non-convex domains are never
         picked; in 3D, ties across y pick the lowest cell index.
         """
@@ -1749,10 +1752,19 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         dists = (x_coords - target_x) ** 2 + (z_coords - target_z) ** 2
         cell_idx = int(candidates[np.argmin(dists)])
 
-        sub_matrix = csr_matrix(
-            (np.ones(1), (np.zeros(1, dtype=int), [cell_idx])),
-            shape=(1, n),
-        )
+        lr_faces = submesh.boundary_faces.get(lr_side)
+        if order == "linear" and lr_faces is not None and len(lr_faces):
+            face_z = submesh.face_centroids[lr_faces, -1]
+            corner_z = face_z.max() if tb_side == "top" else face_z.min()
+            face = lr_faces[np.argmin(np.abs(face_z - corner_z))]
+            sub_matrix = self._boundary_face_value_matrix(
+                submesh, np.array([face]), order
+            )
+        else:
+            sub_matrix = csr_matrix(
+                (np.ones(1), (np.zeros(1, dtype=int), [cell_idx])),
+                shape=(1, n),
+            )
         mat = self._block_diagonal(sub_matrix, repeats)
         out = pybamm.Matrix(mat) @ discretised_child
         out = out.without_domains()

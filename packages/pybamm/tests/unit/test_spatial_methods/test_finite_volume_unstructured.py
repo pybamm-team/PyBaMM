@@ -927,6 +927,31 @@ class TestBoundaryValueExtrapolation:
                 integral.item(), np.sum(mesh.face_areas[faces] * exact), atol=1e-10
             )
 
+    @pytest.mark.parametrize(
+        "make_mesh",
+        [lambda: _make_2d_mesh(4, 4), lambda: _make_3d_mesh(3, 3, 3)],
+        ids=["triangle", "tetrahedron"],
+    )
+    @pytest.mark.parametrize(
+        "side", ["top-right", "top-left", "bottom-right", "bottom-left"]
+    )
+    def test_linear_corner_value_matches_side_for_field_in_x(self, make_mesh, side):
+        # A field varying only in x has the same value on the whole left/right side
+        mesh = make_mesh()
+        method = _method_with_mesh(mesh)
+        values = 1.0 + 2.0 * mesh.cell_centroids[:, 0]
+        variable = pybamm.Variable("u", domain="test")
+        vector = pybamm.Vector(values, domain="test")
+        lr_side = side.split("-")[1]
+        x_side = mesh.face_centroids[mesh.boundary_faces[lr_side], 0][0]
+        for order, expected in [("linear", 1.0 + 2.0 * x_side), ("constant", None)]:
+            symbol = pybamm.BoundaryValue(variable, side, order=order)
+            value = method.boundary_value_or_flux(symbol, vector).evaluate().item()
+            if expected is None:
+                assert value in values
+            else:
+                assert value == pytest.approx(expected, abs=1e-10)
+
     def test_linear_converges_at_second_order(self):
         def field(points):
             return np.sin(2 * points[:, 0]) * np.exp(points[:, -1])
@@ -1840,7 +1865,7 @@ class TestFiniteVolumeUnstructuredBehavior:
         method = _method_with_mesh(mesh)
         variable = pybamm.Variable("u", domain="test")
         values = pybamm.Vector(np.arange(mesh.npts), domain="test")
-        symbol = pybamm.BoundaryValue(variable, "top-right")
+        symbol = pybamm.BoundaryValue(variable, "top-right", order="constant")
         result = method.boundary_value_or_flux(symbol, values)
         chosen = int(result.evaluate().item())
         candidates = set(mesh.face_owner[mesh.boundary_faces["top"]].tolist()) | set(
