@@ -1046,11 +1046,8 @@ class BaseSimulation:
             Keyword arguments, passed to ax.fill_between.
 
         """
-        if self._solution is None:
-            raise ValueError("The simulation has not been solved yet.")
-
         return pybamm.plot_voltage_components(
-            self._solution,
+            self,
             ax=ax,
             show_legend=show_legend,
             split_by_electrode=split_by_electrode,

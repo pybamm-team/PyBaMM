@@ -6,6 +6,7 @@ from collections import defaultdict
 import numpy as np
 
 import pybamm
+from pybamm.plotting._solution_input import get_solution
 from pybamm.plotting.unstructured_plot_grid import plot_grid, quiver_data
 from pybamm.util import import_optional_dependency
 
@@ -274,14 +275,7 @@ class QuickPlot:
     @staticmethod
     def preprocess_solutions(solutions):
         input_solutions = QuickPlot.check_input_validity(solutions)
-        processed_solutions = []
-        for sim_or_sol in input_solutions:
-            if isinstance(sim_or_sol, pybamm.BaseSimulation):
-                # 'sim_or_sol' is actually a 'Simulation' object here, so it has a
-                # 'Solution' attribute
-                processed_solutions.append(sim_or_sol.solution)
-            elif isinstance(sim_or_sol, pybamm.Solution):
-                processed_solutions.append(sim_or_sol)
+        processed_solutions = [get_solution(item) for item in input_solutions]
         return processed_solutions
 
     @staticmethod
