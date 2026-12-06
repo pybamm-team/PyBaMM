@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 import pybamm
@@ -29,3 +30,40 @@ class TestRustRootResolution:
         solver._check_and_prepare_model_inplace(model)
         assert model.convert_to_format == "rust"
         assert isinstance(solver.root_method, pybamm.NonlinearSolver)
+
+    def test_dae_consistent_ic_parity_rust_newton_vs_casadi(self):
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        y0 = {}
+        for fmt in ("casadi", "rust"):
+            model = _toy_dae(fmt)
+            model.initial_conditions = {
+                k: v for k, v in model.initial_conditions.items()
+            }
+            solver = pybamm.IDAKLUSolver(
+                root_method="nonlinear_solver", options={"calc_ic": False}
+            )
+            solver.set_up(model, inputs=[{"a": 0.5}])
+            solver._set_consistent_initialization(model, 0.0, [{"a": 0.5}])
+            y0[fmt] = np.asarray(model.y0_list[0]).ravel()
+        np.testing.assert_allclose(y0["rust"], y0["casadi"], rtol=1e-8)
+
+    def test_casadi_root_method_solves_a_rust_model_without_being_replaced(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        a = pybamm.InputParameter("a")
+        model.rhs = {u: -a * u}
+        model.algebraic = {v: 2 * u - v}
+        model.initial_conditions = {u: 1.0, v: 0.0}  # v is inconsistent
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = "rust"
+
+        solver = pybamm.IDAKLUSolver(root_method="casadi", options={"calc_ic": False})
+        solver.solve(model, [0, 1], inputs={"a": 0.5})
+
+        np.testing.assert_allclose(
+            np.asarray(model.y0_list[0]).ravel(), [1.0, 2.0], rtol=1e-6
+        )
+        assert model.convert_to_format == "rust"
+        assert isinstance(solver.root_method, pybamm.CasadiAlgebraicSolver)
