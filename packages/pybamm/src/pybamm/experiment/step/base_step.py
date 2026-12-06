@@ -195,8 +195,7 @@ class BaseStep:
         self.next_start_time = None
         self.end_time = None
 
-    @staticmethod
-    def is_implicit() -> bool:
+    def is_implicit(self) -> bool:
         return False
 
     def _has_drive_cycle(self):
@@ -301,7 +300,7 @@ class BaseStep:
 
     #: Variable that ``upsampling_tolerance`` resolves; the model's own
     #: ``upsampling_variable`` is used if the model lacks it.
-    upsampling_variable = "Voltage [V]"
+    upsampling_variable: str | None = "Voltage [V]"
 
     def get_control_residual(self, variables, target=None):
         """Control residual. ``target`` is the per-step input that collapsible steps
@@ -604,8 +603,7 @@ class BaseStepImplicit(BaseStep):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-    @staticmethod
-    def is_implicit():
+    def is_implicit(self) -> bool:
         return True
 
     def get_parameter_values(self, variables):

@@ -2,6 +2,8 @@
 # Method for plotting voltage components
 #
 
+import numpy as np
+
 from pybamm.simulation import BaseSimulation
 from pybamm.solvers.solution import Solution
 from pybamm.util import import_optional_dependency
@@ -60,6 +62,9 @@ def plot_thermal_components(
         "Ohmic heating",
         "Irreversible electrochemical heating",
         "Reversible heating",
+        "Heat of mixing",
+        "Hysteresis electrochemical heating",
+        "Contact resistance heating",
     ]
     try:
         heats = {
@@ -69,6 +74,13 @@ def plot_thermal_components(
         raise NotImplementedError(
             "plot_thermal_components is only implemented for lumped models"
         ) from err
+    # Leave out sources that are switched off
+    heating_sources = [
+        name
+        for name in heating_sources
+        if name == "Core to surface heat flux" or np.any(heats[name] != 0)
+    ]
+    heats = {name: heats[name] for name in heating_sources}
     # Heat leaving the core is a sink in the core energy balance
     heats["Core to surface heat flux"] = -heats["Core to surface heat flux"]
 

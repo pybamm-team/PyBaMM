@@ -33,7 +33,8 @@ class ReactionDriven(BaseModel):
                 phases_option = getattr(self.options, dom)["particle phases"]
                 phases = self.options.phases[dom]
                 for phase in phases:
-                    SEI_option = getattr(getattr(self.options, dom), phase)["SEI"]
+                    phase_options = getattr(getattr(self.options, dom), phase)
+                    SEI_option = phase_options["SEI"]
                     if phases_option == "1" and phase == "primary":
                         # `domain` has one phase
                         phase_name = ""
@@ -51,12 +52,6 @@ class ReactionDriven(BaseModel):
                     else:
                         L_sei_0 = pybamm.Parameter(f"{pref}Initial SEI thickness [m]")
                     L_sei_k = variables[f"{Domain} {phase_name}SEI thickness [m]"]
-                    L_pl_k = variables[
-                        f"{Domain} {phase_name}lithium plating thickness [m]"
-                    ]
-                    L_dead_k = variables[
-                        f"{Domain} {phase_name}dead lithium thickness [m]"
-                    ]
                     L_sei_cr_k = variables[
                         f"{Domain} {phase_name}SEI on cracks thickness [m]"
                     ]
@@ -64,18 +59,24 @@ class ReactionDriven(BaseModel):
                         f"{Domain} {phase_name}electrode roughness ratio"
                     ]
 
-                    L_tot = (
-                        (L_sei_k - L_sei_0)
-                        + L_pl_k
-                        + L_dead_k
-                        + L_sei_cr_k * (roughness_k - 1)
-                    )
+                    L_tot = (L_sei_k - L_sei_0) + L_sei_cr_k * (roughness_k - 1)
 
                     # This assumes a thin film so curvature effects are neglected.
                     # They could be included (e.g. for a sphere it is
                     # a_n * (L_tot + L_tot ** 2 / R_n + L_tot ** # 3 / (3 * R_n ** 2)))
                     # but it is not clear if it is relevant or not.
                     delta_eps_k += -a_k * L_tot
+
+                    # Plated and dead lithium fill their molar volume of the pores
+                    if phase_options["lithium plating"] != "none":
+                        c_pl_k = variables[
+                            f"{Domain} {phase_name}lithium plating "
+                            "concentration [mol.m-3]"
+                        ]
+                        c_dead_k = variables[
+                            f"{Domain} {phase_name}dead lithium concentration [mol.m-3]"
+                        ]
+                        delta_eps_k += -self.param.V_bar_Li * (c_pl_k + c_dead_k)
 
             domain_param = self.param.domain_params[domain.split()[0]]
             eps_k = domain_param.epsilon_init + delta_eps_k

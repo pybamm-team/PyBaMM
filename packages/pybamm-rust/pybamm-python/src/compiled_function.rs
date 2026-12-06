@@ -196,6 +196,43 @@ impl CompiledFunction {
         Ok(this)
     }
 
+    /// A view sharing an already compiled `expr`, described by `metadata`, whose state extent
+    /// must fit in `metadata.n_states`.
+    pub(crate) fn from_shared(
+        py: Python<'_>,
+        expr: Arc<CompiledExpr>,
+        graph: Py<ExprGraph>,
+        root: NodeId,
+        metadata: FunctionMetadata,
+    ) -> PyResult<Self> {
+        let reads = graph
+            .try_borrow(py)
+            .map(|g| ReadExtents::scan(g.arena(), root))
+            .map_err(|_| {
+                PyValueError::new_err(
+                    "from_shared: graph borrow conflict while preparing bundle view",
+                )
+            })?;
+        // Bundle views carry the full system width, which must cover what the root reads.
+        resolve_n_states(
+            reads.n_states(),
+            Some(metadata.n_states),
+            metadata.name.as_deref(),
+        )?;
+        Ok(Self {
+            expr,
+            metadata,
+            pool: ScratchPool::default(),
+            graph,
+            root,
+            layout: None,
+            tangent_y: PyOnceLock::new(),
+            tangent_p: PyOnceLock::new(),
+            jac_y: PyOnceLock::new(),
+            jac_p: PyOnceLock::new(),
+        })
+    }
+
     /// Evaluate at one point into `out`, after checking every argument's length.
     fn eval_inner(
         &self,
@@ -736,12 +773,20 @@ impl CompiledFunction {
 
     /// Rebuild from the retained `(graph, root)` (pickle protocol).
     ///
-    /// `n_states` is re-pinned exactly so a user-widened system round-trips, and the inputs
-    /// are cut back to the `vp_len` registration indices the function was compiled with.
+    /// `n_states` is re-pinned exactly so a user-widened system round-trips, and the inputs are
+    /// cut back to the `vp_len` registration indices the function was compiled with.
     #[staticmethod]
     #[pyo3(
         name = "_rebuild",
-        signature = (graph, root, name, n_states, vp_len, output_names = None, output_lens = None)
+        signature = (
+            graph,
+            root,
+            name,
+            n_states,
+            vp_len,
+            output_names = None,
+            output_lens = None,
+        )
     )]
     #[allow(clippy::too_many_arguments)]
     fn rebuild(
