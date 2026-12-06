@@ -49,7 +49,10 @@ class BaseSolver:
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not. Default is 0.
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when the input is beyond the
+        range by more than the magnitude of this (negative) tolerance. Default is
+        None, which uses -1e-10.
     output_variables : list[str], optional
         List of variables to calculate and return. If none are specified then
         the complete state vector is returned (can be very large) (default is [])

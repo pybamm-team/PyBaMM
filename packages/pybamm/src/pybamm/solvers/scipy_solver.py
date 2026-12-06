@@ -11,7 +11,7 @@ from pybamm.solvers.base_solver import stack_inputs
 
 
 class ScipySolver(pybamm.BaseSolver):
-    """Solve a discretised model, using scipy.integrate.solve_ivp.
+    """Solve a discretised model, using :func:`scipy.integrate.solve_ivp`.
 
     .. note::
         This solver is deprecated and will be removed in a future release. Use
@@ -20,13 +20,16 @@ class ScipySolver(pybamm.BaseSolver):
     Parameters
     ----------
     method : str, optional
-        The method to use in solve_ivp (default is "BDF")
+        The method to use in :func:`scipy.integrate.solve_ivp` (default is "BDF")
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
     atol : float, optional
         The absolute tolerance for the solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not (default is 0).
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when the input is beyond the
+        range by more than the magnitude of this (negative) tolerance. Default is
+        None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "warn".

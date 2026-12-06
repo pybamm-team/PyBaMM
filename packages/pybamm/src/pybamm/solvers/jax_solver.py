@@ -23,23 +23,30 @@ class JaxSolver(pybamm.BaseSolver):
         if model has any termination events
 
     RuntimeError
-        if `model.convert_to_format != 'jax'`
+        if ``model.convert_to_format != 'jax'``
 
     Parameters
     ----------
-    method: str, optional (see `jax.experimental.ode.odeint` for details)
-        * 'BDF' (default) uses custom jax_bdf_integrate (see `jax_bdf_integrate.py` for details)
-        * 'RK45' uses jax.experimental.ode.odeint
-    root_method: str, optional
+    method : str, optional
+        The method to use for integration:
+
+        * "BDF" (default) uses :func:`pybamm.jax_bdf_integrate`, a variable-order
+          implicit backward differentiation formula integrator
+        * "RK45" uses ``jax.experimental.ode.odeint``, an explicit adaptive
+          Runge-Kutta integrator
+    root_method : str, optional
         Method to use to calculate consistent initial conditions. By default, this uses
         the newton chord method internal to the jax bdf solver, otherwise choose from
-        the set of default options defined in docs for pybamm.BaseSolver
+        the set of default options defined in :class:`pybamm.BaseSolver`
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
     atol : float, optional
         The absolute tolerance for the solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not (default is 0).
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when the input is beyond the
+        range by more than the magnitude of this (negative) tolerance. Default is
+        None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "warn".

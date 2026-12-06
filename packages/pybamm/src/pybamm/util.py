@@ -23,7 +23,19 @@ def root_dir():
 
 class FuzzyDict(dict):
     def get_best_matches(self, key):
-        """Get best matches from keys"""
+        """
+        Get the keys that best match a key.
+
+        Parameters
+        ----------
+        key : str
+            The key to match.
+
+        Returns
+        -------
+        list of str
+            Up to three keys of the dictionary that are closest to ``key``.
+        """
         return difflib.get_close_matches(key, list(self.keys()), n=3, cutoff=0.5)
 
     def __getitem__(self, key):
@@ -143,8 +155,8 @@ class FuzzyDict(dict):
         min_similarity: float = 0.4,
     ):
         """
-        Search dictionary for keys containing all terms in 'keys'.
-        If print_values is True, both the keys and values will be printed.
+        Search dictionary for keys containing all terms in ``keys``.
+        If ``print_values`` is True, both the keys and values will be printed.
         Otherwise, just the keys will be printed. If no results are found,
         the best matches are printed.
 
@@ -242,11 +254,12 @@ class Timer:
     """
     Provides accurate timing.
 
-    Example
-    -------
-    timer = pybamm.Timer()
-    print(timer.time())
+    Examples
+    --------
+    .. code-block:: python
 
+        timer = pybamm.Timer()
+        print(timer.time())
     """
 
     def __init__(self):
@@ -261,7 +274,7 @@ class Timer:
     def time(self):
         """
         Returns the time (float, in seconds) since this timer was created,
-        or since meth:`reset()` was last called.
+        or since :meth:`reset` was last called.
         """
         return TimerTime(timeit.default_timer() - self._start)
 

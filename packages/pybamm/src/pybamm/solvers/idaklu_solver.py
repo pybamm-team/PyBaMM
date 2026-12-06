@@ -147,13 +147,18 @@ class IDAKLUSolver(pybamm.BaseSolver):
         The method to use to find initial conditions (for DAE solvers).
         Default is None, which uses a custom Newton solver for consistent
         initial conditions (recommended). If "casadi", the solver uses
-        casadi's Newton rootfinding algorithm as a fallback.
-        Otherwise, the solver uses 'scipy.optimize.root' with method
-        specified by 'root_method' (e.g. "lm", "hybr", ...)
+        casadi's Newton rootfinding algorithm
+        (:class:`pybamm.CasadiAlgebraicSolver`) as a fallback. Any other string
+        is passed as the ``method`` of :func:`scipy.optimize.root` (e.g. "lm",
+        "hybr", ...) through :class:`pybamm.AlgebraicSolver`. An algebraic solver
+        instance can also be passed directly.
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not (default is 0).
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when the input is beyond the
+        range by more than the magnitude of this (negative) tolerance. Default is
+        None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "warn".

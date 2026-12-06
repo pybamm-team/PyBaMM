@@ -504,6 +504,10 @@ class Solution(SolutionBase):
     Class containing the solution of, and various attributes associated with, a PyBaMM
     model.
 
+    A solution behaves like a dictionary of :class:`pybamm.ProcessedVariable`
+    objects, keyed by variable name. Index it with a name to get a variable, and
+    call the variable to evaluate it, e.g. ``solution["Voltage [V]"](t=100)``.
+
     Parameters
     ----------
     all_ts : :class:`numpy.array`, size (n,) (or list of these)
