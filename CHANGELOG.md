@@ -2,6 +2,13 @@
 
 <!-- towncrier release notes start -->
 
+# [v26.11.0.1](https://github.com/pybamm-team/PyBaMM/tree/pybamm-v26.11.0.1) - 2026-11-30
+
+## Features
+
+- `submesh_types` accepts an already built `UnstructuredSubMesh` for a domain. `pybamm.Mesh` uses a copy of it, the domain needs no geometry entry or `var_pts`, and `Simulation` drops the model's default geometry for that domain. ([#6076](https://github.com/pybamm-team/PyBaMM/pull/6076))
+- `Serialise` round-trips a model whose discretisation defaults hold a prebuilt `UnstructuredSubMesh`, and `pybamm.Mesh` matches a string `var_pts` key to a custom spatial variable of that name. ([#6124](https://github.com/pybamm-team/PyBaMM/pull/6124))
+
 # [v26.11.0.0](https://github.com/pybamm-team/PyBaMM/tree/pybamm-v26.11.0.0) - 2026-11-24
 
 ## Breaking changes
