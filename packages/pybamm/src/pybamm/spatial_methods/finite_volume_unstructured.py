@@ -178,32 +178,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         if not ok:
             return False
 
-        a_cells = a_mesh.face_owner[a_match]
-        b_cells = b_mesh.face_owner[b_match]
-        face_areas = a_mesh.face_areas[a_match]
-        cell_distances = np.linalg.norm(
-            b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells],
-            axis=1,
-        )
+        from pybamm.meshes.unstructured_submesh import link_paired_interface
 
-        a_mesh.interface_data[b_name] = {
-            "left_cells": a_cells,
-            "right_cells": b_cells,
-            "left_faces": a_match,
-            "right_faces": b_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": b_mesh,
-        }
-        b_mesh.interface_data[a_name] = {
-            "left_cells": b_cells,
-            "right_cells": a_cells,
-            "left_faces": b_match,
-            "right_faces": a_match,
-            "face_areas": face_areas,
-            "cell_distances": cell_distances,
-            "other_mesh": a_mesh,
-        }
+        link_paired_interface(a_mesh, b_mesh, a_match, b_match, a_name, b_name)
 
         # Add new face-tag buckets for these interfaces.  Order matches
         # across both meshes so per-face BCs line up element-wise.
@@ -269,22 +246,20 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # ------------------------------------------------------------------
 
     def set_internal_bcs_for_concat(self, disc, var, children, outer_bcs):
-        """Build internal BC dict for each ``Concatenation`` child by walking
-        its mesh's ``interface_data`` graph instead of assuming consecutive
-        1D-stack pairs.
+        """Internal boundary conditions for each ``Concatenation`` child,
+        from its mesh's ``interface_data`` graph.
 
-        Returns ``None`` when no ``iface_<other>`` face buckets exist in any
-        child mesh — that means there's no graph-discovered topology, so
-        the caller should fall through to the legacy 1D-stack pairwise
-        routine.
+        Each child keeps the ``outer_bcs`` entries on its exterior face tags
+        and takes a Neumann condition, the internal gradient to the
+        neighboring child, on the tag of each shared interface. That tag is
+        ``iface_<neighbor>``, or the named side holding the shared faces of
+        a pair stacked along x.
 
-        For each child ``T_a`` on submesh ``mesh_a`` (graph case):
-          - Pass through any user-supplied ``outer_bcs`` whose tag matches an
-            external boundary tag present in ``mesh_a.boundary_faces``.
-          - For each interface ``mesh_a ↔ mesh_b`` (one entry per neighbor
-            in ``mesh_a.interface_data``), set ``iface_<b>`` to the
-            discretised internal Neumann gradient between ``T_a`` and the
-            matching child ``T_b``.
+        Returns
+        -------
+        dict or None
+            ``{child: boundary conditions}``, or ``None`` when no child mesh
+            has an ``iface_*`` bucket, which selects the 1D-stack routine.
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
@@ -304,29 +279,40 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         bcs_out = {}
         name_to_child = {c.domain[0]: c for c in children}
+        # Face tag carrying each child's interface with each neighboring child
+        interface_tags = {}
         for child in children:
             primary = child.domain[0]
             child_mesh = self.mesh[primary]
             if not isinstance(child_mesh, UnstructuredSubMesh):
                 continue  # leave default handling for non-unstructured children
-            bcs = {}
-            for tag, bc_value in outer_bcs.items():
-                if tag in child_mesh.boundary_faces:
-                    bcs[tag] = bc_value
-            for neighbor_name in child_mesh.interface_data:
-                neighbor_child = name_to_child.get(neighbor_name)
-                if neighbor_child is None:
-                    continue
-                if f"iface_{neighbor_name}" not in child_mesh.boundary_faces:
+            interface_tags[primary] = {
+                neighbor_name: self._interface_tag(child_mesh, neighbor_name)
+                for neighbor_name in child_mesh.interface_data
+                if neighbor_name in name_to_child
+            }
+        for child in children:
+            primary = child.domain[0]
+            if primary not in interface_tags:
+                continue
+            child_mesh = self.mesh[primary]
+            internal_tags = set(interface_tags[primary].values())
+            bcs = {
+                tag: bc_value
+                for tag, bc_value in outer_bcs.items()
+                if tag in child_mesh.boundary_faces and tag not in internal_tags
+            }
+            for neighbor_name, tag in interface_tags[primary].items():
+                if tag is None:
                     pybamm.logger.warning(
                         f"Domain {primary!r} has interface data for "
-                        f"{neighbor_name!r} but no 'iface_{neighbor_name}' "
-                        "face bucket; skipping the internal BC, so these "
+                        f"{neighbor_name!r} but no face bucket holding exactly "
+                        "those faces; skipping the internal BC, so these "
                         "domains will not be coupled."
                     )
                     continue
                 left_disc = disc.process_symbol(child)
-                right_disc = disc.process_symbol(neighbor_child)
+                right_disc = disc.process_symbol(name_to_child[neighbor_name])
                 neighbor_mesh = self.mesh[neighbor_name]
                 # External conditions feed the interface gradient's cross
                 # term; the interface faces themselves enter as cross rows.
@@ -335,20 +321,52 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     right_disc,
                     child_mesh,
                     neighbor_mesh,
-                    left_bcs=self._external_bcs(child_mesh, outer_bcs),
-                    right_bcs=self._external_bcs(neighbor_mesh, outer_bcs),
+                    left_bcs=self._external_bcs(child_mesh, outer_bcs, internal_tags),
+                    right_bcs=self._external_bcs(
+                        neighbor_mesh,
+                        outer_bcs,
+                        set(interface_tags.get(neighbor_name, {}).values()),
+                    ),
                 )
-                bcs[f"iface_{neighbor_name}"] = (grad, "Neumann")
+                # grad is outward-normal; named sides take coordinate values
+                bcs[tag] = (self._neumann_sign(tag) * grad, "Neumann")
             bcs_out[child] = bcs
         return bcs_out
 
     @staticmethod
-    def _external_bcs(submesh, outer_bcs):
+    def _interface_tag(submesh, neighbor_name):
+        """Face tag of ``submesh`` that holds its interface with a neighbor.
+
+        This is ``iface_<neighbor>`` for an interface found by face matching.
+        A pair stacked along x by :class:`pybamm.Mesh` keeps its shared faces
+        in a named side bucket (``"left"``/``"right"``), which is returned
+        when it holds exactly the interface faces.
+
+        Returns
+        -------
+        str or None
+            The tag, or ``None`` if no bucket holds exactly those faces.
+        """
+        iface_tag = f"iface_{neighbor_name}"
+        if iface_tag in submesh.boundary_faces:
+            return iface_tag
+        faces = np.asarray(submesh.interface_data[neighbor_name]["left_faces"])
+        for tag, bucket in submesh.boundary_faces.items():
+            if len(bucket) == len(faces) and np.isin(bucket, faces).all():
+                # interface order, so per-face values line up element-wise
+                submesh.boundary_faces[tag] = faces
+                return tag
+        return None
+
+    @staticmethod
+    def _external_bcs(submesh, outer_bcs, internal_tags=()):
         """The entries of ``outer_bcs`` on this mesh's exterior face tags."""
         return {
             tag: bc
             for tag, bc in outer_bcs.items()
-            if tag in submesh.boundary_faces and not tag.startswith("iface_")
+            if tag in submesh.boundary_faces
+            and not tag.startswith("iface_")
+            and tag not in internal_tags
         }
 
     @staticmethod

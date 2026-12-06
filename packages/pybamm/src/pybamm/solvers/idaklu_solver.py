@@ -15,6 +15,7 @@ from pybamm.codegen.compilation import aot_compile
 from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.solvers.base_solver import flatten_inputs, process, stack_inputs
 from pybamm.solvers.observation import OutputAssembly
+from pybamm.solvers.rust_lowering import RustModelLowering
 
 _UNSET = object()
 
@@ -322,7 +323,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 "t_no_progress": 0.0,
             }
 
-        Note: These options only have an effect if model.convert_to_format == 'casadi'
+        Note: Options apply to both 'casadi' and 'rust' formats except where noted.
 
 
     """
@@ -375,6 +376,28 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
+
+    def _rust_options(self) -> dict:
+        """The solver options for the Rust backend.
+
+        Returns
+        -------
+        dict
+            A copy of the options, with ``num_solvers`` set to ``num_threads``.
+        """
+        if self._options["compile"]:
+            pybamm.logger.warning(
+                "options['compile'] has no effect with convert_to_format='rust', "
+                "whose model is compiled by the Rust backend."
+            )
+        # One thread per solver avoids OpenMP N_Vectors (slower, not reproducible)
+        num_threads = self._options["num_threads"]
+        if self._options.get("num_solvers", num_threads) != num_threads:
+            pybamm.logger.warning(
+                "The Rust backend runs one solver per thread; num_solvers is "
+                f"set to num_threads ({num_threads})."
+            )
+        return {**self._options, "num_solvers": num_threads}
 
     def _combine_options(self, user_options: dict | None) -> dict:
         user_options = user_options or {}
@@ -459,6 +482,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         _check_klu_pivot_tolerance(options["klu_pivot_tolerance"])
 
+        # The Newton initialisation, built before IDAS checks this, needs one trial step
+        if options["max_linesearch_backtracks_ic"] < 1:
+            raise pybamm.SolverError("max_linesearch_backtracks_ic must be >= 1.")
+
     def _check_atol_type(
         self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
     ) -> np.ndarray:
@@ -523,13 +550,88 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
         return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
+    def _check_and_prepare_model_inplace(self, model):
+        super()._check_and_prepare_model_inplace(model)
+        if not model.use_jacobian:
+            raise pybamm.SolverError("KLU requires the Jacobian")
+        # IDA needs a state to integrate; its C++ set-up would crash without one
+        if model.len_rhs_and_alg == 0:
+            raise pybamm.SolverError(
+                f"IDAKLUSolver cannot integrate '{model.name}', which has no states; "
+                "use pybamm.DummySolver"
+            )
+        # Checked here, before set-up converts or compiles the model's equations
+        self._check_atol_type(getattr(model, "atol", self.atol), model)
+
+    def _set_up_rust_integrator(self, model, compiled):
+        """Set up the IDA solver group over a Rust model's ``CompiledModel``.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model, with ``convert_to_format='rust'``.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
+        options = self._rust_options()
+        sensitivity_names = list(model.calculate_sensitivities)
+        output_lens = [output.output_len for output in compiled.outputs]
+
+        if self._options["hermite_reduction_factor"] > 1.0 and sensitivity_names:
+            warnings.warn(
+                "Setting hermite_reduction_factor > 1.0 is not currently supported "
+                "with sensitivities. The hermite_reduction_factor option will be "
+                "ignored.",
+                pybamm.SolverWarning,
+                stacklevel=2,
+            )
+
+        # One evaluator per parallel solver, all sharing the compiled model's tape
+        rust_evaluators = [compiled.evaluator() for _ in range(options["num_solvers"])]
+        # Each evaluator gives IDAKLU its own model's sizes, patterns and state ids
+        solver = idaklu.create_rust_solver_group(
+            rust_evaluators=rust_evaluators,
+            atol=self._check_atol_type(getattr(model, "atol", self.atol), model),
+            rtol=self.rtol,
+            options=options,
+            # The sub-block Newton IC needs a standard-form DAE
+            algebraic_subblock=(
+                self._options.get("newton_mode", "auto") == "auto"
+                and model.is_standard_form_dae
+            ),
+        )
+        self._setup = {
+            "solver": solver,
+            "rust_model": compiled,
+            "rust_evaluators": rust_evaluators,
+            "sensitivity_names": sensitivity_names,
+            "number_of_sensitivity_parameters": compiled.n_sens_params,
+            "output_assembly": OutputAssembly.dense(
+                self.output_variables,
+                output_lens,
+                time_integrals=self._time_integral_vars,
+            ),
+            # Same keys as the CasADi setup, for `_post_process_solution` and `spy`
+            "num_of_events": compiled.n_events,
+            "events_read_yp": compiled.events_read_y_dot,
+            "upsampling": compiled.upsampling_len > 0,
+            "ids": np.asarray(compiled.algebraic_ids(), dtype=np.float64),
+        }
+
     def set_up(self, model, inputs=None, t_eval=None, ics_only=False):
-        if model.convert_to_format != "casadi":
+        if model.convert_to_format not in ("casadi", "rust"):
             pybamm.logger.warning(
                 f"Converting {model.name} to CasADi for solving with IDAKLUSolver"
             )
             model.convert_to_format = "casadi"
         base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
+        if ics_only:
+            return base_set_up_return
+        if model.convert_to_format == "rust":
+            # The base set-up compiled the model and bound its evaluators
+            compiled = RustModelLowering.current(model).compiled
+            self._set_up_rust_integrator(model, compiled)
+            return base_set_up_return
 
         if isinstance(inputs, list):
             # for setup, just use first input dict
@@ -549,24 +651,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             y0 = y0.full()
         y0 = y0.flatten()
 
-        if ics_only:
-            return base_set_up_return
-
-        if model.convert_to_format != "casadi":
-            msg = "The python-idaklu solver has been deprecated."
-            warnings.warn(msg, DeprecationWarning, stacklevel=2)
-            raise pybamm.SolverError(
-                f"Unsupported option for convert_to_format={model.convert_to_format}"
-            )
-
         mass_matrix = model.mass_matrix.entries
 
         # construct residuals function by binding inputs
         # TODO: do we need densify here?
         rhs_algebraic = model.rhs_algebraic_eval
-
-        if not model.use_jacobian:
-            raise pybamm.SolverError("KLU requires the Jacobian")
 
         # need to provide jacobian_rhs_alg - cj * mass_matrix
         t_casadi = casadi.MX.sym("t")
@@ -826,32 +915,41 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         return base_set_up_return
 
-    def _upsampling_fcn(self, model, inputs_dict):
-        """``g(t, y, p)``: the model's scalar ``upsampling_variable`` divided
-        by its scale, or by 1 if it has none.
+    def _upsampling_variable(self, model) -> tuple[str, pybamm.Symbol] | None:
+        """The name of the model's ``upsampling_variable`` and ``g(t, y, p)``,
+        that variable divided by its scale, or by 1 if it has none.
 
-        Empty if upsampling is off, or the variable is missing or an algebraic
+        None if upsampling is off, or the variable is missing or an algebraic
         state, which the integrator's error test already resolves.
         """
-        empty = casadi.Function("empty_upsampling", [], [])
         name = getattr(model, "upsampling_variable", "Voltage [V]")
         if self._options["upsampling_tolerance"] is None:
-            return empty
+            return None
         if name not in model.variables:
             pybamm.logger.warning(
                 f"upsampling_tolerance is set but model '{model.name}' has no "
                 f"'{name}' variable, so no points are added. Set the model's "
                 "`upsampling_variable` to the name of a scalar variable."
             )
-            return empty
+            return None
         variable = model.variables[name]
         if model.is_algebraic_state(variable):
-            return empty
+            return None
         scale = getattr(variable, "scale", None)
         if not (isinstance(scale, pybamm.Symbol) and scale.is_constant()):
             scale = 1
+        return name, model.get_processed_variable_or_event(name) / scale
+
+    def _upsampling_fcn(self, model, inputs_dict):
+        """``g(t, y, p)`` from :meth:`_upsampling_variable` as a CasADi function,
+        empty without one.
+        """
+        upsampling = self._upsampling_variable(model)
+        if upsampling is None:
+            return casadi.Function("empty_upsampling", [], [])
+        name, symbol = upsampling
         upsampling_fcn = process(
-            model.get_processed_variable_or_event(name) / scale,
+            symbol,
             pybamm.BaseSolver._wrangle_name(name),
             self._get_vars_for_processing(model, inputs_dict),
             use_jacobian=False,
@@ -895,7 +993,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         """
         Overloads the _integrate method from BaseSolver to use the IDAKLU solver
         """
-        if model.convert_to_format != "casadi":  # pragma: no cover
+        if model.convert_to_format not in ("casadi", "rust"):  # pragma: no cover
             raise pybamm.SolverError("Unsupported IDAKLU solver configuration.")
 
         inputs_list = inputs_list or [{}]
@@ -969,6 +1067,24 @@ class IDAKLUSolver(pybamm.BaseSolver):
         # The solver checks events at t0 itself, after its consistent initialisation
         return
 
+    def _termination_event_values(self, model, sol, y_event, inputs_dict):
+        """The termination events at the time, state and yp a solve stopped at."""
+        t_event = float(sol.t[-1])
+        y_event = np.asarray(y_event).reshape(-1)
+        if model.convert_to_format == "rust":
+            inputs = stack_inputs(inputs_dict, "rust")
+            # The solve's own event tapes, as rootfn_casadi is for CasADi
+            return np.array(
+                [
+                    event(t_event, y_event, inputs, sol.yp_term).item()
+                    for event in self._setup["rust_model"].events
+                ]
+            )
+        rootfn = self._setup["rootfn_casadi"]
+        return np.asarray(
+            rootfn(t_event, y_event, flatten_inputs(inputs_dict), sol.yp_term)
+        ).reshape(-1)
+
     def _post_process_solution(self, sol, model, integration_time, inputs_dict, t_eval):
         number_of_sensitivity_parameters = self._setup[
             "number_of_sensitivity_parameters"
@@ -987,15 +1103,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         event_values = None
         if sol.flag == _IDA_ROOT_RETURN and self._setup["num_of_events"] > 0:
-            rootfn = self._setup["rootfn_casadi"]
-            event_values = np.asarray(
-                rootfn(
-                    float(sol.t[-1]),
-                    np.asarray(y_event).reshape(-1),
-                    flatten_inputs(inputs_dict),
-                    sol.yp_term,
-                )
-            ).reshape(-1)
+            event_values = self._termination_event_values(
+                model, sol, y_event, inputs_dict
+            )
         # One step and an event: it was triggered at t0. The solver checks the
         # events not reading yp first, before its first step gives yp
         if number_of_timesteps == 1 and event_values is not None:
@@ -1235,10 +1345,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         """
 
-        if isinstance(y0S, casadi.DM):
+        if isinstance(y0S, casadi.DM | np.ndarray):
             y0S = (y0S,)
 
-        if isinstance(y0S[0], casadi.DM):
+        if y0S and isinstance(y0S[0], casadi.DM):
             y0S = (x.full() for x in y0S)
         y0S = [x.flatten() for x in y0S]
 
@@ -1427,10 +1537,16 @@ class IDAKLUSolver(pybamm.BaseSolver):
         setup = getattr(self, "_setup", None)
         if setup is None:
             raise pybamm.SolverError("Solver not set up. Call set_up() first.")
-        indptr = setup["jac_times_cjmass_colptrs"]
-        indices = setup["jac_times_cjmass_rowvals"]
-        nnz = setup["jac_times_cjmass_nnz"]
-        n = setup["number_of_states"]
+        if "rust_model" in setup:
+            rust_model = setup["rust_model"]
+            indptr, indices = rust_model.csc_sparsity_pattern()
+            nnz = rust_model.nnz
+            n = rust_model.n_states
+        else:
+            indptr = setup["jac_times_cjmass_colptrs"]
+            indices = setup["jac_times_cjmass_rowvals"]
+            nnz = setup["jac_times_cjmass_nnz"]
+            n = setup["number_of_states"]
         data = np.ones(nnz)
         return csc_matrix((data, indices, indptr), shape=(n, n))
 
