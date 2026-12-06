@@ -392,12 +392,18 @@ class Serialise:
 
     @staticmethod
     def _import_dotted_class(dotted_path: str):
-        """Import ``module.ClassName`` and return the class."""
+        """Import ``module.ClassName`` and return it if it is a model class."""
         if "." not in dotted_path:
             raise ValueError(f"Expected 'module.ClassName' but got {dotted_path!r}")
         module_name, class_name = dotted_path.rsplit(".", 1)
         module = importlib.import_module(module_name)
-        return getattr(module, class_name)
+        cls = getattr(module, class_name)
+        # The path comes from the file and the result is called, so only allow models
+        if not (isinstance(cls, type) and issubclass(cls, pybamm.BaseModel)):
+            raise pybamm.InvalidModelJSONError(
+                f"{dotted_path!r} is not a subclass of pybamm.BaseModel"
+            )
+        return cls
 
     @staticmethod
     def _resolve_base_class(base_class: str, base_class_mro: list[str]):
@@ -417,7 +423,11 @@ class Serialise:
                     continue
                 try:
                     resolved = Serialise._import_dotted_class(ancestor)
-                except (ModuleNotFoundError, AttributeError):
+                except (
+                    ModuleNotFoundError,
+                    AttributeError,
+                    pybamm.InvalidModelJSONError,
+                ):
                     # ValueError is left to propagate: MRO entries are produced
                     # by ``serialise_custom_model`` and are always well-formed.
                     continue

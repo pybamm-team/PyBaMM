@@ -952,6 +952,37 @@ class TestSerialise:
 
         assert type(loaded) is pybamm.BaseModel
 
+    @staticmethod
+    def _serialised_dummy_model():
+        model = pybamm.BaseModel(name="DummyModel")
+        a = pybamm.Variable("a")
+        model.rhs = {a: a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        model.variables = {"a": a}
+        return Serialise.serialise_custom_model(model)
+
+    @pytest.mark.parametrize("base_class", ["os.getcwd", "pybamm.Scalar"])
+    def test_load_rejects_base_class_that_is_not_a_model(self, base_class):
+        data = self._serialised_dummy_model()
+        data["model"]["base_class"] = base_class
+        data["model"]["base_class_mro"] = []
+        with pytest.raises(
+            pybamm.InvalidModelJSONError,
+            match=r"is not a subclass of pybamm\.BaseModel",
+        ):
+            Serialise.load_custom_model(data)
+
+    def test_load_skips_mro_entry_that_is_not_a_model(self):
+        data = self._serialised_dummy_model()
+        _make_base_class_unimportable(
+            data,
+            "nonexistent_module.A",
+            mro=["os.getcwd", "pybamm.models.base_model.BaseModel"],
+        )
+        with pytest.warns(UserWarning, match=r"Falling back to ancestor"):
+            loaded = Serialise.load_custom_model(data)
+        assert type(loaded) is pybamm.BaseModel
+
     def test_load_restores_discretisation_after_base_model_fallback(self, tmp_path):
         """A custom model's discretisation recipe (geometry / var_pts / submesh
         types / spatial methods) survives a load that falls back to
