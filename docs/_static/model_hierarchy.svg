@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2164 1708" font-family="Aptos, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title">
+<title id="title">Hierarchy of lithium-ion battery models, from the Single Particle Model to the Doyle-Fuller-Newman model</title>
+<rect width="2164" height="1708" fill="#ffffff"/>
+<text x="160" y="116" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">simpler</text>
+<text x="2000" y="86" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">more</text>
+<text x="2000" y="148" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">complex</text>
+<path d="M147 202H1950V179L2018 213L1950 247V224H147z" fill="#0f2a47"/>
+<text x="100" y="344" font-size="46" fill="#000000" text-anchor="start" font-weight="bold">Captures/includes (left to right):</text>
+<circle cx="135" cy="417" r="6" fill="#000000"/>
+<text x="178" y="431" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Concentration gradients in</text>
+<text x="178" y="485" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">particles (i.e. relaxation).</text>
+<circle cx="840" cy="415" r="6" fill="#000000"/>
+<text x="883" y="429" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Electrolyte overpotentials</text>
+<text x="883" y="483" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">and Ohmic losses.</text>
+<circle cx="1546" cy="417" r="6" fill="#000000"/>
+<text x="1589" y="431" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">SoC heterogeneity across</text>
+<text x="1589" y="485" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">electrode.</text>
+<circle cx="1546" cy="525" r="6" fill="#000000"/>
+<text x="1589" y="539" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Electrolyte depletion.</text>
+<circle cx="263" cy="815" r="65.5" fill="#000000"/><circle cx="263" cy="815" r="60.5" fill="#0077c0"/>
+<circle cx="572" cy="813" r="65.5" fill="#000000"/><circle cx="572" cy="813" r="60.5" fill="#cc3311"/>
+<path d="M363.0 813.0L389.0 826.0L389.0 817.0L445.0 817.0L445.0 826.0L471.0 813.0L445.0 800.0L445.0 809.0L389.0 809.0L389.0 800.0z" fill="#0c1f9e"/>
+<rect x="828.5" y="703.5" width="589" height="66" fill="#000000"/>
+<rect x="833.5" y="708.5" width="230" height="56" fill="#33bbee"/>
+<rect x="1068.5" y="708.5" width="112" height="56" fill="#8c8c8c"/>
+<rect x="1185.5" y="708.5" width="227" height="56" fill="#ee7733"/>
+<path d="M948.0 737.0L970.0 747.0L970.0 739.5L1292.0 739.5L1292.0 747.0L1314.0 737.0L1292.0 727.0L1292.0 734.5L970.0 734.5L970.0 727.0z" fill="#0c1f9e"/>
+<path d="M949.0 786.0L938.0 806.0L946.0 806.0L946.0 822.0L938.0 822.0L949.0 842.0L960.0 822.0L952.0 822.0L952.0 806.0L960.0 806.0z" fill="#0c1f9e"/>
+<circle cx="949" cy="890" r="31.5" fill="#000000"/><circle cx="949" cy="890" r="26.5" fill="#0077c0"/>
+<path d="M1299.0 786.0L1288.0 806.0L1296.0 806.0L1296.0 822.0L1288.0 822.0L1299.0 842.0L1310.0 822.0L1302.0 822.0L1302.0 806.0L1310.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1299" cy="890" r="31.5" fill="#000000"/><circle cx="1299" cy="890" r="26.5" fill="#cc3311"/>
+<rect x="1542.5" y="703.5" width="574" height="66" fill="#000000"/>
+<rect x="1547.5" y="708.5" width="224" height="56" fill="#33bbee"/>
+<rect x="1776.5" y="708.5" width="109" height="56" fill="#8c8c8c"/>
+<rect x="1890.5" y="708.5" width="221" height="56" fill="#ee7733"/>
+<path d="M1658.0 737.0L1680.0 747.0L1680.0 739.5L1994.0 739.5L1994.0 747.0L2016.0 737.0L1994.0 727.0L1994.0 734.5L1680.0 734.5L1680.0 727.0z" fill="#0c1f9e"/>
+<path d="M1573.0 786.0L1562.0 806.0L1570.0 806.0L1570.0 822.0L1562.0 822.0L1573.0 842.0L1584.0 822.0L1576.0 822.0L1576.0 806.0L1584.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1573" cy="890" r="31.5" fill="#000000"/><circle cx="1573" cy="890" r="26.5" fill="#0077c0"/>
+<path d="M1630.0 786.0L1619.0 806.0L1627.0 806.0L1627.0 822.0L1619.0 822.0L1630.0 842.0L1641.0 822.0L1633.0 822.0L1633.0 806.0L1641.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1630" cy="890" r="31.5" fill="#000000"/><circle cx="1630" cy="890" r="26.5" fill="#0077c0"/>
+<path d="M1687.0 786.0L1676.0 806.0L1684.0 806.0L1684.0 822.0L1676.0 822.0L1687.0 842.0L1698.0 822.0L1690.0 822.0L1690.0 806.0L1698.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1687" cy="890" r="31.5" fill="#000000"/><circle cx="1687" cy="890" r="26.5" fill="#0077c0"/>
+<path d="M1744.0 786.0L1733.0 806.0L1741.0 806.0L1741.0 822.0L1733.0 822.0L1744.0 842.0L1755.0 822.0L1747.0 822.0L1747.0 806.0L1755.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1744" cy="890" r="31.5" fill="#000000"/><circle cx="1744" cy="890" r="26.5" fill="#0077c0"/>
+<path d="M1915.0 786.0L1904.0 806.0L1912.0 806.0L1912.0 822.0L1904.0 822.0L1915.0 842.0L1926.0 822.0L1918.0 822.0L1918.0 806.0L1926.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1915" cy="890" r="31.5" fill="#000000"/><circle cx="1915" cy="890" r="26.5" fill="#cc3311"/>
+<path d="M1972.0 786.0L1961.0 806.0L1969.0 806.0L1969.0 822.0L1961.0 822.0L1972.0 842.0L1983.0 822.0L1975.0 822.0L1975.0 806.0L1983.0 806.0z" fill="#0c1f9e"/>
+<circle cx="1972" cy="890" r="31.5" fill="#000000"/><circle cx="1972" cy="890" r="26.5" fill="#cc3311"/>
+<path d="M2029.0 786.0L2018.0 806.0L2026.0 806.0L2026.0 822.0L2018.0 822.0L2029.0 842.0L2040.0 822.0L2032.0 822.0L2032.0 806.0L2040.0 806.0z" fill="#0c1f9e"/>
+<circle cx="2029" cy="890" r="31.5" fill="#000000"/><circle cx="2029" cy="890" r="26.5" fill="#cc3311"/>
+<path d="M2086.0 786.0L2075.0 806.0L2083.0 806.0L2083.0 822.0L2075.0 822.0L2086.0 842.0L2097.0 822.0L2089.0 822.0L2089.0 806.0L2097.0 806.0z" fill="#0c1f9e"/>
+<circle cx="2086" cy="890" r="31.5" fill="#000000"/><circle cx="2086" cy="890" r="26.5" fill="#cc3311"/>
+<text x="418" y="1039" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">Single Particle Model</text>
+<text x="418" y="1102" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">(SPM)</text>
+<text x="1123" y="1039" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">SPM with electrolyte</text>
+<text x="1123" y="1102" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">(SPMe)</text>
+<text x="1830" y="1039" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">Doyle-Fuller-Newman</text>
+<text x="1830" y="1102" font-size="48" fill="#000000" text-anchor="middle" font-weight="normal">(DFN) model</text>
+<text x="160" y="1203" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">less</text>
+<text x="160" y="1265" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">insight</text>
+<text x="1978" y="1217" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">more</text>
+<text x="1978" y="1279" font-size="48" fill="#0f2a47" text-anchor="middle" font-weight="normal">insight</text>
+<path d="M2018 1321H229V1298L161 1332L229 1366V1343H2018z" fill="#0f2a47"/>
+<text x="118" y="1476" font-size="46" fill="#000000" text-anchor="start" font-weight="bold">Fails to capture (right to left):</text>
+<circle cx="135" cy="1546" r="6" fill="#000000"/>
+<text x="178" y="1560" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Electrolyte overpotentials</text>
+<text x="178" y="1614" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">and Ohmic losses.</text>
+<circle cx="840" cy="1545" r="6" fill="#000000"/>
+<text x="883" y="1559" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">SoC heterogeneity across</text>
+<text x="883" y="1613" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">electrode.</text>
+<circle cx="840" cy="1653" r="6" fill="#000000"/>
+<text x="883" y="1667" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Electrolyte depletion.</text>
+<circle cx="1546" cy="1547" r="6" fill="#000000"/>
+<text x="1589" y="1561" font-size="42" fill="#000000" text-anchor="start" font-weight="normal">Anisotropy.</text>
+</svg>
