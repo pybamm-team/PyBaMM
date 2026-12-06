@@ -302,7 +302,7 @@ class TestCitations:
 
         citations._reset()
         assert "BrosaPlanella2021" not in citations._papers_to_cite
-        pybamm.electrolyte_conductivity.Integrated(None)
+        pybamm.electrolyte_conductivity.Composite(None)
         assert "BrosaPlanella2021" in citations._papers_to_cite
         assert "BrosaPlanella2021" in citations._citation_tags
 

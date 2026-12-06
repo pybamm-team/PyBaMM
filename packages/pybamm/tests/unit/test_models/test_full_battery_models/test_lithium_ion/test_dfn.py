@@ -12,7 +12,7 @@ class TestDFN(BaseUnitTestLithiumIon):
         self.model = pybamm.lithium_ion.DFN
 
     def test_electrolyte_options(self):
-        options = {"electrolyte conductivity": "integrated"}
+        options = {"electrolyte conductivity": "composite"}
         with pytest.raises(pybamm.OptionError, match=r"electrolyte conductivity"):
             pybamm.lithium_ion.DFN(options)
 

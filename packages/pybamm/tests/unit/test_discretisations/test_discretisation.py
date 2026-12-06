@@ -69,6 +69,41 @@ class TestDiscretise:
         for child in c_e.children:
             assert child in disc.bcs
 
+    @pytest.mark.parametrize("dependent_first", [False, True])
+    def test_internal_boundary_conditions_of_dependent_concatenations(
+        self, dependent_first
+    ):
+        # the children of u contain gradients of the children of c, so they need
+        # its internal boundary conditions whatever the order they are given in
+        model = pybamm.BaseModel()
+        whole_cell = ["negative electrode", "separator", "positive electrode"]
+        c_children = [
+            pybamm.Variable(f"c_{domain[0]}", domain) for domain in whole_cell
+        ]
+        c = pybamm.concatenation(*c_children)
+        x_children = [
+            pybamm.standard_spatial_vars.x_n,
+            pybamm.standard_spatial_vars.x_s,
+            pybamm.standard_spatial_vars.x_p,
+        ]
+        u = pybamm.concatenation(
+            *[
+                pybamm.IndefiniteIntegral(pybamm.grad(c_k), x_k)
+                for c_k, x_k in zip(c_children, x_children, strict=True)
+            ]
+        )
+        bc = (pybamm.Scalar(0), "Neumann")
+        keys = [u, c] if dependent_first else [c, u]
+        model.boundary_conditions = {key: {"left": bc, "right": bc} for key in keys}
+
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        disc.set_variable_slices(c_children)
+        disc.bcs = disc.process_boundary_conditions(model)
+
+        for child in [*c.children, *u.children]:
+            assert child in disc.bcs
+
     def test_internal_boundary_conditions_require_left_right(self):
         model = pybamm.BaseModel()
         c_e_n = pybamm.Variable("c_e_n", ["negative electrode"])

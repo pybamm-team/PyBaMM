@@ -1,6 +1,8 @@
 #
 # Tests for the lithium-ion SPMe model
 #
+import itertools
+
 import numpy as np
 import pytest
 
@@ -17,30 +19,88 @@ class TestSPMe(BaseUnitTestLithiumIon):
         with pytest.raises(pybamm.OptionError, match=r"electrolyte conductivity"):
             pybamm.lithium_ion.SPMe(options)
 
-    def test_integrated_conductivity(self):
-        options = {"electrolyte conductivity": "integrated"}
-        self.check_well_posedness(options)
-
     @pytest.mark.parametrize(
-        ("surface_form", "working_electrode"),
+        "options",
         [
-            ("algebraic", "both"),
-            ("differential", "both"),
-            ("false", "positive"),
-            ("algebraic", "positive"),
-            ("differential", "positive"),
+            {},
+            {"surface form": "algebraic"},
+            {"surface form": "differential"},
+            {"working electrode": "positive"},
+            {"thermal": "x-full"},
         ],
     )
-    def test_integrated_conductivity_unsupported_raises(
-        self, surface_form, working_electrode
-    ):
-        options = {
-            "electrolyte conductivity": "integrated",
-            "surface form": surface_form,
-            "working electrode": working_electrode,
+    def test_electrolyte_potential_definition(self, options):
+        # the potential should satisfy the MacInnes equation with the SPMe current,
+        # using the local (not x-averaged) electrolyte concentration
+        model = pybamm.lithium_ion.SPMe(options)
+        param = model.param
+        variables = model.variables
+        x_edge = {
+            "negative": pybamm.standard_spatial_vars.x_n_edge,
+            "positive": pybamm.standard_spatial_vars.x_p_edge,
         }
-        with pytest.raises(pybamm.OptionError, match=r"'integrated' is only supported"):
-            pybamm.lithium_ion.SPMe(options)
+        i_cc = variables["Current collector current density [A.m-2]"]
+        i_e_edge = {
+            "negative": i_cc * x_edge["negative"] / param.n.L,
+            "separator": pybamm.PrimaryBroadcastToEdges(i_cc, "separator"),
+            "positive": i_cc * (param.L_x - x_edge["positive"]) / param.p.L,
+        }
+        domains = [domain.split()[0] for domain in model.options.whole_cell_domains]
+        for domain in domains:
+            Domain = domain.capitalize()
+            c_e = variables[f"{Domain} electrolyte concentration [mol.m-3]"]
+            phi_e = variables[f"{Domain} electrolyte potential [V]"]
+            tor = variables[f"{Domain} electrolyte transport efficiency"]
+            T_name = Domain if domain == "separator" else f"{Domain} electrode"
+            T = variables[f"{T_name} temperature [K]"]
+            model.variables[f"{Domain} MacInnes residual [A.m-2]"] = i_e_edge[
+                domain
+            ] - param.kappa_e(c_e, T) * tor * (
+                param.chiRT_over_Fc(c_e, T) * pybamm.grad(c_e) - pybamm.grad(phi_e)
+            )
+        for left, right in itertools.pairwise(domains):
+            model.variables[f"{left}-{right} potential jump [V]"] = (
+                pybamm.boundary_value(
+                    variables[f"{right.capitalize()} electrolyte potential [V]"],
+                    "left",
+                )
+                - pybamm.boundary_value(
+                    variables[f"{left.capitalize()} electrolyte potential [V]"],
+                    "right",
+                )
+            )
+
+        # a concentration-dependent thermodynamic factor and transference number
+        parameter_values = model.default_parameter_values
+        parameter_values.update(
+            {
+                "Thermodynamic factor": lambda c_e, T: 1 + c_e / 2000,
+                "Cation transference number": lambda c_e, T: 0.2 + c_e / 10000,
+            }
+        )
+        sim = pybamm.Simulation(model, parameter_values=parameter_values, C_rate=2)
+        solution = sim.solve([0, 600])
+
+        i_app = solution["Current collector current density [A.m-2]"](600)
+        for domain in domains:
+            # the edges on the domain boundaries take the boundary conditions
+            residual = solution[f"{domain.capitalize()} MacInnes residual [A.m-2]"]
+            np.testing.assert_allclose(
+                residual.entries[1:-1] / i_app, 0, atol=1e-8, rtol=0
+            )
+        for left, right in itertools.pairwise(domains):
+            jump = solution[f"{left}-{right} potential jump [V]"]
+            np.testing.assert_allclose(jump(solution.t), 0, atol=1e-4, rtol=0)
+
+        # the split of the overpotential must add up
+        t = solution.t
+        np.testing.assert_allclose(
+            solution["X-averaged concentration overpotential [V]"](t)
+            + solution["X-averaged electrolyte ohmic losses [V]"](t),
+            solution["X-averaged electrolyte overpotential [V]"](t),
+            rtol=1e-6,
+            atol=1e-9,
+        )
 
     @pytest.mark.parametrize(
         ("options", "parameter_set"),
@@ -119,14 +179,14 @@ class TestSPMe(BaseUnitTestLithiumIon):
             solution.all_ys[0][:, 0], y_guess.ravel(), rtol=1e-6, atol=1e-8
         )
 
-    def test_surface_form_macinnes_variable(self):
+    def test_surface_form_potential_drop_variable(self):
         for surf in ["algebraic", "differential"]:
             model = pybamm.lithium_ion.SPMe(
                 {"particle phases": ("2", "1"), "surface form": surf}
             )
-            assert "X-averaged negative MacInnes function" in model.variables
-            macinnes = model.variables["X-averaged negative MacInnes function"]
-            assert isinstance(macinnes, pybamm.Variable)
+            key = "X-averaged negative electrolyte potential drop [V]"
+            assert key in model.variables
+            assert isinstance(model.variables[key], pybamm.Variable)
 
     def test_surface_form_phi_e_p_av_is_variable(self):
         for surf in ["algebraic", "differential"]:

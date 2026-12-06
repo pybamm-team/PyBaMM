@@ -12,6 +12,6 @@ class TestSPMe(BaseIntegrationTestLithiumIon):
     def setup(self):
         self.model = pybamm.lithium_ion.SPMe
 
-    def test_integrated_conductivity(self):
-        options = {"electrolyte conductivity": "integrated"}
+    def test_composite_conductivity(self):
+        options = {"electrolyte conductivity": "composite"}
         self.run_basic_processing_test(options)
