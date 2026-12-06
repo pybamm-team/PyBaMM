@@ -383,6 +383,30 @@ class Symbol:
     """
     Base node class for the expression tree.
 
+    Every equation is a tree of symbols. The leaves hold values or unknowns, such
+    as :class:`pybamm.Scalar`, :class:`pybamm.Parameter`, :class:`pybamm.Variable`
+    and :class:`pybamm.StateVector`, and every other node is an operator or a
+    function acting on its :attr:`children`. A tree is symbolic: it is only turned
+    into numbers by :meth:`evaluate`.
+
+    Trees are built by combining symbols with Python operators, each of which
+    returns a new symbol:
+
+    - ``+``, ``-``, ``*``, ``/``, ``**``, ``%``, ``@`` (matrix multiplication),
+      unary ``-`` and ``abs`` give the matching arithmetic node. Numbers on either
+      side are converted to :class:`pybamm.Scalar`.
+    - ``<``, ``<=``, ``>`` and ``>=`` give a Heaviside step function, which is 1
+      where the comparison holds and 0 elsewhere.
+    - ``==`` is not symbolic: it returns True if the two trees are the same.
+
+    A symbol has no truth value, so it cannot be used in ``if``, ``and``, ``or``,
+    ``max`` or ``min``. Use :func:`pybamm.maximum` and :func:`pybamm.minimum`
+    instead.
+
+    The `expression tree notebook
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/expression_tree/expression-tree.ipynb>`_
+    gives a longer introduction.
+
     Parameters
     ----------
 
@@ -406,6 +430,21 @@ class Symbol:
         'domain' and 'auxiliary_domains', or just 'domains', should be provided
         (not both). In future, the 'domain' and 'auxiliary_domains' arguments may be
         deprecated.
+
+    Examples
+    --------
+    >>> y = pybamm.StateVector(slice(0, 1))
+    >>> expression = 4 * y + 1
+    >>> print(expression)
+    1.0 + 4.0 * y[0:1]
+    >>> type(expression).__name__
+    'Addition'
+    >>> [type(child).__name__ for child in expression.children]
+    ['Scalar', 'Multiplication']
+    >>> expression.evaluate(y=np.array([2.0]))
+    array([[9.]])
+    >>> expression == 4 * y + 1
+    True
     """
 
     __slots__ = (

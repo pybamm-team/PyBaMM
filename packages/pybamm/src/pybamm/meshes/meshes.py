@@ -50,6 +50,8 @@ class Mesh(dict):
     """
     Mesh contains a list of submeshes on each subdomain.
 
+    Submeshes are read with square brackets, e.g. ``mesh["negative electrode"]``.
+
     Parameters
     ----------
 
@@ -272,6 +274,19 @@ class Mesh(dict):
             )
 
     def __getitem__(self, domains):
+        """
+        Get the submesh of a domain, or of several adjacent domains combined.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+
+        Returns
+        -------
+        :class:`pybamm.SubMesh`
+            The submesh, combined across ``domains`` if there are several.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         domains = tuple(domains)
@@ -283,6 +298,16 @@ class Mesh(dict):
             return value
 
     def __setitem__(self, domains, value):
+        """
+        Set the submesh of a domain or of several domains.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+        value : :class:`pybamm.SubMesh`
+            The submesh.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         super().__setitem__(domains, value)

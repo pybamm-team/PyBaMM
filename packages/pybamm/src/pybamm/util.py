@@ -22,6 +22,12 @@ def root_dir():
 
 
 class FuzzyDict(dict):
+    """
+    A dictionary that suggests the closest keys when a key is not found.
+
+    Items are read and set with square brackets, like a dictionary.
+    """
+
     def get_best_matches(self, key):
         """
         Get the keys that best match a key.
@@ -39,6 +45,24 @@ class FuzzyDict(dict):
         return difflib.get_close_matches(key, list(self.keys()), n=3, cutoff=0.5)
 
     def __getitem__(self, key):
+        """
+        Get the value for a key.
+
+        Parameters
+        ----------
+        key : str
+            The key to look up.
+
+        Returns
+        -------
+        object
+            The value stored under ``key``.
+
+        Raises
+        ------
+        KeyError
+            If the key is not found. The message lists the closest keys.
+        """
         try:
             return super().__getitem__(key)
         except KeyError as error:

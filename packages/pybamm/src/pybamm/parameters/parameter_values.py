@@ -39,6 +39,9 @@ class ParameterValues:
     """
     The parameter values for a simulation.
 
+    Values are read and set with square brackets, like a dictionary, e.g.
+    ``param["Reference temperature [K]"]``.
+
     Note that this class does not inherit directly from the python dictionary class as
     this causes issues with saving and loading simulations.
 
