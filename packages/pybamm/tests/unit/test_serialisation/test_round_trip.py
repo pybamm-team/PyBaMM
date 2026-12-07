@@ -223,6 +223,21 @@ class TestSolverRoundTrip:
             f"{vars(solver)!r} against {vars(restored)!r}."
         )
 
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"type": "print_citations", "filename": "citations.txt"},
+            {"type": "Scalar", "value": 1},
+            {"type": "np"},
+        ],
+        ids=["function", "non-solver-class", "module"],
+    )
+    def test_rejects_type_that_is_not_a_solver(self, config, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match=r"Unknown solver type"):
+            pybamm.BaseSolver.from_config(config)
+        assert not (tmp_path / "citations.txt").exists()
+
 
 class TestExperimentRoundTrip:
     @pytest.mark.parametrize(
@@ -437,6 +452,23 @@ class TestBuiltinModelRoundTrip:
         restored = pybamm.BaseModel.from_config(config)
         assert type(restored) is type(model)
         assert dict(restored.options) == dict(model.options)
+
+    @pytest.mark.parametrize(
+        ("config", "match"),
+        [
+            ({"type": "getcwd", "module": "os"}, r"Unknown pybamm module: os"),
+            (
+                {"type": "ElectrodeSOHSolver", "module": "lithium_ion"},
+                r"'ElectrodeSOHSolver' not found",
+            ),
+            ({"type": "basic_dfn"}, r"'basic_dfn' not found"),
+            ({"type": "BaseModel", "module": "citations"}, r"Unknown pybamm module"),
+        ],
+        ids=["os-module", "non-model-class", "submodule", "non-model-module"],
+    )
+    def test_rejects_config_that_is_not_a_builtin_model(self, config, match):
+        with pytest.raises(ValueError, match=match):
+            pybamm.BaseModel.from_config(config)
 
 
 class TestCustomModelRoundTrip:

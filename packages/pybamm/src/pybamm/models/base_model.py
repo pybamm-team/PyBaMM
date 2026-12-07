@@ -2603,11 +2603,12 @@ class BaseModel:
         # Built-in model (e.g. {"type": "SPM", "module": "lithium_ion"})
         if type_name is not None and type_name != "custom":
             mod_name = data.get("module", "lithium_ion")
-            mod = getattr(pybamm, mod_name, None)
-            if mod is None:
+            # Both names come from the config, so only look in the model modules
+            if mod_name not in _BUILTIN_MODULE_NAMES:
                 raise ValueError(f"Unknown pybamm module: {mod_name}")
+            mod = getattr(pybamm, mod_name)
             model_cls = getattr(mod, type_name, None)
-            if model_cls is None:
+            if not (isinstance(model_cls, type) and issubclass(model_cls, BaseModel)):
                 raise ValueError(f"Model '{type_name}' not found in pybamm.{mod_name}")
             # JSON has no tuples; convert (nested) lists back to tuples
             options = Serialise._convert_options(data.get("options", {}))
