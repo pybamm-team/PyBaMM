@@ -109,27 +109,6 @@ def _old_parameter_name(name: str) -> str | None:
     return old_name if _renamed_parameter(old_name) == name else None
 
 
-def _without_old_names(values: Mapping[str, Any]) -> dict[str, Any]:
-    """
-    Drop old parameter names stored next to their current names.
-
-    Parameters
-    ----------
-    values : Mapping
-        Parameter values, keyed by name.
-
-    Returns
-    -------
-    dict
-        The parameter values without old names whose current name is present.
-    """
-    return {
-        name: value
-        for name, value in values.items()
-        if _renamed_parameter(name) not in values
-    }
-
-
 class ParameterValues:
     """
     The parameter values for a simulation.
@@ -420,7 +399,9 @@ class ParameterValues:
             parameter_values_dict[key] = deserialize_parameter_value(value)
 
         # Older releases saved a renamed parameter under both names
-        return ParameterValues(_without_old_names(parameter_values_dict))
+        return ParameterValues(
+            ParameterValues._without_old_names(parameter_values_dict)
+        )
 
     from_config = from_json
 
@@ -628,6 +609,27 @@ class ParameterValues:
         old_names = [name for name in self._store if _renamed_parameter(name) in self]
         for name in old_names:
             del self._store[name]
+
+    @staticmethod
+    def _without_old_names(values: Mapping[str, Any]) -> dict[str, Any]:
+        """
+        Drop old parameter names stored next to their current names.
+
+        Parameters
+        ----------
+        values : Mapping
+            Parameter values, keyed by name.
+
+        Returns
+        -------
+        dict
+            The parameter values without old names whose current name is present.
+        """
+        return {
+            name: value
+            for name, value in values.items()
+            if _renamed_parameter(name) not in values
+        }
 
     def _reject_renamed_pairs(self, names: Iterable[str]) -> None:
         """

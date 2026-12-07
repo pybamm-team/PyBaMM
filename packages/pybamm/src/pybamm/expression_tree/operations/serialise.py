@@ -1680,10 +1680,10 @@ class Serialise:
                     f"Unsupported parameter format for key '{key}': {val!r}"
                 )
 
-        from pybamm.parameters.parameter_values import _without_old_names
-
         # Older releases saved a renamed parameter under both names
-        return pybamm.ParameterValues(_without_old_names(deserialized))
+        return pybamm.ParameterValues(
+            pybamm.ParameterValues._without_old_names(deserialized)
+        )
 
     # Helper functions
 
