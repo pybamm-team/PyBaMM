@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+
 import pybamm
 
 FARADAY = 96485.33212  # C/mol of electrons
