@@ -43,9 +43,16 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             "Use pybamm.FiniteVolumeUnstructured instead; see "
             "https://github.com/pybamm-team/PyBaMM/issues/5938.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         super().__init__(options)
+
+    @classmethod
+    def _without_warning(cls, options=None):
+        """Build one without warning, for PyBaMM's own models that still use it."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return cls(options)
 
     @staticmethod
     def _edge_direction(symbol):

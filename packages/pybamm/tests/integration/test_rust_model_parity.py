@@ -58,7 +58,6 @@ def _marcus_hush_chidsey():
             f"{electrode} electrode reorganization energy [eV]": 0.35
             for electrode in ("Negative", "Positive")
         },
-        check_already_exists=False,
     )
     return parameter_values
 

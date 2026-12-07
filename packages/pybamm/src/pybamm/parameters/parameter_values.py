@@ -18,10 +18,6 @@ from pybamm.expression_tree.operations.serialise import (
     convert_symbol_from_json,
     convert_symbol_to_json,
 )
-from pybamm.models.full_battery_models.lithium_ion.msmr import (
-    is_deprecated_msmr_name,
-    replace_deprecated_msmr_name,
-)
 
 from .parameter_store import (
     ParameterCategory,
@@ -66,14 +62,6 @@ class ParameterValues:
     >>> len(electrode_params) > 0
     True
     """
-
-    # Physical constants are deprecated in ParameterValues
-    _DEPRECATED_CONSTANTS = {
-        "Ideal gas constant [J.K-1.mol-1]": "pybamm.constants.R",
-        "Faraday constant [C.mol-1]": "pybamm.constants.F",
-        "Boltzmann constant [J.K-1]": "pybamm.constants.k_b",
-        "Electron charge [C]": "pybamm.constants.q_e",
-    }
 
     _citation_default_reason: str | None = None
 
@@ -153,26 +141,20 @@ class ParameterValues:
 
     # Factory methods
     @classmethod
-    def create_from_bpx(
-        cls, filename: str | Path, target_soc: float | None = None
-    ) -> Self:
+    def create_from_bpx(cls, filename: str | Path) -> Self:
         """
         Create ParameterValues from a BPX file.
+
+        Initial concentrations are set from the BPX ``State`` initial
+        state-of-charge if provided, otherwise at 100% SOC (negative phases at
+        their maximum stoichiometry, positive phases at their minimum
+        stoichiometry). Use :meth:`ParameterValues.set_initial_state` after
+        creation to set a different initial SOC.
 
         Parameters
         ----------
         filename : str or Path
             The filename of the `BPX <https://bpxstandard.com/>`_ file.
-        target_soc : float, optional
-            .. deprecated:: 26.5
-                Passing ``target_soc`` is deprecated. Initial concentrations are
-                set from the BPX ``State`` initial state-of-charge if provided,
-                otherwise at 100% SOC (negative phases at their maximum
-                stoichiometry, positive phases at their minimum stoichiometry).
-                Use :meth:`ParameterValues.set_initial_state` after creation to
-                set a different initial SOC. If ``target_soc`` is passed, the
-                previous behaviour is preserved for non-blended electrodes;
-                blended electrodes raise ``NotImplementedError``.
 
         Returns
         -------
@@ -192,29 +174,23 @@ class ParameterValues:
         """
         from bpx import parse_bpx_file
 
-        if target_soc is not None:
-            cls._warn_target_soc_deprecation()
-
         bpx = parse_bpx_file(str(filename))
-        return cls._create_from_bpx(bpx, target_soc)
+        return cls._create_from_bpx(bpx)
 
     @classmethod
-    def create_from_bpx_obj(
-        cls, bpx_obj: dict, target_soc: float | None = None
-    ) -> Self:
+    def create_from_bpx_obj(cls, bpx_obj: dict) -> Self:
         """
         Create ParameterValues from a BPX dictionary object.
+
+        Initial concentrations are set as in
+        :meth:`ParameterValues.create_from_bpx`; use
+        :meth:`ParameterValues.set_initial_state` to set a different initial SOC.
 
         Parameters
         ----------
         bpx_obj : dict
             A dictionary containing the parameters in the
             `BPX <https://bpxstandard.com/>`_ format.
-        target_soc : float, optional
-            .. deprecated:: 26.5
-                See :meth:`ParameterValues.create_from_bpx`. Pass nothing
-                (the default) and use :meth:`ParameterValues.set_initial_state`
-                to set a non-100%-SOC initial state.
 
         Returns
         -------
@@ -236,30 +212,12 @@ class ParameterValues:
         """
         from bpx import parse_bpx_obj
 
-        if target_soc is not None:
-            cls._warn_target_soc_deprecation()
-
         bpx = parse_bpx_obj(bpx_obj)
-        return cls._create_from_bpx(bpx, target_soc)
-
-    @staticmethod
-    def _warn_target_soc_deprecation() -> None:
-        warn(
-            "Passing 'target_soc' to ParameterValues.create_from_bpx / "
-            "create_from_bpx_obj is deprecated. The returned ParameterValues "
-            "now has initial concentrations set at 100% SOC by default; call "
-            "param.set_initial_state(...) afterwards to set a different "
-            "initial SOC.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
+        return cls._create_from_bpx(bpx)
 
     @classmethod
-    def _create_from_bpx(cls, bpx, target_soc: float | None) -> Self:
+    def _create_from_bpx(cls, bpx) -> Self:
         """Internal method to create ParameterValues from a parsed BPX object."""
-        from bpx import get_electrode_concentrations
-        from bpx.schema import ElectrodeBlended, ElectrodeBlendedSPM
-
         from .bpx import (
             _get_particle_phases_option,
             _get_phase_names,
@@ -277,7 +235,7 @@ class ParameterValues:
             warn(
                 "'Open-circuit voltage at 0% SOC [V]' not found in BPX file. Using "
                 "'Lower voltage cut-off [V]'.",
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
         if "Open-circuit voltage at 100% SOC [V]" not in pybamm_dict:
             pybamm_dict["Open-circuit voltage at 100% SOC [V]"] = pybamm_dict[
@@ -286,77 +244,48 @@ class ParameterValues:
             warn(
                 "'Open-circuit voltage at 100% SOC [V]' not found in BPX file. Using "
                 "'Upper voltage cut-off [V]'.",
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
 
-        if target_soc is None:
-            # Seed the stoichiometric limits (full charge: negative phases at
-            # theta_max, positive at theta_min). Used as-is when no initial SOC is
-            # given; otherwise overridden by set_initial_state below.
-            for bpx_electrode, domain, sto_bound in (
-                (
-                    bpx.parameterisation.negative_electrode,
-                    negative_electrode,
-                    "maximum",
-                ),
-                (
-                    bpx.parameterisation.positive_electrode,
-                    positive_electrode,
-                    "minimum",
-                ),
-            ):
-                for phase in _get_phase_names(bpx_electrode):
-                    sto = pybamm_dict[
-                        f"{phase}{domain.pre_name}{sto_bound} stoichiometry"
-                    ]
-                    c_max = pybamm_dict[
-                        f"{phase}Maximum concentration in {domain.name} [mol.m-3]"
-                    ]
-                    pybamm_dict[
-                        f"{phase}Initial concentration in {domain.name} [mol.m-3]"
-                    ] = sto * c_max
-            param = cls(pybamm_dict)
+        # Seed full charge (negative phases at theta_max, positive at theta_min);
+        # a BPX initial SOC overrides it via set_initial_state below.
+        for bpx_electrode, domain, sto_bound in (
+            (
+                bpx.parameterisation.negative_electrode,
+                negative_electrode,
+                "maximum",
+            ),
+            (
+                bpx.parameterisation.positive_electrode,
+                positive_electrode,
+                "minimum",
+            ),
+        ):
+            for phase in _get_phase_names(bpx_electrode):
+                sto = pybamm_dict[f"{phase}{domain.pre_name}{sto_bound} stoichiometry"]
+                c_max = pybamm_dict[
+                    f"{phase}Maximum concentration in {domain.name} [mol.m-3]"
+                ]
+                pybamm_dict[
+                    f"{phase}Initial concentration in {domain.name} [mol.m-3]"
+                ] = sto * c_max
+        param = cls(pybamm_dict)
 
-            # Honor a BPX initial state-of-charge, overriding the full-charge
-            # default. Via set_initial_state (not get_electrode_concentrations) to
-            # support blended electrodes; float() as the composite SOH solver
-            # rejects an int SOC.
-            ic = bpx.state.initial_conditions if bpx.state is not None else None
-            initial_soc = ic.initial_soc if ic is not None else None
-            if initial_soc is not None:
-                if not 0 <= initial_soc <= 1:
-                    raise ValueError(
-                        "BPX 'Initial state-of-charge' must be between 0 and 1, "
-                        f"got {initial_soc}."
-                    )
-                options = pybamm.BatteryModelOptions(
-                    {"particle phases": _get_particle_phases_option(bpx)}
+        # set_initial_state handles blended electrodes; float() because the
+        # composite SOH solver rejects an int SOC
+        ic = bpx.state.initial_conditions if bpx.state is not None else None
+        initial_soc = ic.initial_soc if ic is not None else None
+        if initial_soc is not None:
+            if not 0 <= initial_soc <= 1:
+                raise ValueError(
+                    "BPX 'Initial state-of-charge' must be between 0 and 1, "
+                    f"got {initial_soc}."
                 )
-                param.set_initial_state(float(initial_soc), options=options)
-            return param
-        else:
-            if target_soc < 0 or target_soc > 1:
-                raise ValueError("Target SOC should be between 0 and 1")
-            bpx_neg = bpx.parameterisation.negative_electrode
-            bpx_pos = bpx.parameterisation.positive_electrode
-            if isinstance(
-                bpx_neg, ElectrodeBlended | ElectrodeBlendedSPM
-            ) or isinstance(bpx_pos, ElectrodeBlended | ElectrodeBlendedSPM):
-                raise NotImplementedError(
-                    "Setting 'target_soc' is not supported for BPX files with "
-                    "blended electrodes. Call create_from_bpx / "
-                    "create_from_bpx_obj without 'target_soc', then use "
-                    "param.set_initial_state(...) to set the initial SOC."
-                )
-            c_n_init, c_p_init = get_electrode_concentrations(target_soc, bpx)
-            pybamm_dict["Initial concentration in negative electrode [mol.m-3]"] = (
-                c_n_init
+            options = pybamm.BatteryModelOptions(
+                {"particle phases": _get_particle_phases_option(bpx)}
             )
-            pybamm_dict["Initial concentration in positive electrode [mol.m-3]"] = (
-                c_p_init
-            )
-
-        return cls(pybamm_dict)
+            param.set_initial_state(float(initial_soc), options=options)
+        return param
 
     @staticmethod
     def from_json(filename_or_dict: str | Path | dict) -> ParameterValues:
@@ -428,31 +357,7 @@ class ParameterValues:
     # Dictionary-like interface
     def __getitem__(self, key: str) -> Any:
         """Get a parameter value by key."""
-        try:
-            return self._store[key]
-        except KeyError as err:
-            # Provide helpful error for deprecated physical constants
-            if key in self._DEPRECATED_CONSTANTS:
-                raise KeyError(
-                    f"Accessing '{key}' from ParameterValues is deprecated. "
-                    f"Use {self._DEPRECATED_CONSTANTS[key]} instead."
-                ) from err
-            # Provide helpful error for renamed parameter
-            if (
-                "Exchange-current density for lithium metal electrode [A.m-2]"
-                in str(err)
-                and "Exchange-current density for plating [A.m-2]" in self._store
-            ):
-                raise KeyError(
-                    "'Exchange-current density for plating [A.m-2]' has been renamed "
-                    "to 'Exchange-current density for lithium metal electrode [A.m-2]' "
-                    "when referring to the reaction at the surface of a lithium metal "
-                    "electrode. This is to avoid confusion with the exchange-current "
-                    "density for the lithium plating reaction in a porous negative "
-                    "electrode. To avoid this error, change your parameter file to use "
-                    "the new name."
-                ) from err
-            raise
+        return self._store[key]
 
     def get(self, key: str, default: Any = None) -> Any:
         """
@@ -478,13 +383,6 @@ class ParameterValues:
         >>> param.get("NonExistent Parameter", 42)
         42
         """
-        if key in self._DEPRECATED_CONSTANTS:
-            warn(
-                f"Accessing '{key}' from ParameterValues is deprecated. "
-                f"Use {self._DEPRECATED_CONSTANTS[key]} instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
         return self._store.get(key, default)
 
     def __setitem__(self, key: str, value: Any) -> None:
@@ -641,8 +539,6 @@ class ParameterValues:
         values: Mapping[str, Any],
         *,
         strict: bool = False,
-        check_conflict: bool = False,
-        check_already_exists: bool = False,
         path: str = "",
     ) -> None:
         """
@@ -655,10 +551,6 @@ class ParameterValues:
         strict : bool, optional
             If True, every key in ``values`` must already exist. Default is False,
             which also adds new parameters.
-        check_conflict : bool, optional
-            Deprecated.
-        check_already_exists : bool, optional
-            Deprecated.
         path : str, optional
             Path from which to load functions (legacy parameter).
 
@@ -674,28 +566,7 @@ class ParameterValues:
         KeyError
             If ``strict`` is True and a key does not exist. The message lists the
             closest existing names, and nothing is updated.
-
-        Notes
-        -----
-        The `check_already_exists` parameter is deprecated.
         """
-        # Handle deprecated arguments
-        if check_already_exists is not False:
-            warn(
-                "check_already_exists is deprecated. "
-                "This check is no longer supported in pybamm.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
-        if check_conflict is not False:
-            warn(
-                "check_conflict is deprecated. "
-                "This check is no longer supported in pybamm.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
         # Convert ParameterValues to dict
         if isinstance(values, ParameterValues):
             values = dict(values._store._data)
@@ -762,7 +633,7 @@ class ParameterValues:
     @staticmethod
     def check_parameter_values(values: dict) -> dict:
         """
-        Check and transform parameter values.
+        Expand list-valued parameter values into scalar keys.
 
         Parameters
         ----------
@@ -774,57 +645,12 @@ class ParameterValues:
         dict
             Checked and transformed parameter values.
 
-        Raises
-        ------
-        ValueError
-            If parameter names contain deprecated or invalid formats.
-
         Examples
         --------
         >>> values = {"Electrode height [m]": 0.065}
         >>> checked = pybamm.ParameterValues.check_parameter_values(values)
         """
-        values = scalarize_dict(values)
-        for param in list(values.keys()):
-            if "propotional term" in param:
-                raise ValueError(
-                    f"The parameter '{param}' has been renamed to "
-                    "'... proportional term [s-1]', and its value should now be divided"
-                    "by 3600 to get the same results as before."
-                )
-            # specific check for renamed parameter "1 + dlnf/dlnc"
-            if "1 + dlnf/dlnc" in param:
-                raise ValueError(
-                    f"parameter '{param}' has been renamed to 'Thermodynamic factor'"
-                )
-            if "electrode diffusivity" in param:
-                new_param = param.replace("electrode", "particle")
-                warn(
-                    f"The parameter '{param}' has been renamed to '{new_param}'",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                if new_param in values:
-                    warn(
-                        f"Both the deprecated '{param}' and its current name "
-                        f"'{new_param}' are set; using '{new_param}' and leaving "
-                        f"the deprecated '{param}' untouched.",
-                        stacklevel=2,
-                    )
-                # current name takes precedence so the deprecated alias can no
-                # longer silently overwrite it; the deprecated key is kept for
-                # backward compatibility (custom models may still reference it)
-                values.setdefault(new_param, values[param])
-            if is_deprecated_msmr_name(param):
-                new_param = replace_deprecated_msmr_name(param)
-                warn(
-                    f"The parameter '{param}' has been renamed to '{new_param}'",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                values[new_param] = values.get(param)
-
-        return values
+        return scalarize_dict(values)
 
     # Initial state methods
     def set_initial_state(
@@ -886,82 +712,6 @@ class ParameterValues:
             **kwargs,
         )
 
-    def set_initial_stoichiometry_half_cell(
-        self,
-        initial_value,
-        direction=None,
-        param=None,
-        known_value="cyclable lithium capacity",
-        inplace=True,
-        options=None,
-        inputs=None,
-    ):
-        """Deprecated: Use set_initial_state instead."""
-        msg = "pybamm.parameter_values.set_initial_stoichiometry_half_cell is deprecated, please use set_initial_state."
-        warn(msg, DeprecationWarning, stacklevel=2)
-        return self._set_initial_state(
-            initial_value,
-            self,
-            direction=direction,
-            param=param,
-            known_value=known_value,
-            inplace=inplace,
-            options=options,
-            inputs=inputs,
-        )
-
-    def set_initial_stoichiometries(
-        self,
-        initial_value,
-        direction=None,
-        param=None,
-        known_value="cyclable lithium capacity",
-        inplace=True,
-        options=None,
-        inputs=None,
-        tol=1e-6,
-    ):
-        """Deprecated: Use set_initial_state instead."""
-        msg = "pybamm.parameter_values.set_initial_stoichiometries is deprecated, please use set_initial_state."
-        warn(msg, DeprecationWarning, stacklevel=2)
-        return self._set_initial_state(
-            initial_value,
-            self,
-            direction=direction,
-            param=param,
-            known_value=known_value,
-            inplace=inplace,
-            options=options,
-            inputs=inputs,
-            tol=tol,
-        )
-
-    def set_initial_ocps(
-        self,
-        initial_value,
-        direction=None,
-        param=None,
-        known_value="cyclable lithium capacity",
-        inplace=True,
-        options=None,
-        inputs=None,
-    ):
-        """Deprecated: Use set_initial_state instead."""
-        msg = "pybamm.parameter_values.set_initial_ocps is deprecated, please use set_initial_state."
-        warn(msg, DeprecationWarning, stacklevel=2)
-        return self._set_initial_state(
-            initial_value,
-            self,
-            direction=direction,
-            param=param,
-            known_value=known_value,
-            inplace=inplace,
-            options=options,
-            inputs=inputs,
-        )
-
-    # Processing methods
-    # These are delegated to the ParameterSubstitutor
     def process_model(
         self,
         unprocessed_model: pybamm.BaseModel,
@@ -998,7 +748,7 @@ class ParameterValues:
         >>> params = pybamm.ParameterValues("Chen2020")
         >>> processed_model = params.process_model(model)
         """
-        # TODO(27.1): remove with "Environment thermal resistance [K.W-1]"
+        # TODO(27.2): remove with "Environment thermal resistance [K.W-1]"
         parameter_values = self._map_environment_thermal_resistance(unprocessed_model)
         model = parameter_values._processor.process_model(
             unprocessed_model,
@@ -1044,12 +794,12 @@ class ParameterValues:
             return self
         if new_name in self._store:
             message = (
-                f"'{old_name}' is deprecated and will be removed in 27.1. It is "
+                f"'{old_name}' is deprecated and will be removed in 27.2. It is "
                 f"ignored because '{new_name}' is set."
             )
         else:
             message = (
-                f"'{old_name}' is deprecated and will be removed in 27.1. The "
+                f"'{old_name}' is deprecated and will be removed in 27.2. The "
                 f"lumped surface temperature model now couples the surface to the "
                 f"ambient through '{h_name}' and the core to the surface through "
                 f"'{new_name}'. Mapping the old values onto these parameters."

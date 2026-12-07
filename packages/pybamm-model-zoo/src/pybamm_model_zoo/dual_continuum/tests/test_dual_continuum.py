@@ -502,7 +502,7 @@ class TestTransientDualContinuum:
             closure["Closure variable [mol.m-1.A-1]"],
             diffusivity=4e-14,
         )
-        parameter_values.update(fit.parameter_values(), check_already_exists=False)
+        parameter_values.update(fit.parameter_values())
         current = parameter_values["Current function [A]"]
         experiment = pybamm.Experiment(
             [f"Discharge at {current} A until 3.0 V", "Rest for 900 seconds"]
@@ -599,7 +599,6 @@ class TestCompositeElectrode:
         parameter_values = pybamm.ParameterValues("Chen2020_composite")
         parameter_values.update(
             {"Positive electrode s0 surface average": -123.0},
-            check_already_exists=False,
         )
         model = dual_continuum(COMPOSITE, DC1T)
         values = model.add_dc_parameters(parameter_values)

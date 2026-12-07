@@ -318,7 +318,9 @@ class TestIDAKLUSolver:
         model = _part_way_failure_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4}, on_failure="warn")
         inputs_list = [{"k": k} for k in (2.0, 0.5, 2.0, 0.3)]
-        with pytest.warns(UserWarning, match="returning a partial solution") as record:
+        with pytest.warns(
+            pybamm.SolverWarning, match="returning a partial solution"
+        ) as record:
             solutions = solver.solve(model, [0, 1], inputs=inputs_list)
         pattern = r"input set (\d+): .*, returning a partial solution\.$"
         named = [re.match(pattern, str(w.message)) for w in record]

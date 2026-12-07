@@ -3,7 +3,6 @@
 #
 
 import pybamm
-from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.full_battery_models.battery_model_options import (
     BatteryModelDomainOptions,
     BatteryModelOptions,
@@ -861,20 +860,3 @@ class BaseBatteryModel(pybamm.BaseModel):
         Set variables relating to the state of charge.
         This function is overriden by the base battery models
         """
-
-    def save_model(self, filename=None, mesh=None, variables=None):
-        """
-        Write out a discretised model to a JSON file
-
-        Parameters
-        ----------
-        filename: str, optional
-        The desired name of the JSON file. If no name is provided, one will be created
-        based on the model name, and the current datetime.
-        """
-        if variables and not mesh:
-            raise ValueError(
-                "Serialisation: Please provide the mesh if variables are required"
-            )
-
-        Serialise().save_model(self, filename=filename, mesh=mesh, variables=variables)

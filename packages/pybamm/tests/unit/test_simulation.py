@@ -106,8 +106,8 @@ class TestSimulation:
     def test_reuse_commands(self):
         sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
 
-        sim.set_parameters()
-        sim.set_parameters()
+        sim._set_parameters()
+        sim._set_parameters()
 
         sim.build()
         sim.build()
@@ -117,7 +117,7 @@ class TestSimulation:
 
         sim.build()
         sim.solve([0, 600])
-        sim.set_parameters()
+        sim._set_parameters()
 
     def test_setstate_restores_unified_experiment_defaults(self):
         sim = pybamm.Simulation(
@@ -477,9 +477,6 @@ class TestSimulation:
         assert voltage[0] == pytest.approx(
             0.15, abs=1e-5
         )  # More relaxed tolerance for composite electrode initialization
-
-        with pytest.warns(DeprecationWarning):
-            sim.set_initial_soc(0.5, None)
 
     def test_solve_with_initial_soc_with_input_param_in_ocv(self):
         # test having an input parameter in the ocv function
@@ -1210,7 +1207,6 @@ class TestSimulation:
                 "Secondary: Initial hysteresis state in negative electrode": h0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
 
@@ -1235,7 +1231,6 @@ class TestSimulation:
                 "Secondary: Initial hysteresis state in negative electrode": h0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param)
 
@@ -1258,7 +1253,6 @@ class TestSimulation:
                 "Secondary: Negative particle lithiation hysteresis decay rate": 10,
                 "Secondary: Negative particle delithiation hysteresis decay rate": 10,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
 
@@ -1282,7 +1276,6 @@ class TestSimulation:
                 name: -1,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param)
         sim.solve([0, 1], initial_soc=0.5)
@@ -1325,7 +1318,6 @@ class TestSimulation:
                 "Initial hysteresis state in negative electrode": h0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
 
@@ -1349,7 +1341,6 @@ class TestSimulation:
                 "Initial hysteresis state in negative electrode": "[input]",
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=True)
 
@@ -1593,11 +1584,6 @@ class TestSimulation:
             pybamm.Simulation._normalise_experiment_model_mode("unified") == "unified"
         )
 
-    def test_experiment_step_index_input_name_deprecation(self):
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            name = pybamm.Simulation._experiment_step_index_input_name()
-        assert name == "Experiment step index"
-
     def test_experiment_can_use_unified_model_ode_solver(self):
         model = pybamm.lithium_ion.SPM()
         exp = pybamm.Experiment(["Discharge at 1C for 10 seconds"])
@@ -1693,13 +1679,6 @@ class TestSimulation:
         empty = pybamm.EmptySolution("Event exceeded")
         with pytest.raises(pybamm.SolverError, match="infeasible"):
             sim._check_infeasible_steps([empty], step, str(step), 1)
-
-    def test_set_up_and_parameterise_experiment_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        exp = pybamm.Experiment(["Discharge at 1C for 10 seconds"])
-        sim = pybamm.Simulation(model, experiment=exp)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_up_and_parameterise_experiment()
 
     def test_experiment_model_mode_invalid_raises(self):
         model = pybamm.lithium_ion.SPM()

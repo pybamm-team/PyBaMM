@@ -43,9 +43,7 @@ def isolated_sphere():
         },
     )
     parameter_values = model.default_parameter_values
-    parameter_values.update(
-        fit.parameter_values("Positive"), check_already_exists=False
-    )
+    parameter_values.update(fit.parameter_values("Positive"))
     experiment = pybamm.Experiment(
         [
             "Discharge at 2C for 15 minutes",
@@ -112,9 +110,7 @@ def tomographic_electrode():
             HALF_CELL, {"model type": "DC1t", "transient closure modes": fit.n_modes}
         ),
     }
-    parameter_values.update(
-        fit.parameter_values("Positive"), check_already_exists=False
-    )
+    parameter_values.update(fit.parameter_values("Positive"))
 
     fit.plot(show_plot=False)
 

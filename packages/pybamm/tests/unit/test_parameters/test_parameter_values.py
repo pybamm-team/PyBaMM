@@ -5,8 +5,6 @@
 
 import copy
 import os
-import re
-import warnings
 
 import casadi
 import numpy as np
@@ -157,33 +155,11 @@ class TestParameterValues:
         assert "'a': 1" in repr(param)
         assert param._ipython_key_completions_() == ["a"]
 
-    def test_deprecated_constants_warning(self):
-        """Test that accessing physical constants emits a warning."""
-
+    def test_physical_constants_are_not_parameters(self):
         param = pybamm.ParameterValues({"a": 1})
-        deprecated_constants = {
-            "Ideal gas constant [J.K-1.mol-1]": "pybamm.constants.R",
-            "Faraday constant [C.mol-1]": "pybamm.constants.F",
-            "Boltzmann constant [J.K-1]": "pybamm.constants.k_b",
-            "Electron charge [C]": "pybamm.constants.q_e",
-        }
-
-        for key, replacement in deprecated_constants.items():
-            # Escape regex special characters in the key
-            escaped_key = re.escape(key)
-            with pytest.raises(
-                KeyError,
-                match=f"Accessing '{escaped_key}' from ParameterValues is deprecated.*{replacement}",
-            ):
-                # Access via __getitem__
-                _ = param[key]
-
-            with pytest.warns(
-                DeprecationWarning,
-                match=f"Accessing '{escaped_key}' from ParameterValues is deprecated.*{replacement}",
-            ):
-                # Access via get
-                _ = param.get(key)
+        with pytest.raises(KeyError):
+            _ = param["Faraday constant [C.mol-1]"]
+        assert param.get("Faraday constant [C.mol-1]") is None
 
     def test_eq(self):
         assert pybamm.ParameterValues({"a": 1}) == pybamm.ParameterValues({"a": 1})
@@ -195,25 +171,17 @@ class TestParameterValues:
         # no conflict
         param.update({"a": 2})
         assert param["a"] == 2
-        param.update({"a": 2}, check_conflict=True)
-        assert param["a"] == 2
         # with conflict
         param.update({"a": 3})
         # via __setitem__
         param["a"] = 2
         assert param["a"] == 2
 
-        # test deprecated check_already_exists
-        with pytest.warns(
-            DeprecationWarning, match=r"check_already_exists is deprecated"
-        ):
+        # the removed check_already_exists / check_conflict arguments are rejected
+        with pytest.raises(TypeError, match=r"check_already_exists"):
             param.update({"c": 1}, check_already_exists=True)
-        assert param["c"] == 1
-
-        # test deprecated check_conflict
-        with pytest.warns(DeprecationWarning, match=r"check_conflict is deprecated"):
+        with pytest.raises(TypeError, match=r"check_conflict"):
             param.update({"c": 1}, check_conflict=True)
-        assert param["c"] == 1
 
         # update with a ParameterValues object
         new_param = pybamm.ParameterValues(param)
@@ -282,12 +250,6 @@ class TestParameterValues:
         assert "'zzzz'" in str(excinfo.value)
         assert "best matches" not in str(excinfo.value)
 
-    def test_deprecated_parameter_raises_error(self):
-        # Guard: deprecated parameter detection must work (388d1366f)
-        param = pybamm.ParameterValues("Chen2020")
-        with pytest.raises(ValueError):
-            param.update({"1 + dlnf/dlnc": 1.5})
-
     def test_set_initial_stoichiometries(self):
         param = pybamm.ParameterValues("Chen2020")
         param.set_initial_state(0.4)
@@ -305,9 +267,6 @@ class TestParameterValues:
         y_0 = param_0["Initial concentration in positive electrode [mol.m-3]"]
         y_100 = param_100["Initial concentration in positive electrode [mol.m-3]"]
         assert y == pytest.approx(y_0 - 0.4 * (y_0 - y_100))
-
-        with pytest.warns(DeprecationWarning):
-            param.set_initial_stoichiometries(0.4, None)
 
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
@@ -367,11 +326,6 @@ class TestParameterValues:
         y_100 = param_100["Initial concentration in positive electrode [mol.m-3]"]
         assert y == pytest.approx(y_0 - 0.4 * (y_0 - y_100))
 
-        with pytest.warns(DeprecationWarning):
-            param.set_initial_stoichiometry_half_cell(
-                0.4, options={"working electrode": "positive"}
-            )
-
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param[input_param]
@@ -411,9 +365,6 @@ class TestParameterValues:
         Up_100 = param_100["Initial voltage in positive electrode [V]"]
         assert Up_100 - Un_100 == pytest.approx(4.2)
 
-        with pytest.warns(DeprecationWarning):
-            param_100.set_initial_ocps("4.2 V", None, inplace=False, options=options)
-
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param_100[input_param]
@@ -426,44 +377,11 @@ class TestParameterValues:
         )
         assert param_0_inputs["Initial voltage in positive electrode [V]"] == Up_0
 
-    def test_check_parameter_values(self):
-        with pytest.raises(ValueError, match=r"propotional term"):
-            pybamm.ParameterValues(
-                {"Negative electrode LAM constant propotional term": 1}
-            )
-            # The + character in "1 + dlnf/dlnc" is appended with a backslash (\+),
-            # since + has other meanings in regex
-        with pytest.raises(ValueError, match=r"Thermodynamic factor"):
-            pybamm.ParameterValues({"1 + dlnf/dlnc": 1})
-
-    def test_deprecated_electrode_diffusivity_migration(self):
-        # the deprecated name populates the current name (and, for backward
-        # compatibility, is itself kept) with a deprecation warning
-        with pytest.warns(DeprecationWarning, match=r"renamed"):
-            param = pybamm.ParameterValues(
-                {"Negative electrode diffusivity [m2.s-1]": 3.3e-14}
-            )
-        assert param["Negative electrode diffusivity [m2.s-1]"] == 3.3e-14
-        assert param["Negative particle diffusivity [m2.s-1]"] == 3.3e-14
-
-        # supplying only the current name is untouched and warning-free
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            param = pybamm.ParameterValues(
-                {"Negative particle diffusivity [m2.s-1]": 1e-17}
-            )
-        assert param["Negative particle diffusivity [m2.s-1]"] == 1e-17
-
-        # when both names are present the current name wins (regression: the
-        # deprecated alias used to silently clobber it) and a conflict is warned
-        with pytest.warns(UserWarning, match=r"Both the deprecated"):
-            param = pybamm.ParameterValues(
-                {
-                    "Negative electrode diffusivity [m2.s-1]": 3.3e-14,
-                    "Negative particle diffusivity [m2.s-1]": 1e-17,
-                }
-            )
-        assert param["Negative particle diffusivity [m2.s-1]"] == 1e-17
+    def test_electrode_diffusivity_is_not_aliased(self):
+        param = pybamm.ParameterValues(
+            {"Negative electrode diffusivity [m2.s-1]": 3.3e-14}
+        )
+        assert "Negative particle diffusivity [m2.s-1]" not in param
 
     def test_process_symbol(self):
         parameter_values = pybamm.ParameterValues({"a": 4, "b": 2, "c": 3})
@@ -1297,19 +1215,6 @@ class TestParameterValues:
         y = pybamm.StateVector(slice(0, 1))
         with pytest.raises(ValueError):
             parameter_values.evaluate(y)
-
-    def test_exchange_current_density_plating(self):
-        parameter_values = pybamm.ParameterValues(
-            {"Exchange-current density for plating [A.m-2]": 1}
-        )
-        param = pybamm.Parameter(
-            "Exchange-current density for lithium metal electrode [A.m-2]"
-        )
-        with pytest.raises(
-            KeyError,
-            match=r"referring to the reaction at the surface of a lithium metal electrode",
-        ):
-            parameter_values.evaluate(param)
 
     def test_contains_method(self):
         """Test for __contains__ method to check the functionality of 'in' keyword"""

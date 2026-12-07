@@ -241,6 +241,9 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
     "ignore::RuntimeWarning",
+    # PyBaMM must not call its own deprecated APIs, and its deprecations must be
+    # attributed to the caller; either lands the warning in a pybamm module
+    'error::DeprecationWarning:pybamm(\.|$)',
 ]
 
 # Logging configuration

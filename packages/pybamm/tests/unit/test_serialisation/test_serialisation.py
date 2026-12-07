@@ -305,7 +305,20 @@ class TestSerialise:
             NotImplementedError,
             match=r"Serialising models coupled to experiments is not yet supported\.",
         ):
-            sim.save_model("spm_experiment", mesh=False, variables=False)
+            sim.save_model("spm_experiment", mesh=False)
+
+    def test_save_model_variables_argument_is_deprecated(self, tmp_path):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.build()
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            sim.save_model(str(tmp_path / "sim"), variables=True)
+        assert record[0].filename == __file__
+        loaded = pybamm.load_model(str(tmp_path / "sim.json"))
+        assert "Voltage [V]" in loaded.get_processed_variables_dict()
+
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            sim.built_model.save_model(str(tmp_path / "model"), variables=True)
+        assert record[0].filename == __file__
 
     def test_serialised_model_plotting(self):
         # models without a mesh
@@ -3133,14 +3146,17 @@ class TestExperimentSerialization:
         assert exp.steps[1].duration == 600
 
     def test_c_rate_termination_round_trip(self):
-        term = pybamm.step.CrateTermination(0.05, operator="<")
+        term = pybamm.step.CRateTermination(0.05, operator="<")
         exp = pybamm.Experiment(
             [pybamm.step.current(1.0, duration=3600, termination=[term])]
         )
         config = exp.to_config()
         assert config["cycles"][0][0]["terminations"][0]["type"] == "c-rate"
         exp2 = pybamm.Experiment.from_config(config)
-        assert isinstance(exp2.steps[0].termination[0], pybamm.step.CrateTermination)
+        loaded = exp2.steps[0].termination[0]
+        assert type(loaded) is pybamm.step.CRateTermination
+        assert loaded.value == 0.05
+        assert loaded.operator == "<"
 
 
 class TestSolverSerialization:

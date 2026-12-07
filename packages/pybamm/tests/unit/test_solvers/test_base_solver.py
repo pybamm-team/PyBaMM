@@ -40,9 +40,11 @@ class TestBaseSolver:
 
         with pytest.warns(
             DeprecationWarning, match="root_method='casadi' is deprecated"
-        ):
+        ) as record:
             solver = pybamm.BaseSolver(root_method="casadi")
         assert isinstance(solver.root_method, pybamm.CasadiAlgebraicSolver)
+        # Attributed to the caller, so Python's default filters show it
+        assert record[0].filename == __file__
 
         solver = pybamm.BaseSolver(root_method="lm")
         assert isinstance(solver.root_method, pybamm.AlgebraicSolver)
@@ -656,12 +658,6 @@ class TestBaseSolver:
         [
             "casadi",
             "python",
-            pytest.param(
-                None,
-                marks=pytest.mark.filterwarnings(
-                    "ignore:convert_to_format=None is deprecated:DeprecationWarning"
-                ),
-            ),
             pytest.param(
                 "jax",
                 marks=pytest.mark.skipif(

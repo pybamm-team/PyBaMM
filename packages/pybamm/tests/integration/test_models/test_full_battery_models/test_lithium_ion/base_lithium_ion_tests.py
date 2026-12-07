@@ -171,7 +171,6 @@ class BaseIntegrationTestLithiumIon:
                 "Positive electrode coupled ion-electron transfer rate constant "
                 "[A.m-2]": 10,
             },
-            check_already_exists=False,
         )
         self.run_basic_processing_test(options, parameter_values=parameter_values)
 
@@ -410,7 +409,6 @@ class BaseIntegrationTestLithiumIon:
                     "Initial hysteresis state in positive electrode": 1.0,
                     "Initial concentration in positive electrode [mol.m-3]": 31552,
                 },
-                check_already_exists=False,
             )
             model = self.model(
                 {

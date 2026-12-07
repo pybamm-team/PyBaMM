@@ -126,9 +126,6 @@ class BaseSimulation:
         self.quick_plot = None
         self._needs_ic_rebuild = False
 
-        if is_notebook():  # pragma: no cover
-            warnings.filterwarnings("ignore")
-
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
 
     def _default_geometry(self, submesh_types):
@@ -166,13 +163,6 @@ class BaseSimulation:
         """
         self.__dict__ = state
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
-
-    def set_parameters(self):
-        msg = (
-            "pybamm.set_parameters is deprecated and not meant to be accessed by users."
-        )
-        warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        self._set_parameters()
 
     def _set_parameters(self):
         """
@@ -497,13 +487,6 @@ class BaseSimulation:
         # Save solved initial SOC in case we need to re-build the model
         self._built_initial_soc = initial_soc
         self._esoh_fingerprint = fingerprint
-
-    def set_initial_soc(self, initial_soc, direction, inputs=None):
-        msg = "pybamm.simulation.set_initial_soc is deprecated, please use set_initial_state."
-        warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        return self.set_initial_state(
-            initial_soc=initial_soc, direction=direction, inputs=inputs
-        )
 
     def _prepare_solve(
         self, t_eval, solver, calc_esoh, callbacks, inputs, warn_stacklevel=3
@@ -988,24 +971,21 @@ class BaseSimulation:
             The mesh used to discretise the model. If false, plotting tools will not
             be available when the model is read back in and solved.
         variables: bool
-            The discretised variables. Not required to solve a model, but if false
-            tools will not be available. Will automatically save meshes as well, required
-            for plotting tools.
+            Deprecated: processed variables are always saved. ``True`` also saves
+            the mesh, as ``mesh=True`` does.
         filename: str, optional
             The desired name of the JSON file. If no name is provided, one will be
             created based on the model name, and the current datetime.
         """
+        if variables:
+            pybamm.expression_tree.operations.serialise.warn_save_model_variables()
         mesh_to_save = self._mesh if (mesh or variables) else None
-        variables_to_save = self._built_model.variables if variables else None
 
         if self._built_model:
             from pybamm.expression_tree.operations.serialise import Serialise
 
             Serialise().save_model(
-                self._built_model,
-                filename=filename,
-                mesh=mesh_to_save,
-                variables=variables_to_save,
+                self._built_model, filename=filename, mesh=mesh_to_save
             )
         else:
             raise NotImplementedError(

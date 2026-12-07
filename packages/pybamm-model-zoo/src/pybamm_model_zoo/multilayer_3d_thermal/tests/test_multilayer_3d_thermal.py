@@ -35,7 +35,7 @@ COMPOSITE_MHC = {
 #: Marcus-Hush-Chidsey suppresses the rate at a given j0 by tens of times at
 #: lambda = 0.3 eV, so its j0 is scaled up to keep the discharge feasible.
 MHC_J0_SCALE = 50.0
-#: PyBaMM warns on building any one-state hysteresis submodel, whatever its inputs.
+#: PyBaMM before 26.12 warns on building any one-state hysteresis submodel.
 hysteresis_warning = pytest.mark.filterwarnings(
     "ignore:The definition of the hysteresis decay rate parameter:UserWarning"
 )
@@ -50,7 +50,6 @@ def cooled(model, h=10.0, parameter_values=None, **faces):
             f"{face} face heat transfer coefficient [W.m-2.K-1]": faces.get(face, h)
             for face in FACES
         },
-        check_already_exists=False,
     )
     return parameter_values
 
@@ -98,7 +97,6 @@ def composite_parameter_values(options=None):
             # Chen2020_composite's electrode-level density, for older pybamm
             "Negative electrode density [kg.m-3]": 1657.0,
         },
-        check_already_exists=False,
     )
     return parameter_values
 
@@ -234,7 +232,6 @@ class TestParameters:
                 model.CONTACT_RESISTANCE_PARAM: 7.0,
                 "Left face heat transfer coefficient [W.m-2.K-1]": 50.0,
             },
-            check_already_exists=False,
         )
         model.apply_stack_scaling(parameter_values)
         assert parameter_values[model.CONTACT_RESISTANCE_PARAM] == 7.0
@@ -659,9 +656,7 @@ class TestPhysics:
         options = {"use lumped thermal capacity": "true"}
         model = MultiLayer3DThermalSPM(2, options=options, coating="single-sided")
         parameter_values = cooled(model, h=0.0)
-        parameter_values.update(
-            {"Cell heat capacity [J.K-1.m-3]": 2.5e6}, check_already_exists=False
-        )
+        parameter_values.update({"Cell heat capacity [J.K-1.m-3]": 2.5e6})
         parameter_values["Current function [A]"] = (
             2 * parameter_values["Current function [A]"]
         )
@@ -675,7 +670,6 @@ class TestPhysics:
                 "Total heat transfer coefficient [W.m-2.K-1]": 0.0,
                 "Cell heat capacity [J.K-1.m-3]": 2.5e6,
             },
-            check_already_exists=False,
         )
         reference = solve(
             pybamm.lithium_ion.SPM(

@@ -1,6 +1,8 @@
 #
 # Tests for the basic lithium-ion models
 #
+import warnings
+
 import numpy as np
 import pytest
 
@@ -62,6 +64,13 @@ class TestBasicModels:
     def test_dfn_2d(self):
         model = pybamm.lithium_ion.BasicDFN2D()
         model.check_well_posedness()
+
+    def test_dfn_2d_default_spatial_methods_do_not_warn(self):
+        model = pybamm.lithium_ion.BasicDFN2D()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            methods = model.default_spatial_methods
+        assert isinstance(methods["separator"], pybamm.FiniteVolume2D)
 
     @pytest.mark.filterwarnings("ignore:Could not determine how to combine submeshes")
     def test_dfn_2d_total_lithium(self):
