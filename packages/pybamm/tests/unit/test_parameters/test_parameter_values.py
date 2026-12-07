@@ -5,6 +5,7 @@
 
 import copy
 import os
+import pickle
 import re
 
 import casadi
@@ -403,13 +404,17 @@ class TestParameterValues:
     def test_renamed_parameter_is_rejected_next_to_its_new_name(
         self, old_name, new_name
     ):
-        param = pybamm.ParameterValues({new_name: 1.0})
-        with pytest.raises(ValueError, match=rf"renamed to '{re.escape(new_name)}'"):
-            param.update({old_name: 2.0})
-        assert param[new_name] == pytest.approx(1.0)
-        assert old_name not in param
+        match = rf"renamed to '{re.escape(new_name)}'; keep only"
+        for existing, written in [(new_name, old_name), (old_name, new_name)]:
+            param = pybamm.ParameterValues({existing: 1.0})
+            with pytest.raises(ValueError, match=match):
+                param.update({written: 2.0})
+            with pytest.raises(ValueError, match=match):
+                param[written] = 2.0
+            assert param[existing] == pytest.approx(1.0)
+            assert written not in param
 
-        with pytest.raises(ValueError, match=r"Set the new name instead"):
+        with pytest.raises(ValueError, match=match):
             pybamm.ParameterValues({old_name: 2.0, new_name: 1.0})
 
     def test_renamed_parameter_alone_is_an_ordinary_key(self):
@@ -419,6 +424,43 @@ class TestParameterValues:
         )
         assert "Negative particle diffusivity [m2.s-1]" not in param
         assert param["a_n_1"] == 1
+        param["Negative electrode diffusivity [m2.s-1]"] = 1e-14
+        # "Q_p_2" was only ever renamed to the name with units
+        param["Q_p_2"] = 1.0
+        param["Positive electrode host site occupancy capacity (2)"] = 2.0
+
+    def _legacy_parameter_values(self):
+        # Older releases stored a renamed parameter under both names
+        param = pybamm.ParameterValues(
+            {
+                "Negative particle diffusivity [m2.s-1]": 3.3e-14,
+                "Positive electrode host site occupancy fraction (1)": 0.5,
+            }
+        )
+        param.store["Negative electrode diffusivity [m2.s-1]"] = 3.3e-14
+        param.store["X_p_1"] = 0.5
+        return param
+
+    def _assert_old_names_dropped(self, param):
+        assert "Negative electrode diffusivity [m2.s-1]" not in param
+        assert "X_p_1" not in param
+        assert param["Negative particle diffusivity [m2.s-1]"] == pytest.approx(3.3e-14)
+        assert param[
+            "Positive electrode host site occupancy fraction (1)"
+        ] == pytest.approx(0.5)
+        param.copy()
+
+    def test_legacy_json_with_both_names_loads(self, tmp_path):
+        legacy = self._legacy_parameter_values()
+        self._assert_old_names_dropped(ParameterValues.from_json(legacy.to_json()))
+
+        filename = tmp_path / "parameters.json"
+        pybamm.Serialise.save_parameters(dict(legacy.items()), str(filename))
+        self._assert_old_names_dropped(pybamm.Serialise.load_parameters(filename))
+
+    def test_legacy_pickle_with_both_names_loads(self):
+        legacy = self._legacy_parameter_values()
+        self._assert_old_names_dropped(pickle.loads(pickle.dumps(legacy)))
 
     def test_process_symbol(self):
         parameter_values = pybamm.ParameterValues({"a": 4, "b": 2, "c": 3})

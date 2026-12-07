@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from pprint import pformat
 from typing import TYPE_CHECKING, Any, Self
@@ -43,6 +43,14 @@ _MSMR_DESCRIPTIONS = {
     "j0_ref": ("reference exchange-current density", " [A.m-2]"),
 }
 _MSMR_DIRECTIONS = {"l": " (lithiation)", "d": " (delithiation)", None: ""}
+_MSMR_BASES = {
+    description: base for base, (description, _) in _MSMR_DESCRIPTIONS.items()
+}
+_MSMR_DESCRIPTIVE_NAME = re.compile(
+    r"(?P<electrode>Negative|Positive) electrode host site "
+    rf"(?P<description>{'|'.join(map(re.escape, _MSMR_BASES))})"
+    r"(?: \((?P<direction>lithiation|delithiation)\))? \((?P<index>[0-9]+)\).*"
+)
 
 
 def _renamed_parameter(name: str) -> str | None:
@@ -71,6 +79,55 @@ def _renamed_parameter(name: str) -> str | None:
         f"{electrode} electrode host site {description}{direction} "
         f"({match['index']}){units}"
     )
+
+
+def _old_parameter_name(name: str) -> str | None:
+    """
+    Return the old name of a renamed parameter.
+
+    Parameters
+    ----------
+    name : str
+        A parameter name.
+
+    Returns
+    -------
+    str or None
+        The old name, or ``None`` if ``name`` is not the current name of a
+        renamed parameter.
+    """
+    if "particle diffusivity" in name:
+        old_name = name.replace("particle diffusivity", "electrode diffusivity")
+    elif (match := _MSMR_DESCRIPTIVE_NAME.fullmatch(name)) is not None:
+        electrode = match["electrode"][0].lower()
+        direction = f"_{match['direction'][0]}" if match["direction"] else ""
+        base = _MSMR_BASES[match["description"]]
+        old_name = f"{base}_{electrode}{direction}_{match['index']}"
+    else:
+        return None
+    # Units must match the old name's exactly
+    return old_name if _renamed_parameter(old_name) == name else None
+
+
+def _without_old_names(values: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Drop old parameter names stored next to their current names.
+
+    Parameters
+    ----------
+    values : Mapping
+        Parameter values, keyed by name.
+
+    Returns
+    -------
+    dict
+        The parameter values without old names whose current name is present.
+    """
+    return {
+        name: value
+        for name, value in values.items()
+        if _renamed_parameter(name) not in values
+    }
 
 
 class ParameterValues:
@@ -362,7 +419,8 @@ class ParameterValues:
         for key, value in parameter_values_dict.items():
             parameter_values_dict[key] = deserialize_parameter_value(value)
 
-        return ParameterValues(parameter_values_dict)
+        # Older releases saved a renamed parameter under both names
+        return ParameterValues(_without_old_names(parameter_values_dict))
 
     from_config = from_json
 
@@ -449,6 +507,7 @@ class ParameterValues:
                     value = float(value)
                 except ValueError:
                     pass  # Keep as string if not convertible
+        self._reject_renamed_pairs((key,))
         self._store[key] = value
         self._processor.clear_cache()
 
@@ -563,6 +622,42 @@ class ParameterValues:
         )
         return new_copy
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        # Older releases stored a renamed parameter under both names
+        old_names = [name for name in self._store if _renamed_parameter(name) in self]
+        for name in old_names:
+            del self._store[name]
+
+    def _reject_renamed_pairs(self, names: Iterable[str]) -> None:
+        """
+        Reject a write that would store a renamed parameter next to its
+        current name, which is the only one the models read.
+
+        Parameters
+        ----------
+        names : iterable of str
+            The names being written.
+
+        Raises
+        ------
+        ValueError
+            If a name and its old or current name would both be stored.
+        """
+        written = set(names)
+        for name in written:
+            if (new_name := _renamed_parameter(name)) is not None:
+                old_name, other = name, new_name
+            elif (old_name := _old_parameter_name(name)) is not None:
+                new_name, other = name, old_name
+            else:
+                continue
+            if other in written or other in self._store:
+                raise ValueError(
+                    f"Parameter '{old_name}' has been renamed to '{new_name}'; "
+                    f"keep only '{new_name}'."
+                )
+
     def search(self, key: str, print_values: bool = True) -> None:
         """
         Search dictionary for keys containing 'key'.
@@ -617,14 +712,7 @@ class ParameterValues:
         raw_values = dict(values)
         values = self.check_parameter_values(dict(raw_values))
 
-        # An old name next to its current one would be stored but never read
-        for name in values:
-            new_name = _renamed_parameter(name)
-            if new_name is not None and (new_name in self._store or new_name in values):
-                raise ValueError(
-                    f"Parameter '{name}' has been renamed to '{new_name}'. "
-                    "Set the new name instead."
-                )
+        self._reject_renamed_pairs(values)
 
         # Runs after list values are expanded into indexed keys, so a list
         # parameter that already exists passes, and before any write

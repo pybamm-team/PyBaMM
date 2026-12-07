@@ -236,9 +236,12 @@ class BaseModel:
     @classmethod
     def generic_deserialise(cls, instance, properties):
         # Initialise model with stored variables that have already been discretised
+        convert_to_format = properties.get(
+            "convert_to_format", instance.convert_to_format
+        )
         # Files saved with the removed None format meant "python"
         instance.convert_to_format = (
-            properties.get("convert_to_format", instance.convert_to_format) or "python"
+            "python" if convert_to_format is None else convert_to_format
         )
         instance._concatenated_rhs = properties["concatenated_rhs"]
         instance._concatenated_algebraic = properties["concatenated_algebraic"]

@@ -295,6 +295,46 @@ class TestSerialise:
         del data["model"]["convert_to_format"]
         assert Serialise.load_custom_model(data).convert_to_format == "casadi"
 
+    def _discretised_model_json(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: 1}
+        model.variables = {"a": a}
+        pybamm.Discretisation().process_model(model)
+        return json.loads(json.dumps(Serialise().serialise_model(model)))
+
+    def _custom_model_json(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: 1}
+        model.variables = {"a": a}
+        return json.loads(json.dumps(Serialise.serialise_custom_model(model)))
+
+    def test_legacy_none_convert_to_format_loads_as_python(self):
+        data = self._discretised_model_json()
+        data["convert_to_format"] = None
+        assert Serialise().load_model(data).convert_to_format == "python"
+        loaded = Serialise().load_model(data, battery_model=pybamm.BaseModel)
+        assert loaded.convert_to_format == "python"
+
+        data = self._custom_model_json()
+        data["model"]["convert_to_format"] = None
+        assert Serialise.load_custom_model(data).convert_to_format == "python"
+
+    @pytest.mark.parametrize("convert_to_format", [False, 0, ""])
+    def test_invalid_convert_to_format_is_rejected_on_load(self, convert_to_format):
+        data = self._discretised_model_json()
+        data["convert_to_format"] = convert_to_format
+        with pytest.raises(pybamm.OptionError, match="convert_to_format must be"):
+            Serialise().load_model(data)
+
+        data = self._custom_model_json()
+        data["model"]["convert_to_format"] = convert_to_format
+        with pytest.raises(pybamm.OptionError, match="convert_to_format must be"):
+            Serialise.load_custom_model(data)
+
     def test_save_experiment_model_error(self):
         model = pybamm.lithium_ion.SPM()
         experiment = pybamm.Experiment(["Discharge at 1C for 1 hour"])

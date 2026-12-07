@@ -30,12 +30,17 @@ Model parameter processing remains available through
 Updating symbols
 ----------------
 
-Symbols are immutable. ``children``, ``domain`` and ``input_names`` return
-immutable tuples that compare equal to lists, and ``domains`` returns a
-read-only copy: editing them raises ``TypeError``. Assigning to a symbol's
-public attributes raises ``AttributeError``, except ``domain``, which raises
-``NotImplementedError``, and ``print_name``, a display label that can still be
-set. Construct replacements instead::
+Update symbols out of place. ``children``, ``domain`` and ``input_names``
+return immutable tuples that compare equal to lists, and ``domains`` returns a
+read-only copy: editing them raises ``TypeError``. Assigning to ``name``,
+``domains``, ``mesh``, ``secondary_mesh``, ``tertiary_mesh``, ``scale``,
+``reference``, ``bounds``, ``Scalar.value``, ``FunctionParameter.input_names``,
+``entries_string``, ``BinaryOperator.left`` or ``right``,
+``UnaryOperator.child`` or ``VectorField.disc_state_vector`` raises
+``AttributeError``, and assigning to ``domain`` raises ``NotImplementedError``.
+Other attributes are not guarded, but changing them is unsupported; only
+``print_name``, a display label, is meant to be set. Construct replacements
+instead::
 
     updated = variable.create_copy(scale=2, reference=0, bounds=(0, 1))
     expression = pybamm.replace(expression, {variable: updated})

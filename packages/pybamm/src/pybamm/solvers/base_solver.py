@@ -1999,6 +1999,7 @@ class BaseSolver:
         model,
         dt,
         t_eval=None,
+        *,
         inputs=None,
         save=True,
         calculate_sensitivities=False,

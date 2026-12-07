@@ -792,6 +792,18 @@ class TestBaseSolver:
         ):
             pybamm.BaseSolver._check_restart_sensitivities(solution, ["p"])
 
+    def test_step_arguments_after_t_eval_are_keyword_only(self):
+        # Calls written for the removed npts slot must fail, not rebind
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1.0}
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+
+        with pytest.raises(TypeError, match=r"positional argument"):
+            solver.step(None, model, 1.0, None, None, None, False)
+
     def test_step_restarts_sensitivities_from_output_variables(self):
         # Equal output and state widths, so seeding from the outputs is silently wrong
         model = pybamm.BaseModel()

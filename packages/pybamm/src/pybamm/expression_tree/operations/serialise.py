@@ -1605,9 +1605,10 @@ class Serialise:
                     f"Failed to convert variable '{variable_name}': {e!s}"
                 ) from e
 
+        convert_to_format = model_data.get("convert_to_format", model.convert_to_format)
         # Files saved with the removed None format meant "python"
         model.convert_to_format = (
-            model_data.get("convert_to_format", model.convert_to_format) or "python"
+            "python" if convert_to_format is None else convert_to_format
         )
 
         # Restore observable state
@@ -1679,7 +1680,10 @@ class Serialise:
                     f"Unsupported parameter format for key '{key}': {val!r}"
                 )
 
-        return pybamm.ParameterValues(deserialized)
+        from pybamm.parameters.parameter_values import _without_old_names
+
+        # Older releases saved a renamed parameter under both names
+        return pybamm.ParameterValues(_without_old_names(deserialized))
 
     # Helper functions
 
