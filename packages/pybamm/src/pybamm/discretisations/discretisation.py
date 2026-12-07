@@ -1162,6 +1162,20 @@ class Discretisation:
             symbol.child, disc_children[0], self.bcs
         )
 
+    def _disc_gradient_dot(self, symbol, disc_children):
+        child = symbol.child
+        child_dot = child.diff(pybamm.t)
+        # the time derivative of the child takes that of its boundary conditions
+        bcs = {
+            child_dot: {
+                side: (value.diff(pybamm.t), typ)
+                for side, (value, typ) in self.bcs.get(child, {}).items()
+            }
+        }
+        return self._child_spatial_method(symbol).gradient(
+            child_dot, self.process_symbol(child_dot), bcs
+        )
+
     def _disc_divergence(self, symbol, disc_children):
         child = symbol.child
         if child.domain != []:
@@ -1610,6 +1624,7 @@ Discretisation._handlers = {
     pybamm._BaseAverage: Discretisation._disc_average,
     pybamm.UnaryOperator: Discretisation._disc_unary_default,
     pybamm.Gradient: Discretisation._disc_gradient,
+    pybamm.GradientDot: Discretisation._disc_gradient_dot,
     pybamm.Divergence: Discretisation._disc_divergence,
     pybamm.Laplacian: Discretisation._disc_laplacian,
     pybamm.GradientSquared: Discretisation._disc_gradient_squared,

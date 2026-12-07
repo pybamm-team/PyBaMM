@@ -59,6 +59,23 @@ class Composite(BaseElectrolyteConductivity):
             result[key] = variables[key]
         return result
 
+    def _log_concentration(self, c_e):
+        """
+        The logarithm of the electrolyte concentration, bounded away from zero.
+
+        Parameters
+        ----------
+        c_e : :class:`pybamm.Symbol`
+            The electrolyte concentration.
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The logarithm of the electrolyte concentration.
+        """
+        tol = pybamm.settings.tolerances["macinnes__c_e"]
+        return pybamm.log(pybamm.maximum(c_e, tol))
+
     def _get_potential_drops(self, variables, domain, i_e_edge):
         """
         Indefinite integrals, from the left edge of a domain, of the two terms in the
@@ -87,8 +104,10 @@ class Composite(BaseElectrolyteConductivity):
         tor = variables[f"{Name} electrolyte transport efficiency"]
         T = variables[f"{domain.capitalize()} temperature [K]"]
 
+        RT_F = self.param.R * T / self.param.F
         eta_c = pybamm.IndefiniteIntegral(
-            self.param.chiRT_over_Fc(c_e, T) * pybamm.grad(c_e), x
+            self.param.chi(c_e, T) * RT_F * pybamm.grad(self._log_concentration(c_e)),
+            x,
         )
         delta_phi_e = pybamm.IndefiniteIntegral(
             i_e_edge / (self.param.kappa_e(c_e, T) * tor), x
@@ -188,6 +207,22 @@ class Composite(BaseElectrolyteConductivity):
         i_e.print_name = "i_e"
 
         return variables
+
+    def set_boundary_conditions(self, variables):
+        if self.domain not in (None, "negative"):
+            return
+        super().set_boundary_conditions(variables)
+
+        # The integral of the gradient does not use its values on the boundaries,
+        # so any boundary condition will do
+        no_flux = (pybamm.Scalar(0), "Neumann")
+        for domain in self.options.whole_cell_domains:
+            Domain = domain.split()[0].capitalize()
+            c_e = variables[f"{Domain} electrolyte concentration [mol.m-3]"]
+            self.boundary_conditions[self._log_concentration(c_e)] = {
+                "left": no_flux,
+                "right": no_flux,
+            }
 
     def set_algebraic(self, variables):
         if not self._use_surface_form_sparsity_fixes:

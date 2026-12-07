@@ -311,7 +311,7 @@ class TestCitations:
         citations = pybamm.citations
 
         citations._reset()
-        assert "BrosaPlanella2022" not in citations._papers_to_cite
+        assert "BrosaPlanella2023" not in citations._papers_to_cite
         pybamm.lithium_ion.SPM(build=False, options={"SEI": "none"})
         pybamm.lithium_ion.SPM(build=False, options={"SEI": "constant"})
         pybamm.lithium_ion.SPMe(build=False, options={"SEI": "none"})
@@ -324,25 +324,25 @@ class TestCitations:
                 "SEI": (("none", "constant"), "none"),
             },
         )
-        assert "BrosaPlanella2022" not in citations._papers_to_cite
+        assert "BrosaPlanella2023" not in citations._papers_to_cite
 
         pybamm.lithium_ion.SPM(build=False, options={"SEI": "ec reaction limited"})
-        assert "BrosaPlanella2022" in citations._papers_to_cite
+        assert "BrosaPlanella2023" in citations._papers_to_cite
         citations._reset()
 
         pybamm.lithium_ion.SPMe(build=False, options={"SEI": "ec reaction limited"})
-        assert "BrosaPlanella2022" in citations._papers_to_cite
+        assert "BrosaPlanella2023" in citations._papers_to_cite
         citations._reset()
 
         pybamm.lithium_ion.SPM(build=False, options={"lithium plating": "irreversible"})
-        assert "BrosaPlanella2022" in citations._papers_to_cite
+        assert "BrosaPlanella2023" in citations._papers_to_cite
         citations._reset()
 
         pybamm.lithium_ion.SPMe(
             build=False, options={"lithium plating": "irreversible"}
         )
-        assert "BrosaPlanella2022" in citations._papers_to_cite
-        assert "BrosaPlanella2022" in citations._citation_tags
+        assert "BrosaPlanella2023" in citations._papers_to_cite
+        assert "BrosaPlanella2023" in citations._citation_tags
         citations._reset()
 
     @pytest.mark.parametrize(
@@ -358,7 +358,7 @@ class TestCitations:
         citations = pybamm.citations
         citations._reset()
         pybamm.lithium_ion.SPM(build=False, options=options)
-        assert ("BrosaPlanella2022" in citations._papers_to_cite) == cited
+        assert ("BrosaPlanella2023" in citations._papers_to_cite) == cited
         citations._reset()
 
     def test_VonKolzenberg_2020(self):

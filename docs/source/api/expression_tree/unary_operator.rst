@@ -22,6 +22,9 @@ Unary Operators
 .. autoclass:: pybamm.Gradient
   :members:
 
+.. autoclass:: pybamm.GradientDot
+  :members:
+
 .. autoclass:: pybamm.Divergence
   :members:
 

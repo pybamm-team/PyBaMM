@@ -50,13 +50,16 @@ class TestSPMe(BaseUnitTestLithiumIon):
             Domain = domain.capitalize()
             c_e = variables[f"{Domain} electrolyte concentration [mol.m-3]"]
             phi_e = variables[f"{Domain} electrolyte potential [V]"]
+            tol = pybamm.settings.tolerances["macinnes__c_e"]
+            log_c_e = pybamm.log(pybamm.maximum(c_e, tol))
             tor = variables[f"{Domain} electrolyte transport efficiency"]
             T_name = Domain if domain == "separator" else f"{Domain} electrode"
             T = variables[f"{T_name} temperature [K]"]
             model.variables[f"{Domain} MacInnes residual [A.m-2]"] = i_e_edge[
                 domain
             ] - param.kappa_e(c_e, T) * tor * (
-                param.chiRT_over_Fc(c_e, T) * pybamm.grad(c_e) - pybamm.grad(phi_e)
+                param.chi(c_e, T) * (param.R * T / param.F) * pybamm.grad(log_c_e)
+                - pybamm.grad(phi_e)
             )
         for left, right in itertools.pairwise(domains):
             model.variables[f"{left}-{right} potential jump [V]"] = (
