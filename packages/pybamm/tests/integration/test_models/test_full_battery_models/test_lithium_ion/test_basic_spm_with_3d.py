@@ -44,8 +44,7 @@ class TestBasicSPMWith3DThermal:
                     f"{face} face heat transfer coefficient [W.m-2.K-1]": 10
                     for face in ("Left", "Right", "Front", "Back", "Bottom", "Top")
                 },
-            },
-            check_already_exists=False,
+            }
         )
         submesh_types = dict(model.default_submesh_types)
         submesh_types["cell"] = _AxisNamedBoxMesh()
