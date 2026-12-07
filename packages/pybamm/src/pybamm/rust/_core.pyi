@@ -437,6 +437,10 @@ class CompiledModel:
         """Primal ``f(t, y, p)`` as a shareable view."""
 
     @property
+    def graph(self) -> ExprGraph:
+        """The retained derivation arena (observation lowers new roots into it)."""
+
+    @property
     def jacobian(self) -> CompiledJacobian:
         """Pure ``df/dy`` (``cj = 0``, no mass), composed over the bundle's tapes."""
 
@@ -483,7 +487,7 @@ class CompiledModel:
         inputs: _FloatArray,
         jac_data: _FloatArray,
     ) -> None:
-        """Assemble ``df/dy - cj * M`` into a pre-allocated CSC data buffer."""
+        """Assemble ``df/dy - cj * M`` into pre-allocated ``jac_data`` (length at least ``nnz``)."""
 
     def algebraic_ids(self) -> _FloatArray:
         """IDA-convention ids: ``1.0`` differential, ``0.0`` algebraic, per state."""

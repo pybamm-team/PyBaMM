@@ -545,6 +545,20 @@ class TestCompiledModelEvalValidation:
         with pytest.raises(TypeError, match=r"contiguous"):
             model.eval_residual(0.0, np.arange(4.0)[::2], np.zeros(2), np.ones(1))
 
+    def test_a_longer_output_buffer_fills_only_its_prefix(self):
+        model = self._model()
+        y, yp, inputs = np.ones(2), np.zeros(2), np.ones(1)
+        output = np.full(3, 7.0)
+        model.eval_residual_into(0.0, y, yp, inputs, output)
+        np.testing.assert_array_equal(
+            output, [*model.eval_residual(0.0, y, yp, inputs), 7.0]
+        )
+        exact = np.zeros(model.nnz)
+        model.assemble_jacobian_csc_into(0.0, y, 1.0, inputs, exact)
+        jac_data = np.full(model.nnz + 1, 7.0)
+        model.assemble_jacobian_csc_into(0.0, y, 1.0, inputs, jac_data)
+        np.testing.assert_array_equal(jac_data, [*exact, 7.0])
+
     def test_a_read_only_output_buffer_raises(self):
         model = self._model()
         output = np.zeros(2)

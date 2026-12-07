@@ -129,8 +129,8 @@ class SpatialMethod:
         auxiliary_domains_size = self._get_auxiliary_domain_repeats(domains)
         full_domain_size = primary_domain_size * auxiliary_domains_size
         if broadcast_type.endswith("to edges"):
-            # add one point to each domain for broadcasting to edges
-            primary_domain_size += 1
+            # the edges of the primary mesh, and one more point in each other domain
+            primary_domain_size = self.mesh[domain].n_edges
             full_domain_size = primary_domain_size * auxiliary_domains_size
             secondary_domain_size += 1
             tertiary_domain_size += 1

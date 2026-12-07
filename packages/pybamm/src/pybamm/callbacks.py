@@ -231,7 +231,7 @@ class LoggingCallback(Callback):
         step_num = logs["step number"][0]
         operating_conditions = logs["step operating conditions"]
         self.logger.warning(
-            f"\n\n\tExperiment is infeasible: default duration ({duration} seconds) "
+            f"Experiment is infeasible: default duration ({duration} seconds) "
             f"was reached during '{operating_conditions}'. The returned solution only "
             f"contains up to step {step_num} of cycle {cycle_num}. "
             "Please specify a duration in the step instructions."
@@ -243,7 +243,7 @@ class LoggingCallback(Callback):
         step_num = logs["step number"][0]
         operating_conditions = logs["step operating conditions"]
         self.logger.warning(
-            f"\n\n\tExperiment is infeasible: '{termination}' was "
+            f"Experiment is infeasible: '{termination}' was "
             f"triggered during '{operating_conditions}'. The returned solution only "
-            f"contains up to step {step_num} of cycle {cycle_num}. "
+            f"contains up to step {step_num} of cycle {cycle_num}."
         )

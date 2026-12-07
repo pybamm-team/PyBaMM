@@ -51,7 +51,7 @@ class ScipySolver(pybamm.BaseSolver):
             "pybamm.ScipySolver is deprecated and will be removed in a future "
             "release. Use pybamm.IDAKLUSolver instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         super().__init__(
             method=method,
