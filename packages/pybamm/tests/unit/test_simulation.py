@@ -22,26 +22,34 @@ class TestSimulation:
             sol.all_ys[0][0], np.exp(-sol.t), rtol=1e-4, atol=1e-4
         )
 
-    def test_non_default_particle_points_warn(self):
+    # TODO(27.2): remove with _warn_particle_points
+    def test_particle_points_warn(self):
         model = pybamm.lithium_ion.SPM()
-        var_pts = {**model.default_var_pts, "r_n": 20}
-        with pytest.warns(UserWarning, match="'r_n' to 20"):
-            pybamm.Simulation(model, var_pts=var_pts)
+        with pytest.warns(UserWarning, match="var_pts sets r_n=20"):
+            pybamm.Simulation(model, var_pts={"r_n": 20})
+        # with the default submesh passed explicitly too
+        with pytest.warns(UserWarning, match="var_pts sets r_n=20"):
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=model.default_submesh_types,
+            )
+        submesh_types = {
+            **model.default_submesh_types,
+            "negative particle": pybamm.Uniform1DSubMesh,
+        }
+        spatial_methods = {
+            **model.default_spatial_methods,
+            "negative particle": pybamm.FiniteVolume(),
+        }
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             pybamm.Simulation(model, var_pts=model.default_var_pts)
-            # finite volumes take any number of points
-            submesh_types = {
-                **model.default_submesh_types,
-                "negative particle": pybamm.Uniform1DSubMesh,
-            }
-            spatial_methods = {
-                **model.default_spatial_methods,
-                "negative particle": pybamm.FiniteVolume(),
-            }
+            pybamm.Simulation(model, var_pts={"r_n": 3})
+            # a particle on another submesh
             pybamm.Simulation(
                 model,
-                var_pts=var_pts,
+                var_pts={"r_n": 20},
                 submesh_types=submesh_types,
                 spatial_methods=spatial_methods,
             )

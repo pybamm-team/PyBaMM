@@ -34,7 +34,7 @@ class _Operators(NamedTuple):
     divergence: npt.NDArray[np.floating]
     node_average: npt.NDArray[np.floating]
     edge_average: npt.NDArray[np.floating]
-    center: npt.NDArray[np.floating]
+    centre: npt.NDArray[np.floating]
 
 
 @cache
@@ -65,7 +65,7 @@ def _operators(n_interior: int) -> _Operators:
         divergence=divergence,
         node_average=w @ values,
         edge_average=np.append(w, 0.0),
-        center=legendre.legvander(-np.ones(1), n_interior)[0] @ series,
+        centre=legendre.legvander(-np.ones(1), n_interior)[0] @ series,
     )
     for array in operators:
         array.setflags(write=False)
@@ -74,7 +74,7 @@ def _operators(n_interior: int) -> _Operators:
 
 class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
     """
-    Galerkin method for diffusion in a sphere with zero flux at its center
+    Galerkin method for diffusion in a sphere with zero flux at its centre
     :footcite:t:`Thiagarajan2023`. The state is the values at the nodes of a
     :class:`pybamm.SymmetricPolynomialGalerkin1DSubMesh` of a polynomial of degree
     ``npts - 1`` in :math:`r^2`. The weak form conserves mass exactly, and functions
@@ -242,7 +242,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
 
     def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
         """
-        Value of the polynomial through the nodal values at the center or the
+        Value of the polynomial through the nodal values at the centre or the
         surface. See :meth:`pybamm.SpatialMethod.boundary_value_or_flux`.
         """
         child = symbol.child
@@ -254,7 +254,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
                 "at the nodes"
             )
         operators = self._operators(child.domains["primary"])[1]
-        row = {"left": operators.center, "right": operators.to_edges[-1]}[symbol.side]
+        row = {"left": operators.centre, "right": operators.to_edges[-1]}[symbol.side]
         out = self._evaluate_through(discretised_child, self._stack(row, child.domains))
         return out.with_domains(symbol)
 

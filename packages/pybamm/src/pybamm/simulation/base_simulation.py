@@ -12,6 +12,41 @@ import pybamm.telemetry
 from pybamm.models.base_model import ModelSolutionObservability
 
 
+def _warn_particle_points(model, var_pts, submesh_types, geometry):
+    """
+    Warn scripts written for the old default particle discretisation, finite volumes
+    with 20 points, that set more points than the polynomial default of 6 needs.
+
+    To be removed in 27.2, with its call in ``BaseSimulation.__init__`` and
+    ``test_particle_points_warn``.
+    """
+    if not var_pts:
+        return
+    points = {
+        key if isinstance(key, str) else key.name: pts for key, pts in var_pts.items()
+    }
+    defaults = model.default_var_pts
+    raised = {}
+    for domain, submesh_type in submesh_types.items():
+        submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
+        if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
+            continue
+        for variable in geometry.get(domain, {}):
+            name = variable if isinstance(variable, str) else variable.name
+            pts, default = points.get(name), defaults.get(name)
+            if pts is not None and default is not None and pts > default:
+                raised[name] = pts
+    if raised:
+        settings = ", ".join(f"{name}={pts}" for name, pts in raised.items())
+        warnings.warn(
+            "The default particle discretisation has changed, and its default of "
+            "6 points is more accurate than the old default of 20. "
+            f"var_pts sets {settings}.",
+            UserWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+
+
 def is_notebook():
     try:
         shell = get_ipython().__class__.__name__
@@ -100,8 +135,8 @@ class BaseSimulation:
         self._submesh_types = submesh_types or self._model.default_submesh_types
         self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
-        if var_pts:
-            self._warn_non_default_particle_points(var_pts)
+        # TODO(27.2): remove with _warn_particle_points
+        _warn_particle_points(self._model, var_pts, self._submesh_types, self._geometry)
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables
@@ -132,40 +167,6 @@ class BaseSimulation:
             warnings.filterwarnings("ignore")
 
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
-
-    def _warn_non_default_particle_points(self, var_pts):
-        """
-        Warn about each spatial variable of a particle discretized by
-        :class:`pybamm.SymmetricPolynomialGalerkin1DSubMesh` that ``var_pts`` sets
-        away from the model's default. Such points were often chosen for finite
-        volumes, before the polynomial became the default.
-        """
-        defaults = self._model.default_var_pts
-        points = {
-            name if isinstance(name, str) else name.name: pts
-            for name, pts in var_pts.items()
-        }
-        for domain, submesh_type in self._submesh_types.items():
-            submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
-            if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
-                continue
-            for variable in self._geometry.get(domain, {}):
-                name = variable if isinstance(variable, str) else variable.name
-                pts, default = points.get(name), defaults.get(name)
-                if pts is None or pts == default:
-                    continue
-                warnings.warn(
-                    f"var_pts sets '{name}' to {pts}, but '{domain}' is "
-                    f"discretized by a polynomial, whose default of {default} "
-                    "points is accurate for most uses. More points raise its "
-                    "degree, and it solves more slowly than finite volumes with as "
-                    "many points. To use finite volumes, pass pybamm.FiniteVolume "
-                    "in spatial_methods and pybamm.Uniform1DSubMesh in "
-                    "submesh_types for this domain.",
-                    UserWarning,
-                    # past this method and the __init__ of the subclass, to the caller
-                    stacklevel=4,
-                )
 
     def _default_geometry(self, submesh_types):
         """
