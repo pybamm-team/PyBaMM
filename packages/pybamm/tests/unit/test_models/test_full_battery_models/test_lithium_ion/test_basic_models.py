@@ -70,7 +70,14 @@ class TestBasicModels:
         with warnings.catch_warnings():
             warnings.simplefilter("error", DeprecationWarning)
             methods = model.default_spatial_methods
+            config = methods["separator"].to_config()
+            loaded = pybamm.SpatialMethod.from_config(config)
         assert isinstance(methods["separator"], pybamm.FiniteVolume2D)
+        assert isinstance(loaded, pybamm.FiniteVolume2D)
+        assert loaded.options == methods["separator"].options
+
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            pybamm.FiniteVolume2D()
 
     @pytest.mark.filterwarnings("ignore:Could not determine how to combine submeshes")
     def test_dfn_2d_total_lithium(self):

@@ -960,7 +960,7 @@ class BaseSimulation:
         self,
         filename: str | None = None,
         mesh: bool = False,
-        variables: bool = False,
+        variables: bool | None = None,
     ):
         """
         Write out a discretised model to a JSON file
@@ -970,14 +970,14 @@ class BaseSimulation:
         mesh: bool
             The mesh used to discretise the model. If false, plotting tools will not
             be available when the model is read back in and solved.
-        variables: bool
+        variables: bool, optional
             Deprecated: processed variables are always saved. ``True`` also saves
             the mesh, as ``mesh=True`` does.
         filename: str, optional
             The desired name of the JSON file. If no name is provided, one will be
             created based on the model name, and the current datetime.
         """
-        if variables:
+        if variables is not None:
             pybamm.expression_tree.operations.serialise.warn_save_model_variables()
         mesh_to_save = self._mesh if (mesh or variables) else None
 

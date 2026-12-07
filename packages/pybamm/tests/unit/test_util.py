@@ -39,6 +39,24 @@ class TestUtil:
     Test the functionality in util.py
     """
 
+    def test_user_stacklevel_stops_at_sibling_packages(self):
+        pybamm_dir = os.path.dirname(pybamm.__file__)
+        for filename in (
+            pybamm_dir + "solvers" + os.sep + "module.py",
+            pybamm_dir + "_model_zoo" + os.sep + "module.py",
+        ):
+            namespace = {"pybamm": pybamm}
+            code = compile("level = pybamm.util.user_stacklevel()", filename, "exec")
+            exec(code, namespace)
+            assert namespace["level"] == 1
+
+        namespace = {"pybamm": pybamm}
+        inside = os.path.join(pybamm_dir, "module.py")
+        exec(
+            compile("level = pybamm.util.user_stacklevel()", inside, "exec"), namespace
+        )
+        assert namespace["level"] > 1
+
     def test_is_constant_and_can_evaluate(self):
         symbol = pybamm.PrimaryBroadcast(0, "negative electrode")
         assert not pybamm.is_constant_and_can_evaluate(symbol)

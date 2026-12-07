@@ -320,6 +320,10 @@ class TestSerialise:
             sim.built_model.save_model(str(tmp_path / "model"), variables=True)
         assert record[0].filename == __file__
 
+        # any explicit value warns, as the argument is going away
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2"):
+            sim.save_model(str(tmp_path / "sim_false"), variables=False)
+
     def test_serialised_model_plotting(self):
         # models without a mesh
         model = pybamm.BaseModel()
@@ -3155,7 +3159,7 @@ class TestExperimentSerialization:
         exp2 = pybamm.Experiment.from_config(config)
         loaded = exp2.steps[0].termination[0]
         assert type(loaded) is pybamm.step.CRateTermination
-        assert loaded.value == 0.05
+        assert loaded.value == pytest.approx(0.05)
         assert loaded.operator == "<"
 
 

@@ -939,7 +939,9 @@ class Serialise:
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
         options = method_info.get("options") or {}
-        return method_class(options=options)
+        # deprecated methods load without re-warning users who never chose them
+        constructor = getattr(method_class, "_without_warning", method_class)
+        return constructor(options=options)
 
     @staticmethod
     def serialise_spatial_methods(spatial_methods: dict) -> dict:

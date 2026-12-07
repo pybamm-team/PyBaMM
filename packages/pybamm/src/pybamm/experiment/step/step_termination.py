@@ -70,6 +70,10 @@ class CRateTermination(BaseTermination):
         return abs(variables["C-rate"]) - self.value
 
 
+# Pickles from before 26.12 can name the removed CrateTermination subclass
+CrateTermination = CRateTermination
+
+
 class CurrentTermination(BaseTermination):
     """
     Termination based on current, created when a string termination of the current type

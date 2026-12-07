@@ -30,6 +30,48 @@ from .parameter_substitutor import ParameterSubstitutor
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+_MSMR_SYMBOL_NAME = re.compile(
+    r"(?P<base>X|Q|w|U0|a|j0_ref)_(?P<electrode>n|p)"
+    r"(?:_(?P<direction>l|d))?_(?P<index>[0-9]+)"
+)
+_MSMR_DESCRIPTIONS = {
+    "X": ("occupancy fraction", ""),
+    "Q": ("occupancy capacity", " [A.h]"),
+    "w": ("ideality factor", ""),
+    "U0": ("standard potential", " [V]"),
+    "a": ("charge transfer coefficient", ""),
+    "j0_ref": ("reference exchange-current density", " [A.m-2]"),
+}
+_MSMR_DIRECTIONS = {"l": " (lithiation)", "d": " (delithiation)", None: ""}
+
+
+def _renamed_parameter(name: str) -> str | None:
+    """
+    Return the current name of a renamed parameter.
+
+    Parameters
+    ----------
+    name : str
+        A parameter name.
+
+    Returns
+    -------
+    str or None
+        The current name, or ``None`` if ``name`` was not renamed.
+    """
+    if "electrode diffusivity" in name:
+        return name.replace("electrode diffusivity", "particle diffusivity")
+    match = _MSMR_SYMBOL_NAME.fullmatch(name)
+    if match is None:
+        return None
+    description, units = _MSMR_DESCRIPTIONS[match["base"]]
+    electrode = "Negative" if match["electrode"] == "n" else "Positive"
+    direction = _MSMR_DIRECTIONS[match["direction"]]
+    return (
+        f"{electrode} electrode host site {description}{direction} "
+        f"({match['index']}){units}"
+    )
+
 
 class ParameterValues:
     """
@@ -575,6 +617,15 @@ class ParameterValues:
         raw_values = dict(values)
         values = self.check_parameter_values(dict(raw_values))
 
+        # An old name next to its current one would be stored but never read
+        for name in values:
+            new_name = _renamed_parameter(name)
+            if new_name is not None and (new_name in self._store or new_name in values):
+                raise ValueError(
+                    f"Parameter '{name}' has been renamed to '{new_name}'. "
+                    "Set the new name instead."
+                )
+
         # Runs after list values are expanded into indexed keys, so a list
         # parameter that already exists passes, and before any write
         if strict:
@@ -633,7 +684,8 @@ class ParameterValues:
     @staticmethod
     def check_parameter_values(values: dict) -> dict:
         """
-        Expand list-valued parameter values into scalar keys.
+        Expand list-valued parameter values into scalar keys and reject parameter
+        names whose meaning changed.
 
         Parameters
         ----------
@@ -645,12 +697,30 @@ class ParameterValues:
         dict
             Checked and transformed parameter values.
 
+        Raises
+        ------
+        ValueError
+            If a parameter name uses a format that has been replaced.
+
         Examples
         --------
         >>> values = {"Electrode height [m]": 0.065}
         >>> checked = pybamm.ParameterValues.check_parameter_values(values)
         """
-        return scalarize_dict(values)
+        values = scalarize_dict(values)
+        for param in values:
+            if "propotional term" in param:
+                raise ValueError(
+                    f"The parameter '{param}' has been renamed to "
+                    "'... proportional term [s-1]', and its value should now be "
+                    "divided by 3600 to get the same results as before."
+                )
+            if "1 + dlnf/dlnc" in param:
+                raise ValueError(
+                    f"The parameter '{param}' has been renamed to "
+                    "'Thermodynamic factor'."
+                )
+        return values
 
     # Initial state methods
     def set_initial_state(

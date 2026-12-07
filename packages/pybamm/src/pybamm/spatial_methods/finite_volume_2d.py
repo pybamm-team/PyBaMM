@@ -49,10 +49,10 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
     @classmethod
     def _without_warning(cls, options=None):
-        """Build one without warning, for PyBaMM's own models that still use it."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            return cls(options)
+        """Construct an instance without emitting the deprecation warning."""
+        instance = cls.__new__(cls)
+        super(FiniteVolume2D, instance).__init__(options)
+        return instance
 
     @staticmethod
     def _edge_direction(symbol):

@@ -3,6 +3,7 @@
 #
 
 import copy
+import pickle
 import re
 from types import SimpleNamespace
 
@@ -31,6 +32,17 @@ class TestExperimentStepTermination:
         assert term.operator is None
         variables = {"C-rate": pybamm.Scalar(0.02)}
         assert term.get_event(variables, None).evaluate() == 0
+
+    def test_pickled_crate_termination_loads_as_c_rate_termination(self):
+        payload = pickle.dumps(pybamm.step.CRateTermination(0.05, operator="<"))
+        # same-length rename gives the payload an older pybamm would have written
+        old_payload = payload.replace(b"CRateTermination", b"CrateTermination")
+        assert old_payload != payload
+        loaded = pickle.loads(old_payload)
+        assert type(loaded) is pybamm.step.CRateTermination
+        assert loaded.value == pytest.approx(0.05)
+        assert loaded.operator == "<"
+        assert not hasattr(pybamm.step, "CrateTermination")
 
     def test_current_and_voltage_termination_operator_branches(self):
         variables = {

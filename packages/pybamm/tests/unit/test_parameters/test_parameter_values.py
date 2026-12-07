@@ -5,6 +5,7 @@
 
 import copy
 import os
+import re
 
 import casadi
 import numpy as np
@@ -157,7 +158,7 @@ class TestParameterValues:
 
     def test_physical_constants_are_not_parameters(self):
         param = pybamm.ParameterValues({"a": 1})
-        with pytest.raises(KeyError):
+        with pytest.raises(KeyError, match=r"Faraday constant \[C\.mol-1\]' not found"):
             _ = param["Faraday constant [C.mol-1]"]
         assert param.get("Faraday constant [C.mol-1]") is None
 
@@ -377,11 +378,47 @@ class TestParameterValues:
         )
         assert param_0_inputs["Initial voltage in positive electrode [V]"] == Up_0
 
-    def test_electrode_diffusivity_is_not_aliased(self):
+    def test_check_parameter_values(self):
+        with pytest.raises(ValueError, match=r"propotional term"):
+            pybamm.ParameterValues(
+                {"Negative electrode LAM constant propotional term": 1}
+            )
+        with pytest.raises(ValueError, match=r"Thermodynamic factor"):
+            pybamm.ParameterValues({"1 + dlnf/dlnc": 1})
+
+    @pytest.mark.parametrize(
+        ("old_name", "new_name"),
+        [
+            (
+                "Negative electrode diffusivity [m2.s-1]",
+                "Negative particle diffusivity [m2.s-1]",
+            ),
+            ("Q_p_2", "Positive electrode host site occupancy capacity (2) [A.h]"),
+            (
+                "X_n_d_3",
+                "Negative electrode host site occupancy fraction (delithiation) (3)",
+            ),
+        ],
+    )
+    def test_renamed_parameter_is_rejected_next_to_its_new_name(
+        self, old_name, new_name
+    ):
+        param = pybamm.ParameterValues({new_name: 1.0})
+        with pytest.raises(ValueError, match=rf"renamed to '{re.escape(new_name)}'"):
+            param.update({old_name: 2.0})
+        assert param[new_name] == pytest.approx(1.0)
+        assert old_name not in param
+
+        with pytest.raises(ValueError, match=r"Set the new name instead"):
+            pybamm.ParameterValues({old_name: 2.0, new_name: 1.0})
+
+    def test_renamed_parameter_alone_is_an_ordinary_key(self):
+        # not aliased to the new name, and custom names like "a_n_1" stay usable
         param = pybamm.ParameterValues(
-            {"Negative electrode diffusivity [m2.s-1]": 3.3e-14}
+            {"Negative electrode diffusivity [m2.s-1]": 3.3e-14, "a_n_1": 1}
         )
         assert "Negative particle diffusivity [m2.s-1]" not in param
+        assert param["a_n_1"] == 1
 
     def test_process_symbol(self):
         parameter_values = pybamm.ParameterValues({"a": 4, "b": 2, "c": 3})

@@ -290,25 +290,34 @@ def _post_construction_slot_writes() -> set[tuple[str, str]]:
 
 class TestSymbolImmutability:
     @pytest.mark.parametrize(
-        "action",
+        ("attribute", "action"),
         [
-            lambda symbol: setattr(symbol, "name", "changed"),
-            lambda symbol: setattr(symbol, "domains", {"invalid": []}),
-            lambda symbol: setattr(symbol, "scale", object()),
-            lambda symbol: setattr(symbol, "reference", object()),
-            lambda symbol: setattr(symbol, "bounds", (0, 1)),
-            lambda symbol: setattr(symbol, "mesh", object()),
-            lambda symbol: setattr(symbol, "secondary_mesh", object()),
-            lambda symbol: setattr(symbol, "tertiary_mesh", object()),
-            lambda symbol: symbol.clear_domains(),
-            lambda symbol: symbol.copy_domains(pybamm.Symbol("other")),
-            lambda symbol: symbol.set_id(),
+            ("name", lambda symbol: setattr(symbol, "name", "changed")),
+            ("domains", lambda symbol: setattr(symbol, "domains", {"invalid": []})),
+            ("scale", lambda symbol: setattr(symbol, "scale", object())),
+            ("reference", lambda symbol: setattr(symbol, "reference", object())),
+            ("bounds", lambda symbol: setattr(symbol, "bounds", (0, 1))),
+            ("mesh", lambda symbol: setattr(symbol, "mesh", object())),
+            (
+                "secondary_mesh",
+                lambda symbol: setattr(symbol, "secondary_mesh", object()),
+            ),
+            (
+                "tertiary_mesh",
+                lambda symbol: setattr(symbol, "tertiary_mesh", object()),
+            ),
+            ("clear_domains", lambda symbol: symbol.clear_domains()),
+            (
+                "copy_domains",
+                lambda symbol: symbol.copy_domains(pybamm.Symbol("other")),
+            ),
+            ("set_id", lambda symbol: symbol.set_id()),
         ],
     )
-    def test_public_attributes_are_read_only(self, action):
+    def test_public_attributes_are_read_only(self, attribute, action):
         symbol = pybamm.Variable("a", domain="negative electrode")
         identity = symbol.id
-        with pytest.raises(AttributeError):
+        with pytest.raises(AttributeError, match=rf"'{attribute}'"):
             action(symbol)
         assert symbol.id == identity
         assert symbol.name == "a"
@@ -321,9 +330,9 @@ class TestSymbolImmutability:
             pybamm.Variable("c_n", domain="negative electrode"),
             pybamm.Variable("c_p", domain="positive electrode"),
         )
-        with pytest.raises(AttributeError):
+        with pytest.raises(AttributeError, match=r"'value'"):
             scalar.value = 2
-        with pytest.raises(AttributeError):
+        with pytest.raises(AttributeError, match=r"'input_names'"):
             parameter.input_names = ["changed"]
         with pytest.raises(AttributeError, match=r"bounds"):
             concatenation.bounds = (0, 1)
@@ -350,12 +359,12 @@ class TestSymbolImmutability:
         binary = pybamm.Addition(child, pybamm.Scalar(2))
         unary = pybamm.Negate(child)
         actions = [
-            lambda: setattr(binary, "left", object()),
-            lambda: setattr(binary, "right", object()),
-            lambda: setattr(unary, "child", object()),
+            ("left", lambda: setattr(binary, "left", object())),
+            ("right", lambda: setattr(binary, "right", object())),
+            ("child", lambda: setattr(unary, "child", object())),
         ]
-        for action in actions:
-            with pytest.raises(AttributeError):
+        for attribute, action in actions:
+            with pytest.raises(AttributeError, match=rf"'{attribute}'"):
                 action()
         assert binary.left is unary.child is child
         assert binary.right == pybamm.Scalar(2)

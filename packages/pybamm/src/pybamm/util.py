@@ -436,7 +436,8 @@ def user_stacklevel():
         A ``stacklevel`` for :func:`warnings.warn` that attributes the warning to user
         code, so the default warning filters show it.
     """
-    pybamm_dir = os.path.dirname(pybamm.__file__)
+    # the separator keeps sibling packages such as pybammsolvers outside pybamm
+    pybamm_dir = os.path.dirname(pybamm.__file__) + os.sep
     level = 1
     frame = sys._getframe(1)
     while frame is not None and frame.f_code.co_filename.startswith(pybamm_dir):

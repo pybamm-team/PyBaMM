@@ -1644,7 +1644,7 @@ class Simulation(BaseSimulation):
         self,
         filename: str | None = None,
         mesh: bool = False,
-        variables: bool = False,
+        variables: bool | None = None,
     ):
         if self.operating_mode == self.MODE_WITH_EXPERIMENT:
             raise NotImplementedError(

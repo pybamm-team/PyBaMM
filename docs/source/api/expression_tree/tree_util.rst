@@ -32,8 +32,10 @@ Updating symbols
 
 Symbols are immutable. ``children``, ``domain`` and ``input_names`` return
 immutable tuples that compare equal to lists, and ``domains`` returns a
-read-only copy: editing them raises ``TypeError``, and assigning to a symbol's
-public attributes raises ``AttributeError``. Construct replacements instead::
+read-only copy: editing them raises ``TypeError``. Assigning to a symbol's
+public attributes raises ``AttributeError``, except ``domain``, which raises
+``NotImplementedError``, and ``print_name``, a display label that can still be
+set. Construct replacements instead::
 
     updated = variable.create_copy(scale=2, reference=0, bounds=(0, 1))
     expression = pybamm.replace(expression, {variable: updated})
