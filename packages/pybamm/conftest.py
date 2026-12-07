@@ -76,3 +76,11 @@ def set_debug_value():
 @pytest.fixture(autouse=True)
 def disable_telemetry():
     pybamm.telemetry.disable()
+
+
+@pytest.fixture(autouse=True)
+def restore_logging_level():
+    # pybamm.logger is global, so a test that changes its level must not leak it
+    level = pybamm.logger.level
+    yield
+    pybamm.logger.setLevel(level)
