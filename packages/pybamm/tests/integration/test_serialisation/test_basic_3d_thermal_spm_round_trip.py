@@ -38,7 +38,6 @@ class TestBasic3DThermalSPMRoundTrip:
                     )
                 },
             },
-            check_already_exists=False,
         )
         var_pts = {
             "x_n": 5,
