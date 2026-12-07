@@ -871,11 +871,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
         dict
             The coordinate system and element type.
         """
-        element_type = self._element_type
-        return {
-            "coord_sys": self.coord_sys,
-            "element_type": None if element_type is None else str(element_type),
-        }
+        return {"coord_sys": self.coord_sys, "element_type": self._element_type}
 
     # ------------------------------------------------------------------
 
