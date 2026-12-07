@@ -629,6 +629,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
+    # Set by each subclass
+    npts: int
+
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
@@ -636,6 +639,11 @@ class SubMesh:
 
     def __init__(self):
         pass
+
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.npts + 1
 
     @classmethod
     def to_config(cls) -> dict:

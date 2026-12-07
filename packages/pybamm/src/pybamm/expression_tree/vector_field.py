@@ -55,11 +55,10 @@ class VectorField(TensorField):
         # N positional args, not a single list -- override TensorField._from_json.
         return cls(*snippet["children"])
 
-    disc_state_vector = pybamm.expression_tree.legacy_mutation.legacy_property(
-        "_disc_state_vector",
-        "Construct a new VectorField with disc_state_vector=value.",
-        doc="State vector attached by the unstructured FV discretisation (else None).",
-    )
+    @property
+    def disc_state_vector(self):
+        """State vector attached by the unstructured FV discretisation (else None)."""
+        return self._disc_state_vector
 
     def with_meshes(
         self,

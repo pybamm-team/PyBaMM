@@ -241,6 +241,9 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
     "ignore::RuntimeWarning",
+    # A DeprecationWarning attributed to pybamm is hidden from users: a stacklevel
+    # that stops inside pybamm, or a dependency's deprecation that pybamm triggers
+    'error::DeprecationWarning:pybamm(\.|$)',
 ]
 
 # Logging configuration

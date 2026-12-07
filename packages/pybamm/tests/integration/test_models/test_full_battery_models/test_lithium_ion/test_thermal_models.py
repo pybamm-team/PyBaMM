@@ -8,6 +8,15 @@ import pytest
 import pybamm
 
 
+def particle_volume_weights(sim, domain):
+    """Weights that give the discretised r-average of node values in ``domain``."""
+    c = pybamm.Variable("c", domain=domain)
+    disc = pybamm.Discretisation(sim.mesh, sim.spatial_methods)
+    disc.set_variable_slices([c])
+    identity = np.eye(sim.mesh[domain].npts)
+    return disc.process_symbol(pybamm.r_average(c)).evaluate(y=identity).ravel()
+
+
 class TestThermal:
     def test_consistent_cooling(self):
         "Test the cooling is consistent between the 1D, 1+1D and 2+1D SPMe models"
@@ -303,7 +312,6 @@ class TestThermal:
         chen2020 = pybamm.ParameterValues("Chen2020")
         parameter_values.update(
             {k: chen2020[k] for k in chen2020 if k not in parameter_values},
-            check_already_exists=False,
         )
         if model is pybamm.lithium_ion.MPM:
             parameter_values = pybamm.get_size_distribution_parameters(parameter_values)
@@ -399,7 +407,6 @@ class TestThermal:
                         diffusivity * 2
                     ),
                 },
-                check_already_exists=False,
             )
             particles = [
                 ("negative", ""),
@@ -409,8 +416,9 @@ class TestThermal:
         else:
             particles = [("negative", ""), ("positive", "")]
 
+        model = pybamm.lithium_ion.SPM(options)
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.SPM(options),
+            model,
             parameter_values=parameter_values,
             solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
         )
@@ -447,9 +455,7 @@ class TestThermal:
             energy_density = (
                 -F * c_max * np.interp(c / c_max, sto_table, integral_table)
             )
-            # finite volume cells are spherical shells
-            edges = sim.mesh[f"{domain} {phase}particle"].edges
-            shell_fraction = (edges[1:] ** 3 - edges[:-1] ** 3) / edges[-1] ** 3
+            volume_fraction = particle_volume_weights(sim, f"{domain} {phase}particle")
             solid_volume = (
                 parameter_values[
                     f"{prefix}{Domain} electrode active material volume fraction"
@@ -457,7 +463,7 @@ class TestThermal:
                 * parameter_values[f"{Domain} electrode thickness [m]"]
                 * area
             )
-            stored_energy += solid_volume * (shell_fraction @ energy_density)
+            stored_energy += solid_volume * (volume_fraction @ energy_density)
 
         released = stored_energy[0] - stored_energy[-1]
         work = np.trapezoid(solution["Current [A]"](t) * solution["Voltage [V]"](t), t)
@@ -576,8 +582,9 @@ class TestThermal:
                 "Positive electrode OCP entropic change [V.K-1]": 0,
             }
         )
+        model = pybamm.lithium_ion.MPM(options)
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.MPM(options),
+            model,
             parameter_values=parameter_values,
             solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
         )
@@ -613,8 +620,7 @@ class TestThermal:
             energy_density = (
                 -F * c_max * np.interp(c / c_max, sto_table, integral_table)
             )
-            r_edges = sim.mesh[f"{domain} particle"].edges
-            shell_fraction = (r_edges[1:] ** 3 - r_edges[:-1] ** 3) / r_edges[-1] ** 3
+            volume_fraction = particle_volume_weights(sim, f"{domain} particle")
             size_width = np.diff(sim.mesh[f"{domain} particle size"].edges)
             f_v = solution[
                 f"X-averaged {domain} volume-weighted particle-size distribution [m-1]"
@@ -625,7 +631,7 @@ class TestThermal:
                 * area
             )
             stored_energy += solid_volume * np.einsum(
-                "R,R,r,rRt->t", f_v, size_width, shell_fraction, energy_density
+                "R,R,r,rRt->t", f_v, size_width, volume_fraction, energy_density
             )
 
         released = stored_energy[0] - stored_energy[-1]
@@ -665,8 +671,9 @@ class TestThermal:
                 "Electrolyte diffusivity [m2.s-1]": 1e-6,
             }
         )
+        model = pybamm.lithium_ion.DFN(options)
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.DFN(options),
+            model,
             parameter_values=parameter_values,
             solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11),
         )
@@ -700,10 +707,9 @@ class TestThermal:
             energy_density = (
                 -F * c_max * np.interp(c / c_max, sto_table, integral_table)
             )
-            # shell fractions are the same for every radius, as each particle is the
+            # the weights are the same for every radius, as each particle is the
             # mesh scaled
-            r_edges = sim.mesh[f"{domain} particle"].edges
-            shell_fraction = (r_edges[1:] ** 3 - r_edges[:-1] ** 3) / r_edges[-1] ** 3
+            volume_fraction = particle_volume_weights(sim, f"{domain} particle")
             dx = np.diff(sim.mesh[f"{domain} electrode"].edges)
             eps_s = parameter_values[
                 f"{Domain} electrode active material volume fraction"
@@ -711,7 +717,7 @@ class TestThermal:
             stored_energy += (
                 eps_s
                 * area
-                * np.einsum("r,x,rxt->t", shell_fraction, dx, energy_density)
+                * np.einsum("r,x,rxt->t", volume_fraction, dx, energy_density)
             )
 
         released = stored_energy[0] - stored_energy[-1]

@@ -8,7 +8,7 @@ use crate::eval::CompiledExpr;
 use crate::ir::TypedIr;
 use crate::jacobian::{JacobianData, JacobianScratch};
 
-use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace};
+use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
 /// The compiled algebraic residual `g(t, y)` and `dg/dy_alg`, for consistent initialisation.
 #[derive(Debug)]
@@ -53,6 +53,7 @@ impl AlgebraicBlock {
         inputs: &[f64],
         output: &mut [f64],
     ) {
+        check_len("output", output.len(), self.n_variables());
         self.residual
             .eval_into(&mut Self::scratch(ws).residual, t, y, &[], inputs, output);
     }
@@ -66,6 +67,7 @@ impl AlgebraicBlock {
         inputs: &[f64],
         jac_data: &mut [f64],
     ) {
+        check_len("jac_data", jac_data.len(), self.jac.nnz());
         let jac = &self.jac;
         let scratch = &mut Self::scratch(ws).jac;
         jac.assemble_into(scratch, jac.layout(), t, y, &[], inputs, jac_data);
@@ -165,8 +167,9 @@ impl CompiledModel {
 #[cfg(test)]
 mod tests {
     use super::super::test_fixtures::{
-        algebraic_options, all_algebraic_mass_matrix, compile, compile_with, doubling_model,
-        element, identity_mass_matrix, input, split_algebraic_model,
+        algebraic_options, all_algebraic_mass_matrix, compile, compile_with,
+        differential_then_algebraic_mass, doubling_model, element, identity_mass_matrix, input,
+        split_algebraic_model,
     };
     use super::*;
     use crate::arena::{Arena, NodeId};
@@ -355,13 +358,7 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let rhs = arena.alloc(Node::Neg(y));
         let algebraic_row = element(&mut arena, y, 1);
-        // State 0 differential, state 1 algebraic.
-        let mass = CsrData {
-            indptr: vec![0, 1, 1],
-            indices: vec![0],
-            data: vec![1.0],
-            shape: Shape::matrix(2, 2),
-        };
+        let mass = differential_then_algebraic_mass();
         let build = |block: NodeId, indices: &[usize]| {
             CompiledModel::new(
                 DagRef::new(&arena, rhs),

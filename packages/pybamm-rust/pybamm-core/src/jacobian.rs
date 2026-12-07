@@ -55,6 +55,15 @@ impl From<&CsrPattern> for CscPattern {
     }
 }
 
+/// Reinterpret the pattern as faer's symbolic sparsity.
+#[cfg(feature = "diffsol")]
+impl From<&CscPattern> for faer::sparse::SymbolicSparseColMat<usize> {
+    fn from(csc: &CscPattern) -> Self {
+        let (col_ptrs, row_indices) = (csc.colptr.clone(), csc.rowind.clone());
+        Self::new_checked(csc.nrows, csc.ncols, col_ptrs, None, row_indices)
+    }
+}
+
 impl CscPattern {
     #[inline]
     pub const fn nrows(&self) -> usize {
@@ -1851,6 +1860,16 @@ pub(crate) mod tests {
         let diagonal = CscPattern::from(&pattern_from_rows(3, &[vec![0], vec![1], vec![2]]));
         assert_eq!(diagonal.colptr(), [0, 1, 2, 3]);
         assert_eq!(diagonal.rowind(), [0, 1, 2]);
+    }
+
+    #[test]
+    #[cfg(feature = "diffsol")]
+    fn the_faer_sparsity_preserves_the_pattern() {
+        let csc = CscPattern::from(&pattern_from_rows(3, &[vec![0], vec![1], vec![1, 2]]));
+        let sparsity = faer::sparse::SymbolicSparseColMat::from(&csc);
+        assert_eq!((sparsity.nrows(), sparsity.ncols()), (3, 3));
+        assert_eq!(sparsity.col_ptr(), csc.colptr());
+        assert_eq!(sparsity.row_idx(), csc.rowind());
     }
 
     #[test]

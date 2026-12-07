@@ -267,6 +267,17 @@ class TestSetUpFailures:
 
 
 class TestOneGraphPerModel:
+    @pytest.mark.parametrize(
+        "solver_class",
+        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+    )
+    def test_set_up_compiles_on_the_model_s_graph(self, solver_class):
+        model = _built_model()
+
+        compiled = _set_up(model, solver_class())
+
+        assert compiled.graph is RustModelLowering.current(model).graph
+
     def test_setting_up_again_reuses_the_graph(self):
         model = _built_model()
         _set_up(model)

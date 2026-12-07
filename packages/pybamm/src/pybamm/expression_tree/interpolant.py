@@ -200,13 +200,6 @@ class Interpolant(pybamm.Function):
     def entries_string(self):
         return self._entries_string
 
-    @entries_string.setter
-    def entries_string(self, value):
-        pybamm.expression_tree.symbol._warn_mutation(
-            "entries_string", "Construct a new Interpolant with the desired data."
-        )
-        object.__setattr__(self, "_entries_string", self._make_entries_string(value))
-
     def _make_entries_string(self, value: str | None) -> str:
         """The hashable form of the data: ``value`` if given, else computed."""
         # We must include the data in the hash, since different interpolants can be
@@ -219,7 +212,7 @@ class Interpolant(pybamm.Function):
         return entries_string + "y_" + str(self.y.tobytes())
 
     def create_copy(self, new_children=None, perform_simplifications=True):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
 
         return pybamm.Interpolant(

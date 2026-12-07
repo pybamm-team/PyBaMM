@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import numbers
-import warnings
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Self, cast
 
@@ -13,11 +12,6 @@ import numpy.typing as npt
 from scipy.sparse import csr_matrix, issparse
 
 import pybamm
-from pybamm.expression_tree.legacy_mutation import (
-    _warn_mutation,
-    legacy_property,
-    upgrade_pickled_state,
-)
 from pybamm.expression_tree.printing.print_name import prettify_print_name
 from pybamm.util import import_optional_dependency
 
@@ -379,6 +373,31 @@ def simplify_if_constant(symbol: pybamm.Symbol):
     return symbol
 
 
+# attributes stored under a different slot name before symbols were slotted
+_RENAMED_PICKLED_FIELDS = {
+    "mesh": "_mesh",
+    "secondary_mesh": "_secondary_mesh",
+    "tertiary_mesh": "_tertiary_mesh",
+    "bounds": "_bounds",
+}
+
+
+def _upgrade_pickled_state(cls: type, state: dict) -> dict:
+    """Convert the ``__dict__`` of a symbol pickled before symbols were slotted
+    into the current slot state of ``cls``."""
+    leaf_fields, state_fields, _ = pybamm.expression_tree.tree_util.layout(cls)
+    slots = {*leaf_fields, *state_fields}
+    state = {
+        _RENAMED_PICKLED_FIELDS.get(key, key): value for key, value in state.items()
+    }
+    upgraded = dict.fromkeys(slots)
+    upgraded.update((key, value) for key, value in state.items() if key in slots)
+    upgraded["_domains"] = Symbol._normalise_domains(state["_domains"])
+    if upgraded.get("_raw_print_name") is None:
+        upgraded["_raw_print_name"] = state.get("_print_name")
+    return upgraded
+
+
 class Symbol:
     """
     Base node class for the expression tree.
@@ -516,39 +535,10 @@ class Symbol:
         """name of the node."""
         return self._name
 
-    @name.setter
-    def name(self, value: str):
-        _warn_mutation("name", "Construct a new symbol with the desired name.")
-        if not isinstance(value, str):
-            raise TypeError(f"{value} must be of type str")
-        object.__setattr__(self, "_name", value)
-
     @property
     def domains(self) -> ReadOnlyDomains:
         """A read-only copy of the domains of this node."""
         return ReadOnlyDomains(self._domains)
-
-    @domains.setter
-    def domains(self, domains):
-        _warn_mutation("domains", "Use symbol = symbol.with_domains(domains).")
-        object.__setattr__(self, "_domains", self._normalise_domains(domains))
-
-    def copy_domains(self, symbol: Symbol) -> None:
-        """Copy domains in place (deprecated)."""
-        _warn_mutation("copy_domains", "Use symbol = symbol.with_domains(other).")
-        object.__setattr__(self, "_domains", symbol._domains)
-
-    def clear_domains(self) -> None:
-        """Clear domains in place (deprecated)."""
-        _warn_mutation("clear_domains", "Use symbol = symbol.without_domains().")
-        object.__setattr__(self, "_domains", _EMPTY_DOMAINS)
-
-    def set_id(self) -> None:
-        """Recompute identity after a legacy update (deprecated)."""
-        _warn_mutation(
-            "set_id", "Build a new symbol; its ID is computed automatically."
-        )
-        self._id = self._compute_id()
 
     @staticmethod
     def _normalise_domains(domains: dict) -> Domains:
@@ -623,13 +613,6 @@ class Symbol:
         )
 
     @property
-    def auxiliary_domains(self):
-        """Returns auxiliary domains."""
-        raise NotImplementedError(
-            "symbol.auxiliary_domains has been deprecated, use symbol.domains instead"
-        )
-
-    @property
     def secondary_domain(self):
         """Helper function to get the secondary domain of a symbol."""
         return self._domains["secondary"]
@@ -644,17 +627,20 @@ class Symbol:
         """Helper function to get the quaternary domain of a symbol."""
         return self._domains["quaternary"]
 
-    mesh = legacy_property(
-        "_mesh",
-        "Use symbol = symbol.with_mesh(...).",
-        doc="Mesh of the primary domain, attached by the discretisation (else None).",
-    )
-    secondary_mesh = legacy_property(
-        "_secondary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
-    tertiary_mesh = legacy_property(
-        "_tertiary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
+    @property
+    def mesh(self):
+        """Mesh of the primary domain, attached by the discretisation (else None)."""
+        return self._mesh
+
+    @property
+    def secondary_mesh(self):
+        """Mesh of the secondary domain, attached by the discretisation."""
+        return self._secondary_mesh
+
+    @property
+    def tertiary_mesh(self):
+        """Mesh of the tertiary domain, attached by the discretisation."""
+        return self._tertiary_mesh
 
     def _replace(self, **changes) -> Self:
         """
@@ -845,16 +831,15 @@ class Symbol:
         # self is the stack's last node, so the loop has just set its id
         return cast(int, self._id)
 
-    scale = legacy_property(
-        "_scale",
-        "Use symbol = symbol.create_copy(scale=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
-    reference = legacy_property(
-        "_reference",
-        "Use symbol = symbol.create_copy(reference=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
+    @property
+    def scale(self):
+        """The scale of the symbol."""
+        return self._scale
+
+    @property
+    def reference(self):
+        """The reference value of the symbol."""
+        return self._reference
 
     def __eq__(self, other):
         if isinstance(other, numbers.Number):
@@ -883,7 +868,7 @@ class Symbol:
 
     def __setstate__(self, state):
         if "_orphans" in state:  # pickled before symbols were slotted
-            state = upgrade_pickled_state(type(self), state)
+            state = _upgrade_pickled_state(type(self), state)
         # string hashes are randomised per process, so a pickled id is stale here
         for key, value in state.items():
             object.__setattr__(self, key, value)
@@ -1549,20 +1534,6 @@ class Symbol:
         """
         children = self._children_for_copying(new_children)
         return self.__class__(self.name, children, domains=self._domains)
-
-    def new_copy(
-        self,
-        new_children: list[Symbol] | None = None,
-        perform_simplifications: bool = True,
-    ):
-        """Deprecated alias for :meth:`create_copy`."""
-        warnings.warn(
-            "The 'new_copy' function for expression tree symbols is deprecated, use "
-            "'create_copy' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.create_copy(new_children, perform_simplifications)
 
     @property
     def size(self):
