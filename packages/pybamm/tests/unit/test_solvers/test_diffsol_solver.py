@@ -303,7 +303,7 @@ class TestDiffsolHermiteInterpolation:
         solver = pybamm.DiffsolSolver(rtol=1e-10, atol=1e-10)
         sol = None
         for _ in range(2):
-            sol = solver.step(sol, model, dt=0.5, npts=6)
+            sol = solver.step(sol, model, dt=0.5, t_eval=np.linspace(0, 0.5, 6))
         assert sol.hermite_interpolation
         t_check = np.array([0.25, 0.75])
         np.testing.assert_allclose(
@@ -326,7 +326,7 @@ class TestDiffsolStep:
         solver = pybamm.DiffsolSolver(rtol=1e-10, atol=1e-10)
         sol = None
         for _ in range(2):
-            sol = solver.step(sol, model, dt=0.5, npts=6)
+            sol = solver.step(sol, model, dt=0.5, t_eval=np.linspace(0, 0.5, 6))
 
         assert len(sol.sub_solutions) == 2
         assert _native_segments(sol) is not None
