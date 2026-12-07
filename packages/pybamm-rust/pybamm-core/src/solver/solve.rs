@@ -15,7 +15,7 @@ use diffsol::{
     AugmentedOdeSolverMethod, BacktrackingLineSearch, FaerContext, FaerSparseLU,
     InitialConditionSolverOptions, NewtonNonlinearSolver, NoLineSearch, NonLinearOp, OdeBuilder,
     OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverState,
-    OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector,
+    OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector, scale,
 };
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::sparse::linalg::lu::{
@@ -462,7 +462,8 @@ impl PreparedSolver {
     /// Integrate the model, returning whichever payloads `request` asked for.
     ///
     /// A panic inside diffsol or faer, such as a structurally singular matrix failing to
-    /// factorise, returns [`CoreError::SolverPanic`] rather than unwinding into the caller.
+    /// factorise (diffsol#479), returns [`CoreError::SolverPanic`] rather than unwinding into
+    /// the caller.
     pub fn solve(
         &self,
         request: SolveRequest<'_>,
@@ -525,7 +526,7 @@ impl PreparedSolver {
     /// then pick the first step from them.
     ///
     /// diffsol seeds an ODE's `dy` with `f` and its `ds` with `f_y s + f_p`, never solving
-    /// against `M`.
+    /// against `M` (diffsol#480).
     fn seed_ode_slopes(
         &self,
         problem: &OdeSolverProblem<Equations<'_>>,
@@ -1101,7 +1102,7 @@ impl BreakpointRestarter {
         let mut state = solver.state_mut();
         cross_corner(&mut state, t_next);
         state.set_consistent(problem, &mut self.root_solver)?;
-        // set_consistent skips a pure ODE, leaving `dy` at the pre-discontinuity slope.
+        // set_consistent skips a pure ODE (diffsol#481), leaving `dy` at the old branch's slope.
         if let Some(mass) = &problem.eqn.prepared.ode_mass {
             problem.eqn.rhs().call_inplace(state.y, *state.t, state.dy);
             mass.solve_in_place(lane_mut(state.dy));
@@ -1120,7 +1121,7 @@ impl BreakpointRestarter {
         let problem = solver.problem();
         if let Some((mut state, augmented_eqn)) = solver.state_and_augmented_eqn_mut() {
             state.set_consistent_augmented(problem, augmented_eqn, &mut self.sens_solver)?;
-            // A pure ODE's `ds` comes back as `f_y s + f_p`, without `M⁻¹`.
+            // A pure ODE's `ds` comes back as `f_y s + f_p`, without `M⁻¹` (diffsol#480).
             if let Some(mass) = &problem.eqn.prepared.ode_mass {
                 mass.solve_lanes_in_place(state.ds);
             }
@@ -1130,12 +1131,44 @@ impl BreakpointRestarter {
 }
 
 /// Pick a fresh first-order step size from `state`'s `y` and `dy`, as diffsol does after its
-/// own IC solve.
+/// own IC solve, but solving the trial slope against a pure ODE's `M` too (diffsol#480).
 fn reset_step_size(
     problem: &OdeSolverProblem<Equations<'_>>,
     state: &mut StateRefMut<'_, FaerVec<f64>>,
 ) {
-    state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1);
+    match &problem.eqn.prepared.ode_mass {
+        Some(mass) if !matches!(mass, OdeMass::Identity) => {
+            *state.h = mass_scaled_step_size(problem, state, mass);
+        },
+        _ => state.set_step_size(problem.h0, &problem.atol, problem.rtol, &problem.eqn, 1),
+    }
+}
+
+/// diffsol's forward first-order step size (Hairer, Nørsett and Wanner, II.4.2), with `M⁻¹`
+/// on its trial slope as on `dy`.
+fn mass_scaled_step_size(
+    problem: &OdeSolverProblem<Equations<'_>>,
+    state: &StateRefMut<'_, FaerVec<f64>>,
+    mass: &OdeMass,
+) -> f64 {
+    let (y0, dy0) = (&*state.y, &*state.dy);
+    let norm = |v: &FaerVec<f64>| v.squared_norm(y0, &problem.atol, problem.rtol).sqrt();
+    let (d0, d1) = (norm(y0), norm(dy0));
+    let h0 = if d0 < 1e-5 || d1 < 1e-5 {
+        1e-6
+    } else {
+        0.01 * d0 / d1
+    };
+    let y1 = dy0.clone() * scale(h0) + y0;
+    let mut dy1 = problem.eqn.rhs().call(&y1, *state.t + h0);
+    mass.solve_lanes_in_place(&mut dy1);
+    let max_d = d1.max(norm(&(dy1 - dy0)) / h0);
+    let h1 = if max_d < 1e-15 {
+        (h0 * 1e-3).max(1e-6)
+    } else {
+        (0.01 / max_d).sqrt()
+    };
+    (100.0 * h0).min(h1)
 }
 
 /// `dy` at `state` made consistent, or `None` to keep the interpolated slope.
@@ -1286,13 +1319,14 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
             solver.set_stop_time(t_eval[last])?;
             loop {
                 let reason = solver.step()?;
-                let drain_until = match reason {
+                // A column on a root is filed once, as the root's own column below.
+                let reached = |t: f64| match reason {
                     OdeSolverStopReason::InternalTimestep | OdeSolverStopReason::TstopReached => {
-                        solver.state().t
+                        t <= solver.state().t
                     },
-                    OdeSolverStopReason::RootFound(t_root, _) => t_root,
+                    OdeSolverStopReason::RootFound(t_root, _) => t < t_root,
                 };
-                while col <= last && t_eval[col] <= drain_until {
+                while col <= last && reached(t_eval[col]) {
                     recorder.record(solver, ColumnSource::Interpolated(t_eval[col]))?;
                     col += 1;
                 }
@@ -2738,7 +2772,7 @@ mod tests {
             panic!("expected event termination");
         };
         assert!((t_event - 2.5f64.ln()).abs() < 5e-9, "t_event = {t_event}");
-        let drained = t_eval.iter().filter(|&&t| t <= t_event).count();
+        let drained = t_eval.iter().filter(|&&t| t < t_event).count();
         assert_eq!(
             r.t.len(),
             drained + 1,
@@ -2753,6 +2787,31 @@ mod tests {
         assert!((y_root - 0.4).abs() < 5e-14, "y at the root={y_root}");
         let y_event = r.y_event.expect("y_event missing");
         assert!((y_event[0] - 0.4).abs() < 5e-14, "y_event={}", y_event[0]);
+    }
+
+    #[test]
+    fn a_root_on_a_grid_time_files_one_column() {
+        let prepared = build_decay_param_output_event();
+        let set = InputSet::new(&[1.0], &[1.0]);
+        let first = prepared
+            .solve(SolveRequest::new(&[0.0, 2.0]), set)
+            .expect("solve failed");
+        let Termination::Event { t: t_root, .. } = first.termination else {
+            panic!("expected event termination");
+        };
+        // Interior grid times are only interpolated, so the same steps find the same root.
+        let t_eval = [0.0, 0.5, t_root, 1.5, 2.0];
+        let plain = SolveRequest::new(&t_eval);
+
+        for request in [plain, plain.with_outputs()] {
+            let r = prepared.solve(request, set).expect("solve failed");
+
+            let Termination::Event { t, .. } = r.termination else {
+                panic!("expected event termination, {request:?}");
+            };
+            assert_eq!(t, t_root, "{request:?}");
+            assert_eq!(r.t, [0.0, 0.5, t_root], "{request:?}");
+        }
     }
 
     #[test]
@@ -3254,6 +3313,57 @@ mod tests {
             indices: vec![0, 1, 1],
             data: vec![2.0, 1.0, 1.0],
             shape: Shape::matrix(2, 2),
+        }
+    }
+
+    /// `dy/dt = -a M⁻¹ y` on two states with an identity mass, given `M⁻¹`.
+    fn explicit_twin(inverse: CsrData) -> CompiledModel {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let a = input(&mut arena, "a", 0, 0, 1);
+        let neg = arena.alloc(Node::Scalar(-1.0));
+        let neg_a = arena.alloc(Node::Mul(neg, a));
+        let inverse = arena.alloc(Node::SparseMatrix(Box::new(inverse)));
+        let inverse_y = arena.alloc(Node::MatMul(inverse, y));
+        let rhs = arena.alloc(Node::Mul(neg_a, inverse_y));
+        compile(&arena, rhs, identity_mass_matrix(2), 2, 1)
+    }
+
+    #[test]
+    fn a_pure_ode_with_a_mass_picks_the_first_step_of_its_explicit_twin() {
+        // Comparing M⁻¹f(y0) against an unscaled f(y1), the diagonal M stepped 8x too short.
+        let diagonal_inverse = CsrData {
+            indptr: vec![0, 1, 2],
+            indices: vec![0, 1],
+            data: vec![0.5, 0.25],
+            shape: Shape::matrix(2, 2),
+        };
+        let general_inverse = CsrData {
+            indptr: vec![0, 2, 3],
+            indices: vec![0, 1, 1],
+            data: vec![0.5, -0.5, 1.0],
+            shape: Shape::matrix(2, 2),
+        };
+        let first_step = |model: CompiledModel| {
+            let prepared = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-8, 1e-8]))
+                .expect("prepare");
+            let set = InputSet::new(&[1.0, 2.0], &[1.0]);
+            let problem = prepared.build_problem(set, 0.0, false).expect("build");
+            let mut state = problem.bdf_state::<SparseLu>().expect("state");
+            prepared.seed_ode_slopes(&problem, &mut state.as_mut(), false);
+            state.as_ref().h
+        };
+
+        for (name, mass, inverse) in [
+            ("diagonal", diagonal_mass(), diagonal_inverse),
+            ("general", general_mass(), general_inverse),
+        ] {
+            let got = first_step(ode_with_mass_and_sens(mass));
+            let want = first_step(explicit_twin(inverse));
+            assert!(
+                (got - want).abs() <= 1e-14 * want,
+                "{name} M: {got} vs {want}"
+            );
         }
     }
 
