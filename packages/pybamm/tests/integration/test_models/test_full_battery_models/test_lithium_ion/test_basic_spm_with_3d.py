@@ -3,27 +3,6 @@ import numpy as np
 import pybamm
 from pybamm.meshes.unstructured_submesh import UnstructuredMeshGenerator
 
-# The model names its faces by axis extreme; the unstructured box mesh names
-# them by side.
-_BOX_FACE_NAMES = {
-    "left": "x_min",
-    "right": "x_max",
-    "front": "y_min",
-    "back": "y_max",
-    "bottom": "z_min",
-    "top": "z_max",
-}
-
-
-class _AxisNamedBoxMesh(UnstructuredMeshGenerator):
-    def __call__(self, lims, npts):
-        submesh = super().__call__(lims, npts)
-        submesh.boundary_faces = {
-            _BOX_FACE_NAMES.get(tag, tag): faces
-            for tag, faces in submesh.boundary_faces.items()
-        }
-        return submesh
-
 
 class TestBasicSPMWith3DThermal:
     def test_spm_3d_finite_volume_spatially_varying_ambient_pouch(self):
@@ -47,7 +26,7 @@ class TestBasicSPMWith3DThermal:
             }
         )
         submesh_types = dict(model.default_submesh_types)
-        submesh_types["cell"] = _AxisNamedBoxMesh()
+        submesh_types["cell"] = UnstructuredMeshGenerator()
         spatial_methods = dict(model.default_spatial_methods)
         spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
         var_pts = dict(model.default_var_pts)
@@ -236,21 +215,9 @@ class TestBasicSPMWith3DThermal:
                 lumped_final_voltage, three_d_final_voltage, rtol=0.01
             )
 
-    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_pouch(self, monkeypatch):
-        from pybamm.meshes.unstructured_submesh import UnstructuredMeshGenerator
-
+    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_pouch(self):
         options = {"cell geometry": "pouch", "dimensionality": 3}
-        # The cooling BC's spatially varying T_amb does not discretise on this
-        # mesh yet; use a time-only T_amb (Marquis2019's is uniform anyway).
-        with monkeypatch.context() as patch:
-            patch.setattr(
-                pybamm.ThermalParameters,
-                "T_amb",
-                lambda self, y, z, t: pybamm.FunctionParameter(
-                    "Ambient temperature [K]", {"Time [s]": t}
-                ),
-            )
-            finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+        finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
         finite_element = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
 
         # Cool only y_min ("Back") and z_max ("Top"), so a face placed on the
