@@ -313,6 +313,58 @@ class TestNeumannSignConvention:
         result = method.laplacian(variable, u, bcs)
         np.testing.assert_allclose(result.evaluate(), 0, atol=1e-10)
 
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_axis_extreme_names_use_outward_normal_3d(self, axis):
+        # x_min ... z_max select the box buckets but, not being axis side
+        # names, take outward-normal values: u = coordinate needs -1 on *_min.
+        mesh = _make_hex_mesh(3, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        u = pybamm.Vector(mesh.cell_centroids[:, axis], domain="test")
+        bcs = {variable: {}}
+        for k, name in enumerate("xyz"):
+            value = 1 if k == axis else 0
+            bcs[variable][f"{name}_min"] = (pybamm.Scalar(-value), "Neumann")
+            bcs[variable][f"{name}_max"] = (pybamm.Scalar(value), "Neumann")
+        result = method.laplacian(variable, u, bcs)
+        np.testing.assert_allclose(result.evaluate(), 0, atol=1e-10)
+
+    def test_axis_extreme_names_not_aliased_in_2d(self):
+        mesh = _make_quad_mesh(4, 4)
+        method = _method_with_mesh(mesh)
+        with pytest.raises(pybamm.DiscretisationError, match="'x_min'"):
+            method._boundary_faces_for_side(mesh, "x_min")
+
+    def test_alias_and_box_tag_on_same_faces_raise(self):
+        mesh = _make_hex_mesh(3, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        u = pybamm.StateVector(slice(0, mesh.npts), domains={"primary": ["test"]})
+        bc = (pybamm.Scalar(1), "Neumann")
+        bcs = {variable: {"left": bc, "x_min": bc}}
+        match = r"'left' and 'x_min' both apply to the faces tagged 'left'"
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.laplacian(variable, u, bcs)
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.gradient(variable, u, bcs)
+        with pytest.raises(pybamm.DiscretisationError, match=match):
+            method.div_D_grad(
+                pybamm.Variable("div", domain="test"),
+                variable,
+                pybamm.Scalar(1),
+                u,
+                bcs,
+            )
+
+    def test_existing_tag_takes_precedence_over_alias(self):
+        mesh = _make_hex_mesh(3, 3, 3)
+        mesh.boundary_faces["x_min"] = mesh.boundary_faces["top"]
+        method = _method_with_mesh(mesh)
+        np.testing.assert_array_equal(
+            method._boundary_faces_for_side(mesh, "x_min"),
+            mesh.boundary_faces["top"],
+        )
+
 
 # ======================================================================
 # Tests: operator caching
@@ -1888,6 +1940,29 @@ class TestFiniteVolumeUnstructuredBehavior:
             )
             is None
         )
+
+    def test_internal_bcs_for_concatenation_axis_extreme_names(self):
+        left = _make_3d_mesh(1, 1, 1, x_range=(0, 0.5))
+        right = _make_3d_mesh(1, 1, 1, x_range=(0.5, 1))
+        method = FiniteVolumeUnstructured()
+        method._compute_pair_interface(left, right, "left", "right")
+        method._mesh = _MeshMap({("left",): left, ("right",): right})
+        children = [
+            pybamm.Variable("left temperature", domain="left"),
+            pybamm.Variable("right temperature", domain="right"),
+        ]
+
+        class Disc:
+            def process_symbol(self, child):
+                size = method.mesh[child.domain].npts
+                return pybamm.Vector(np.ones(size), domains=child.domains)
+
+        bc = (pybamm.Scalar(0), "Neumann")
+        result = method.set_internal_bcs_for_concat(
+            Disc(), children[0], children, {"x_min": bc, "x_max": bc}
+        )
+        assert result[children[0]]["x_min"] == bc
+        assert result[children[1]]["x_max"] == bc
 
     def test_concatenation_preserves_domain_order(self):
         left = _make_2d_mesh(1, 1, x_range=(0, 0.5))
