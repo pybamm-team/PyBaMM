@@ -1063,7 +1063,7 @@ class TestProcessedVariableComputed:
 
     def test_unstructured_output_variable_is_not_quick_plotted(self):
         name = "Negative current collector potential [V]"
-        solution = _solve("SPMe 2+1D FVM", output_variables=(name,))
+        solution = _solve("SPMe 2+1D", output_variables=(name,))
         with pytest.raises(NotImplementedError, match="output variables"):
             pybamm.QuickPlot(solution, [name])
 
