@@ -340,7 +340,6 @@ class TestCompareOutputsTwoPhase:
         # thermal properties are per layer, but the set only has per-phase densities
         parameter_values.update(
             {"Negative electrode density [kg.m-3]": 1657.0},
-            check_already_exists=False,
         )
         # the shipped graphite OCP is a cubic Interpolant, whose derivative cannot
         # yet be converted for the solver, so use the analytic Chen2020 fit

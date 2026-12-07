@@ -7,7 +7,6 @@ from scipy.interpolate import CubicHermiteSpline
 
 import pybamm
 import tests
-from pybamm.solvers.processed_variable import ProcessedVariable0D
 
 _hermite_args = [True, False]
 
@@ -2314,36 +2313,14 @@ class TestProcessedVariable:
         solution = pybamm.Solution(t_sol, y_sol, pybamm.BaseModel(), {})
         return var, to_casadi(var, y_sol), solution
 
-    @pytest.mark.parametrize(
-        "constructor",
-        [pybamm.ProcessedVariable, ProcessedVariable0D, pybamm.process_variable],
-    )
-    def test_base_variables_casadi_keyword_is_deprecated(self, constructor):
+    def test_base_variables_casadi_is_removed(self):
         var, var_casadi, solution = self._scalar_variable()
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            processed_var = constructor(
+        with pytest.raises(TypeError, match=r"base_variables_casadi"):
+            pybamm.ProcessedVariable(
                 "test", [var], base_variables_casadi=[var_casadi], solution=solution
             )
-        assert processed_var._observer.leaves == [var_casadi]
-
-    def test_base_variables_casadi_keyword_cannot_repeat_the_observer(self):
-        var, var_casadi, solution = self._scalar_variable()
-        with pytest.raises(TypeError, match=r"once"):
-            pybamm.ProcessedVariable(
-                "test",
-                [var],
-                [var_casadi],
-                base_variables_casadi=[var_casadi],
-                solution=solution,
-            )
-
-    def test_base_variables_casadi_attribute_is_deprecated(self):
-        var, var_casadi, solution = self._scalar_variable()
         processed_var = pybamm.process_variable("test", [var], [var_casadi], solution)
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            assert processed_var.base_variables_casadi == [var_casadi]
-        with pytest.raises(AttributeError):
-            processed_var.base_variables_casadi = [var_casadi]
+        assert not hasattr(processed_var, "base_variables_casadi")
 
 
 class TestProcessedVariableUnstructuredFVM:

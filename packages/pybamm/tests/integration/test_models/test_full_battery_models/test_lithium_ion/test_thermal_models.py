@@ -303,7 +303,6 @@ class TestThermal:
         chen2020 = pybamm.ParameterValues("Chen2020")
         parameter_values.update(
             {k: chen2020[k] for k in chen2020 if k not in parameter_values},
-            check_already_exists=False,
         )
         if model is pybamm.lithium_ion.MPM:
             parameter_values = pybamm.get_size_distribution_parameters(parameter_values)
@@ -399,7 +398,6 @@ class TestThermal:
                         diffusivity * 2
                     ),
                 },
-                check_already_exists=False,
             )
             particles = [
                 ("negative", ""),

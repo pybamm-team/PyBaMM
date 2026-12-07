@@ -1,5 +1,4 @@
 import functools
-import warnings
 
 import numpy as np
 
@@ -8,30 +7,6 @@ from pybamm.solvers.grid_interpolation import RectilinearGrid
 from pybamm.solvers.variable_observer import as_observer
 
 from .base_processed_variable import BaseProcessedVariable
-
-
-def _deprecated_leaves_keyword(init):
-    """Accept the deprecated ``base_variables_casadi`` keyword as ``observer``."""
-
-    @functools.wraps(init)
-    def wrapper(self, *args, **kwargs):
-        if "base_variables_casadi" in kwargs:
-            if "observer" in kwargs or len(args) > 2:
-                raise TypeError(
-                    "Pass the CasADi functions once, as `observer` (not also as "
-                    "`base_variables_casadi`)."
-                )
-            warnings.warn(
-                "The `base_variables_casadi` argument is deprecated and will be "
-                "removed in a future release; pass the CasADi functions as "
-                "`observer` instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs["observer"] = kwargs.pop("base_variables_casadi")
-        return init(self, *args, **kwargs)
-
-    return wrapper
 
 
 class ProcessedVariable(BaseProcessedVariable):
@@ -54,15 +29,13 @@ class ProcessedVariable(BaseProcessedVariable):
     observer : :class:`pybamm.solvers.variable_observer.VariableObserver`
         Evaluates the variable's per-sub-solution leaves. A bare list of
         :class:`casadi.Function` is accepted and wrapped in a
-        :class:`CasadiObserver`, one function per sub-solution. Passing it as
-        ``base_variables_casadi`` is deprecated.
+        :class:`CasadiObserver`, one function per sub-solution.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
         Not none if the variable is to be time-integrated (default is None)
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -126,17 +99,6 @@ class ProcessedVariable(BaseProcessedVariable):
         # A variable pickled by 26.10 or earlier may hold an unused xarray cache
         state.pop("_xr_array_raw", None)
         self.__dict__.update(state)
-
-    @property
-    def base_variables_casadi(self):
-        """The per-sub-solution CasADi functions (deprecated)."""
-        warnings.warn(
-            "`ProcessedVariable.base_variables_casadi` is deprecated and will be "
-            "removed in a future release; evaluate the variable by calling it.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._observer.leaves
 
     def initialise(self):
         if self.entries_raw_initialized:
@@ -487,7 +449,6 @@ class ProcessedVariable(BaseProcessedVariable):
 
 
 class ProcessedVariable0D(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -550,7 +511,6 @@ class ProcessedVariable1D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -636,7 +596,6 @@ class ProcessedVariable2D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -783,7 +742,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -830,7 +788,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
 
 
 class ProcessedVariable2DFVM(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -904,7 +861,6 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     on cell centroids; query it at arbitrary points with ``pv(t, x=, y=, z=)``.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1089,7 +1045,6 @@ class ProcessedVariableVectorFieldUnstructuredFVM:
     data.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1192,7 +1147,6 @@ class ProcessedVariable3D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1388,7 +1342,6 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1483,7 +1436,6 @@ class ProcessedVariableUnstructured(ProcessedVariable):
         If provided, the processed variable will handle time integration using this object.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
