@@ -9,19 +9,9 @@ from .base_electrolyte_conductivity import BaseElectrolyteConductivity
 
 
 class Composite(BaseElectrolyteConductivity):
-    """
-    Composite model for conservation of charge in the electrolyte, from
-    :footcite:t:`BrosaPlanella2021`. The electrolyte potential is
-
-    .. math::
-        \\phi_\\mathrm{e} = \\phi_\\mathrm{e}|_{x = 0}
-        + \\int_0^x \\chi \\frac{R T}{F}
-            \\frac{\\partial \\log c_\\mathrm{e}}{\\partial s} \\, \\mathrm{d} s
-        - \\int_0^x \\frac{i_\\mathrm{e}}{\\kappa_\\mathrm{e} \\mathcal{B}}
-            \\, \\mathrm{d} s,
-
-    with the electrolyte current of a uniform reaction and the electrolyte
-    properties evaluated at the local concentration and temperature.
+    """Composite model for conservation of charge in the electrolyte employing the
+    Stefan-Maxwell constitutive equations, integrated with the electrolyte current
+    of a uniform reaction as in :footcite:t:`BrosaPlanella2021`.
 
     Parameters
     ----------
