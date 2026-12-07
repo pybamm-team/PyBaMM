@@ -1623,11 +1623,13 @@ def _locate_tabs(tabs, spatial_vars, edges):
     lower = np.array([e[0] for e in edges])
     upper = np.array([e[-1] for e in edges])
     tol = 1e-10 * np.max(upper - lower)
+    # a centre this close to a side, either side, is taken to be on it
+    edge_tol = 1e-6 * np.max(upper - lower)
     located = []
     for name, tab in tabs.items():
         centre = np.array([float(tab[f"{var.name}_centre"]) for var in spatial_vars])
-        on_lower = np.isclose(centre, lower, atol=tol)
-        on_upper = np.isclose(centre, upper, atol=tol)
+        on_lower = np.isclose(centre, lower, rtol=0, atol=edge_tol)
+        on_upper = np.isclose(centre, upper, rtol=0, atol=edge_tol)
         if (on_lower | on_upper).sum() != 1:
             raise pybamm.GeometryError(
                 f"{name} tab centre {centre} is not on exactly one edge of the box"

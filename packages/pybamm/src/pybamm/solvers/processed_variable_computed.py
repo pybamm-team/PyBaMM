@@ -106,6 +106,10 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         base_var = self.base_variables[0]
         secondary = getattr(base_var, "secondary_mesh", None)
         tertiary = getattr(base_var, "tertiary_mesh", None)
+        if isinstance(base_var, pybamm.VectorField):
+            raise NotImplementedError(
+                "Vector fields are not yet supported as output variables."
+            )
         if isinstance(tertiary, pybamm.UnstructuredSubMesh):
             raise NotImplementedError(
                 "Post-processing variables whose tertiary domain is on an "

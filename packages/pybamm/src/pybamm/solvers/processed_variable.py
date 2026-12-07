@@ -1030,17 +1030,6 @@ class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM
         shape = (self.mesh.npts, len(self.primary_pts), len(t))
         return np.swapaxes(entries.reshape(shape), 0, 1)
 
-    def __call__(
-        self, t=None, x=None, r=None, y=None, z=None, R=None, fill_value=np.nan
-    ):
-        data_at_t = self._data_at_time(t)
-        scalar_t = t is not None and np.ndim(t) == 0
-        result = self._grid().interpolate(
-            data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
-        )
-        # scalar t drops the time axis; array-valued t (any length) keeps it
-        return result[..., 0] if scalar_t else result
-
 
 class ProcessedVariableVectorFieldUnstructuredFVM:
     """

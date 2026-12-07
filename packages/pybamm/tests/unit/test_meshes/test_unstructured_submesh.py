@@ -743,11 +743,14 @@ class TestUnstructuredMeshGenerator:
             np.arange(mesh._boundary_face_start, len(mesh.face_owner)),
         )
 
-    def test_tab_centre_within_tolerance_of_the_edge(self):
-        tabs = {"negative": {"y_centre": 0.5, "z_centre": 1 - 1e-7, "width": 0.3}}
+    @pytest.mark.parametrize("z_centre", [1 - 1e-7, 1e-7])
+    def test_tab_centre_within_tolerance_of_the_edge(self, z_centre):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": z_centre, "width": 0.3}}
         mesh = self._current_collector(tabs, 4)
+        faces = mesh.boundary_faces["negative tab"]
+        np.testing.assert_allclose(mesh.face_areas[faces].sum(), 0.3)
         np.testing.assert_allclose(
-            mesh.face_areas[mesh.boundary_faces["negative tab"]].sum(), 0.3
+            mesh.face_centroids[faces, 1], round(z_centre), atol=1e-12
         )
 
     def test_zero_width_tab_raises(self):
