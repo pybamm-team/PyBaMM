@@ -53,6 +53,24 @@ class _ExtraParamsGenerator(pybamm.MeshGenerator):
         return {"label": self.label}
 
 
+class _CoordSysParamsMixin:
+    """Mixin that supplies generator_params for an UnstructuredMeshGenerator."""
+
+    def generator_params(self):
+        return {"coord_sys": self.coord_sys, "element_type": self._element_type}
+
+
+class _MixinParamsGenerator(_CoordSysParamsMixin, pybamm.UnstructuredMeshGenerator):
+    """Generator that takes generator_params from a mixin ahead of its base."""
+
+
+class _BaseInitWithParamsGenerator(pybamm.MeshGenerator):
+    """Generator that keeps MeshGenerator.__init__ but returns params."""
+
+    def generator_params(self):
+        return {"spacing": 2}
+
+
 class _NeedsArgumentModel(pybamm.BaseModel):
     """Model that cannot be built without an argument."""
 
@@ -2373,7 +2391,8 @@ class TestSubmeshTypesSerialization:
                 self.spacing = spacing
 
         with pytest.raises(
-            pybamm.SerialisationError, match=r"inherits generator_params"
+            pybamm.SerialisationError,
+            match=r"takes __init__ from .* but generator_params from",
         ):
             Serialise.serialise_submesh_types({"cell": CustomGenerator(2)})
         with pytest.raises(
@@ -2387,9 +2406,28 @@ class TestSubmeshTypesSerialization:
                 super().__init__("pouch", h=h)
 
         with pytest.raises(
-            pybamm.SerialisationError, match=r"inherits generator_params"
+            pybamm.SerialisationError,
+            match=r"takes __init__ from .* but generator_params from",
         ):
             Serialise.serialise_submesh_types({"cell": PouchGenerator(0.2)})
+
+    def test_generator_params_from_mixin_ahead_of_init_round_trips(self):
+        restored = self._round_trip_generator(
+            _MixinParamsGenerator(element_type="quad")
+        )
+        assert type(restored) is _MixinParamsGenerator
+        assert restored.generator_params() == {
+            "coord_sys": "cartesian",
+            "element_type": "quad",
+        }
+
+    def test_generator_params_unusable_by_base_init_refuse_to_serialise(self):
+        with pytest.raises(
+            pybamm.SerialisationError, match=r"uses MeshGenerator\.__init__"
+        ):
+            Serialise.serialise_submesh_types(
+                {"cell": _BaseInitWithParamsGenerator(pybamm.Uniform1DSubMesh)}
+            )
 
     def test_load_rejects_generator_class_that_is_not_a_mesh_generator(self):
         item = Serialise.serialise_submesh_item(
