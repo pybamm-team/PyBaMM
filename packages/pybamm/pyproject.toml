@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.13.0,<0.14.0",
+    "pybammsolvers>=0.14.0,<0.15.0",
     "black",
     "numpy>=2.0.0",
     "packaging>=26.4",
@@ -128,6 +128,8 @@ dev = [
     "hatchling>=1.32.0",
     # `mypy.stubtest` of pybamm/rust/_core.pyi
     "mypy>=1.14",
+    # check_comment_slop.py's unit tests import it; pinned as in .pre-commit-config.yaml.
+    "comment-slop==0.3.0",
 ]
 
 [project.entry-points."pybamm_parameter_sets"]
