@@ -1555,15 +1555,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             )
         else:
             face_indices = self._boundary_faces_for_side(submesh, region)
-        n = submesh.npts
-
-        owners = submesh.face_owner[face_indices]
-        face_areas = submesh.face_areas[face_indices]
-
-        row = np.zeros(n)
-        np.add.at(row, owners, face_areas)
-        mat = csr_matrix(row.reshape(1, -1))
-        mat = self._block_diagonal(mat, repeats)
+        face_values = self._boundary_face_value_matrix(
+            submesh, face_indices, self._value_order(child)
+        )
+        row = csr_matrix(submesh.face_areas[face_indices].reshape(1, -1)) @ face_values
+        mat = self._block_diagonal(row, repeats)
 
         return pybamm.Matrix(mat) @ discretised_child
 
@@ -1579,8 +1575,10 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     }
 
     def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
-        """Owner-cell values on a boundary side (zeroth-order boundary
-        value); corner sides return the single closest boundary cell."""
+        """Values at the face centroids of a boundary side, extrapolated from
+        the owner cells to the order set by ``symbol.order`` or the
+        ``extrapolation`` option (see :meth:`_boundary_face_value_matrix`);
+        corner sides use the boundary cell closest to the corner."""
         if isinstance(symbol, pybamm.BoundaryGradient):
             raise NotImplementedError(
                 "BoundaryGradient is not implemented for unstructured meshes; "
@@ -1594,16 +1592,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         if side in self._CORNER_SIDES:
             return self._corner_boundary_value(
-                submesh, n, repeats, side, discretised_child
+                submesh, n, repeats, side, discretised_child, self._value_order(symbol)
             )
 
         face_indices = self._boundary_faces_for_side(submesh, side)
-        n_bnd = len(face_indices)
-        owners = submesh.face_owner[face_indices]
-
-        sub_matrix = csr_matrix(
-            (np.ones(n_bnd), (np.arange(n_bnd), owners)),
-            shape=(n_bnd, n),
+        sub_matrix = self._boundary_face_value_matrix(
+            submesh, face_indices, self._value_order(symbol)
         )
 
         mat = self._block_diagonal(sub_matrix, repeats)
@@ -1613,12 +1607,124 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         out = out.without_domains()
         return out
 
-    def _corner_boundary_value(self, submesh, n, repeats, side, discretised_child):
+    _VALUE_ORDERS = ("constant", "linear")
+
+    def _value_order(self, symbol):
+        """Extrapolation order of a boundary value: ``symbol.order`` if set,
+        otherwise the ``extrapolation`` option.
+
+        Raises
+        ------
+        pybamm.OptionError
+            For an order other than ``"constant"`` or ``"linear"``.
+        """
+        order = (
+            getattr(symbol, "order", None)
+            or self.options["extrapolation"]["order"]["value"]
+        )
+        if order not in self._VALUE_ORDERS:
+            raise pybamm.OptionError(
+                f"Boundary value extrapolation order must be one of "
+                f"{self._VALUE_ORDERS} on unstructured meshes, not {order!r}"
+            )
+        return order
+
+    def _boundary_face_value_matrix(self, submesh, faces, order):
+        """Cached sparse matrix mapping cell values to values at the
+        centroids of the boundary ``faces``.
+
+        ``"constant"`` takes the owner-cell value.  ``"linear"`` adds
+        ``grad(u)_owner · (x_face - x_owner)``, with the owner gradient
+        fitted by inverse-distance-squared weighted least squares to every
+        cell sharing a vertex with it.  The vertex stencil surrounds a
+        boundary cell on all interior sides, where face neighbours alone are
+        one-sided and leave the fit first-order on simplices.  Boundary
+        conditions are not used, so the result depends only on the field.
+
+        Parameters
+        ----------
+        submesh : UnstructuredSubMesh
+        faces : numpy.ndarray
+            Boundary face indices.
+        order : str
+            ``"constant"`` or ``"linear"``.
+
+        Returns
+        -------
+        scipy.sparse.csr_matrix
+            Shape ``(len(faces), submesh.npts)``.
+        """
+        cache = self._operator_cache(submesh)
+        key = ("boundary_face_values", order, faces.tobytes())
+        if key in cache:
+            return cache[key]
+        n = submesh.npts
+        n_faces = len(faces)
+        owners = submesh.face_owner[faces]
+        values = csr_matrix(
+            (np.ones(n_faces), (np.arange(n_faces), owners)), shape=(n_faces, n)
+        )
+        if order == "linear":
+            gradients = self._vertex_gradient_matrices(submesh, owners)
+            offsets = submesh.face_centroids[faces] - submesh.cell_centroids[owners]
+            for k, gradient in enumerate(gradients):
+                values = values + diags(offsets[:, k]) @ gradient
+        cache[key] = csr_matrix(values)
+        return cache[key]
+
+    @staticmethod
+    def _vertex_gradient_matrices(submesh, cells):
+        """Least-squares gradient of ``cells`` from their vertex neighbours.
+
+        Returns ``d`` sparse matrices of shape ``(len(cells), npts)``; row
+        ``r`` of matrix ``k`` maps cell values to gradient component ``k`` of
+        ``cells[r]``.  The fit is exact on linear fields and uses the
+        pseudo-inverse where neighbours do not span the space.
+        """
+        n = submesh.npts
+        d = submesh.dimension
+        elements = np.asarray(submesh.elements)
+        incidence = csr_matrix(
+            (
+                np.ones(elements.size),
+                (np.repeat(np.arange(n), elements.shape[1]), elements.ravel()),
+            ),
+            shape=(n, len(submesh.vertices)),
+        )
+        neighbours = (incidence[cells] @ incidence.T).tocoo()
+        row, col = neighbours.row, neighbours.col
+        keep = col != cells[row]
+        row, col = row[keep], col[keep]
+
+        centroids = submesh.cell_centroids
+        delta = centroids[col] - centroids[cells[row]]
+        weights = 1.0 / np.einsum("pi,pi->p", delta, delta)
+        normal = np.zeros((len(cells), d, d))
+        np.add.at(
+            normal, row, weights[:, None, None] * delta[:, :, None] * delta[:, None, :]
+        )
+        coeff = np.einsum(
+            "pij,pj->pi", np.linalg.pinv(normal)[row], weights[:, None] * delta
+        )
+
+        shape = (len(cells), n)
+        matrices = []
+        for k in range(d):
+            to_neighbours = csr_matrix((coeff[:, k], (row, col)), shape=shape)
+            own = np.bincount(row, weights=coeff[:, k], minlength=len(cells))
+            to_self = csr_matrix((own, (np.arange(len(cells)), cells)), shape=shape)
+            matrices.append(to_neighbours - to_self)
+        return matrices
+
+    def _corner_boundary_value(
+        self, submesh, n, repeats, side, discretised_child, order="constant"
+    ):
         """Extract the value from the boundary cell closest to a corner of
         the (x, z) bounding box.
 
-        Zeroth-order (cell value) regardless of the ``extrapolation`` option.
-        Candidates are restricted to cells owning boundary faces on the two
+        ``"constant"`` takes the cell value. ``"linear"`` instead extrapolates to
+        the face of the left/right side closest to the corner, as
+        :meth:`boundary_value_or_flux` does for that side. Candidates are restricted to cells owning boundary faces on the two
         named sides, so interior cells of non-convex domains are never
         picked; in 3D, ties across y pick the lowest cell index.
         """
@@ -1646,10 +1752,19 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         dists = (x_coords - target_x) ** 2 + (z_coords - target_z) ** 2
         cell_idx = int(candidates[np.argmin(dists)])
 
-        sub_matrix = csr_matrix(
-            (np.ones(1), (np.zeros(1, dtype=int), [cell_idx])),
-            shape=(1, n),
-        )
+        lr_faces = submesh.boundary_faces.get(lr_side)
+        if order == "linear" and lr_faces is not None and len(lr_faces):
+            face_z = submesh.face_centroids[lr_faces, -1]
+            corner_z = face_z.max() if tb_side == "top" else face_z.min()
+            face = lr_faces[np.argmin(np.abs(face_z - corner_z))]
+            sub_matrix = self._boundary_face_value_matrix(
+                submesh, np.array([face]), order
+            )
+        else:
+            sub_matrix = csr_matrix(
+                (np.ones(1), (np.zeros(1, dtype=int), [cell_idx])),
+                shape=(1, n),
+            )
         mat = self._block_diagonal(sub_matrix, repeats)
         out = pybamm.Matrix(mat) @ discretised_child
         out = out.without_domains()

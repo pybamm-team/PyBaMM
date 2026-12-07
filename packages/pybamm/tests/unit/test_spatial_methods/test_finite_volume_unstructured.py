@@ -888,6 +888,164 @@ class TestBoundaryValue:
         np.testing.assert_allclose(right_centroids[:, 0], 1.0, atol=1e-14)
 
 
+def _boundary_value(method, mesh, values, side, order=None):
+    variable = pybamm.Variable("u", domain="test")
+    symbol = pybamm.BoundaryValue(variable, side, order=order)
+    vector = pybamm.Vector(values, domain="test")
+    return method.boundary_value_or_flux(symbol, vector).evaluate()[:, 0]
+
+
+class TestBoundaryValueExtrapolation:
+    @pytest.mark.parametrize(
+        "make_mesh",
+        [
+            lambda: _make_2d_mesh(4, 4),
+            lambda: _make_quad_mesh(4, 4),
+            lambda: _make_3d_mesh(3, 3, 3),
+            lambda: _make_hex_mesh(3, 3, 3),
+        ],
+        ids=["triangle", "quad", "tetrahedron", "hexahedron"],
+    )
+    def test_linear_is_exact_on_linear_fields(self, make_mesh):
+        mesh = make_mesh()
+        method = _method_with_mesh(mesh)
+        coefficients = np.array([2.0, -3.0, 0.5])[: mesh.dimension]
+
+        def field(points):
+            return 1.0 + points @ coefficients
+
+        values = field(mesh.cell_centroids)
+        variable = pybamm.Variable("u", domain="test")
+        vector = pybamm.Vector(values, domain="test")
+        for side, faces in mesh.boundary_faces.items():
+            exact = field(mesh.face_centroids[faces])
+            np.testing.assert_allclose(
+                _boundary_value(method, mesh, values, side), exact, atol=1e-10
+            )
+            integral = method.boundary_integral(variable, vector, side).evaluate()
+            np.testing.assert_allclose(
+                integral.item(), np.sum(mesh.face_areas[faces] * exact), atol=1e-10
+            )
+
+    @pytest.mark.parametrize(
+        "make_mesh",
+        [lambda: _make_2d_mesh(4, 4), lambda: _make_3d_mesh(3, 3, 3)],
+        ids=["triangle", "tetrahedron"],
+    )
+    @pytest.mark.parametrize(
+        "side", ["top-right", "top-left", "bottom-right", "bottom-left"]
+    )
+    def test_linear_corner_value_matches_side_for_field_in_x(self, make_mesh, side):
+        # A field varying only in x has the same value on the whole left/right side
+        mesh = make_mesh()
+        method = _method_with_mesh(mesh)
+        values = 1.0 + 2.0 * mesh.cell_centroids[:, 0]
+        variable = pybamm.Variable("u", domain="test")
+        vector = pybamm.Vector(values, domain="test")
+        lr_side = side.split("-")[1]
+        x_side = mesh.face_centroids[mesh.boundary_faces[lr_side], 0][0]
+        for order, expected in [("linear", 1.0 + 2.0 * x_side), ("constant", None)]:
+            symbol = pybamm.BoundaryValue(variable, side, order=order)
+            value = method.boundary_value_or_flux(symbol, vector).evaluate().item()
+            if expected is None:
+                assert value in values
+            else:
+                assert value == pytest.approx(expected, abs=1e-10)
+
+    def test_linear_converges_at_second_order(self):
+        def field(points):
+            return np.sin(2 * points[:, 0]) * np.exp(points[:, -1])
+
+        errors = {"constant": [], "linear": []}
+        for n in (8, 16, 32):
+            mesh = _make_2d_mesh(n, n)
+            method = _method_with_mesh(mesh)
+            exact = field(mesh.face_centroids[mesh.boundary_faces["right"]])
+            for order, order_errors in errors.items():
+                values = _boundary_value(
+                    method, mesh, field(mesh.cell_centroids), "right", order
+                )
+                order_errors.append(np.max(np.abs(values - exact)))
+        rates = {
+            order: np.log2(np.array(e[:-1]) / np.array(e[1:]))
+            for order, e in errors.items()
+        }
+        assert np.all(rates["constant"] < 1.3), rates
+        assert np.all(rates["linear"] > 1.8), rates
+
+    def test_option_sets_default_order(self):
+        mesh = _make_2d_mesh(4, 4)
+        method = _method_with_mesh(mesh)
+        method.options["extrapolation"]["order"]["value"] = "constant"
+        values = np.arange(mesh.npts, dtype=float)
+        faces = mesh.boundary_faces["left"]
+        np.testing.assert_array_equal(
+            _boundary_value(method, mesh, values, "left"),
+            values[mesh.face_owner[faces]],
+        )
+
+    def test_unsupported_order_raises(self):
+        mesh = _make_2d_mesh(2, 2)
+        method = _method_with_mesh(mesh)
+        with pytest.raises(pybamm.OptionError, match="'quadratic'"):
+            _boundary_value(method, mesh, np.zeros(mesh.npts), "left", "quadratic")
+
+    @pytest.mark.parametrize("order, min_rate", [("constant", 0.5), ("linear", 1.9)])
+    def test_robin_boundary_condition_convergence(self, order, min_rate):
+        """With a Robin condition the boundary value enters the equations, so
+        its order sets the convergence of the whole field."""
+        heat, transfer = 2.0, 1.0
+        slope = heat * (1 + transfer / 2) / (1 + transfer)
+        errors = []
+        for n in (8, 16, 32):
+            x = pybamm.SpatialVariable("x_n", domain=["negative electrode"])
+            z = pybamm.SpatialVariable(
+                "z_2d",
+                domain=["negative electrode"],
+                coord_sys="cartesian",
+                direction="tb",
+            )
+            geometry = {
+                "negative electrode": {x: {"min": 0, "max": 1}, z: {"min": 0, "max": 1}}
+            }
+            generator = pybamm.meshes.unstructured_submesh.UnstructuredMeshGenerator()
+            mesh = pybamm.Mesh(
+                geometry, {"negative electrode": generator}, {x: n, z: n}
+            )
+            method = FiniteVolumeUnstructured(
+                {"extrapolation": {"order": {"value": order}}}
+            )
+            disc = pybamm.Discretisation(mesh, {"negative electrode": method})
+            u = pybamm.Variable("u", domain="negative electrode")
+            model = pybamm.BaseModel()
+            model.algebraic = {u: pybamm.div(pybamm.grad(u)) + heat}
+            model.initial_conditions = {u: 0}
+            model.boundary_conditions = {
+                u: {
+                    "left": (pybamm.Scalar(0), "Dirichlet"),
+                    "right": (-transfer * pybamm.boundary_value(u, "right"), "Neumann"),
+                    "top": (pybamm.Scalar(0), "Neumann"),
+                    "bottom": (pybamm.Scalar(0), "Neumann"),
+                }
+            }
+            disc.process_model(model)
+            submesh = mesh["negative electrode"]
+            y = pybamm.StateVector(slice(0, submesh.npts))
+            zeros = np.zeros(submesh.npts)
+            residual = model.concatenated_algebraic
+            jacobian = sp_csr(residual.jac(y).evaluate(y=zeros))
+            solution = spsolve(jacobian.tocsc(), -residual.evaluate(y=zeros)[:, 0])
+            centres = submesh.cell_centroids[:, 0]
+            exact = -heat * centres**2 / 2 + slope * centres
+            errors.append(
+                np.sqrt(np.sum(submesh.cell_volumes * (solution - exact) ** 2))
+            )
+        rates = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
+        assert np.all(rates > min_rate), rates
+        if order == "constant":
+            assert np.all(rates < 1.0), rates
+
+
 # ======================================================================
 # Tests: Interface / internal_neumann_condition
 # ======================================================================
@@ -1655,7 +1813,7 @@ class TestFiniteVolumeUnstructuredBehavior:
         method = _method_with_mesh(mesh)
         variable = pybamm.Variable("u", domain="test")
         values = pybamm.Vector(np.arange(mesh.npts), domain="test")
-        symbol = pybamm.BoundaryValue(variable, side)
+        symbol = pybamm.BoundaryValue(variable, side, order="constant")
 
         result = method.boundary_value_or_flux(symbol, values)
         assert result.domain == []
@@ -1707,7 +1865,7 @@ class TestFiniteVolumeUnstructuredBehavior:
         method = _method_with_mesh(mesh)
         variable = pybamm.Variable("u", domain="test")
         values = pybamm.Vector(np.arange(mesh.npts), domain="test")
-        symbol = pybamm.BoundaryValue(variable, "top-right")
+        symbol = pybamm.BoundaryValue(variable, "top-right", order="constant")
         result = method.boundary_value_or_flux(symbol, values)
         chosen = int(result.evaluate().item())
         candidates = set(mesh.face_owner[mesh.boundary_faces["top"]].tolist()) | set(
