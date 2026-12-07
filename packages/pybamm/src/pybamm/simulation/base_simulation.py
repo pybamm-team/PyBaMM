@@ -100,6 +100,8 @@ class BaseSimulation:
         self._submesh_types = submesh_types or self._model.default_submesh_types
         self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
+        if var_pts:
+            self._warn_non_default_particle_points(var_pts)
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables
@@ -130,6 +132,40 @@ class BaseSimulation:
             warnings.filterwarnings("ignore")
 
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
+
+    def _warn_non_default_particle_points(self, var_pts):
+        """
+        Warn about each spatial variable of a particle discretized by
+        :class:`pybamm.SymmetricPolynomialGalerkin1DSubMesh` that ``var_pts`` sets
+        away from the model's default. Such points were often chosen for finite
+        volumes, before the polynomial became the default.
+        """
+        defaults = self._model.default_var_pts
+        points = {
+            name if isinstance(name, str) else name.name: pts
+            for name, pts in var_pts.items()
+        }
+        for domain, submesh_type in self._submesh_types.items():
+            submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
+            if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
+                continue
+            for variable in self._geometry.get(domain, {}):
+                name = variable if isinstance(variable, str) else variable.name
+                pts, default = points.get(name), defaults.get(name)
+                if pts is None or pts == default:
+                    continue
+                warnings.warn(
+                    f"var_pts sets '{name}' to {pts}, but '{domain}' is "
+                    f"discretized by a polynomial, whose default of {default} "
+                    "points is accurate for most uses. More points raise its "
+                    "degree, and it solves more slowly than finite volumes with as "
+                    "many points. To use finite volumes, pass pybamm.FiniteVolume "
+                    "in spatial_methods and pybamm.Uniform1DSubMesh in "
+                    "submesh_types for this domain.",
+                    UserWarning,
+                    # past this method and the __init__ of the subclass, to the caller
+                    stacklevel=4,
+                )
 
     def _default_geometry(self, submesh_types):
         """

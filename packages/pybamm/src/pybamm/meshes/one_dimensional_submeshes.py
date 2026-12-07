@@ -597,6 +597,23 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
         series.setflags(write=False)
         return series
 
+    @staticmethod
+    @functools.cache
+    def edge_lagrange_series(n: int) -> npt.NDArray[np.float64]:
+        """
+        The odd polynomials :math:`x q(x^2)` that are Lagrange polynomials on the edges
+        of the unit sphere with ``n`` Gauss points, as columns of Legendre series in
+        :math:`2 x^2 - 1` for :math:`q`. The array is shared between calls, so it is
+        read-only.
+        """
+        edges = np.append(
+            SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(2 * n)[0], 1.0
+        )
+        vandermonde = np.polynomial.legendre.legvander(2 * edges**2 - 1, 2 * n)
+        series = np.linalg.inv(vandermonde) / edges
+        series.setflags(write=False)
+        return series
+
     def interpolation_matrix(self, r: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """
         The matrix taking the values at the nodes to the values at ``r`` of the
@@ -611,6 +628,19 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
             _symmetric_polynomial_matrix, self.npts - 1, float(self.nodes[-1])
         )
         return Basis(self.nodes, matrix, (0.0, self.nodes[-1]))
+
+    @property
+    def edge_basis(self) -> Basis:
+        """
+        The odd polynomial :math:`r q(r^2)` through the values at the edges, for
+        evaluating a solution. Values at the edges are radial fluxes, which are odd in
+        :math:`r`, and the polynomial through them is the flux of the polynomial
+        through the nodal values when the diffusivity is constant.
+        """
+        matrix = functools.partial(
+            _symmetric_polynomial_edge_matrix, self.npts - 1, float(self.nodes[-1])
+        )
+        return Basis(self.edges, matrix, (0.0, self.nodes[-1]))
 
     @property
     def plot_points(self) -> npt.NDArray[np.float64]:
@@ -641,6 +671,20 @@ def _symmetric_polynomial_matrix(
     u = 2 * (np.asarray(r, dtype=float) / radius) ** 2 - 1
     series = SymmetricPolynomialGalerkin1DSubMesh.lagrange_series(n)
     return np.polynomial.legendre.legvander(u, n) @ series
+
+
+def _symmetric_polynomial_edge_matrix(
+    n: int, radius: float, r: npt.ArrayLike
+) -> npt.NDArray[np.float64]:
+    """
+    The matrix taking values at the edges of the submesh with ``n`` Gauss points and
+    radius ``radius`` to the values at ``r`` of
+    :attr:`SymmetricPolynomialGalerkin1DSubMesh.edge_basis`.
+    """
+    x = np.asarray(r, dtype=float) / radius
+    series = SymmetricPolynomialGalerkin1DSubMesh.edge_lagrange_series(n)
+    legendre = np.polynomial.legendre.legvander(2 * x**2 - 1, 2 * n)
+    return x[..., None] * legendre @ series
 
 
 def _limit_to_json(limit):

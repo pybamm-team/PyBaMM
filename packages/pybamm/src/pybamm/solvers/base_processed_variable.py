@@ -46,17 +46,15 @@ class BaseProcessedVariable(abc.ABC):
     def _first_axis_for_interp(self, points, entries):
         """
         The grid points and entries to interpolate on along the first axis. Values at
-        the nodes of a mesh with a :attr:`~pybamm.SubMesh1D.basis` are evaluated
-        through it; otherwise each end is extended linearly by one point, so that
-        interpolation reaches the boundaries.
+        the nodes or edges of a mesh with a :attr:`~pybamm.SubMesh1D.basis` are
+        evaluated through it or its ``edge_basis``; otherwise each end is extended
+        linearly by one point, so that interpolation reaches the boundaries.
         """
         if self.mesh.basis is not None:
             if len(points) == self.mesh.npts:
                 return self.mesh.basis, entries
-            # the edges stop short of the centre, so extend them to it linearly
-            slope = (entries[1:2] - entries[:1]) / (points[1] - points[0])
-            entries = np.concatenate([entries[:1] - points[0] * slope, entries])
-            points = np.concatenate([[0.0], points])
+            if len(points) == len(self.mesh.edges):
+                return self.mesh.edge_basis, entries
         points = np.concatenate(
             [[2 * points[0] - points[1]], points, [2 * points[-1] - points[-2]]]
         )

@@ -373,18 +373,9 @@ class TestSymmetricPolynomialGalerkin:
                     solution[concentration].first_dim_pts,
                 ]
             )
-            # the edge values extended linearly to the centre
-            variable = solution[flux]
-            edges, values = variable.mesh.edges, variable(t=1500, r=variable.mesh.edges)
-            slope = (values[1] - values[0]) / (edges[1] - edges[0])
-            np.testing.assert_allclose(
-                variable(t=1500, r=0), values[0] - edges[0] * slope, rtol=1e-12
-            )
+            assert solution[flux](t=1500, r=0) == 0
         for symbolic, numeric in zip(*results, strict=True):
-            # relative to the largest entry, since the flux nearly vanishes at r = 0
-            np.testing.assert_allclose(
-                symbolic, numeric, rtol=1e-10, atol=1e-10 * np.nanmax(np.abs(numeric))
-            )
+            np.testing.assert_allclose(symbolic, numeric, rtol=1e-10)
 
     @staticmethod
     def input_radius_submesh():
@@ -394,16 +385,35 @@ class TestSymmetricPolynomialGalerkin:
         lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
         return pybamm.SymmetricPolynomialGalerkin1DSubMesh(lims, {"r_n": 6})
 
+    def test_edge_basis_is_the_flux_of_the_node_polynomial(self):
+        submesh = self.input_radius_submesh().at_inputs({"R": RADIUS})
+        r = np.linspace(0, RADIUS, 9)
+        # the gradient of a polynomial in r^2 of the nodes' degree
+        degree = submesh.npts - 1
+
+        def gradient(points):
+            return 2 * degree * points ** (2 * degree - 1) + 2 * points
+
+        matrix = submesh.edge_basis.matrix(r)
+        on_edges = gradient(submesh.edges)
+        # the rounding of a sum weighted by a row of the matrix
+        rounding = np.finfo(float).eps * np.abs(matrix).sum(1).max()
+        np.testing.assert_allclose(
+            matrix @ on_edges,
+            gradient(r),
+            rtol=0,
+            atol=rounding * np.abs(on_edges).max(),
+        )
+
     def test_basis_pickles_without_submesh(self):
         import pickle
 
         submesh = self.input_radius_submesh().at_inputs({"R": RADIUS})
-        data = pickle.dumps(submesh.basis)
-        assert b"SubMesh\n" not in data and b"edges" not in data
         r = np.linspace(0, RADIUS, 5)
-        np.testing.assert_array_equal(
-            pickle.loads(data).matrix(r), submesh.basis.matrix(r)
-        )
+        for basis in [submesh.basis, submesh.edge_basis]:
+            data = pickle.dumps(basis)
+            assert b"SubMesh\n" not in data and b"d_edges" not in data
+            np.testing.assert_array_equal(pickle.loads(data).matrix(r), basis.matrix(r))
 
     def test_input_radius_json_round_trip(self):
         submesh = self.input_radius_submesh()
