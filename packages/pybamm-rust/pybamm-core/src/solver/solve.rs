@@ -938,7 +938,8 @@ fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
 /// Reject an `M` with a non-zero in the row or column of a state whose diagonal is zero.
 ///
 /// diffsol takes a zero-diagonal state as algebraic, and its consistent-state solve reads `M`
-/// only between the other states, so it would drop such an entry.
+/// only between the other states, so it would drop such an entry. Drop this check once diffsol
+/// refuses such an `M` itself: <https://github.com/martinjrobins/diffsol/issues/490>.
 fn validate_mass(mass: &CsrData) -> Result<(), CoreError> {
     let non_zeros = || {
         (0..mass.shape().rows).flat_map(|row| {

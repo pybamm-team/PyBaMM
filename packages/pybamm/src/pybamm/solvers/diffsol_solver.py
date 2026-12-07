@@ -1,5 +1,6 @@
 """Solver class wrapping the Rust diffsol BDF integrator."""
 
+import dataclasses
 import numbers
 import sys
 
@@ -12,14 +13,10 @@ from pybamm.solvers.idaklu_solver import _state_sensitivities
 from pybamm.solvers.observation import OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
 
-# Native handles and set-up products that the next set_up() rebuilds
-_REBUILDABLE_STATE_KEYS = (
-    "_prepared_solver",
-    "_rust_model",
-    "_output_assembly",
-    "_model_set_up",
-    "_time_integral_vars",
-)
+# Set-up products that the next set_up() rebuilds
+_REBUILDABLE_STATE_KEYS = ("_model_set_up", "_time_integral_vars")
+# What set_up() builds the integrator from, None until then and in a pickle
+_INTEGRATOR_KEYS = ("_prepared_solver", "_rust_model", "_output_assembly")
 
 
 def _as_flat_float64(y0) -> npt.NDArray[np.float64]:
@@ -183,6 +180,9 @@ class DiffsolSolver(pybamm.BaseSolver):
         self._supports_interp = True
         self._supports_t_eval_discontinuities = True
         self._options = self._combine_options(options)
+        self._prepared_solver = None
+        self._rust_model = None
+        self._output_assembly = None
 
         try:
             factor = float(sens_atol_factor)
@@ -268,7 +268,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         state = self.__dict__.copy()
         for key in _REBUILDABLE_STATE_KEYS:
             state.pop(key, None)
-        return state
+        return state | dict.fromkeys(_INTEGRATOR_KEYS)
 
     def __setstate__(self, state):
         self.__dict__.update(state)
@@ -356,7 +356,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         the stop times. ``nproc`` is ignored: concurrency is the ``num_threads``
         option, as ``PreparedSolver`` cannot be pickled to worker processes.
         """
-        if not hasattr(self, "_prepared_solver"):
+        if self._prepared_solver is None:
             raise pybamm.SolverError("DiffsolSolver requires set_up() before solve()")
 
         inputs_list = inputs_list or [{}]
@@ -594,18 +594,9 @@ class DiffsolSolver(pybamm.BaseSolver):
         # Measured in Rust, as batched sets' wall clocks overlap
         sol.integration_time = statistics.integration_time_secs
         sol.solver_statistics = pybamm.SolverStatistics(
-            number_of_steps=statistics.number_of_steps,
-            number_of_linear_solver_setups=statistics.number_of_linear_solver_setups,
-            number_of_nonlinear_solver_iterations=statistics.number_of_nonlinear_solver_iterations,
-            number_of_nonlinear_solver_fails=statistics.number_of_nonlinear_solver_fails,
-            number_of_error_test_failures=statistics.number_of_error_test_failures,
-            number_of_linear_solver_setups_from_checkpoint=statistics.number_of_linear_solver_setups_from_checkpoint,
-            number_of_linear_solver_setups_from_first_convergence_fail=statistics.number_of_linear_solver_setups_from_first_convergence_fail,
-            number_of_linear_solver_setups_from_second_convergence_fail=statistics.number_of_linear_solver_setups_from_second_convergence_fail,
-            number_of_linear_solver_setups_from_error_test_fail=statistics.number_of_linear_solver_setups_from_error_test_fail,
-            number_of_linear_solver_setups_from_step_success=statistics.number_of_linear_solver_setups_from_step_success,
-            problem_setup_time_secs=statistics.problem_setup_time_secs,
-            ic_time_secs=statistics.ic_time_secs,
-            solver_setup_time_secs=statistics.solver_setup_time_secs,
+            **{
+                field.name: getattr(statistics, field.name)
+                for field in dataclasses.fields(pybamm.SolverStatistics)
+            }
         )
         return sol

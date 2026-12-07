@@ -369,6 +369,18 @@ class TestDiffsolTerminationEvent:
         with pytest.raises(pybamm.ModelError, match=r"Must provide a 'y_dot'"):
             pybamm.DiffsolSolver().solve(model, [0, 3])
 
+    def test_a_voltage_cut_off_ends_a_battery_model_solve(self):
+        params = pybamm.ParameterValues("Chen2020")
+        params["Lower voltage cut-off [V]"] = 3.5
+        model = pybamm.lithium_ion.SPMe()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(
+            model, parameter_values=params, solver=pybamm.DiffsolSolver()
+        )
+        sol = sim.solve(np.linspace(0, 3600, 100))
+        assert sol.termination.startswith("event:"), sol.termination
+        assert float(sol.t[-1]) < 3600.0
+
 
 class TestDiffsolFailureHandling:
     @pytest.mark.parametrize("on_failure", ["warn", "ignore"])
@@ -562,6 +574,7 @@ class TestDiffsolPickling:
         first = solver.solve(_decay_model(), t_eval)
 
         restored = pickle.loads(pickle.dumps(solver))
+        assert restored._prepared_solver is None
         second = restored.solve(_decay_model(), t_eval)
 
         np.testing.assert_array_equal(second.y, first.y)

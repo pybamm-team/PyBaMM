@@ -2803,21 +2803,6 @@ class TestIDAKLUSolver:
         # Past the graph, the rebuild arguments name the same roots, upsampling's included
         assert restored.__reduce__()[1][1:] == rust_model.__reduce__()[1][1:]
 
-    def test_rust_diffsol_event_termination(self):
-        params = pybamm.ParameterValues("Chen2020")
-        params["Lower voltage cut-off [V]"] = 3.5
-        model = pybamm.lithium_ion.SPMe()
-        model.convert_to_format = "rust"
-        sim = pybamm.Simulation(
-            model, parameter_values=params, solver=pybamm.DiffsolSolver()
-        )
-        sol = sim.solve(np.linspace(0, 3600, 100))
-        assert sol.termination.startswith("event:"), (
-            f"expected diffsol root-finding to terminate on an event, "
-            f"got {sol.termination!r}"
-        )
-        assert float(sol.t[-1]) < 3600.0
-
     def test_simulation_period(self):
         model = pybamm.lithium_ion.DFN()
         parameter_values = pybamm.ParameterValues("Chen2020")
