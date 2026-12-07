@@ -1,5 +1,7 @@
 """Solver class wrapping the Rust diffsol BDF integrator."""
 
+from __future__ import annotations
+
 import dataclasses
 import numbers
 import sys
@@ -16,7 +18,7 @@ from pybamm.solvers.rust_lowering import RustModelLowering
 # Set-up products that the next set_up() rebuilds
 _REBUILDABLE_STATE_KEYS = ("_model_set_up", "_time_integral_vars")
 # What set_up() builds the integrator from, None until then and in a pickle
-_INTEGRATOR_KEYS = ("_prepared_solver", "_rust_model", "_output_assembly")
+_INTEGRATOR_KEYS = ("_prepared_solver", "_output_assembly")
 
 
 def _as_flat_float64(y0) -> npt.NDArray[np.float64]:
@@ -81,7 +83,7 @@ class DiffsolSolver(pybamm.BaseSolver):
     on_extrapolation : str, optional
         What to do on extrapolation: "warn" (default), "error" or "ignore".
     on_failure : str, optional
-        Only "error" (default): diffsol returns no partial solution, so an
+        Only "error" (default): this solver returns no partial solution, so an
         integration failure always raises :class:`pybamm.SolverError`.
     output_variables : list[str], optional
         Variables to return; if empty (default), the full state is returned.
@@ -162,6 +164,9 @@ class DiffsolSolver(pybamm.BaseSolver):
         options=None,
         store_first_last=False,
     ):
+        if root_method is None and not calc_ic:
+            # The base set-up skips it for a model with no algebraic states
+            root_method = "nonlinear_solver"
         super().__init__(
             "problem dependent",
             rtol,
@@ -181,7 +186,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         self._supports_t_eval_discontinuities = True
         self._options = self._combine_options(options)
         self._prepared_solver = None
-        self._rust_model = None
         self._output_assembly = None
 
         try:
@@ -195,8 +199,6 @@ class DiffsolSolver(pybamm.BaseSolver):
                 f"sens_atol_factor must be a finite number > 0, got {sens_atol_factor!r}"
             )
         self._sens_atol_factor = factor
-
-        self._use_default_root_method = root_method is None and not calc_ic
 
     @property
     def on_failure(self) -> str:
@@ -277,19 +279,19 @@ class DiffsolSolver(pybamm.BaseSolver):
 
     def set_up(self, model, inputs=None, t_eval=None, ics_only=False):
         """Set up the solver, building the Rust compiled model."""
-        if model.convert_to_format != "rust":
+        original_format = model.convert_to_format
+        if original_format != "rust":
             pybamm.logger.warning(
                 f"DiffsolSolver solves Rust models only, so it converts {model.name} "
                 f"from convert_to_format={model.convert_to_format!r} to 'rust'"
             )
             model.convert_to_format = "rust"
 
-        if self._use_default_root_method and model.len_alg > 0:
-            self.root_method = "nonlinear_solver"
-
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
         except NotImplementedError as error:
+            # Restored, so the model can go to the solver the error points at
+            model.convert_to_format = original_format
             # The lowering's advice to use a CasADi model needs a solver that takes one
             raise NotImplementedError(
                 f"{error} DiffsolSolver solves Rust models only, so use "
@@ -334,7 +336,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         except ValueError as error:
             # The binding rejects an invalid tolerance or option with ValueError
             raise pybamm.SolverError(str(error)) from error
-        self._rust_model = compiled
         self._prepared_solver = prepared_solver
         # Time-integral outputs lower to their integrand; the sum runs in the assembly
         self._output_assembly = OutputAssembly.dense(
@@ -363,7 +364,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         inputs_list = inputs_list or [{}]
         t_solve = np.asarray(self._output_times(t_eval, t_interp), dtype=np.float64)
         t_stop = np.asarray(t_eval, dtype=np.float64)
-        y0S_list = getattr(model, "y0S_list", None) or [None] * len(model.y0_list)
+        y0S_list = model.y0S_list or [None] * len(model.y0_list)
 
         n_sets = len(inputs_list)
         if self._options["num_threads"] > 1 and n_sets > 1:

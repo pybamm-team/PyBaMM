@@ -83,12 +83,12 @@ pub struct CompiledModel {
     pub(crate) compiled: Arc<core_model::CompiledModel>,
     /// Workspaces for the direct `eval_*`/`assemble_*` helpers.
     scratch_pool: ScratchPool<core_model::Workspace>,
-    /// Retained derivation source for the bundle views and `PreparedSolver`.
-    pub(crate) graph: Py<ExprGraph>,
+    /// Retained derivation source for the bundle views.
+    graph: Py<ExprGraph>,
     /// How many nodes the graph held when compiled; nodes are only appended, so the graph as
     /// compiled, without any input registered since, is its first `n_nodes`.
     n_nodes: usize,
-    pub(crate) rhs_root: NodeId,
+    rhs_root: NodeId,
     output_roots: Vec<NodeId>,
     event_roots: Vec<NodeId>,
     upsampling_root: Option<NodeId>,

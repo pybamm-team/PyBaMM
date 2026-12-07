@@ -689,15 +689,17 @@ class TestDiffsolSolverOptions:
         model = _decay_model()
         solver = pybamm.DiffsolSolver()
         solver.solve(model, np.linspace(0, 1, 5))
-        kept = (solver._rust_model, solver._prepared_solver, solver._output_assembly)
-        other = pybamm.DiffsolSolver()
-        other.solve(_decay_model(with_event=True), np.linspace(0, 1, 5))
+        kept = (solver._prepared_solver, solver._output_assembly)
+        other_model = _decay_model(with_event=True)
+        pybamm.DiffsolSolver().solve(other_model, np.linspace(0, 1, 5))
 
         solver.rtol = -1e-6
         with pytest.raises(pybamm.SolverError, match=r"not a valid tolerance"):
-            solver._set_up_rust_integrator(model, other._rust_model)
+            solver._set_up_rust_integrator(
+                model, RustModelLowering.current(other_model).compiled
+            )
 
-        now = (solver._rust_model, solver._prepared_solver, solver._output_assembly)
+        now = (solver._prepared_solver, solver._output_assembly)
         assert all(got is want for got, want in zip(now, kept, strict=True))
 
 
@@ -985,10 +987,17 @@ class TestDiffsolUnsupportedModels:
         model.rhs = {v: -pybamm.Function(_python_callable, v)}
         model.initial_conditions = {v: 1.0}
         model.variables = {"v": v}
+        model.convert_to_format = "casadi"
         pybamm.Discretisation().process_model(model)
 
         with pytest.raises(NotImplementedError, match=r"use pybamm\.IDAKLUSolver"):
             pybamm.DiffsolSolver().solve(model, np.linspace(0, 1, 5))
+        # The advice holds: the model keeps its format, so IDAKLUSolver solves it
+        assert model.convert_to_format == "casadi"
+        solution = pybamm.IDAKLUSolver().solve(model, np.linspace(0, 1, 5))
+        np.testing.assert_allclose(
+            solution["v"](solution.t), np.exp(-solution.t), rtol=1e-3
+        )
 
 
 class TestDiffsolSensitivityConfigErrors:

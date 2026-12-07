@@ -245,16 +245,11 @@ class SolverStatistics:
             *(a + b for a, b in zip(astuple(self), astuple(other), strict=True))
         )
 
-
-def _set_solver_statistics_state(statistics: SolverStatistics, state: list) -> None:
-    # Pickles from before the diffsol fields carry only the leading values
-    for index, field in enumerate(fields(statistics)):
-        value = state[index] if index < len(state) else field.default
-        object.__setattr__(statistics, field.name, value)
-
-
-# Python 3.10's slots=True would swap a frozen class's own __setstate__ for its default
-SolverStatistics.__setstate__ = _set_solver_statistics_state
+    def __setstate__(self, state: list) -> None:
+        # Pickles from before the diffsol fields carry only the leading values
+        for index, field in enumerate(fields(self)):
+            value = state[index] if index < len(state) else field.default
+            object.__setattr__(self, field.name, value)
 
 
 # Shared by every first and last state, which do no solver work

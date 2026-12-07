@@ -398,7 +398,6 @@ class TestDiffsolObservationCache:
         sol1 = sim.solve(np.linspace(0, 600, 50))
         fn1 = sol1["Terminal voltage [V]"]._observer.leaves[0]
         lowering = RustModelLowering.current(sol1.all_models[0])
-        assert lowering.compiled is sim._solver._rust_model
         nodes_after_first = lowering.graph.n_nodes
 
         sol2 = sim.solve(np.linspace(0, 600, 50))
