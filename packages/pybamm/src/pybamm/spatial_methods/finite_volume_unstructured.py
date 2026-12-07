@@ -259,26 +259,25 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         -------
         dict or None
             ``{child: boundary conditions}``, or ``None`` when no child mesh
-            has an ``iface_*`` bucket, which selects the 1D-stack routine.
+            has interface data for another child or an ``iface_*`` bucket.
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
-        # Skip if no graph-discovered interfaces — caller falls back to the
-        # default 1D-stack pairwise logic.
-        has_iface = False
-        for c in children:
-            primary = c.domain[0]
-            sm = self.mesh[primary]
-            if isinstance(sm, UnstructuredSubMesh) and any(
-                k.startswith("iface_") for k in sm.boundary_faces
-            ):
-                has_iface = True
-                break
-        if not has_iface:
+        name_to_child = {c.domain[0]: c for c in children}
+        # Without interfaces to traverse, leave it to the caller
+        child_meshes = [
+            self.mesh[name]
+            for name in name_to_child
+            if isinstance(self.mesh[name], UnstructuredSubMesh)
+        ]
+        if not any(
+            name_to_child.keys() & submesh.interface_data.keys()
+            or any(tag.startswith("iface_") for tag in submesh.boundary_faces)
+            for submesh in child_meshes
+        ):
             return None
 
         bcs_out = {}
-        name_to_child = {c.domain[0]: c for c in children}
         # Face tag carrying each child's interface with each neighboring child
         interface_tags = {}
         for child in children:
@@ -1181,7 +1180,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         ``b = (u_b - u_i) / dist`` (Dirichlet), or the outward normal with
         ``b`` the prescribed derivative (Neumann).  Boundary faces without a
         condition take ``b = 0``, matching the operators' zero-flux treatment
-        of such faces.  Cells whose directions do not span the space get the
+        of such faces; in an interface fit, those on the mesh's other
+        interfaces get no row.  Cells whose directions do not span the space get the
         minimum-norm fit via the pseudo-inverse.
 
         Parameters
