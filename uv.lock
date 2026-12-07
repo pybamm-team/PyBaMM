@@ -3542,7 +3542,7 @@ provides-extras = ["zoo-all", "zoo-multilayer-3d-thermal"]
 
 [[package]]
 name = "pybammsolvers"
-version = "0.13.0"
+version = "0.14.0"
 source = { editable = "packages/pybammsolvers" }
 dependencies = [
     { name = "casadi" },
