@@ -229,6 +229,12 @@ pub enum CoreError {
     #[error("the solver panicked: {0}")]
     SolverPanic(String),
 
+    /// The mass matrix held a non-zero in the row or column of a state whose diagonal is zero.
+    #[error(
+        "the mass matrix's diagonal is zero at state {state} but its row or column is not; the diffsol solver needs M zero outside the states with a non-zero diagonal"
+    )]
+    MassNotSemiExplicit { state: usize },
+
     /// An event read `y_dot`, which diffsol's root function is not given.
     #[error("an event reads y_dot (a StateVectorDot), which the diffsol solver does not supply")]
     EventStateDotRead,

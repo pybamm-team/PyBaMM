@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use diffsol::error::OdeSolverError;
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::ode_solver::OdeSolverStatistics;
 use diffsol::vector::faer_serial::FaerVec;
 use diffsol::{
-    AugmentedOdeSolverMethod, BacktrackingLineSearch, FaerContext, FaerSparseLU,
+    AugmentedOdeSolverMethod, BacktrackingLineSearch, DiffsolError, FaerContext, FaerSparseLU,
     InitialConditionSolverOptions, NewtonNonlinearSolver, NoLineSearch, NonLinearOp, OdeBuilder,
     OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverState,
     OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector, scale,
@@ -333,6 +334,7 @@ impl PreparedSolver {
         }
 
         let mass = compiled.mass_matrix();
+        validate_mass(mass)?;
         let (mass_sparsity, mass_csc_values) = mass.to_faer_csc();
         let state_kinds = compiled.state_kinds();
         let is_dae = state_kinds.n_algebraic() > 0;
@@ -910,7 +912,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 /// Reject what IDAS rejects: a non-finite or negative tolerance, or a zero `rtol` and `atol` pair.
 ///
-/// diffsol takes any value, and a NaN weight stalls the step controller rather than failing.
+/// diffsol checks none of these: it takes a negative `atol`, and fails a NaN tolerance or a zero
+/// pair only at the first step, as repeated nonlinear-solver failures.
 fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
     let invalid = |value: f64| !value.is_finite() || value < 0.0;
     if invalid(rtol) {
@@ -929,6 +932,31 @@ fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
             index: Some(index),
             got: atol[index],
         })
+    })
+}
+
+/// Reject an `M` with a non-zero in the row or column of a state whose diagonal is zero.
+///
+/// diffsol takes a zero-diagonal state as algebraic, and its consistent-state solve reads `M`
+/// only between the other states, so it would drop such an entry.
+fn validate_mass(mass: &CsrData) -> Result<(), CoreError> {
+    let non_zeros = || {
+        (0..mass.shape().rows).flat_map(|row| {
+            let entries = mass.indptr()[row]..mass.indptr()[row + 1];
+            mass.indices()[entries.clone()]
+                .iter()
+                .zip(&mass.data()[entries])
+                .filter(|&(_, &value)| value != 0.0)
+                .map(move |(&col, _)| [row, col])
+        })
+    };
+    let mut differential = vec![false; mass.shape().cols];
+    for [row, col] in non_zeros() {
+        differential[row] |= row == col;
+    }
+    let coupled = non_zeros().flatten().find(|&state| !differential[state]);
+    coupled.map_or(Ok(()), |state| {
+        Err(CoreError::MassNotSemiExplicit { state })
     })
 }
 
@@ -1372,11 +1400,9 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
             recorder.record(solver, ColumnSource::CurrentState(t))?;
             return Ok(Termination::Event { t, index });
         }
-        // `set_stop_time` rejects a stop diffsol already counts as reached.
-        if !stop_time_reached(&solver.state(), t_eval[last]) {
-            grant_step_budget(solver);
-            solver.set_stop_time(t_eval[last])?;
-            loop {
+        grant_step_budget(solver);
+        match solver.set_stop_time(t_eval[last]) {
+            Ok(()) => loop {
                 if interrupted(interrupt) {
                     return Err(CoreError::Interrupted);
                 }
@@ -1403,7 +1429,10 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
                         return Ok(Termination::Event { t: t_root, index });
                     },
                 }
-            }
+            },
+            // diffsol counts the stop as reached already, and has moved `t` onto it.
+            Err(DiffsolError::OdeSolverError(OdeSolverError::StopTimeAtCurrentTime)) => {},
+            Err(error) => return Err(error.into()),
         }
         // Left only by a stop already reached on entry: diffsol lands a stepped segment on its
         // stop exactly, so these lie within round-off of where the state stopped.
@@ -1429,11 +1458,6 @@ fn grant_step_budget<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) 
     let budget = solver.problem().ode_options.max_number_timesteps;
     let taken = solver.get_statistics().number_of_steps;
     *solver.config_mut().as_base_mut().maximum_number_timesteps = taken.saturating_add(budget);
-}
-
-/// diffsol's own test for a stop at `t_stop` being reached, round-off included.
-fn stop_time_reached(state: &StateRef<'_, FaerVec<f64>>, t_stop: f64) -> bool {
-    (state.t - t_stop).abs() <= 100.0 * f64::EPSILON * (state.t.abs() + state.h.abs())
 }
 
 /// The most negative termination event at the solver's current state, if any is non-positive.
@@ -1716,8 +1740,8 @@ mod tests {
         assert!(
             matches!(
                 err,
-                CoreError::Diffsol(diffsol::DiffsolError::OdeSolverError(
-                    diffsol::error::OdeSolverError::TooManyTimesteps { .. }
+                CoreError::Diffsol(DiffsolError::OdeSolverError(
+                    OdeSolverError::TooManyTimesteps { .. }
                 ))
             ),
             "{err:?}"
@@ -2502,6 +2526,26 @@ mod tests {
             err.to_string(),
             "atol[1] = 0 is not a valid tolerance: rtol and atol must be finite and >= 0, and not both zero"
         );
+    }
+
+    #[test]
+    fn a_mass_non_zero_beside_a_zero_diagonal_is_refused() {
+        // `M[1][1]` is zero, with `M[0][1]` set in its column, then `M[1][0]` in its row.
+        for (indptr, indices) in [(vec![0, 2, 2], vec![0, 1]), (vec![0, 1, 2], vec![0, 0])] {
+            let mut arena = Arena::new();
+            let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+            let mass = CsrData::try_new(indptr, indices, vec![1.0, 1.0], Shape::matrix(2, 2))
+                .expect("a valid mass matrix");
+            let err = PreparedSolver::new(
+                compile(&arena, y, mass, 2, 0),
+                SolverConfig::new(1e-6, &[1e-8; 2]),
+            )
+            .expect_err("diffsol's consistent-state solve would drop the off-diagonal entry");
+            assert!(
+                matches!(err, CoreError::MassNotSemiExplicit { state: 1 }),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]
