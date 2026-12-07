@@ -16,18 +16,19 @@ def _warn_particle_points(model, var_pts, submesh_types, geometry):
     """
     Warn scripts written for the old default particle discretisation, finite volumes
     with 20 points, that set more points than the polynomial default of 6 needs.
+    Passing ``submesh_types`` chooses the discretisation, so it never warns.
 
     To be removed in 27.2, with its call in ``BaseSimulation.__init__`` and
     ``test_particle_points_warn``.
     """
-    if not var_pts:
+    if not var_pts or submesh_types is not None:
         return
     points = {
         key if isinstance(key, str) else key.name: pts for key, pts in var_pts.items()
     }
     defaults = model.default_var_pts
     raised = {}
-    for domain, submesh_type in submesh_types.items():
+    for domain, submesh_type in model.default_submesh_types.items():
         submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
         if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
             continue
@@ -136,7 +137,7 @@ class BaseSimulation:
         self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
         # TODO(27.2): remove with _warn_particle_points
-        _warn_particle_points(self._model, var_pts, self._submesh_types, self._geometry)
+        _warn_particle_points(self._model, var_pts, submesh_types, self._geometry)
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables

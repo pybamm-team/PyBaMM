@@ -27,13 +27,6 @@ class TestSimulation:
         model = pybamm.lithium_ion.SPM()
         with pytest.warns(UserWarning, match="var_pts sets r_n=20"):
             pybamm.Simulation(model, var_pts={"r_n": 20})
-        # with the default submesh passed explicitly too
-        with pytest.warns(UserWarning, match="var_pts sets r_n=20"):
-            pybamm.Simulation(
-                model,
-                var_pts={"r_n": 20},
-                submesh_types=model.default_submesh_types,
-            )
         submesh_types = {
             **model.default_submesh_types,
             "negative particle": pybamm.Uniform1DSubMesh,
@@ -46,6 +39,12 @@ class TestSimulation:
             warnings.simplefilter("error")
             pybamm.Simulation(model, var_pts=model.default_var_pts)
             pybamm.Simulation(model, var_pts={"r_n": 3})
+            # the polynomial chosen explicitly
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=model.default_submesh_types,
+            )
             # a particle on another submesh
             pybamm.Simulation(
                 model,
