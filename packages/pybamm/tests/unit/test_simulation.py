@@ -25,7 +25,7 @@ class TestSimulation:
     # TODO(27.2): remove with _warn_particle_points
     def test_particle_points_warn(self):
         model = pybamm.lithium_ion.SPM()
-        with pytest.warns(UserWarning, match="var_pts sets r_n=20"):
+        with pytest.warns(UserWarning, match="var_pts sets r_n=20. Drop these"):
             pybamm.Simulation(model, var_pts={"r_n": 20})
         submesh_types = {
             **model.default_submesh_types,

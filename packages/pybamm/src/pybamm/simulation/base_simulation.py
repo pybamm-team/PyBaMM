@@ -42,7 +42,8 @@ def _warn_particle_points(model, var_pts, submesh_types, geometry):
         warnings.warn(
             "The default particle discretisation has changed, and its new default of "
             "6 points is more accurate than the old default of 20. "
-            f"var_pts sets {settings}.",
+            f"var_pts sets {settings}. Drop these from var_pts to use the default, or "
+            "pass submesh_types to choose the discretisation.",
             UserWarning,
             stacklevel=pybamm.util.user_stacklevel(),
         )
