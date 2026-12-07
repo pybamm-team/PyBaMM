@@ -47,8 +47,7 @@ class TestMPM:
             parameter_values = model.default_parameter_values
             parameter_values.update({name: "[input]"})
             submesh_types = model.default_submesh_types
-            for domain in ["negative particle", "negative particle size"]:
-                submesh_types[domain] = pybamm.SymbolicUniform1DSubMesh
+            submesh_types["negative particle size"] = pybamm.SymbolicUniform1DSubMesh
             sim = pybamm.Simulation(
                 model,
                 parameter_values=parameter_values,

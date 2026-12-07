@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
+
+
+class Basis(NamedTuple):
+    """
+    An axis whose values are those of a function at ``nodes``, such as a polynomial
+    through them. ``matrix(points)`` takes the values at the nodes to the values at
+    ``points``, which lie within ``bounds``.
+    """
+
+    nodes: npt.NDArray[np.float64]
+    matrix: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]
+    bounds: tuple[float, float]
 
 
 class RectilinearGrid:
@@ -21,13 +33,17 @@ class RectilinearGrid:
 
     Parameters
     ----------
-    coords : mapping of str to array_like
-        The 1D grid points of each axis, by coordinate name, in axis order.
+    coords : mapping of str to array_like or :class:`Basis`
+        The 1D grid points of each axis, by coordinate name, in axis order. An axis
+        given as a :class:`Basis` is evaluated through it rather than linearly.
     """
 
-    def __init__(self, coords: Mapping[str, npt.ArrayLike]):
+    def __init__(self, coords: Mapping[str, npt.ArrayLike | Basis]):
+        self.bases = {n: p for n, p in coords.items() if isinstance(p, Basis)}
         self.coords = {
-            name: np.asarray(points, dtype=np.float64)
+            name: np.asarray(
+                points.nodes if isinstance(points, Basis) else points, dtype=np.float64
+            )
             for name, points in coords.items()
         }
         self.shape = tuple(points.size for points in self.coords.values())
@@ -87,6 +103,8 @@ class RectilinearGrid:
         axes = []
         scalar_axes = []
         for name, query in queries.items():
+            if name in self.bases:
+                continue
             points = np.asarray(query, dtype=np.float64)
             if points.ndim > 1:
                 raise ValueError(
@@ -101,6 +119,18 @@ class RectilinearGrid:
                 continue
             grid, order = self._increasing_axis(name)
             axes.append(_AxisQuery(axis, grid, order, np.atleast_1d(points)))
+
+        for name, basis in self.bases.items():
+            if name not in queries:
+                continue
+            axis, points = names.index(name), np.atleast_1d(queries[name])
+            matrix = basis.matrix(points)
+            result = np.moveaxis(np.tensordot(matrix, result, axes=(1, axis)), 0, axis)
+            if not extrapolate:
+                result[_along_axis(result.ndim, axis, points < basis.bounds[0])] = below
+                result[_along_axis(result.ndim, axis, points > basis.bounds[1])] = above
+            if np.ndim(queries[name]) == 0:
+                scalar_axes.append(axis)
 
         if not axes:
             result = result.copy()

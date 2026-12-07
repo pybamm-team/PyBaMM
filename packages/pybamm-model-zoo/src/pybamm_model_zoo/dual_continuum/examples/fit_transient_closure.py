@@ -53,14 +53,18 @@ def isolated_sphere():
     )
     solutions = {
         label: pybamm.Simulation(
-            m, parameter_values=parameter_values, experiment=experiment, var_pts=pts
+            m,
+            parameter_values=parameter_values,
+            experiment=experiment,
+            var_pts=pts,
+            submesh_types=m.default_submesh_types,
         ).solve()
         for label, m, pts in [
             ("DC1t", model, None),
             (
                 "DFN",
                 pybamm.lithium_ion.DFN(HALF_CELL),
-                {"x_n": 20, "x_s": 20, "x_p": 20, "r_n": 20, "r_p": 80},
+                {"x_n": 20, "x_s": 20, "x_p": 20, "r_n": 20, "r_p": 20},
             ),
         ]
     }
