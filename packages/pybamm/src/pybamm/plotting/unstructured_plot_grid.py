@@ -52,11 +52,12 @@ def quiver_data(
 ) -> tuple[npt.NDArray[np.float64], ...]:
     """Vector components of a 2D variable on a coarse grid at time ``t``.
 
-    Returns ``(X, Z, U, W)``: the meshgrid of sample points and the x and z
-    components there.
+    Returns ``(X, Z, U, W)``: the meshgrid of sample points along the two axes
+    of ``grid``, in its order, and the vector components along them.
     """
-    x = np.linspace(grid["x"][0], grid["x"][-1], n_points)
-    z = np.linspace(grid["z"][0], grid["z"][-1], n_points)
-    u, w = variable(t, x=x, z=z)
-    X, Z = np.meshgrid(x, z, indexing="ij")
+    (first, first_points), (second, second_points) = grid.items()
+    a = np.linspace(first_points[0], first_points[-1], n_points)
+    b = np.linspace(second_points[0], second_points[-1], n_points)
+    u, w = variable(t, **{first: a, second: b})
+    X, Z = np.meshgrid(a, b, indexing="ij")
     return X, Z, u, w

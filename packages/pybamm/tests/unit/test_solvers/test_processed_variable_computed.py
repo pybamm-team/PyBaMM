@@ -1061,6 +1061,24 @@ class TestProcessedVariableComputed:
         with pytest.raises(NotImplementedError, match="Time integrals"):
             self._particle_size_on_unstructured_mesh(time_indep=True)
 
+    def test_unstructured_output_variable_is_not_quick_plotted(self):
+        name = "Negative current collector potential [V]"
+        solution = _solve("SPMe 2+1D FVM", output_variables=(name,))
+        with pytest.raises(NotImplementedError, match="output variables"):
+            pybamm.QuickPlot(solution, [name])
+
+    def test_vector_field_output_variable_is_not_supported(self):
+        from pybamm.meshes.unstructured_submesh import _make_quad_grid
+
+        nodes, elements = _make_quad_grid(np.linspace(0, 1, 3), np.linspace(0, 1, 3))
+        mesh = pybamm.UnstructuredSubMesh(nodes, elements)
+        component = pybamm.StateVector(slice(0, mesh.npts), domain="mesh")
+        vector = pybamm.VectorField(component, component).with_mesh(mesh)
+        u_sol = np.ones((mesh.npts, 2))
+        solution = pybamm.Solution(np.array([0.0, 1.0]), u_sol, pybamm.BaseModel(), {})
+        with pytest.raises(NotImplementedError, match="Vector fields"):
+            pybamm.ProcessedVariableComputed([vector], [None], [u_sol.T], solution)
+
     def test_tertiary_unstructured_mesh_is_not_supported(self):
         name = "Negative particle concentration [mol.m-3]"
         solution = _solve("SPMe 2+1D")
