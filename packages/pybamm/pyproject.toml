@@ -128,6 +128,8 @@ dev = [
     "hatchling>=1.32.0",
     # `mypy.stubtest` of pybamm/rust/_core.pyi
     "mypy>=1.14",
+    # check_comment_slop.py's unit tests import it; pinned as in .pre-commit-config.yaml.
+    "comment-slop==0.3.0",
 ]
 
 [project.entry-points."pybamm_parameter_sets"]

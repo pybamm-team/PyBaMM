@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -652,6 +652,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/4c/13/7d740c5849255756bc17888787313b61fd38a0a8304fc4f073dfc46122aa/comm-0.2.3.tar.gz", hash = "sha256:2dc8048c10962d55d7ad693be1e7045d891b7ce8d999c97963a5e3e99c055971", size = 6319, upload-time = "2025-07-25T14:02:04.452Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/97/891a0971e1e4a8c5d2b20bbe0e524dc04548d2307fee33cdeba148fd4fc7/comm-0.2.3-py3-none-any.whl", hash = "sha256:c615d91d75f7f04f095b30d1c1711babd43bdc6419c1be9886a85f2f4e489417", size = 7294, upload-time = "2025-07-25T14:02:02.896Z" },
+]
+
+[[package]]
+name = "comment-slop"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/61/769e1ccf04e6e180f83c8ad0cb7ad744ff803d11e0adcec2ae1e72858621/comment_slop-0.3.0.tar.gz", hash = "sha256:ed15dd98ed6e05f46fe1f3e111e97f6adb348571ca6915854de5ac1c62735e6a", size = 299672, upload-time = "2026-10-24T00:36:31.688Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/9c/927cc341dfda845ef999c3af0f973daa7e75c5119d0340fc3cf6a9bfe34e/comment_slop-0.3.0-py3-none-any.whl", hash = "sha256:11055f60b5e87420ccf41def50fe7c06477eb897ede93d56cb66168303e550b1", size = 49784, upload-time = "2026-10-24T00:36:30.29Z" },
 ]
 
 [[package]]
@@ -3388,6 +3397,7 @@ bench = [
     { name = "pytest-xdist" },
 ]
 dev = [
+    { name = "comment-slop" },
     { name = "hatchling" },
     { name = "hypothesis" },
     { name = "ipykernel" },
@@ -3477,6 +3487,7 @@ bench = [
     { name = "pytest-xdist" },
 ]
 dev = [
+    { name = "comment-slop", specifier = "==0.3.0" },
     { name = "hatchling", specifier = ">=1.32.0" },
     { name = "hypothesis" },
     { name = "ipykernel", specifier = ">=7.4.0" },
