@@ -10,45 +10,18 @@ from .base_electrolyte_conductivity import BaseElectrolyteConductivity
 
 class Composite(BaseElectrolyteConductivity):
     """
-    Composite model for conservation of charge in the electrolyte, obtained by
-    integrating the Stefan-Maxwell constitutive equations with the electrolyte
-    current of a uniform reaction, as in :footcite:t:`BrosaPlanella2021`.
-
-    The electrolyte current density is
-
-    .. math::
-        i_\\mathrm{e} =
-        \\begin{cases}
-            i_\\mathrm{app} \\dfrac{x}{L_\\mathrm{n}},
-                & 0 \\leq x < L_\\mathrm{n}, \\\\
-            i_\\mathrm{app},
-                & L_\\mathrm{n} \\leq x < L_x - L_\\mathrm{p}, \\\\
-            i_\\mathrm{app} \\dfrac{L_x - x}{L_\\mathrm{p}},
-                & L_x - L_\\mathrm{p} \\leq x \\leq L_x,
-        \\end{cases}
-
-    and the electrolyte potential is
+    Composite model for conservation of charge in the electrolyte, from
+    :footcite:t:`BrosaPlanella2021`. The electrolyte potential is
 
     .. math::
         \\phi_\\mathrm{e} = \\phi_\\mathrm{e}|_{x = 0}
-        + \\int_0^x \\chi(c_\\mathrm{e}, T) \\frac{R T}{F}
+        + \\int_0^x \\chi \\frac{R T}{F}
             \\frac{\\partial \\log c_\\mathrm{e}}{\\partial s} \\, \\mathrm{d} s
-        - \\int_0^x \\frac{i_\\mathrm{e}}
-            {\\kappa_\\mathrm{e}(c_\\mathrm{e}, T) \\mathcal{B}} \\, \\mathrm{d} s,
+        - \\int_0^x \\frac{i_\\mathrm{e}}{\\kappa_\\mathrm{e} \\mathcal{B}}
+            \\, \\mathrm{d} s,
 
-    where :math:`\\chi = 2 (1 - t^+) f_\\mathrm{therm}`, :math:`\\mathcal{B}` is the
-    transport efficiency, and the integrands are evaluated with the local
-    electrolyte concentration and temperature. The constant
-    :math:`\\phi_\\mathrm{e}|_{x = 0}` is set by the x-averaged negative electrode
-    potential and surface potential difference,
-
-    .. math::
-        \\frac{1}{L_\\mathrm{n}} \\int_0^{L_\\mathrm{n}} \\phi_\\mathrm{e} \\,
-        \\mathrm{d} x = \\overline{\\phi}_\\mathrm{s,n}
-        - \\overline{\\Delta \\phi}_\\mathrm{n},
-
-    or, for a half-cell, by the electrolyte potential at the lithium metal
-    interface, where the integrals then start.
+    with the electrolyte current of a uniform reaction and the electrolyte
+    properties evaluated at the local concentration and temperature.
 
     Parameters
     ----------
