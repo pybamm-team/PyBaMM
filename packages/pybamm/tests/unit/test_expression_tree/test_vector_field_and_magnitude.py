@@ -68,7 +68,7 @@ class TestVectorFieldAndMagnitude:
         with pytest.raises(ValueError, match=r"must either"):
             vf_evaluates_on_edges.evaluates_on_edges("primary")
 
-        assert component_lr.new_copy([vector_field]) == component_lr
+        assert component_lr.create_copy([vector_field]) == component_lr
 
     def test_magnitude_is_deprecated(self, mesh_2d):
         mesh = mesh_2d

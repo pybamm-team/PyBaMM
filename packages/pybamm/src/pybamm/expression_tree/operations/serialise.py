@@ -9,7 +9,6 @@ import numbers
 import re
 import warnings
 import zlib
-from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -26,6 +25,17 @@ SUPPORTED_SCHEMA_VERSION = "1.1"
 MODEL_SCHEMA_VERSION = "2.0"
 # older model versions that are still read; models are always written as the above
 LEGACY_MODEL_SCHEMA_VERSIONS = ("1.1",)
+
+
+def warn_save_model_variables() -> None:
+    """Warn that the ``variables`` argument of ``save_model`` is deprecated."""
+    warnings.warn(
+        "The `variables` argument of `save_model` is deprecated and will be removed "
+        "in 27.2. Processed variables are always saved; pass `mesh` to keep "
+        "plotting available.",
+        DeprecationWarning,
+        stacklevel=pybamm.util.user_stacklevel(),
+    )
 
 
 def _experiment_step_factories() -> dict:
@@ -149,7 +159,6 @@ class Serialise:
         self,
         model: pybamm.BaseModel,
         mesh: pybamm.Mesh | None = None,
-        variables: Mapping[str, pybamm.Symbol] | None = None,
     ) -> dict:
         """Converts a discretised model to a JSON-serialisable dictionary.
 
@@ -163,8 +172,6 @@ class Serialise:
         mesh : :class:`pybamm.Mesh` (optional)
             The mesh the model has been discretised over. Not necessary to solve
             the model when read in, but required to use pybamm's plotting tools.
-        variables: dict (optional)
-            This parameter is deprecated and enabled by default.
 
         Returns
         -------
@@ -174,13 +181,6 @@ class Serialise:
         if model.is_discretised is False:
             raise NotImplementedError(
                 "PyBaMM can only serialise a discretised, ready-to-solve model."
-            )
-        if variables is not None:
-            warnings.warn(
-                "The `variables` parameter is deprecated and will be removed in a future version. "
-                "Use `model._variables_processed` instead.",
-                DeprecationWarning,
-                stacklevel=2,
             )
         for k in model.variables:
             model.get_processed_variable(k)
@@ -232,7 +232,6 @@ class Serialise:
         self,
         model: pybamm.BaseModel,
         mesh: pybamm.Mesh | None = None,
-        variables: Mapping[str, pybamm.Symbol] | None = None,
         filename: str | None = None,
     ):
         """Saves a discretised model to a JSON file.
@@ -247,13 +246,11 @@ class Serialise:
         mesh : :class:`pybamm.Mesh` (optional)
             The mesh the model has been discretised over. Not neccesary to solve
             the model when read in, but required to use pybamm's plotting tools.
-        variables: dict (optional)
-            This parameter is deprecated and enabled by default.
         filename: str (optional)
             The desired name of the JSON file. If no name is provided, one will be
             created based on the model name, and the current datetime.
         """
-        model_json = self.serialise_model(model, mesh, variables)
+        model_json = self.serialise_model(model, mesh)
 
         if filename is None:
             filename = model.name + "_" + datetime.now().strftime("%Y_%m_%d-%p%I_%M")
@@ -942,7 +939,9 @@ class Serialise:
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
         options = method_info.get("options") or {}
-        return method_class(options=options)
+        # deprecated methods load without re-warning users who never chose them
+        constructor = getattr(method_class, "_without_warning", method_class)
+        return constructor(options=options)
 
     @staticmethod
     def serialise_spatial_methods(spatial_methods: dict) -> dict:
@@ -1668,8 +1667,10 @@ class Serialise:
                     f"Failed to convert variable '{variable_name}': {e!s}"
                 ) from e
 
-        model.convert_to_format = model_data.get(
-            "convert_to_format", model.convert_to_format
+        convert_to_format = model_data.get("convert_to_format", model.convert_to_format)
+        # Files saved with the removed None format meant "python"
+        model.convert_to_format = (
+            "python" if convert_to_format is None else convert_to_format
         )
 
         # Restore observable state
@@ -1741,7 +1742,10 @@ class Serialise:
                     f"Unsupported parameter format for key '{key}': {val!r}"
                 )
 
-        return pybamm.ParameterValues(deserialized)
+        # Older releases saved a renamed parameter under both names
+        return pybamm.ParameterValues(
+            pybamm.ParameterValues._without_old_names(deserialized)
+        )
 
     # Helper functions
 
@@ -1916,7 +1920,6 @@ class Serialise:
         termination_type_map = {
             "VoltageTermination": "voltage",
             "CurrentTermination": "current",
-            "CrateTermination": "c-rate",
             "CRateTermination": "c-rate",
         }
 
@@ -2058,7 +2061,7 @@ class Serialise:
         term_class_map = {
             "voltage": pybamm.step.VoltageTermination,
             "current": pybamm.step.CurrentTermination,
-            "c-rate": pybamm.step.CrateTermination,
+            "c-rate": pybamm.step.CRateTermination,
         }
 
         def _parse_termination(term_dict):

@@ -6,12 +6,8 @@ import functools
 import heapq
 import json
 import operator
-import os
 import pickle
-import subprocess
-import sys
 import textwrap
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -25,21 +21,6 @@ from pybamm.expression_tree.symbol import (
     SymbolChildren,
 )
 from pybamm.expression_tree.tree_util import _TRANSIENT_SLOTS, layout
-
-
-def run_compatibility_script(source):
-    """Exercise deprecated mutation outside the strictly immutable test process."""
-    environment = os.environ.copy()
-    environment.pop("PYBAMM_TEST_FORBID_SYMBOL_MUTATION", None)
-    result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(source)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=environment,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
 
 # writes to attributes named like symbol slots whose receiver is not a symbol
 _NON_SYMBOL_WRITES = {
@@ -81,18 +62,6 @@ def _written_attributes(node: ast.AST) -> list[tuple[ast.expr, str]]:
     return written
 
 
-def _is_warn_mutation(statement: ast.stmt) -> bool:
-    """Whether ``statement`` is a bare ``_warn_mutation(...)`` call."""
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Call)
-        and getattr(
-            statement.value.func, "attr", getattr(statement.value.func, "id", None)
-        )
-        == "_warn_mutation"
-    )
-
-
 def _new_instance_name(statement: ast.stmt) -> str | None:
     """The name ``statement`` binds, if it is ``name = <cls>.__new__(...)``."""
     if (
@@ -111,16 +80,14 @@ class _Scope:
 
     def __init__(self, function: ast.AST):
         self.function = function
-        self.warned = False
         self.created: set[str] = set()
 
 
 class _SlotWriteFinder(ast.NodeVisitor):
     """
     Collect writes to symbol slots outside construction. Allowed are a symbol's
-    writes to its own slots in ``__init__`` and ``__setstate__``, writes to an
-    instance the function created with ``__new__``, and writes after a top-level
-    ``_warn_mutation(...)`` call, which raises in the test suite.
+    writes to its own slots in ``__init__`` and ``__setstate__``, and writes to an
+    instance the function created with ``__new__``.
     """
 
     def __init__(self, symbol_classes: set[ast.ClassDef], protected: set[str]):
@@ -140,8 +107,6 @@ class _SlotWriteFinder(ast.NodeVisitor):
         self.scopes.append(scope)
         for statement in node.body:
             self.visit(statement)
-            # only a warning that always runs first guards the writes after it
-            scope.warned = scope.warned or _is_warn_mutation(statement)
             created = _new_instance_name(statement)
             if created is not None:
                 scope.created.add(created)
@@ -159,8 +124,6 @@ class _SlotWriteFinder(ast.NodeVisitor):
         if not self.scopes:
             return False
         scope = self.scopes[-1]
-        if scope.warned:
-            return True
         if isinstance(receiver, ast.Name):
             if receiver.id in scope.created:
                 return True
@@ -325,48 +288,58 @@ def _post_construction_slot_writes() -> set[tuple[str, str]]:
     }
 
 
-class TestLegacyMutation:
+class TestSymbolImmutability:
     @pytest.mark.parametrize(
-        "action",
+        ("attribute", "action"),
         [
-            lambda symbol: setattr(symbol, "name", "changed"),
-            lambda symbol: setattr(symbol, "domains", {"invalid": []}),
-            lambda symbol: setattr(symbol, "scale", object()),
-            lambda symbol: setattr(symbol, "reference", object()),
-            lambda symbol: setattr(symbol, "bounds", object()),
-            lambda symbol: setattr(symbol, "mesh", object()),
-            lambda symbol: setattr(symbol, "secondary_mesh", object()),
-            lambda symbol: setattr(symbol, "tertiary_mesh", object()),
-            lambda symbol: symbol.clear_domains(),
-            lambda symbol: symbol.copy_domains(pybamm.Symbol("other")),
-            lambda symbol: symbol.set_id(),
+            ("name", lambda symbol: setattr(symbol, "name", "changed")),
+            ("domains", lambda symbol: setattr(symbol, "domains", {"invalid": []})),
+            ("scale", lambda symbol: setattr(symbol, "scale", object())),
+            ("reference", lambda symbol: setattr(symbol, "reference", object())),
+            ("bounds", lambda symbol: setattr(symbol, "bounds", (0, 1))),
+            ("mesh", lambda symbol: setattr(symbol, "mesh", object())),
+            (
+                "secondary_mesh",
+                lambda symbol: setattr(symbol, "secondary_mesh", object()),
+            ),
+            (
+                "tertiary_mesh",
+                lambda symbol: setattr(symbol, "tertiary_mesh", object()),
+            ),
+            ("clear_domains", lambda symbol: symbol.clear_domains()),
+            (
+                "copy_domains",
+                lambda symbol: symbol.copy_domains(pybamm.Symbol("other")),
+            ),
+            ("set_id", lambda symbol: symbol.set_id()),
         ],
     )
-    def test_suite_forbids_mutation_even_without_debug_or_warnings(self, action):
+    def test_public_attributes_are_read_only(self, attribute, action):
         symbol = pybamm.Variable("a", domain="negative electrode")
         identity = symbol.id
-        pybamm.settings.debug_mode = False
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            with pytest.raises(AttributeError):
-                action(symbol)
+        with pytest.raises(AttributeError, match=rf"'{attribute}'"):
+            action(symbol)
         assert symbol.id == identity
         assert symbol.name == "a"
         assert symbol.domain == ["negative electrode"]
 
-    def test_suite_forbids_subclass_setters(self):
-        pybamm.settings.debug_mode = False
+    def test_subclass_attributes_are_read_only(self):
         scalar = pybamm.Scalar(1)
         parameter = pybamm.FunctionParameter("f", {"x": scalar})
-        with pytest.raises(AttributeError):
+        concatenation = pybamm.ConcatenationVariable(
+            pybamm.Variable("c_n", domain="negative electrode"),
+            pybamm.Variable("c_p", domain="positive electrode"),
+        )
+        with pytest.raises(AttributeError, match=r"'value'"):
             scalar.value = 2
-        with pytest.raises(AttributeError):
+        with pytest.raises(AttributeError, match=r"'input_names'"):
             parameter.input_names = ["changed"]
+        with pytest.raises(AttributeError, match=r"bounds"):
+            concatenation.bounds = (0, 1)
         assert scalar.value == 1
         assert parameter.input_names == ["x"]
 
-    def test_suite_forbids_construction_helper_setters(self):
-        pybamm.settings.debug_mode = False
+    def test_construction_helper_attributes_are_read_only(self):
         vector = pybamm.Vector([1, 2])
         data = np.linspace(0, 1, 3)
         interpolant = pybamm.Interpolant(data, data, pybamm.t)
@@ -380,6 +353,21 @@ class TestLegacyMutation:
             state_vector.set_evaluation_array([slice(0, 1)], None)
         assert (vector.entries_string, interpolant.entries_string) == entries_string
         assert state_vector.evaluation_array == [True, True]
+
+    def test_child_attributes_are_read_only(self):
+        child = pybamm.Variable("a")
+        binary = pybamm.Addition(child, pybamm.Scalar(2))
+        unary = pybamm.Negate(child)
+        actions = [
+            ("left", lambda: setattr(binary, "left", object())),
+            ("right", lambda: setattr(binary, "right", object())),
+            ("child", lambda: setattr(unary, "child", object())),
+        ]
+        for attribute, action in actions:
+            with pytest.raises(AttributeError, match=rf"'{attribute}'"):
+                action()
+        assert binary.left is unary.child is child
+        assert binary.right == pybamm.Scalar(2)
 
     def test_accessors_return_immutable_containers(self):
         child = pybamm.Variable("a", domain="negative electrode")
@@ -510,7 +498,7 @@ class TestLegacyMutation:
     def test_pybamm_code_never_writes_symbol_slots_after_construction(self):
         assert _post_construction_slot_writes() == _NON_SYMBOL_WRITES
 
-    def test_slot_write_finder_only_allows_construction_and_guarded_writes(self):
+    def test_slot_write_finder_only_allows_construction_writes(self):
         # scanned like a test or example file: symbol classes come from the source
         source = textwrap.dedent(
             """
@@ -521,15 +509,7 @@ class TestLegacyMutation:
                 def __init__(self, value):
                     super().__init__(value)
                     self._value = value
-                def deprecated_setter(self, value):
-                    _warn_mutation("value", "")
-                    self._value = value
-                def writes_before_warning(self, value):
-                    self._value = value
-                    _warn_mutation("value", "")
-                def warns_conditionally(self, value, flag):
-                    if flag:
-                        _warn_mutation("value", "")
+                def set_value(self, value):
                     self._value = value
                 @classmethod
                 def _from_json(cls, snippet, existing):
@@ -554,227 +534,8 @@ class TestLegacyMutation:
         )
         assert _slot_writes(ast.parse(source)) == [
             "self._value",
-            "self._value",
             "existing._value",
             "self._value",
             "self._extra",
             "symbol._value",
         ]
-
-    def test_deprecated_setters_and_methods(self):
-        run_compatibility_script(
-            """
-            import warnings
-            import numpy as np
-            import pybamm
-            from pybamm.expression_tree.legacy_mutation import SymbolMutationDeprecationWarning
-
-            def mutate(action):
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always", SymbolMutationDeprecationWarning)
-                    action()
-                assert caught
-                assert all(issubclass(w.category, SymbolMutationDeprecationWarning) for w in caught)
-                assert all("deprecat" in str(w.message).lower() for w in caught)
-                assert all(any(word in str(w.message) for word in
-                               ("create_copy", "replace", "with_domains", "with_mesh"))
-                           for w in caught)
-
-            symbol = pybamm.Variable("a", domain="negative electrode")
-            mutate(lambda: setattr(symbol, "name", "b"))
-            assert symbol.name == "b"
-            mutate(lambda: setattr(symbol, "scale", 2))
-            assert symbol.scale == pybamm.Scalar(2)
-            mutate(lambda: setattr(symbol, "reference", 3))
-            assert symbol.reference == pybamm.Scalar(3)
-            mutate(lambda: setattr(symbol, "bounds", (0, 5)))
-            assert symbol.bounds == (pybamm.Scalar(0), pybamm.Scalar(5))
-            concatenation = pybamm.ConcatenationVariable(
-                pybamm.Variable("c_n", domain="negative electrode"),
-                pybamm.Variable("c_p", domain="positive electrode"),
-            )
-            mutate(lambda: setattr(concatenation, "bounds", (0, 1)))
-            assert concatenation.bounds == (pybamm.Scalar(0), pybamm.Scalar(1))
-            for attribute in ("mesh", "secondary_mesh", "tertiary_mesh"):
-                mesh = object()
-                mutate(lambda: setattr(symbol, attribute, mesh))
-                assert getattr(symbol, attribute) is mesh
-            mutate(lambda: setattr(symbol, "domains", {"primary": ["separator"]}))
-            assert symbol.domain == ["separator"]
-            mutate(symbol.clear_domains)
-            assert symbol.domain == []
-            donor = pybamm.Variable("donor", domain="positive electrode")
-            mutate(lambda: symbol.copy_domains(donor))
-            assert symbol.domains == donor.domains
-            identity = symbol.id
-            mutate(symbol.set_id)
-            assert symbol.id == identity
-            scalar = pybamm.Scalar(1)
-            mutate(lambda: setattr(scalar, "value", 4))
-            assert scalar.evaluate() == 4
-            parameter = pybamm.FunctionParameter("f", {"x": scalar})
-            mutate(lambda: setattr(parameter, "input_names", ["y"]))
-            assert parameter.input_names == ["y"]
-            vector = pybamm.Vector([1, 2])
-            mutate(lambda: setattr(vector, "entries_string", ("changed",)))
-            assert vector.entries_string == ("changed",)
-            data = np.linspace(0, 1, 3)
-            interpolant = pybamm.Interpolant(data, data, pybamm.t)
-            mutate(lambda: setattr(interpolant, "entries_string", "changed"))
-            assert interpolant.entries_string == "changed"
-            state_vector = pybamm.StateVector(slice(0, 2))
-            mutate(lambda: state_vector.set_evaluation_array([slice(0, 1)], None))
-            assert state_vector.evaluation_array == [True]
-            """
-        )
-
-    def test_mutation_invalidates_shared_parents_and_shape_caches(self):
-        run_compatibility_script(
-            """
-            import warnings
-            import pybamm
-            from pybamm.expression_tree.legacy_mutation import SymbolMutationDeprecationWarning
-
-            warnings.simplefilter("always", SymbolMutationDeprecationWarning)
-            child = pybamm.Variable("a", domain="negative electrode")
-            left = pybamm.Negate(child)
-            right = pybamm.AbsoluteValue(child)
-            root = pybamm.Addition(left, right)
-            old_ids = [node.id for node in (child, left, right, root)]
-            with warnings.catch_warnings(record=True) as caught:
-                child.name = "b"
-            assert caught
-            assert all(node.id != old for node, old in
-                       zip((child, left, right, root), old_ids, strict=True))
-            assert left == pybamm.Negate(child)
-            assert right == pybamm.AbsoluteValue(child)
-            assert root == pybamm.Addition(left, right)
-            assert left.child is right.child is child
-            assert child.shape_for_testing == (11, 1)
-            assert left.shape_for_testing == (11, 1)
-            with warnings.catch_warnings(record=True) as caught:
-                child.domains = {"primary": ["separator"]}
-            assert caught
-            assert child.shape_for_testing == (13, 1)
-            assert left.shape_for_testing == (13, 1)
-            """
-        )
-
-    def test_domain_setter_does_not_modify_equal_symbols(self):
-        run_compatibility_script(
-            """
-            import warnings
-            import pybamm
-            from pybamm.expression_tree.legacy_mutation import SymbolMutationDeprecationWarning
-
-            warnings.simplefilter("always", SymbolMutationDeprecationWarning)
-            first = pybamm.Variable("a", domain="negative electrode")
-            second = pybamm.Variable("a", domain="negative electrode")
-            second_id = second.id
-            assert first._domains is second._domains
-            with warnings.catch_warnings(record=True) as caught:
-                first.domains = {"primary": ["positive electrode"]}
-            assert caught
-            assert first.domain == ["positive electrode"]
-            assert second.domain == ["negative electrode"]
-            fresh = pybamm.Variable("a", domain="negative electrode")
-            assert fresh.domain == second.domain
-            assert fresh.id == second_id
-            """
-        )
-
-    def test_suite_forbids_child_setters(self):
-        pybamm.settings.debug_mode = False
-        child = pybamm.Variable("a")
-        binary = pybamm.Addition(child, pybamm.Scalar(2))
-        unary = pybamm.Negate(child)
-        actions = [
-            lambda: setattr(binary, "left", object()),
-            lambda: setattr(binary, "right", object()),
-            lambda: setattr(unary, "child", object()),
-        ]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            for action in actions:
-                with pytest.raises(AttributeError):
-                    action()
-        assert binary.left is unary.child is child
-        assert binary.right == pybamm.Scalar(2)
-
-    def test_child_setter_compatibility(self):
-        run_compatibility_script(
-            """
-            import warnings
-            import pybamm
-            from pybamm.expression_tree.legacy_mutation import SymbolMutationDeprecationWarning
-
-            warnings.simplefilter("always", SymbolMutationDeprecationWarning)
-            child = pybamm.Variable("a")
-            replacement = pybamm.Variable("b")
-            binary = pybamm.Addition(child, pybamm.Scalar(2))
-            unary = pybamm.Negate(child)
-            parent = pybamm.Negate(binary)
-            old_id = parent.id
-            with warnings.catch_warnings(record=True) as caught:
-                binary.left = replacement
-                binary.right = 3
-                unary.child = replacement
-            assert len(caught) == 3
-            assert binary.left is unary.child is replacement
-            assert binary.right == pybamm.Scalar(3)
-            assert parent.id != old_id
-            assert parent == pybamm.Negate(pybamm.Addition(replacement, pybamm.Scalar(3)))
-            assert type(binary.children).__name__ == "SymbolChildren"
-            assert type(unary.children).__name__ == "SymbolChildren"
-            """
-        )
-
-    def test_child_process_inherits_strict_enforcement(self):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                textwrap.dedent(
-                    """
-                    import warnings
-                    import pybamm
-                    pybamm.settings.debug_mode = False
-                    warnings.simplefilter("ignore")
-                    symbol = pybamm.Variable("a")
-                    try:
-                        symbol.name = "changed"
-                    except AttributeError:
-                        assert symbol.name == "a"
-                    else:
-                        raise AssertionError("Test subprocess allowed symbol mutation")
-                    """
-                ),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-
-    def test_frozen_gc_cannot_leave_stale_symbol_ids(self):
-        run_compatibility_script(
-            """
-            import gc
-            import pybamm
-            child = pybamm.Variable("x")
-            parent = -child
-            identity = parent.id
-            gc.freeze()
-            try:
-                try:
-                    child.name = "y"
-                except RuntimeError as error:
-                    assert "gc.freeze" in str(error)
-                else:
-                    raise AssertionError("mutation with frozen ancestors was accepted")
-                assert child.name == "x"
-                assert parent.id == identity
-            finally:
-                gc.unfreeze()
-            """
-        )
