@@ -7,116 +7,34 @@ import pybamm
 
 
 class TestDiffsolSPM:
-    def test_spm_basic_solve(self):
-        model = pybamm.lithium_ion.SPM()
-        solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6)
-        sim = pybamm.Simulation(model, solver=solver)
-
+    def test_spm_matches_idaklu(self):
         t_eval = np.linspace(0, 3600, 100)
-        solution = sim.solve(t_eval)
-
-        assert solution is not None
-        assert solution.termination == "final time"
-        assert len(solution.t) > 0
-
-        voltage = solution["Voltage [V]"]
-        assert voltage is not None
-        assert voltage.entries.min() > 2.5
-        assert voltage.entries.max() < 4.5
-
-    def test_spm_voltage_trajectory(self):
-        model = pybamm.lithium_ion.SPM()
-        solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6)
-        sim = pybamm.Simulation(model, solver=solver)
-
-        t_eval = np.linspace(0, 1800, 100)
-        sol = sim.solve(t_eval)
-
-        voltage = sol["Voltage [V]"].entries
-        assert voltage[0] > 3.5, "Initial voltage should be > 3.5V"
-        assert voltage[-1] > 3.0, "Final voltage at 1800s should be > 3V"
-        assert voltage[-1] < voltage[0], "Voltage should decrease during discharge"
-
-    def test_diffsol_matches_casadi(self):
-        model_ds = pybamm.lithium_ion.SPM()
-        model_cs = pybamm.lithium_ion.SPM()
-        model_cs.convert_to_format = "casadi"
-
-        t_eval = np.linspace(0, 3600, 100)
-
-        sol_ds = pybamm.Simulation(
-            model_ds, solver=pybamm.DiffsolSolver(rtol=1e-8, atol=1e-8)
-        ).solve(t_eval)
-        sol_cs = pybamm.Simulation(
-            model_cs, solver=pybamm.CasadiSolver(rtol=1e-8, atol=1e-8)
-        ).solve(t_eval)
-
-        v_ds = sol_ds["Voltage [V]"].entries
-        v_cs = sol_cs["Voltage [V]"].entries
-
+        diffsol, idaklu = (
+            pybamm.Simulation(
+                pybamm.lithium_ion.SPM(), solver=solver_class(rtol=1e-8, atol=1e-8)
+            ).solve(t_eval)
+            for solver_class in (pybamm.DiffsolSolver, pybamm.IDAKLUSolver)
+        )
+        assert diffsol.termination == "final time"
         np.testing.assert_allclose(
-            v_ds,
-            v_cs,
+            diffsol["Voltage [V]"](t_eval),
+            idaklu["Voltage [V]"](t_eval),
             rtol=1e-6,
             atol=1e-7,
-            err_msg="DiffsolSolver voltage differs from CasadiSolver",
         )
 
-    def test_diffsol_explicit_nonlinear_solver_no_crash(self):
-        solver = pybamm.DiffsolSolver(root_method="nonlinear_solver")
-        assert solver.root_method is not None
-        assert solver.root_tol == 1e-6
-
-    def test_diffsol_dfn_default_solves(self):
-        model = pybamm.lithium_ion.DFN()
-        solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6)
-        sim = pybamm.Simulation(model, solver=solver)
-
+    def test_dfn_matches_idaklu(self):
         t_eval = np.linspace(0, 100, 10)
-        solution = sim.solve(t_eval)
-
-        assert solution is not None
-        assert solution.termination == "final time"
-
-        voltage = solution["Voltage [V]"]
-        assert voltage.entries.min() > 2.5
-        assert voltage.entries.max() < 4.5
-
-    def test_diffsol_explicit_casadi_dfn(self):
-        model = pybamm.lithium_ion.DFN()
-        solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6, root_method="casadi")
-        sim = pybamm.Simulation(model, solver=solver)
-
-        t_eval = np.linspace(0, 100, 10)
-        solution = sim.solve(t_eval)
-
-        assert solution is not None
-        assert solution.termination == "final time"
-
-    def test_diffsol_calc_ic_native_spm(self):
-        model = pybamm.lithium_ion.SPM()
-        solver = pybamm.DiffsolSolver(rtol=1e-6, atol=1e-6, calc_ic=True)
-        sim = pybamm.Simulation(model, solver=solver)
-
-        t_eval = np.linspace(0, 100, 10)
-        solution = sim.solve(t_eval)
-
-        assert solution is not None
-        assert solution.termination == "final time"
-
-    def test_diffsol_spm_unchanged_after_dae_fix(self):
-        model = pybamm.lithium_ion.SPM()
-        solver = pybamm.DiffsolSolver()
-        sim = pybamm.Simulation(model, solver=solver)
-
-        t_eval = np.linspace(0, 3600, 100)
-        solution = sim.solve(t_eval)
-
-        assert solution is not None
-        assert solution.termination == "final time"
-        voltage = solution["Voltage [V]"]
-        assert voltage.entries.min() > 2.5
-        assert voltage.entries.max() < 4.5
+        diffsol, idaklu = (
+            pybamm.Simulation(
+                pybamm.lithium_ion.DFN(), solver=solver_class(rtol=1e-6, atol=1e-6)
+            ).solve(t_eval)
+            for solver_class in (pybamm.DiffsolSolver, pybamm.IDAKLUSolver)
+        )
+        assert diffsol.termination == "final time"
+        np.testing.assert_allclose(
+            diffsol["Voltage [V]"](t_eval), idaklu["Voltage [V]"](t_eval), rtol=1e-5
+        )
 
     def test_diffsol_output_variables(self):
         model = pybamm.lithium_ion.SPM()

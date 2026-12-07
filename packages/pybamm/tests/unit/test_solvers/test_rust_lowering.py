@@ -236,10 +236,13 @@ class TestModelViews:
         assert model.rhs_eval._cf is compiled.rhs
         assert len(model.terminate_events_eval) == len(events)
 
-    def test_a_dae_compiles_its_algebraic_block_for_every_solver(self):
+    @pytest.mark.parametrize(
+        "solver_class", [pybamm.IDAKLUSolver, pybamm.DiffsolSolver]
+    )
+    def test_a_dae_compiles_its_algebraic_block_for_every_solver(self, solver_class):
         model = _built_model(options={"surface form": "algebraic"})
 
-        compiled = _set_up(model, pybamm.DiffsolSolver())
+        compiled = _set_up(model, solver_class())
 
         assert compiled.n_algebraic == model.len_alg > 0
 
