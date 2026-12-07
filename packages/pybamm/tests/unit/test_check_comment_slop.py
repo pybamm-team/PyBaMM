@@ -65,7 +65,7 @@ class TestCheckFragments:
         new.write_text(LONG)
         paths = ["changelog.d/1200.bugfix.md", "changelog.d/1234.bugfix.md"]
 
-        assert check_comment_slop.check_fragments(paths, "HEAD", False) == 1
+        assert check_comment_slop.check_fragments(paths, "HEAD") == 1
         err = capsys.readouterr().err
         assert "1234.bugfix.md" in err
         assert "1200.bugfix.md" not in err
@@ -75,4 +75,4 @@ class TestCheckFragments:
         (repo / "notes.md").write_text(LONG)
         paths = ["changelog.d/README.md", "notes.md"]
 
-        assert check_comment_slop.check_fragments(paths, "HEAD", False) == 0
+        assert check_comment_slop.check_fragments(paths, "HEAD") == 0

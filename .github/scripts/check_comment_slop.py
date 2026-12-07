@@ -84,17 +84,45 @@ def check_fragment(path: str, number: str) -> list[str]:
     return rows
 
 
-def check_fragments(paths: list[str], ref: str, since: bool) -> int:
+def changed(paths: list[str], ref: str) -> set[str]:
+    """Return the paths among `paths` that differ from `ref` or are untracked.
+
+    Parameters
+    ----------
+    paths : list[str]
+        Paths relative to the working directory.
+    ref : str
+        The git ref to compare with.
+
+    Returns
+    -------
+    set[str]
+        The changed paths, with forward slashes.
+    """
+    out = set()
+    for command in (
+        ["diff", "--name-only", "--relative", ref],
+        ["ls-files", "--others", "--exclude-standard"],
+    ):
+        result = subprocess.run(
+            ["git", *command, "--", *paths],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out.update(result.stdout.splitlines())
+    return out
+
+
+def check_fragments(paths: list[str], ref: str) -> int:
     """Check the changelog fragments among `paths` that changed since `ref`.
 
     Parameters
     ----------
     paths : list[str]
-        The paths pre-commit hands over.
+        The paths pre-commit hands over, relative to the working directory.
     ref : str
         The git ref to compare with.
-    since : bool
-        Whether `ref` was given explicitly, so a failed comparison drops every path.
 
     Returns
     -------
@@ -102,12 +130,14 @@ def check_fragments(paths: list[str], ref: str, since: bool) -> int:
         0 if every changed fragment is valid, else 1.
     """
     numbers = {
-        path: match["number"]
+        Path(path).as_posix(): match["number"]
         for path in paths
         if (match := FRAGMENT.search(Path(path).as_posix()))
     }
+    if not numbers:
+        return 0
     failed = False
-    for path in comment_slop.keep_changed(list(numbers), ref, since):
+    for path in sorted(changed(list(numbers), ref) & numbers.keys()):
         rows = check_fragment(path, numbers[path])
         if rows:
             failed = True
@@ -125,7 +155,7 @@ def main() -> int:
         os.environ.pop(var, None)
     base = os.environ.get("GITHUB_BASE_REF")
     if not base:
-        return max(comment_slop.main(paths), check_fragments(paths, "HEAD", False))
+        return max(comment_slop.main(paths), check_fragments(paths, "HEAD"))
     ref = f"origin/{base}"
     if not resolves(ref):
         print(
@@ -134,9 +164,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    return max(
-        comment_slop.main(["--since", ref, *paths]), check_fragments(paths, ref, True)
-    )
+    return max(comment_slop.main(["--since", ref, *paths]), check_fragments(paths, ref))
 
 
 if __name__ == "__main__":
