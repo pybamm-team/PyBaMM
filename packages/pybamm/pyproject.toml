@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.13.0,<0.14.0",
+    "pybammsolvers>=0.14.0,<0.15.0",
     "black",
     "numpy>=2.0.0",
     "packaging>=26.4",
