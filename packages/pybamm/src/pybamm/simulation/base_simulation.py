@@ -39,7 +39,7 @@ def _warn_particle_points(model, var_pts, submesh_types, geometry):
     if raised:
         settings = ", ".join(f"{name}={pts}" for name, pts in raised.items())
         warnings.warn(
-            "The default particle discretisation has changed, and its default of "
+            "The default particle discretisation has changed, and its new default of "
             "6 points is more accurate than the old default of 20. "
             f"var_pts sets {settings}.",
             UserWarning,
