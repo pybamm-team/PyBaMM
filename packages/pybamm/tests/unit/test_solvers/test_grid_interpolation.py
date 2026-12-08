@@ -352,6 +352,16 @@ class TestUnstructuredGrid:
         )
         np.testing.assert_allclose(result[:, 0, 0, 0], [0.0, 1.0, -1.0], atol=1e-14)
 
+    def test_one_point_primary_axis_is_constant_across_its_bounds(self):
+        mesh = _y_z_mesh()
+        y, z = mesh.cell_centroids.T
+        values = (1 + y - z)[None, :, None]
+        grid = UnstructuredGrid(mesh, primary=("x", [0.5], (0.0, 1.0)))
+        result = grid.interpolate(
+            values, {"x": [0.0, 0.5, 1.0, 1.5], "y": [1.0], "z": [0.25]}
+        )
+        np.testing.assert_allclose(result[:, 0, 0, 0], [1.75, 1.75, 1.75, np.nan])
+
     def test_errors(self):
         grid = UnstructuredGrid(_y_z_mesh())
         values = np.ones((grid.mesh.npts, 1))
