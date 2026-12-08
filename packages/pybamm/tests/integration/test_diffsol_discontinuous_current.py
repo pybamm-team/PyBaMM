@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import scipy.interpolate
 
 import pybamm
 
@@ -219,7 +220,7 @@ class TestDiffsolSteppedCurrent:
 
 
 class TestReadsAfterACurrentStep:
-    """Off-grid reads just after a current step follow the solution."""
+    """Off-grid reads just after a current step follow the solution as a cubic can."""
 
     @staticmethod
     def _solve(t_interp=None, **tolerances):
@@ -237,22 +238,25 @@ class TestReadsAfterACurrentStep:
 
     def test_reads_in_the_first_interval_after_each_step_follow_the_solution(self):
         solution = self._solve()
-        reads = []
+        intervals = []
         for step in (900.0, 1500.0, 2100.0):
             # The first output interval past the step's ULP bracket
             j = np.searchsorted(solution.t, step, side="right") + 1
-            start, end = solution.t[j - 1], solution.t[j]
-            reads.append(
-                start + np.array([0.1, 0.2, 1 / 3, 0.5, 0.7, 0.9]) * (end - start)
-            )
-        reads = np.concatenate(reads)
-        grid = np.union1d(np.linspace(0, 2700, 100), reads)
+            intervals.append(np.linspace(solution.t[j - 1], solution.t[j], 1001))
+        grid = np.union1d(np.linspace(0, 2700, 100), np.concatenate(intervals))
         reference = self._solve(t_interp=grid, rtol=1e-10, atol=1e-12)
 
-        # 2.4 mV with the consistent algebraic slope; 54.5 mV with diffsol's own
-        np.testing.assert_allclose(
-            solution["Voltage [V]"](reads),
-            reference["Voltage [V]"](reads),
-            rtol=0,
-            atol=4e-3,
-        )
+        fractions = np.array([0.1, 0.2, 1 / 3, 0.5, 0.7, 0.9])
+        for interval in intervals:
+            # The best any cubic read can do: one through the exact ends. Galerkin
+            # particles' fast transient leaves even it 9 mV off after a step.
+            voltage = reference["Voltage [V]"](interval)
+            slope = np.gradient(voltage, interval, edge_order=2)
+            cubic = scipy.interpolate.CubicHermiteSpline(
+                interval[[0, -1]], voltage[[0, -1]], slope[[0, -1]]
+            )
+            reads = interval[0] + fractions * (interval[-1] - interval[0])
+            # 0.04 mV off the cubic; 12-18 mV with linear reads
+            np.testing.assert_allclose(
+                solution["Voltage [V]"](reads), cubic(reads), rtol=0, atol=5e-4
+            )
