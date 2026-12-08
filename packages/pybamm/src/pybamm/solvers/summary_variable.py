@@ -16,6 +16,9 @@ class SummaryVariables:
     Summary variables are only calculated when simulations are run with PyBaMM
     Experiments.
 
+    Summary variables are read with square brackets, e.g.
+    ``solution.summary_variables["Capacity [A.h]"]``.
+
     Parameters
     ----------
     solution : :class:`pybamm.Solution`

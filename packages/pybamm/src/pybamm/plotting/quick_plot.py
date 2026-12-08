@@ -66,21 +66,23 @@ class QuickPlot:
     output_variables : list of str, optional
         List of variables to plot
     labels : list of str, optional
-        Labels for the different models. Defaults to model names
+        Labels for the different models, one for each of ``solutions``. Defaults to
+        model names
     colors : list of str, optional
         The colors to loop over when plotting. Defaults to
-        ["r", "b", "k", "g", "m", "c"], or to the colors of matplotlib's color cycle
+        ``["r", "b", "k", "g", "m", "c"]``, or to the colors of matplotlib's color cycle
         (``axes.prop_cycle``) if it differs from matplotlib's default, e.g. when set
         by a style sheet or rcParams.
     linestyles : list of str, optional
-        The linestyles to loop over when plotting. Defaults to ["-", ":", "--", "-."]
+        The linestyles to loop over when plotting. Defaults to
+        ``["-", ":", "--", "-."]``
     shading : str, optional
         The shading to use for 2D plots. Defaults to "auto".
     figsize : tuple of floats, optional
         The size of the figure to make
     n_rows : int, optional
-        The number of rows to use. If None (default), floor(n // sqrt(n)) is used where
-        n = len(output_variables) so that the plot is as square as possible
+        The number of rows to use. If None (default), ``floor(n // sqrt(n))`` is used
+        where ``n = len(output_variables)`` so that the plot is as square as possible
     time_unit : str, optional
         Format for the time output ("hours", "minutes", or "seconds")
     spatial_unit : str, optional
@@ -88,16 +90,21 @@ class QuickPlot:
     variable_limits : str or dict of str, optional
         How to set the axis limits (for 0D or 1D variables) or colorbar limits (for 2D
         variables). Options are:
-    n_t_linear: int, optional
-        The number of linearly spaced time points added to the t axis for each sub-solution.
-        Note: this is only used if the solution has hermite interpolation enabled
-        and no ``t_additive`` times, which are added instead.
 
         - "fixed" (default): keep all axes fixes so that all data is visible
         - "tight": make axes tight to plot at each time
         - dictionary: fine-grain control for each variable, can be either "fixed" or \
-        "tight" or a specific tuple (lower, upper).
+          "tight" or a specific tuple (lower, upper).
 
+    n_t_linear : int, optional
+        The number of linearly spaced time points added to the t axis for each sub-solution.
+        Note: this is only used if the solution has hermite interpolation enabled
+        and no ``t_additive`` times, which are added instead.
+
+    Raises
+    ------
+    ValueError
+        If ``labels`` has a different length to ``solutions``.
     """
 
     def __init__(
