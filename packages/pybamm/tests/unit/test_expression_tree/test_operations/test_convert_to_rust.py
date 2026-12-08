@@ -364,6 +364,14 @@ class TestInterpolantToRust:
         with pytest.raises(pybamm.ModelError, match=r"repeat.*convert_to_format"):
             interp.to_rust(ExprGraph(), {})
 
+    def test_1d_linear_derivative_raises_model_error(self):
+        # The linear table has no derivative form, and silently returning the
+        # undifferentiated values would be wrong
+        t = pybamm.t
+        interp = pybamm.Interpolant(np.linspace(0, 1, 5), np.arange(5.0), t)
+        with pytest.raises(pybamm.ModelError, match=r"differentiated linear"):
+            interp.diff(t).to_rust(ExprGraph(), {})
+
     def test_spline_above_cubic_raises_model_error(self, monkeypatch):
         from scipy import interpolate
 

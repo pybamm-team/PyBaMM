@@ -130,16 +130,35 @@ class Interpolant(pybamm.Function):
         if ndim == 1:
             x1 = x[0]
             if interpolator == "linear":
-                fill_value: float | str | None = (
-                    "extrapolate" if extrapolate else np.nan
-                )
-                interpolating_function = interpolate.interp1d(
-                    x1,
-                    y,
-                    bounds_error=False,
-                    fill_value=fill_value,
-                    axis=0,
-                )
+                if len(x1) == 1:
+                    # A lone point (DiscreteTimeData) has no segment to spline
+                    interpolating_function = interpolate.interp1d(
+                        x1,
+                        y,
+                        bounds_error=False,
+                        fill_value="extrapolate" if extrapolate else np.nan,
+                        axis=0,
+                    )
+                elif _num_derivatives == 0:
+                    # Not interp1d, which cannot be differentiated. Built from the
+                    # knots, as make_interp_spline rejects the repeated x of a step.
+                    interpolating_function = interpolate.BSpline(
+                        np.concatenate([x1[:1], x1, x1[-1:]]),
+                        y,
+                        1,
+                        extrapolate=extrapolate,
+                        axis=0,
+                    )
+                else:
+                    # scipy cannot differentiate a spline with repeated knots,
+                    # so build the piecewise-constant derivative itself
+                    interpolating_function = interpolate.BSpline(
+                        x1,
+                        self._linear_slopes(x1, y, _num_derivatives),
+                        0,
+                        extrapolate=extrapolate,
+                        axis=0,
+                    )
             elif interpolator == "cubic":
                 interpolating_function = interpolate.CubicSpline(
                     x1, y, extrapolate=extrapolate
@@ -167,14 +186,28 @@ class Interpolant(pybamm.Function):
 
         # Differentiate the interpolating function if necessary
         self._num_derivatives = _num_derivatives
-        for _ in range(_num_derivatives):
-            interpolating_function = interpolating_function.derivative()
+        if interpolator != "linear" or ndim != 1 or len(x[0]) == 1:
+            for _ in range(_num_derivatives):
+                interpolating_function = interpolating_function.derivative()
 
         super().__init__(interpolating_function, *children, name=name)
 
         # Store information as attributes
         self.interpolator = interpolator
         self.extrapolate = extrapolate
+
+    @staticmethod
+    def _linear_slopes(x, y, num_derivatives):
+        """Per-segment ``num_derivatives``-th derivative of a 1D linear interpolant.
+
+        The slope is constant on a segment, so every derivative above the first is
+        zero. A zero-width segment (a step) is never selected, so its slope is 0.
+        """
+        if num_derivatives > 1:
+            return np.zeros((len(x) - 1, *y.shape[1:]))
+        dx = np.diff(x).reshape((-1,) + (1,) * (y.ndim - 1))
+        dy = np.diff(y, axis=0)
+        return np.divide(dy, dx, out=np.zeros(dy.shape), where=dx != 0)
 
     @classmethod
     def _from_json(cls, snippet: dict):
@@ -286,6 +319,8 @@ class Interpolant(pybamm.Function):
             )
 
     def _linear_to_casadi(self, converted_children):
+        if self.dimension == 1 and self._num_derivatives > 0:
+            return self._linear_derivative_to_casadi(converted_children[0])
         if self.dimension == 1:
             v = self.y.flatten()
         else:
@@ -296,6 +331,25 @@ class Interpolant(pybamm.Function):
             self.x, v, converted_children, {"lookup_mode": lookup_modes}
         )
         if result.shape[0] == 1 and result.shape[1] > 1:
+            result = result.T
+        return result
+
+    def _linear_derivative_to_casadi(self, child):
+        """Derivative of a 1D linear interpolant: its piecewise-constant slope.
+
+        Built from a segment lookup rather than a degree-0 b-spline, which CasADi
+        mis-evaluates at the knots (#5582).
+        """
+        x = np.asarray(self.x[0], dtype=np.float64)
+        y = np.asarray(self.y, dtype=np.float64)
+        slopes = self._linear_slopes(x, y, self._num_derivatives)
+        slopes = slopes if y.ndim > 1 else slopes[:, np.newaxis]
+        idx = casadi.low(casadi.MX(x), child, {"lookup_mode": "binary"})
+        # Clamping keeps the end segments' slope outside the data, as evaluate()
+        # does when extrapolating
+        idx = casadi.fmin(casadi.fmax(idx, 0), len(x) - 2)
+        result = casadi.MX(slopes)[idx, :]
+        if y.ndim > 1:
             result = result.T
         return result
 
@@ -413,6 +467,14 @@ class Interpolant(pybamm.Function):
             )
         (child,) = converted_children
         if self.interpolator == "linear":
+            if self._num_derivatives > 0:
+                # The linear table has no derivative form; refuse rather than
+                # return the undifferentiated values
+                raise pybamm.ModelError(
+                    f"Rust conversion cannot represent interpolant '{self.name}': "
+                    "it is a differentiated linear interpolant. "
+                    f"{self._RUST_FALLBACK_HINT}"
+                )
             tables = self._linear_tables_to_rust(graph, child)
         else:
             tables = self._spline_tables_to_rust(graph, child)
