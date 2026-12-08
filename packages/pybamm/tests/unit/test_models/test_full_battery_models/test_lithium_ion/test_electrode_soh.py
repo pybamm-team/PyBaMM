@@ -223,7 +223,7 @@ class TestElectrodeSOHHysteresis:
             updates[f"{electrode} electrode delithiation OCP [V]"] = (
                 lambda sto, U_eq=U_eq: U_eq(sto) + 0.05
             )
-        parameter_values.update(updates, check_already_exists=False)
+        parameter_values.update(updates)
         return parameter_values
 
     def test_ocp_branches_in_model(self):
@@ -1003,7 +1003,6 @@ class TestElectrodeSOHHalfCell:
                     U(sto) + 0.05
                 ),
             },
-            check_already_exists=False,
         )
         if h0 is None:
             h0 = 0

@@ -128,7 +128,7 @@ def _chen2020_base() -> pybamm.ParameterValues:
 def test_parameter_values_round_trip(overrides):
     """ParameterValues with fuzzed overrides round-trips through to_json/from_json."""
     base = copy.deepcopy(_chen2020_base())
-    base.update(overrides, check_already_exists=False)
+    base.update(overrides)
     data = json.loads(json.dumps(base.to_json()))
     restored = pybamm.ParameterValues.from_json(data)
     for key, value in overrides.items():

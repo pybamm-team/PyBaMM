@@ -205,7 +205,7 @@ class BaseSolver:
                 "root_method='casadi' is deprecated and will be removed in a future "
                 "release. Use root_method='nonlinear_solver' instead.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
             # CasadiAlgebraicSolver is itself deprecated; its warning is redundant
             # with the one above for this kwarg, so suppress it here.
@@ -1999,7 +1999,7 @@ class BaseSolver:
         model,
         dt,
         t_eval=None,
-        npts=None,
+        *,
         inputs=None,
         save=True,
         calculate_sensitivities=False,
@@ -2026,7 +2026,6 @@ class BaseSolver:
             By default, the solution is returned at t0 and t0 + dt. If no float lies
             between the start of the step and a discontinuity whose time depends on an
             input, the step starts just after the discontinuity.
-        npts : deprecated
         inputs : dict, optional
             Any input parameters to pass to the model when solving
         save : bool, optional
@@ -2089,15 +2088,7 @@ class BaseSolver:
         if dt <= 0:
             raise pybamm.SolverError("Step time must be >0")
 
-        # Raise deprecation warning for npts and convert it to t_eval
-        if npts is not None:
-            warnings.warn(
-                "The 'npts' parameter is deprecated, use 't_eval' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            t_eval = np.linspace(0, dt, npts)
-        elif t_eval is None:
+        if t_eval is None:
             t_eval = np.array([0, dt])
         elif t_eval[0] != 0:
             raise pybamm.SolverError(

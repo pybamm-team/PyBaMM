@@ -338,6 +338,46 @@ class TestSerialise:
         del data["model"]["convert_to_format"]
         assert Serialise.load_custom_model(data).convert_to_format == "casadi"
 
+    def _discretised_model_json(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: 1}
+        model.variables = {"a": a}
+        pybamm.Discretisation().process_model(model)
+        return json.loads(json.dumps(Serialise().serialise_model(model)))
+
+    def _custom_model_json(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: 1}
+        model.variables = {"a": a}
+        return json.loads(json.dumps(Serialise.serialise_custom_model(model)))
+
+    def test_legacy_none_convert_to_format_loads_as_python(self):
+        data = self._discretised_model_json()
+        data["convert_to_format"] = None
+        assert Serialise().load_model(data).convert_to_format == "python"
+        loaded = Serialise().load_model(data, battery_model=pybamm.BaseModel)
+        assert loaded.convert_to_format == "python"
+
+        data = self._custom_model_json()
+        data["model"]["convert_to_format"] = None
+        assert Serialise.load_custom_model(data).convert_to_format == "python"
+
+    @pytest.mark.parametrize("convert_to_format", [False, 0, ""])
+    def test_invalid_convert_to_format_is_rejected_on_load(self, convert_to_format):
+        data = self._discretised_model_json()
+        data["convert_to_format"] = convert_to_format
+        with pytest.raises(pybamm.OptionError, match="convert_to_format must be"):
+            Serialise().load_model(data)
+
+        data = self._custom_model_json()
+        data["model"]["convert_to_format"] = convert_to_format
+        with pytest.raises(pybamm.OptionError, match="convert_to_format must be"):
+            Serialise.load_custom_model(data)
+
     def test_save_experiment_model_error(self):
         model = pybamm.lithium_ion.SPM()
         experiment = pybamm.Experiment(["Discharge at 1C for 1 hour"])
@@ -348,7 +388,24 @@ class TestSerialise:
             NotImplementedError,
             match=r"Serialising models coupled to experiments is not yet supported\.",
         ):
-            sim.save_model("spm_experiment", mesh=False, variables=False)
+            sim.save_model("spm_experiment", mesh=False)
+
+    def test_save_model_variables_argument_is_deprecated(self, tmp_path):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.build()
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            sim.save_model(str(tmp_path / "sim"), variables=True)
+        assert record[0].filename == __file__
+        loaded = pybamm.load_model(str(tmp_path / "sim.json"))
+        assert "Voltage [V]" in loaded.get_processed_variables_dict()
+
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            sim.built_model.save_model(str(tmp_path / "model"), variables=True)
+        assert record[0].filename == __file__
+
+        # any explicit value warns, as the argument is going away
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2"):
+            sim.save_model(str(tmp_path / "sim_false"), variables=False)
 
     def test_serialised_model_plotting(self):
         # models without a mesh
@@ -3377,14 +3434,17 @@ class TestExperimentSerialization:
         assert exp.steps[1].duration == 600
 
     def test_c_rate_termination_round_trip(self):
-        term = pybamm.step.CrateTermination(0.05, operator="<")
+        term = pybamm.step.CRateTermination(0.05, operator="<")
         exp = pybamm.Experiment(
             [pybamm.step.current(1.0, duration=3600, termination=[term])]
         )
         config = exp.to_config()
         assert config["cycles"][0][0]["terminations"][0]["type"] == "c-rate"
         exp2 = pybamm.Experiment.from_config(config)
-        assert isinstance(exp2.steps[0].termination[0], pybamm.step.CrateTermination)
+        loaded = exp2.steps[0].termination[0]
+        assert type(loaded) is pybamm.step.CRateTermination
+        assert loaded.value == pytest.approx(0.05)
+        assert loaded.operator == "<"
 
 
 class TestSolverSerialization:
