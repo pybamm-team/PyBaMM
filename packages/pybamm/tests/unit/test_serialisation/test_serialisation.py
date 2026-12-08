@@ -2216,11 +2216,6 @@ class TestVarPtsSerialization:
 
 
 class TestSubmeshTypesSerialization:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="mesh generator settings are not serialised until #6176",
-    )
     def test_2plus1d_default_submesh_types_round_trip(self):
         model = pybamm.lithium_ion.SPM(
             {"current collector": "potential pair", "dimensionality": 2}
