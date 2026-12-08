@@ -130,6 +130,75 @@ class TestAlgebraicSolver:
         with pytest.raises(pybamm.SolverError, match="maximum solution error"):
             pybamm.AlgebraicSolver(method, tol=1e-6).solve(model, [0])
 
+    @pytest.mark.parametrize(
+        "offset, constant",
+        [
+            pytest.param(0, 0.0005, id="rootless"),
+            pytest.param(0.5, -0.04, id="stationary-with-real-roots"),
+        ],
+    )
+    def test_least_squares_does_not_repeat_an_unchanged_state(
+        self, offset, constant, monkeypatch
+    ):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        # Both guesses have zero derivative and a residual above tolerance.
+        model.algebraic = {x: (x - offset) ** 2 + constant}
+        model.initial_conditions = {x: offset}
+        attempts = []
+        least_squares = optimize.least_squares
+
+        def record_attempt(*args, **kwargs):
+            result = least_squares(*args, **kwargs)
+            attempts.append(result)
+            return result
+
+        monkeypatch.setattr(optimize, "least_squares", record_attempt)
+        with pytest.raises(
+            pybamm.SolverError,
+            match="Could not find acceptable solution: maximum solution error",
+        ) as error:
+            pybamm.AlgebraicSolver("lsq").solve(model, [0])
+
+        assert len(attempts) == 1
+        assert attempts[0].success
+        assert f"SciPy termination: {attempts[0].message}" in str(error.value)
+
+    def test_least_squares_retries_while_the_state_changes(self, monkeypatch):
+        equation_scale = 1e-8
+        residual_tolerance = 1e-12
+        target = 0.75
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x", bounds=(0, 1))
+        # Scaling makes residual changes tiny despite useful progress in x.
+        # A residual below 1e-12 still requires x within 1e-4 of the root.
+        model.algebraic = {x: equation_scale * (x - target)}
+        model.initial_conditions = {x: 0.5}
+        model.variables = {"x": x}
+        attempts = []
+        least_squares = optimize.least_squares
+
+        def record_attempt(*args, **kwargs):
+            result = least_squares(*args, **kwargs)
+            attempts.append(result.x.copy())
+            return result
+
+        monkeypatch.setattr(optimize, "least_squares", record_attempt)
+        # Disable the tiny-gradient stop; two evaluations per attempt force retries.
+        solver = pybamm.AlgebraicSolver(
+            "lsq",
+            tol=residual_tolerance,
+            extra_options={"gtol": None, "max_nfev": 2},
+        )
+        solution = solver.solve(model, [0])
+
+        assert len(attempts) > 1
+        state_errors = np.abs(np.asarray(attempts).ravel() - target)
+        assert np.all(np.diff(state_errors) < 0)
+        assert float(solution["x"](0)) == pytest.approx(
+            target, abs=residual_tolerance / equation_scale
+        )
+
     def test_with_jacobian(self):
         A = np.array([[4, 3], [1, -1]])
         b = np.array([0, 7])
@@ -252,15 +321,15 @@ class TestAlgebraicSolver:
         )
 
     @pytest.mark.parametrize(
-        "stopping",
-        [pytest.param("gtol", id="gradient"), pytest.param("xtol", id="step")],
+        "stopping, expected_status",
+        [pytest.param("gtol", 1, id="gradient"), pytest.param("xtol", 3, id="step")],
     )
     @pytest.mark.parametrize(
         "has_root",
         [pytest.param(True, id="root"), pytest.param(False, id="bounded-nonroot")],
     )
     def test_least_squares_stopping_requires_a_root(
-        self, stopping, has_root, monkeypatch
+        self, stopping, expected_status, has_root, monkeypatch
     ):
         # x = target is feasible at 0.75, but lies outside the bounds at 2.
         # Either xtol or gtol may stop the optimizer without finding a root.
@@ -281,7 +350,7 @@ class TestAlgebraicSolver:
 
         def record_termination(*args, **kwargs):
             result = least_squares(*args, **kwargs)
-            terminations.append(result.message)
+            terminations.append(result.status)
             return result
 
         monkeypatch.setattr(optimize, "least_squares", record_termination)
@@ -291,7 +360,7 @@ class TestAlgebraicSolver:
         else:
             with pytest.raises(pybamm.SolverError, match="maximum solution error"):
                 solver.solve(model, [0])
-        assert any(f"`{stopping}`" in message for message in terminations)
+        assert expected_status in terminations
 
     def test_model_solver_minimize(self):
         # Create model
@@ -399,11 +468,9 @@ class TestAlgebraicSolver:
         model.initial_conditions = {var1: pybamm.Scalar(3)}
         model.variables = {"var1": var1}
 
-        # tol checks the equation residual; ftol controls the squared objective.
-        # Tight ftol is needed to reach an equation residual below 1e-8.
-        solver = pybamm.AlgebraicSolver(
-            "minimize", tol=1e-8, extra_options={"ftol": 1e-16}
-        )
+        # Bounds select L-BFGS-B. A tiny squared cost near this flat root must
+        # not stop it before the equation meets the requested residual tolerance.
+        solver = pybamm.AlgebraicSolver("minimize", tol=1e-8)
         solution = solver.solve(model)
         residual = model.concatenated_algebraic.evaluate(t=0, y=solution.all_ys[0])
         assert np.max(np.abs(residual)) < solver.tol

@@ -24,8 +24,12 @@ class AlgebraicSolver(pybamm.BaseSolver):
         "lsq", least-squares minimization is used. The method for least-squares can be
         specified in the form "lsq_methodname"
     tol : float, optional
-        Maximum absolute residual of each original algebraic equation
-        (default is 1e-6).
+        The tolerance for the solver (default is 1e-6).
+        Each equation's absolute residual must be below this value for the
+        solution to be accepted.
+        For minimization, SciPy uses tol**2 because the objective squares the
+        equation errors.
+        SciPy's stopping settings can be overridden through extra_options.
     extra_options : dict, optional
         Any options to pass to the rootfinder. Vary depending on which method is chosen.
         Please consult `SciPy documentation
@@ -184,6 +188,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
             maxiter = 2
             success = False
             while not success:
+                previous_state = y0_alg.copy()
                 # Methods which use least-squares are specified as either "lsq",
                 # which uses the default method, or with "lsq__methodname"
                 if self.method.startswith("lsq"):
@@ -253,7 +258,8 @@ class AlgebraicSolver(pybamm.BaseSolver):
                         root_norm,
                         y0_alg,
                         method=method,
-                        tol=self.tol,
+                        # Square the tolerance because the cost is sum(residual**2).
+                        tol=self.tol**2,
                         jac=jac_norm,
                         bounds=bounds,
                         hess=hess,
@@ -286,11 +292,12 @@ class AlgebraicSolver(pybamm.BaseSolver):
                     y_alg[:, idx] = y0_alg
                     break
 
-                if itr > maxiter:
+                # Restarting an unchanged state repeats the same deterministic solve.
+                if np.array_equal(y0_alg, previous_state) or itr > maxiter:
                     raise pybamm.SolverError(
-                        "Could not find acceptable solution: solver terminated "
-                        "unsuccessfully and maximum solution error "
-                        f"({np.max(abs(residual))}) above tolerance ({self.tol})"
+                        "Could not find acceptable solution: maximum solution error "
+                        f"({np.max(abs(residual))}) above tolerance ({self.tol}). "
+                        f"SciPy termination: {sol.message}"
                     )
                 itr += 1
 
