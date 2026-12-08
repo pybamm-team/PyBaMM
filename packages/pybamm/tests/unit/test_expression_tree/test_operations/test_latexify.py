@@ -124,7 +124,7 @@ class TestLatexify:
 
     def test_sympy_preview_resolution_fallback(self, mocker, ode_model):
         preview = mocker.patch("sympy.preview", side_effect=[RuntimeError, None])
-        with pytest.warns(UserWarning, match="output resolution to default"):
+        with pytest.warns(UserWarning, match="rendering at the default resolution"):
             ode_model.latexify("eqn.png")
         assert preview.call_count == 2
         assert "dvioptions" not in preview.call_args.kwargs

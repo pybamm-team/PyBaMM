@@ -48,7 +48,7 @@ class Parameter(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ) -> pybamm.Parameter:
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return Parameter(self.name)
 
     def _evaluate_for_shape(self) -> float:
@@ -174,17 +174,6 @@ class FunctionParameter(pybamm.Symbol):
         """The names of the function's inputs, as an immutable list."""
         return self._input_names
 
-    @input_names.setter
-    def input_names(self, value: list[str]) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "input_names", "Construct a new FunctionParameter with the desired inputs."
-        )
-        if isinstance(value, InputNames):
-            value = list(value)
-        object.__setattr__(
-            self, "_input_names", InputNames(self._check_input_names(value) or [])
-        )
-
     def __setstate__(self, state):
         super().__setstate__(state)
         names = state.get("_input_names")
@@ -230,7 +219,7 @@ class FunctionParameter(pybamm.Symbol):
         )
 
     def create_copy(self, new_children=None, perform_simplifications=True):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
 
         children = self._children_for_copying(new_children)
         input_dict = dict(zip(self._input_names, children, strict=True))

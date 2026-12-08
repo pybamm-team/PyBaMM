@@ -11,7 +11,6 @@ import pickle
 import sys
 import timeit
 import weakref
-from warnings import warn
 
 import pybamm
 
@@ -69,29 +68,6 @@ class FuzzyDict(dict):
         try:
             return super().__getitem__(key)
         except KeyError as error:
-            if "electrode diffusivity" in key or "particle diffusivity" in key:
-                old_term, new_term = (
-                    ("electrode", "particle")
-                    if "electrode diffusivity" in key
-                    else ("particle", "electrode")
-                )
-                alternative_key = key.replace(old_term, new_term)
-
-                if old_term == "electrode":
-                    warn(
-                        f"The parameter '{key}' has been renamed to '{alternative_key}' and will be removed in a future release. Using '{alternative_key}'",
-                        DeprecationWarning,
-                        stacklevel=2,
-                    )
-
-                return super().__getitem__(alternative_key)
-            if key in ["Negative electrode SOC", "Positive electrode SOC"]:
-                domain = key.split(" ")[0]
-                raise KeyError(
-                    f"Variable '{domain} electrode SOC' has been renamed to "
-                    f"'{domain} electrode stoichiometry' to avoid confusion "
-                    "with cell SOC"
-                ) from error
             renamed_heat_flows = {
                 "Surface total cooling [W]": "Core to surface heat flux [W]",
                 "Surface total cooling [W.m-3]": "Core to surface heat flux [W.m-3]",
@@ -102,15 +78,6 @@ class FuzzyDict(dict):
                     f"Variable '{key}' has been renamed to "
                     f"'{renamed_heat_flows[key]}', which is positive in the direction "
                     "it names (the opposite sign to the old cooling variable)"
-                ) from error
-            if "Measured open circuit voltage" in key:
-                raise KeyError(
-                    "The variable that used to be called "
-                    "'Measured open circuit voltage [V]' is now called "
-                    "'Surface open-circuit voltage [V]'. There is also another "
-                    "variable called 'Bulk open-circuit voltage [V]' which is the"
-                    "open-circuit voltage evaluated at the average particle "
-                    "concentrations."
                 ) from error
             if "Open-circuit voltage at 0% SOC [V]" in key:
                 raise KeyError(
@@ -509,7 +476,8 @@ def user_stacklevel():
         A ``stacklevel`` for :func:`warnings.warn` that attributes the warning to user
         code, so the default warning filters show it.
     """
-    pybamm_dir = os.path.dirname(pybamm.__file__)
+    # the separator keeps sibling packages such as pybammsolvers outside pybamm
+    pybamm_dir = os.path.dirname(pybamm.__file__) + os.sep
     level = 1
     frame = sys._getframe(1)
     while frame is not None and frame.f_code.co_filename.startswith(pybamm_dir):

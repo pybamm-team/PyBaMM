@@ -108,7 +108,7 @@ class CasadiSolver(pybamm.BaseSolver):
             "pybamm.CasadiSolver is deprecated and will be removed in a future "
             "release. Use pybamm.IDAKLUSolver instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         on_extrapolation = on_extrapolation or "error"
         super().__init__(

@@ -27,30 +27,11 @@ _T_MAX = 4000.0
 
 
 def _build_and_discretise(model_class, parameters):
-    model = model_class()
-    geometry = model.default_geometry
-
-    # load parameter values and process model and geometry
-    param = pybamm.ParameterValues(parameters)
-    param.process_model(model)
-    param.process_geometry(geometry)
-
-    # set mesh
-    var_pts = {
-        "x_n": 20,
-        "x_s": 20,
-        "x_p": 20,
-        "r_n": 30,
-        "r_p": 30,
-        "y": 10,
-        "z": 10,
-    }
-    mesh = pybamm.Mesh(geometry, model.default_submesh_types, var_pts)
-
-    # discretise model
-    disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
-    disc.process_model(model)
-    return model
+    sim = pybamm.Simulation(
+        model_class(), parameter_values=pybamm.ParameterValues(parameters)
+    )
+    sim.build()
+    return sim.built_model
 
 
 def _assert_discharged(solution):

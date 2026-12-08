@@ -45,9 +45,11 @@ class TestBaseSolver:
 
         with pytest.warns(
             DeprecationWarning, match="root_method='casadi' is deprecated"
-        ):
+        ) as record:
             solver = pybamm.BaseSolver(root_method="casadi")
         assert isinstance(solver.root_method, pybamm.CasadiAlgebraicSolver)
+        # Attributed to the caller, so Python's default filters show it
+        assert record[0].filename == __file__
 
         solver = pybamm.BaseSolver(root_method="lm")
         assert isinstance(solver.root_method, pybamm.AlgebraicSolver)
@@ -662,12 +664,6 @@ class TestBaseSolver:
             "casadi",
             "python",
             pytest.param(
-                None,
-                marks=pytest.mark.filterwarnings(
-                    "ignore:convert_to_format=None is deprecated:DeprecationWarning"
-                ),
-            ),
-            pytest.param(
                 "jax",
                 marks=pytest.mark.skipif(
                     not pybamm.has_jax(),
@@ -800,6 +796,18 @@ class TestBaseSolver:
             r"returned output variables only",
         ):
             pybamm.BaseSolver._check_restart_sensitivities(solution, ["p"])
+
+    def test_step_arguments_after_t_eval_are_keyword_only(self):
+        # Calls written for the removed npts slot must fail, not rebind
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1.0}
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+
+        with pytest.raises(TypeError, match=r"positional argument"):
+            solver.step(None, model, 1.0, None, None, None, False)
 
     def test_step_restarts_sensitivities_from_output_variables(self):
         # Equal output and state widths, so seeding from the outputs is silently wrong

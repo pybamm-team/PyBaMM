@@ -862,6 +862,21 @@ class UnstructuredMeshGenerator(MeshGenerator):
     def __repr__(self):
         return "Generator for UnstructuredSubMesh"
 
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        Returns
+        -------
+        dict
+            The coordinate system and element type.
+        """
+        element_type = self._element_type
+        return {
+            "coord_sys": self.coord_sys,
+            "element_type": None if element_type is None else str(element_type),
+        }
+
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -977,6 +992,21 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         self._cached_mesh = None
         self._cached_cells = None
         self._cached_cells_source = None
+
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self.filepath}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
 
     def __call__(self, lims, npts):
         meshio = pybamm.import_optional_dependency("meshio")
@@ -1200,6 +1230,21 @@ class TaggedSubMeshGenerator(MeshGenerator):
         self._scale = float(scale)
         self.coord_sys = coord_sys
         self.boundary_mapping = boundary_mapping or {}
+
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self._mesh_path}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
 
     @classmethod
     def _read(cls, path):

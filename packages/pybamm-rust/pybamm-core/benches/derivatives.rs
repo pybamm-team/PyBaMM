@@ -7,11 +7,12 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use pybamm_core::ffi::{pybamm_rust_jac_action_batch, pybamm_rust_output_sens_project};
+use pybamm_core::ffi::{
+    FfiEvaluator, pybamm_rust_jac_action_batch, pybamm_rust_output_sens_project,
+};
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, CsrData, DagRef, DagSnapshot, InterpolantData,
-    JacobianData, JacobianScratch, ModelEvaluator, Node, NodeId, ObservableKind, PackedWidth,
-    ParamIdx, Shape,
+    JacobianData, JacobianScratch, Node, NodeId, ObservableKind, PackedWidth, ParamIdx, Shape,
 };
 
 /// Sensitivity parameters the output benches differentiate by.
@@ -81,7 +82,7 @@ fn outputs(arena: &mut Arena, rhs: NodeId, params: &[NodeId], n: usize, edge: bo
 }
 
 /// A fixture compiled with sensitivities, behind the C ABI's evaluator.
-fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (ModelEvaluator, usize) {
+fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (FfiEvaluator, usize) {
     let n = snap.n_states;
     let mut arena = snap.dag().arena().clone();
     let (rhs, params) = parametrised_rhs(&mut arena, snap.dag().root());
@@ -104,7 +105,7 @@ fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (ModelEvaluator, usi
         .set_observables(ObservableKind::Outputs, &arena, &roots)
         .expect("valid outputs");
     let n_out = model.total_output_len();
-    (ModelEvaluator::from_compiled(Arc::new(model)), n_out)
+    (FfiEvaluator::new(Arc::new(model)), n_out)
 }
 
 /// `output_sens_project` at one output point: what every sensitivity solve pays per point.
@@ -302,7 +303,7 @@ fn bench_jac_action_batch(c: &mut Criterion) {
             CompiledModelOptions::default(),
         )
         .expect("a valid fixture");
-        let mut evaluator = ModelEvaluator::from_compiled(Arc::new(model));
+        let mut evaluator = FfiEvaluator::new(Arc::new(model));
         let user_data = std::ptr::from_mut(&mut evaluator).cast::<std::ffi::c_void>();
         let (y, _) = helpers::fixture_state(n, 0);
         for k in [3, 5, 6, 7] {

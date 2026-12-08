@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -655,6 +655,15 @@ wheels = [
 ]
 
 [[package]]
+name = "comment-slop"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/61/769e1ccf04e6e180f83c8ad0cb7ad744ff803d11e0adcec2ae1e72858621/comment_slop-0.3.0.tar.gz", hash = "sha256:ed15dd98ed6e05f46fe1f3e111e97f6adb348571ca6915854de5ac1c62735e6a", size = 299672, upload-time = "2026-10-24T00:36:31.688Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/9c/927cc341dfda845ef999c3af0f973daa7e75c5119d0340fc3cf6a9bfe34e/comment_slop-0.3.0-py3-none-any.whl", hash = "sha256:11055f60b5e87420ccf41def50fe7c06477eb897ede93d56cb66168303e550b1", size = 49784, upload-time = "2026-10-24T00:36:30.29Z" },
+]
+
+[[package]]
 name = "contourpy"
 version = "1.3.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1050,11 +1059,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.1"
+version = "4.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d5/98/771d8ca889f220d7d7e352addf500666368f0fd081c6080a83767580c6e4/filelock-4.2.1.tar.gz", hash = "sha256:c4c937ccac2a813cee448e662a56366cfb374c0f8702e75f295c412cc1c5d5a3", size = 650997, upload-time = "2026-10-17T16:48:14.435Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/bf/a895b0b8e83d0a64d134f658e393e83998abfc22bbb8b58181ce55268706/filelock-4.3.0.tar.gz", hash = "sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1", size = 742199, upload-time = "2026-11-22T02:15:03.187Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/28/00/db89d339bc4ecdc8087fa7b8607ba22ffc27bf96286f340c9620bea428b3/filelock-4.2.1-py3-none-any.whl", hash = "sha256:7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44", size = 162455, upload-time = "2026-10-17T16:48:12.937Z" },
+    { url = "https://files.pythonhosted.org/packages/68/66/870b527908a06c7ec0e91239bd2c4d0bb22921efd4f915428b4e47d461a6/filelock-4.3.0-py3-none-any.whl", hash = "sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979", size = 244553, upload-time = "2026-11-22T02:15:01.667Z" },
 ]
 
 [[package]]
@@ -3360,8 +3369,8 @@ fem = [
     { name = "scikit-fem" },
 ]
 jax = [
-    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and (platform_machine != 'x86_64' or sys_platform != 'darwin')" },
-    { name = "jax", version = "0.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and (platform_machine != 'x86_64' or sys_platform != 'darwin')" },
+    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine != 'x86_64') or (python_full_version < '3.12' and sys_platform != 'darwin')" },
+    { name = "jax", version = "0.11.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine != 'x86_64') or (python_full_version >= '3.12' and sys_platform != 'darwin')" },
 ]
 plot = [
     { name = "matplotlib" },
@@ -3388,6 +3397,7 @@ bench = [
     { name = "pytest-xdist" },
 ]
 dev = [
+    { name = "comment-slop" },
     { name = "hatchling" },
     { name = "hypothesis" },
     { name = "ipykernel" },
@@ -3434,7 +3444,7 @@ requires-dist = [
     { name = "black" },
     { name = "bpx", marker = "extra == 'all'", specifier = ">=1.1.1,<1.2.0" },
     { name = "bpx", marker = "extra == 'bpx'", specifier = ">=1.1.1,<1.2.0" },
-    { name = "jax", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'jax'", specifier = ">=0.7.0,<0.12.0" },
+    { name = "jax", marker = "(platform_machine != 'x86_64' and extra == 'jax') or (sys_platform != 'darwin' and extra == 'jax')", specifier = ">=0.7.0,<0.12.0" },
     { name = "jupyter", marker = "extra == 'all'" },
     { name = "jupyter", marker = "extra == 'examples'" },
     { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.6.0" },
@@ -3477,6 +3487,7 @@ bench = [
     { name = "pytest-xdist" },
 ]
 dev = [
+    { name = "comment-slop", specifier = "==0.3.0" },
     { name = "hatchling", specifier = ">=1.32.0" },
     { name = "hypothesis" },
     { name = "ipykernel", specifier = ">=7.4.0" },
@@ -3542,7 +3553,7 @@ provides-extras = ["zoo-all", "zoo-multilayer-3d-thermal"]
 
 [[package]]
 name = "pybammsolvers"
-version = "0.13.0"
+version = "0.14.0"
 source = { editable = "packages/pybammsolvers" }
 dependencies = [
     { name = "casadi" },

@@ -3,7 +3,6 @@
 #
 
 import pybamm
-from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.full_battery_models.battery_model_options import (
     BatteryModelDomainOptions,
     BatteryModelOptions,
@@ -108,12 +107,12 @@ class BaseBatteryModel(pybamm.BaseModel):
             "x_n": 20,
             "x_s": 20,
             "x_p": 20,
-            "r_n": 20,
-            "r_p": 20,
-            "r_n_prim": 20,
-            "r_p_prim": 20,
-            "r_n_sec": 20,
-            "r_p_sec": 20,
+            "r_n": 6,
+            "r_p": 6,
+            "r_n_prim": 6,
+            "r_p_prim": 6,
+            "r_n_sec": 6,
+            "r_p_sec": 6,
             "y": 10,
             "z": 10,
             "R_n": 30,
@@ -134,12 +133,12 @@ class BaseBatteryModel(pybamm.BaseModel):
             "negative electrode": pybamm.Uniform1DSubMesh,
             "separator": pybamm.Uniform1DSubMesh,
             "positive electrode": pybamm.Uniform1DSubMesh,
-            "negative particle": pybamm.Uniform1DSubMesh,
-            "positive particle": pybamm.Uniform1DSubMesh,
-            "negative primary particle": pybamm.Uniform1DSubMesh,
-            "positive primary particle": pybamm.Uniform1DSubMesh,
-            "negative secondary particle": pybamm.Uniform1DSubMesh,
-            "positive secondary particle": pybamm.Uniform1DSubMesh,
+            "negative particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "negative primary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive primary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "negative secondary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive secondary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
             "negative particle size": pybamm.Uniform1DSubMesh,
             "positive particle size": pybamm.Uniform1DSubMesh,
             "negative primary particle size": pybamm.Uniform1DSubMesh,
@@ -171,12 +170,12 @@ class BaseBatteryModel(pybamm.BaseModel):
     def default_spatial_methods(self):
         base_spatial_methods = {
             "macroscale": pybamm.FiniteVolume(),
-            "negative particle": pybamm.FiniteVolume(),
-            "positive particle": pybamm.FiniteVolume(),
-            "negative primary particle": pybamm.FiniteVolume(),
-            "positive primary particle": pybamm.FiniteVolume(),
-            "negative secondary particle": pybamm.FiniteVolume(),
-            "positive secondary particle": pybamm.FiniteVolume(),
+            "negative particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive particle": pybamm.SymmetricPolynomialGalerkin(),
+            "negative primary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive primary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "negative secondary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive secondary particle": pybamm.SymmetricPolynomialGalerkin(),
             "negative particle size": pybamm.FiniteVolume(),
             "positive particle size": pybamm.FiniteVolume(),
             "negative primary particle size": pybamm.FiniteVolume(),
@@ -892,20 +891,3 @@ class BaseBatteryModel(pybamm.BaseModel):
         Set variables relating to the state of charge.
         This function is overriden by the base battery models
         """
-
-    def save_model(self, filename=None, mesh=None, variables=None):
-        """
-        Write out a discretised model to a JSON file
-
-        Parameters
-        ----------
-        filename: str, optional
-        The desired name of the JSON file. If no name is provided, one will be created
-        based on the model name, and the current datetime.
-        """
-        if variables and not mesh:
-            raise ValueError(
-                "Serialisation: Please provide the mesh if variables are required"
-            )
-
-        Serialise().save_model(self, filename=filename, mesh=mesh, variables=variables)

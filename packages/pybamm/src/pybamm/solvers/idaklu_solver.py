@@ -1056,7 +1056,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             raise pybamm.SolverError("; ".join(failures))
         if self._on_failure == "warn":
             for failure in failures:
-                warnings.warn(failure + ", returning a partial solution.", stacklevel=2)
+                warnings.warn(
+                    failure + ", returning a partial solution.",
+                    pybamm.SolverWarning,
+                    stacklevel=2,
+                )
 
         return [
             self._post_process_solution(
