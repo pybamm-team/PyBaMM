@@ -214,7 +214,9 @@ class FunctionParameter(pybamm.Symbol):
             self.name,
             input_dict,
             diff_variable=variable,
-            print_name=self.print_name + "'",
+            # A parameter without a print name (e.g. one made inside a private
+            # helper) stays without one, and to_equation falls back to the name
+            print_name=None if self.print_name is None else self.print_name + "'",
             post_processor=self.post_processor,
         )
 
