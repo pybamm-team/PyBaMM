@@ -659,6 +659,8 @@ class TestDiffSLExport:
         # The targets are not left as inputs of the exported model
         assert "experimentstepvalue" not in export
         assert "in_i" not in export
+        # No step drives a current, so there is no tensor of current targets
+        assert "constantStepTargetValue_i" not in export
 
     def test_unified_experiment_control_names_that_sanitise_alike(self):
         model = pybamm.BaseModel()
@@ -693,6 +695,59 @@ class TestDiffSLExport:
         assert "constantStepTargetValueheatinw2_i {\n  2,\n  4,\n}" in export
         assert "constantStepTargetValueheatinw_i[N]" in export
         assert "constantStepTargetValueheatinw2_i[N]" in export
+
+    def test_unified_experiment_step_temperatures(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        ambient_temperature = pybamm.Parameter("Ambient temperature [K]")
+        # Reading the current lets a step without a temperature act on the model
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: (ambient_temperature - temperature) / 10 + current}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {
+            "Temperature [K]": temperature,
+            "Ambient temperature [K]": ambient_temperature,
+        }
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 20 seconds", temperature="30 oC"),
+                "Rest for 20 seconds",
+                pybamm.step.string("Rest for 20 seconds", temperature="40 oC"),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Ambient temperature [K]": 290, "Current function [A]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim, float_precision=6).to_diffeq(
+            outputs=["Temperature [K]", "Ambient temperature [K]"]
+        )
+
+        # Each step sets its own temperature, or keeps the parameter value
+        tensor = "constantStepTargetValueambienttemperaturek_i"
+        assert f"{tensor} {{\n  303.15,\n  290,\n  313.15,\n}}" in export
+        assert f"{tensor}[N]" in export
+        # Neither the equations nor the outputs leave it as an input of the model
+        assert "in_i" not in export
+
+    @pytest.mark.parametrize(
+        ("name", "variable_name"),
+        [
+            ("Voltage [V]", "voltagev"),
+            ("Relative humidity [%]", "relativehumidity"),
+            ("Heat in, out [W]", "heatinoutw"),
+            ("Temperature [°C]", "temperaturec"),
+        ],
+    )
+    def test_to_variable_name(self, name, variable_name):
+        to_variable_name = pybamm.expression_tree.operations.diffsl.to_variable_name
+        assert to_variable_name(name) == variable_name
 
     def test_unified_experiment_step_value_tensor_values(self):
         experiment = pybamm.Experiment(

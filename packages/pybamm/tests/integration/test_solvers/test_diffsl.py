@@ -307,11 +307,7 @@ class TestDiffSLExport:
         t0 = time.perf_counter()
         exporter = pybamm.DiffSLExport(sim)
         diffsl_code = exporter.to_diffeq(outputs=[output_variable])
-        # For experiment simulations, ambient temperature is injected as an
-        # InputParameter; supply its default value so map_inputs can resolve it.
-        map_inputs_dict = dict(pv_inputs)
-        map_inputs_dict["Ambient temperature [K]"] = pv["Ambient temperature [K]"]
-        ds_inputs = exporter.map_inputs(map_inputs_dict, outputs=[output_variable])
+        ds_inputs = exporter.map_inputs(pv_inputs, outputs=[output_variable])
         logger = logging.getLogger()
         logger.info(f"DiffSL export time: {time.perf_counter() - t0:.5f} seconds")
 
@@ -434,6 +430,67 @@ class TestDiffSLExport:
         np.testing.assert_allclose(temperature_diffsol, temperature_exact, rtol=1e-6)
         temperature_pybamm = sim.solve()[output_variable](ts)
         np.testing.assert_allclose(temperature_diffsol, temperature_pybamm, rtol=1e-6)
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_experiment_with_step_temperatures(self):
+        import pydiffsol as ds
+
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        ambient_temperature = pybamm.Parameter("Ambient temperature [K]")
+        # Reading the current lets a step without a temperature act on the model
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: (ambient_temperature - temperature) / 10 + current}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 20 seconds", temperature="30 oC"),
+                "Rest for 20 seconds",
+                pybamm.step.string("Rest for 20 seconds", temperature="40 oC"),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Ambient temperature [K]": 290, "Current function [A]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+
+        output_variable = "Temperature [K]"
+        exporter = pybamm.DiffSLExport(sim)
+        diffsl_code = exporter.to_diffeq(outputs=[output_variable])
+        ds_inputs = exporter.map_inputs({}, outputs=[output_variable])
+        ode = ds.Ode(
+            diffsl_code,
+            matrix_type=ds.faer_sparse,
+            scalar_type=ds.f64,
+            linear_solver=ds.lu,
+            ode_solver=ds.bdf,
+        )
+        ode.rtol = 1e-8
+        ode.atol = 1e-10
+
+        diffsol_solution = ode.solve_dense(ds_inputs, np.linspace(0, 60, 61))
+        temperature_diffsol = diffsol_solution.ys.flatten()
+
+        # Relax towards 30 oC, then the parameter value, then 40 oC
+        ts = diffsol_solution.ts
+        temperature_exact = np.empty_like(ts)
+        start = 300
+        for index, ambient in enumerate([303.15, 290, 313.15]):
+            in_step = (ts >= 20 * index) & (ts <= 20 * (index + 1))
+            relaxation = np.exp(-(ts[in_step] - 20 * index) / 10)
+            temperature_exact[in_step] = ambient + (start - ambient) * relaxation
+            start = ambient + (start - ambient) * np.exp(-2)
+        np.testing.assert_allclose(temperature_diffsol, temperature_exact, rtol=1e-6)
+        temperature_pybamm = sim.solve()[output_variable](ts)
+        # PyBaMM solves to its default tolerances, which are looser than the export's
+        np.testing.assert_allclose(temperature_diffsol, temperature_pybamm, rtol=1e-3)
 
     @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
     def test_interpolant_solve_matches_pybamm(self):
