@@ -933,6 +933,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
         x_edges = np.linspace(lim_x["min"], lim_x["max"], nx + 1)
         z_edges = np.linspace(lim_z["min"], lim_z["max"], nz + 1)
         if tabs:
+            # tab ends become cell edges, so the mesh can have more cells than npts
             tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
             x_edges = _snap_edges(x_edges, [t["ends"] for t in tabs if t["along"] == 0])
             z_edges = _snap_edges(z_edges, [t["ends"] for t in tabs if t["along"] == 1])

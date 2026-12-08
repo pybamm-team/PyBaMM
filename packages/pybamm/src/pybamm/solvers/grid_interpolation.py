@@ -309,7 +309,13 @@ class UnstructuredGrid:
 
             name, points, (lower, upper) = self.primary
             query = self._query_axis(queries.get(name), points)
-            values = interp1d(points, values, axis=0, fill_value="extrapolate")(query)
+            if len(points) == 1:
+                # one primary cell: the value is constant across it
+                values = np.repeat(values, len(query), axis=0)
+            else:
+                values = interp1d(points, values, axis=0, fill_value="extrapolate")(
+                    query
+                )
             values[(query < lower) | (query > upper)] = fill_value
             n_primary_queries = len(query)
             values = np.moveaxis(values, 0, 1).reshape(self.mesh.npts, -1)
