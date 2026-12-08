@@ -40,8 +40,9 @@ class BaseSolver:
     atol : float, optional
         The absolute tolerance for the solver (default is 1e-6).
     root_method : str or pybamm algebraic solver class, optional
-        The method to use to find initial conditions (for DAE solvers).
-        Default is "nonlinear_solver", which uses a custom Newton solver for consistent
+        The method to use to find initial conditions (for DAE solvers). Default is
+        None, which skips the consistent initialisation; subclasses set their own
+        default. "nonlinear_solver" uses a custom Newton solver for consistent
         initial conditions (recommended). Any other string is passed as the
         ``method`` of :func:`scipy.optimize.root` (e.g. "lm", "hybr", ...) through
         :class:`pybamm.AlgebraicSolver`. An algebraic solver instance can also be

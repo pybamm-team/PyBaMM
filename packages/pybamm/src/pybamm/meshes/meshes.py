@@ -302,7 +302,9 @@ class Mesh(dict):
         except KeyError:
             if len(domains) == 1 and isinstance(domains[0], str):
                 # Combining a single missing domain would look it up again forever
-                names = [key[0] for key in self if len(key) == 1]
+                names = [
+                    key[0] for key in self if len(key) == 1 and isinstance(key[0], str)
+                ]
                 raise KeyError(
                     f"'{domains[0]}' is not a domain of the mesh. Domains are {names}"
                 ) from None
