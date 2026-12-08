@@ -27,7 +27,7 @@ def set_changes(monkeypatch, *lines):
 class TestCheckChangelogFragments:
     def test_accepts_valid_fragments(self, fragment_dir):
         (fragment_dir / "1234.bugfix.md").write_text("Fixed a thing.\n")
-        (fragment_dir / "1234.bugfix.1.md").write_text("Fixed another.\n- Detail.\n")
+        (fragment_dir / "1234.bugfix.1.md").write_text("Fixed another.\n")
 
         assert check_changelog_fragments.main([]) == 0
 

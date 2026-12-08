@@ -50,6 +50,8 @@ class Mesh(dict):
     """
     Mesh contains a list of submeshes on each subdomain.
 
+    Submeshes are read with square brackets, e.g. ``mesh["negative electrode"]``.
+
     Parameters
     ----------
 
@@ -272,17 +274,55 @@ class Mesh(dict):
             )
 
     def __getitem__(self, domains):
+        """
+        Get the submesh of a domain, or of several adjacent domains combined.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+
+        Returns
+        -------
+        :class:`pybamm.SubMesh`
+            The submesh, combined across ``domains`` if there are several.
+
+        Raises
+        ------
+        KeyError
+            If a domain is not in the mesh.
+        :class:`pybamm.DomainError`
+            If the domains cannot be combined because they are not adjacent.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         domains = tuple(domains)
         try:
             return super().__getitem__(domains)
         except KeyError:
+            if len(domains) == 1 and isinstance(domains[0], str):
+                # Combining a single missing domain would look it up again forever
+                names = [
+                    key[0] for key in self if len(key) == 1 and isinstance(key[0], str)
+                ]
+                raise KeyError(
+                    f"'{domains[0]}' is not a domain of the mesh. Domains are {names}"
+                ) from None
             value = self.combine_submeshes(*domains)
             self[domains] = value
             return value
 
     def __setitem__(self, domains, value):
+        """
+        Set the submesh of a domain or of several domains.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+        value : :class:`pybamm.SubMesh`
+            The submesh.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         super().__setitem__(domains, value)
@@ -629,6 +669,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
+    # Set by each subclass
+    npts: int
+
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
@@ -636,6 +679,11 @@ class SubMesh:
 
     def __init__(self):
         pass
+
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.npts + 1
 
     @classmethod
     def to_config(cls) -> dict:
@@ -670,6 +718,51 @@ class MeshGenerator:
 
     def __repr__(self):
         return f"Generator for {self.submesh_type.__name__}"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        A subclass with its own constructor must define its own
+        ``generator_params`` and, if its constructor does not take these as
+        keyword arguments, :meth:`from_generator_params`.
+
+        Returns
+        -------
+        dict
+            Keyword arguments for the generator's constructor. Empty for a
+            generator built by ``MeshGenerator.__init__``, whose state is its
+            submesh type and params.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            If the generator has its own constructor but does not define
+            ``generator_params``.
+        """
+        if type(self).__init__ is not MeshGenerator.__init__:
+            raise pybamm.SerialisationError(
+                f"{type(self).__module__}.{type(self).__qualname__} does not "
+                "define generator_params, so its settings cannot be serialised."
+            )
+        return {}
+
+    @classmethod
+    def from_generator_params(cls, params: dict) -> MeshGenerator:
+        """
+        Rebuild a generator from the output of :meth:`generator_params`.
+
+        Parameters
+        ----------
+        params : dict
+            Keyword arguments for the generator's constructor.
+
+        Returns
+        -------
+        MeshGenerator
+            The rebuilt generator.
+        """
+        return cls(**params)
 
     def to_config(self) -> dict:
         """Serialise this MeshGenerator to a JSON-serialisable dict (for submesh_types)."""

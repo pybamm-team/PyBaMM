@@ -9,7 +9,6 @@ import numbers
 import re
 import warnings
 import zlib
-from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -27,6 +26,17 @@ SUPPORTED_SCHEMA_VERSION = "1.1"
 MODEL_SCHEMA_VERSION = "2.0"
 # older model versions that are still read; models are always written as the above
 LEGACY_MODEL_SCHEMA_VERSIONS = ("1.1",)
+
+
+def warn_save_model_variables() -> None:
+    """Warn that the ``variables`` argument of ``save_model`` is deprecated."""
+    warnings.warn(
+        "The `variables` argument of `save_model` is deprecated and will be removed "
+        "in 27.2. Processed variables are always saved; pass `mesh` to keep "
+        "plotting available.",
+        DeprecationWarning,
+        stacklevel=pybamm.util.user_stacklevel(),
+    )
 
 
 def _experiment_step_factories() -> dict:
@@ -150,7 +160,6 @@ class Serialise:
         self,
         model: pybamm.BaseModel,
         mesh: pybamm.Mesh | None = None,
-        variables: Mapping[str, pybamm.Symbol] | None = None,
     ) -> dict:
         """Converts a discretised model to a JSON-serialisable dictionary.
 
@@ -164,8 +173,6 @@ class Serialise:
         mesh : :class:`pybamm.Mesh` (optional)
             The mesh the model has been discretised over. Not necessary to solve
             the model when read in, but required to use pybamm's plotting tools.
-        variables: dict (optional)
-            This parameter is deprecated and enabled by default.
 
         Returns
         -------
@@ -175,13 +182,6 @@ class Serialise:
         if model.is_discretised is False:
             raise NotImplementedError(
                 "PyBaMM can only serialise a discretised, ready-to-solve model."
-            )
-        if variables is not None:
-            warnings.warn(
-                "The `variables` parameter is deprecated and will be removed in a future version. "
-                "Use `model._variables_processed` instead.",
-                DeprecationWarning,
-                stacklevel=2,
             )
         for k in model.variables:
             model.get_processed_variable(k)
@@ -233,7 +233,6 @@ class Serialise:
         self,
         model: pybamm.BaseModel,
         mesh: pybamm.Mesh | None = None,
-        variables: Mapping[str, pybamm.Symbol] | None = None,
         filename: str | None = None,
     ):
         """Saves a discretised model to a JSON file.
@@ -248,13 +247,11 @@ class Serialise:
         mesh : :class:`pybamm.Mesh` (optional)
             The mesh the model has been discretised over. Not neccesary to solve
             the model when read in, but required to use pybamm's plotting tools.
-        variables: dict (optional)
-            This parameter is deprecated and enabled by default.
         filename: str (optional)
             The desired name of the JSON file. If no name is provided, one will be
             created based on the model name, and the current datetime.
         """
-        model_json = self.serialise_model(model, mesh, variables)
+        model_json = self.serialise_model(model, mesh)
 
         if filename is None:
             filename = model.name + "_" + datetime.now().strftime("%Y_%m_%d-%p%I_%M")
@@ -945,7 +942,9 @@ class Serialise:
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
         options = method_info.get("options") or {}
-        return method_class(options=options)
+        # deprecated methods load without re-warning users who never chose them
+        constructor = getattr(method_class, "_without_warning", method_class)
+        return constructor(options=options)
 
     @staticmethod
     def serialise_spatial_methods(spatial_methods: dict) -> dict:
@@ -1210,13 +1209,41 @@ class Serialise:
         """Serialise a SubMesh class, MeshGenerator or prebuilt SubMesh. The class is
         encoded via the kernel's class_reference codec ({"$type": "type", "class":
         dotted-path}); a MeshGenerator's params ride alongside under
-        "submesh_params"; a prebuilt submesh is encoded with its own data."""
-        from pybamm.expression_tree.operations.serialise_kernel import encode
+        "submesh_params", and a MeshGenerator subclass adds its own class and
+        constructor arguments under "generator"; a prebuilt submesh is encoded with
+        its own data."""
+        from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
+            _class_path,
+            encode,
+        )
 
-        if hasattr(submesh_item, "submesh_type"):  # MeshGenerator instance
+        if isinstance(submesh_item, pybamm.MeshGenerator):
             result = encode(submesh_item.submesh_type)
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
+            generator_class = type(submesh_item)
+            if generator_class is not pybamm.MeshGenerator:
+                # generator_params inherited past a newer __init__ would not rebuild it
+                init_owner, params_owner = (
+                    next(c for c in generator_class.__mro__ if name in vars(c))
+                    for name in ("__init__", "generator_params")
+                )
+                if not issubclass(params_owner, init_owner):
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} defines __init__ but "
+                        "inherits generator_params, so its settings cannot be "
+                        "serialised. Define generator_params on it."
+                    )
+                if "<locals>" in generator_class.__qualname__:
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} is defined inside a "
+                        "function, so it cannot be loaded. Define it at module level."
+                    )
+                result["generator"] = {
+                    **encode(generator_class),
+                    "params": encode(submesh_item.generator_params()),
+                }
             return result
         return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
 
@@ -1227,6 +1254,7 @@ class Serialise:
         SubMesh from its kernel encoding (returned as is)."""
         from pybamm.expression_tree.operations.serialise_kernel import (
             TAG,
+            SerialisationError,
             _resolve_class,
             decode,
             normalise_legacy,
@@ -1241,6 +1269,27 @@ class Serialise:
         if return_class_only:
             return submesh_class
         params = submesh_info.get("submesh_params") or {}
+        generator = submesh_info.get("generator")
+        if generator is not None:
+            generator_node = normalise_legacy(dict(generator))
+            if generator_node.get(TAG) != "type":
+                raise SerialisationError(
+                    "Mesh generator entry is not a class reference"
+                )
+            generator_class = _resolve_class(generator_node["class"])
+            if not issubclass(generator_class, pybamm.MeshGenerator):
+                raise SerialisationError(
+                    f"'{generator_node['class']}' is not a pybamm.MeshGenerator"
+                )
+            if generator_class.__init__ is pybamm.MeshGenerator.__init__:
+                return generator_class(submesh_class, params)
+            rebuilt = generator_class.from_generator_params(
+                decode(generator.get("params") or {})
+            )
+            # submesh params need not come from the constructor arguments
+            rebuilt.submesh_type = submesh_class
+            rebuilt.submesh_params = params
+            return rebuilt
         return pybamm.MeshGenerator(submesh_class, params)
 
     @staticmethod
@@ -1490,16 +1539,14 @@ class Serialise:
                 model_data.get("base_class_mro") or [],
             )
 
-        model = base_cls()
-        model.name = model_data["name"]
-        model.schema_version = schema_version
         # JSON turns tuple-valued options into lists (rejected by validation);
         # convert back. Assigning options rebuilds the options-derived param via
         # the setter, so it matches the restored options.
         opts = model_data.get("options", {})
+        is_battery_model = issubclass(base_cls, pybamm.BaseBatteryModel)
         if opts is not None:
             opts = Serialise._convert_options(opts)
-            if isinstance(model, pybamm.BaseBatteryModel):
+            if is_battery_model:
                 from pybamm.models.full_battery_models.battery_model_options import (
                     restore_saved_options,
                 )
@@ -1509,6 +1556,20 @@ class Serialise:
                     data.get("pybamm_version"),
                     model_data.get("options_format"),
                 )
+        try:
+            model = base_cls()
+        except Exception:
+            # Some models (e.g. 3D thermal) can only be built with their own options
+            if not (
+                is_battery_model
+                and opts
+                and "options" in inspect.signature(base_cls.__init__).parameters
+            ):
+                raise
+            model = base_cls(options=opts)
+        model.name = model_data["name"]
+        model.schema_version = schema_version
+        if opts is not None:
             model.options = opts
 
         all_variable_keys = (
@@ -1617,8 +1678,10 @@ class Serialise:
                     f"Failed to convert variable '{variable_name}': {e!s}"
                 ) from e
 
-        model.convert_to_format = model_data.get(
-            "convert_to_format", model.convert_to_format
+        convert_to_format = model_data.get("convert_to_format", model.convert_to_format)
+        # Files saved with the removed None format meant "python"
+        model.convert_to_format = (
+            "python" if convert_to_format is None else convert_to_format
         )
 
         # Restore observable state
@@ -1690,7 +1753,10 @@ class Serialise:
                     f"Unsupported parameter format for key '{key}': {val!r}"
                 )
 
-        return pybamm.ParameterValues(deserialized)
+        # Older releases saved a renamed parameter under both names
+        return pybamm.ParameterValues(
+            pybamm.ParameterValues._without_old_names(deserialized)
+        )
 
     # Helper functions
 
@@ -1865,7 +1931,6 @@ class Serialise:
         termination_type_map = {
             "VoltageTermination": "voltage",
             "CurrentTermination": "current",
-            "CrateTermination": "c-rate",
             "CRateTermination": "c-rate",
         }
 
@@ -2007,7 +2072,7 @@ class Serialise:
         term_class_map = {
             "voltage": pybamm.step.VoltageTermination,
             "current": pybamm.step.CurrentTermination,
-            "c-rate": pybamm.step.CrateTermination,
+            "c-rate": pybamm.step.CRateTermination,
         }
 
         def _parse_termination(term_dict):

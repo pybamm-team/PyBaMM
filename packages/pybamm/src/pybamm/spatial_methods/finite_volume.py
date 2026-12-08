@@ -528,7 +528,7 @@ class FiniteVolume(pybamm.SpatialMethod):
             ):
                 lower_submesh = self.mesh[lower_domain]
                 if child.evaluates_on_edges(lower_dimension):
-                    n_lower_pts *= lower_submesh.npts + 1
+                    n_lower_pts *= lower_submesh.edges.size
                 else:
                     n_lower_pts *= lower_submesh.npts
             int_matrix = kron(np.ones((1, n)), eye(n_lower_pts))

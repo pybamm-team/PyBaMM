@@ -1,0 +1,11 @@
+# Not a published package: pybamm's build hook runs maturin here for its wheel and sdist.
+[build-system]
+requires = ["maturin>=1.16.0,<2.0"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "pybamm-python/Cargo.toml"
+# One wheel per platform for CPython 3.11 and later, at a small per-FFI-call cost.
+features = ["pyo3/abi3-py311", "diffsol"]
+profile = "release"
+locked = true

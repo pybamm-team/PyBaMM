@@ -12,6 +12,43 @@ import pybamm.telemetry
 from pybamm.models.base_model import ModelSolutionObservability
 
 
+def _warn_particle_points(model, var_pts, submesh_types, geometry):
+    """
+    Warn scripts written for the old default particle discretisation, finite volumes
+    with 20 points, that set more points than the polynomial default of 6 needs.
+    Passing ``submesh_types`` chooses the discretisation, so it never warns.
+
+    To be removed in 27.2, with its call in ``BaseSimulation.__init__`` and
+    ``test_particle_points_warn``.
+    """
+    if not var_pts or submesh_types is not None:
+        return
+    points = {
+        key if isinstance(key, str) else key.name: pts for key, pts in var_pts.items()
+    }
+    defaults = model.default_var_pts
+    raised = {}
+    for domain, submesh_type in model.default_submesh_types.items():
+        submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
+        if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
+            continue
+        for variable in geometry.get(domain, {}):
+            name = variable if isinstance(variable, str) else variable.name
+            pts, default = points.get(name), defaults.get(name)
+            if pts is not None and default is not None and pts > default:
+                raised[name] = pts
+    if raised:
+        settings = ", ".join(f"{name}={pts}" for name, pts in raised.items())
+        warnings.warn(
+            "The default particle discretisation has changed, and its new default of "
+            "6 points is more accurate than the old default of 20. "
+            f"var_pts sets {settings}. Drop these from var_pts to use the default, or "
+            "pass submesh_types to choose the discretisation.",
+            UserWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+
+
 def is_notebook():
     try:
         shell = get_ipython().__class__.__name__
@@ -100,6 +137,8 @@ class BaseSimulation:
         self._submesh_types = submesh_types or self._model.default_submesh_types
         self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
+        # TODO(27.2): remove with _warn_particle_points
+        _warn_particle_points(self._model, var_pts, submesh_types, self._geometry)
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables
@@ -125,9 +164,6 @@ class BaseSimulation:
         self._solution = None
         self.quick_plot = None
         self._needs_ic_rebuild = False
-
-        if is_notebook():  # pragma: no cover
-            warnings.filterwarnings("ignore")
 
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
 
@@ -166,13 +202,6 @@ class BaseSimulation:
         """
         self.__dict__ = state
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
-
-    def set_parameters(self):
-        msg = (
-            "pybamm.set_parameters is deprecated and not meant to be accessed by users."
-        )
-        warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        self._set_parameters()
 
     def _set_parameters(self):
         """
@@ -497,13 +526,6 @@ class BaseSimulation:
         # Save solved initial SOC in case we need to re-build the model
         self._built_initial_soc = initial_soc
         self._esoh_fingerprint = fingerprint
-
-    def set_initial_soc(self, initial_soc, direction, inputs=None):
-        msg = "pybamm.simulation.set_initial_soc is deprecated, please use set_initial_state."
-        warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        return self.set_initial_state(
-            initial_soc=initial_soc, direction=direction, inputs=inputs
-        )
 
     def _prepare_solve(
         self, t_eval, solver, calc_esoh, callbacks, inputs, warn_stacklevel=3
@@ -977,7 +999,7 @@ class BaseSimulation:
         self,
         filename: str | None = None,
         mesh: bool = False,
-        variables: bool = False,
+        variables: bool | None = None,
     ):
         """
         Write out a discretised model to a JSON file
@@ -987,25 +1009,22 @@ class BaseSimulation:
         mesh: bool
             The mesh used to discretise the model. If false, plotting tools will not
             be available when the model is read back in and solved.
-        variables: bool
-            The discretised variables. Not required to solve a model, but if false
-            tools will not be available. Will automatically save meshes as well, required
-            for plotting tools.
+        variables: bool, optional
+            Deprecated: processed variables are always saved. ``True`` also saves
+            the mesh, as ``mesh=True`` does.
         filename: str, optional
             The desired name of the JSON file. If no name is provided, one will be
             created based on the model name, and the current datetime.
         """
+        if variables is not None:
+            pybamm.expression_tree.operations.serialise.warn_save_model_variables()
         mesh_to_save = self._mesh if (mesh or variables) else None
-        variables_to_save = self._built_model.variables if variables else None
 
         if self._built_model:
             from pybamm.expression_tree.operations.serialise import Serialise
 
             Serialise().save_model(
-                self._built_model,
-                filename=filename,
-                mesh=mesh_to_save,
-                variables=variables_to_save,
+                self._built_model, filename=filename, mesh=mesh_to_save
             )
         else:
             raise NotImplementedError(

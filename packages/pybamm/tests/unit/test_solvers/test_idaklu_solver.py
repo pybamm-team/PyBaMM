@@ -1,4 +1,3 @@
-import dataclasses
 import io
 import itertools
 import json
@@ -318,7 +317,9 @@ class TestIDAKLUSolver:
         model = _part_way_failure_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4}, on_failure="warn")
         inputs_list = [{"k": k} for k in (2.0, 0.5, 2.0, 0.3)]
-        with pytest.warns(UserWarning, match="returning a partial solution") as record:
+        with pytest.warns(
+            pybamm.SolverWarning, match="returning a partial solution"
+        ) as record:
             solutions = solver.solve(model, [0, 1], inputs=inputs_list)
         pattern = r"input set (\d+): .*, returning a partial solution\.$"
         named = [re.match(pattern, str(w.message)) for w in record]
@@ -1697,9 +1698,9 @@ class TestIDAKLUSolver:
             "Separator porosity": 0.3,
         }
 
-        # construct model
+        # electrolyte flux is sparse: structural zeros at the boundary edges
         solver = pybamm.IDAKLUSolver(
-            output_variables=["Negative particle flux [mol.m-2.s-1]"],
+            output_variables=["Electrolyte flux [mol.m-2.s-1]"],
         )
         model = pybamm.lithium_ion.DFN()
         params = model.default_parameter_values
@@ -1817,23 +1818,40 @@ class TestIDAKLUSolver:
         model_ref.convert_to_format = "casadi"
         params_ref = model_ref.default_parameter_values
         params_ref.update({"Current function [A]": "[input]"})
+        rtol, atol = 1e-8, 1e-10
         sim_ref = pybamm.Simulation(
-            model_ref, solver=pybamm.IDAKLUSolver(), parameter_values=params_ref
+            model_ref,
+            solver=pybamm.IDAKLUSolver(rtol=rtol, atol=atol),
+            parameter_values=params_ref,
         )
+        # both solves output the same times, whatever steps they take
+        t_interp = np.linspace(0, 100, 11)
         sol_ref = sim_ref.solve(
-            [0, 100], inputs=input_parameters, calculate_sensitivities=True
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
         )
 
         model = pybamm.lithium_ion.DFN()
         model.convert_to_format = "rust"
         params = model.default_parameter_values
         params.update({"Current function [A]": "[input]"})
-        solver = pybamm.IDAKLUSolver(output_variables=[var_name])
+        solver = pybamm.IDAKLUSolver(rtol=rtol, atol=atol, output_variables=[var_name])
         sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
-        sol = sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
+        sol = sim.solve(
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
+        )
 
+        # two separate solves agree to within a small multiple of their tolerances
         np.testing.assert_allclose(
-            sol[var_name].data, sol_ref[var_name].data, rtol=1e-6, atol=1e-10
+            sol[var_name].data,
+            sol_ref[var_name].data,
+            rtol=100 * rtol,
+            atol=100 * atol,
         )
         np.testing.assert_allclose(
             np.asarray(sol[var_name].sensitivities["Current function [A]"]),
@@ -2470,7 +2488,9 @@ class TestIDAKLUSolver:
         assert hold.termination == "event: |dI/dt| < 1e-05 A/s [experiment]"
         t = hold.t
         current = hold["Current [A]"](t)
-        np.testing.assert_allclose(np.abs(np.gradient(current, t)[-1]), 1e-5, rtol=0.05)
+        # second order at the end point, where the last solver step can be long
+        slope = np.gradient(current, t, edge_order=2)[-1]
+        np.testing.assert_allclose(np.abs(slope), 1e-5, rtol=0.05)
 
     @pytest.mark.parametrize(
         ("output_variables", "options"),
@@ -3796,10 +3816,13 @@ class TestIDAKLUNativeObservation:
 
     def test_spatial_1d_2d_variables_match_casadi(self):
         t_interp = np.linspace(0, 3600, 51)
-        cas = pybamm.IDAKLUSolver().solve(
+        # Tight enough that the backends agree to within 0.07 of the comparison
+        # tolerance however their steps diverge; at rtol 1e-4 they can differ by 1.1
+        tolerances = {"rtol": 1e-9, "atol": 1e-11}
+        cas = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("casadi"), [0, 3600], t_interp=t_interp
         )
-        rust = pybamm.IDAKLUSolver().solve(
+        rust = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("rust"), [0, 3600], t_interp=t_interp
         )
         off = t_interp[:-1] + np.diff(t_interp) / 3
@@ -4353,7 +4376,11 @@ class TestIDAKLUSolverStatistics:
                 "Number of error test failures"
             ),
         )
-        assert all(count > 0 for count in dataclasses.astuple(stats))
+        # Only the fields IDAS reports; the diffsol-only ones stay at zero
+        assert all(
+            getattr(stats, name) > 0
+            for name in pybamm.solvers.idaklu_solver._IDAS_STATISTICS
+        )
         assert stats.number_of_nonlinear_solver_iterations >= stats.number_of_steps
 
     def test_statistics_accumulate_across_a_breakpoint(self, decay_model):

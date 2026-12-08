@@ -30,8 +30,8 @@ class TestBaseParameters:
         with pytest.raises(AttributeError, match=r"has no attribute 'c_s_test"):
             pybamm.electrical_parameters.c_s_test
 
-        assert param.n.cap_init == param.n.Q_init
-        assert param.p.prim.cap_init == param.p.prim.Q_init
+        with pytest.raises(AttributeError, match=r"cap_init"):
+            param.n.cap_init
 
     def test__setattr__(self):
         # domain gets added as a subscript

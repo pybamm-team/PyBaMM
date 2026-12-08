@@ -157,7 +157,7 @@ class Concatenation(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
 
         return self._concatenation_new_copy(children, perform_simplifications)
@@ -740,7 +740,10 @@ class ConcatenationVariable(Concatenation):
         # The derivatives are not variables, so they make a plain concatenation
         return concatenation(*[child.diff(variable) for child in self.children])
 
-    bounds = pybamm.expression_tree.legacy_mutation.bounds_property
+    @property
+    def bounds(self):
+        """Physical bounds on the variable."""
+        return self._bounds
 
 
 def substrings(s: str):

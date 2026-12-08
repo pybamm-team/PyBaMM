@@ -62,16 +62,18 @@ def _unstructured_solution(dim, n):
     return pybamm.Solution(t_sol, y_sol, model_disc, {}), components
 
 
-def _triangle_vector_solution(values=(1.0, 2.0)):
+def _triangle_vector_solution(values=(1.0, 2.0), axis_names=("x", "z")):
     """Vector field ``(u, u)`` with ``u`` taking ``values`` over time on one
     triangle, so the bounding-box display grid samples points outside the
     domain."""
     mesh = pybamm.UnstructuredSubMesh(
-        np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 1.0]]), np.array([[0, 1, 2]])
+        np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 1.0]]),
+        np.array([[0, 1, 2]]),
+        axis_names=axis_names,
     )
     model = pybamm.BaseModel()
-    x = pybamm.SpatialVariable("x", domain="mesh")
-    z = pybamm.SpatialVariable("z", domain="mesh")
+    x = pybamm.SpatialVariable(axis_names[0], domain="mesh")
+    z = pybamm.SpatialVariable(axis_names[1], domain="mesh")
     model._geometry = {
         "mesh": {
             x: {"min": pybamm.Scalar(0), "max": pybamm.Scalar(2)},
@@ -207,6 +209,20 @@ class TestQuickPlotUnstructured:
         assert np.isnan(U).any()
         norm = quick_plot.plots[("vector",)][0][0].norm
         np.testing.assert_allclose(norm.vmax, 1.5 * np.sqrt(2))
+        pybamm.close_plots()
+
+    def test_quiver_on_a_y_z_mesh(self):
+        solution = _triangle_vector_solution(axis_names=("y", "z"))
+        quick_plot = pybamm.QuickPlot(solution, ["vector"])
+        quick_plot.plot(0.5)
+        ax = quick_plot.axes[0]
+        assert ax.get_xlabel().startswith("y [")
+        assert ax.get_ylabel().startswith("z [")
+        grid = quick_plot._unstructured_grids[("vector",)]
+        assert list(grid) == ["y", "z"]
+        _, _, U, W = quiver_data(solution["vector"], 0.5, grid)
+        np.testing.assert_allclose(U[np.isfinite(U)], 1.5)
+        np.testing.assert_allclose(W[np.isfinite(W)], 1.5)
         pybamm.close_plots()
 
     def test_3d_variables_are_rejected(self):

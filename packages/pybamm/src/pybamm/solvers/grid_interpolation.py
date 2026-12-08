@@ -1,14 +1,26 @@
-"""Linear interpolation of values sampled on a rectilinear grid."""
+"""Linear interpolation of values sampled on rectilinear and unstructured grids."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
+
+
+class Basis(NamedTuple):
+    """
+    An axis whose values are those of a function at ``nodes``, such as a polynomial
+    through them. ``matrix(points)`` takes the values at the nodes to the values at
+    ``points``, which lie within ``bounds``.
+    """
+
+    nodes: npt.NDArray[np.float64]
+    matrix: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]
+    bounds: tuple[float, float]
 
 
 class RectilinearGrid:
@@ -21,13 +33,17 @@ class RectilinearGrid:
 
     Parameters
     ----------
-    coords : mapping of str to array_like
-        The 1D grid points of each axis, by coordinate name, in axis order.
+    coords : mapping of str to array_like or :class:`Basis`
+        The 1D grid points of each axis, by coordinate name, in axis order. An axis
+        given as a :class:`Basis` is evaluated through it rather than linearly.
     """
 
-    def __init__(self, coords: Mapping[str, npt.ArrayLike]):
+    def __init__(self, coords: Mapping[str, npt.ArrayLike | Basis]):
+        self.bases = {n: p for n, p in coords.items() if isinstance(p, Basis)}
         self.coords = {
-            name: np.asarray(points, dtype=np.float64)
+            name: np.asarray(
+                points.nodes if isinstance(points, Basis) else points, dtype=np.float64
+            )
             for name, points in coords.items()
         }
         self.shape = tuple(points.size for points in self.coords.values())
@@ -87,6 +103,8 @@ class RectilinearGrid:
         axes = []
         scalar_axes = []
         for name, query in queries.items():
+            if name in self.bases:
+                continue
             points = np.asarray(query, dtype=np.float64)
             if points.ndim > 1:
                 raise ValueError(
@@ -101,6 +119,18 @@ class RectilinearGrid:
                 continue
             grid, order = self._increasing_axis(name)
             axes.append(_AxisQuery(axis, grid, order, np.atleast_1d(points)))
+
+        for name, basis in self.bases.items():
+            if name not in queries:
+                continue
+            axis, points = names.index(name), np.atleast_1d(queries[name])
+            matrix = basis.matrix(points)
+            result = np.moveaxis(np.tensordot(matrix, result, axes=(1, axis)), 0, axis)
+            if not extrapolate:
+                result[_along_axis(result.ndim, axis, points < basis.bounds[0])] = below
+                result[_along_axis(result.ndim, axis, points > basis.bounds[1])] = above
+            if np.ndim(queries[name]) == 0:
+                scalar_axes.append(axis)
 
         if not axes:
             result = result.copy()
@@ -147,6 +177,199 @@ class RectilinearGrid:
                     )
             self._increasing[name] = (grid, order)
         return self._increasing[name]
+
+
+class UnstructuredGrid:
+    """
+    The cells of an unstructured mesh, optionally preceded by a 1D primary axis,
+    for interpolating cell-centred values to arbitrary points.
+
+    Values are interpolated linearly along the primary axis, extrapolating out to
+    its bounds, then linearly over a Delaunay triangulation of the cell and
+    boundary-face centroids. Points inside the domain but outside that
+    triangulation take the nearest value.
+
+    Parameters
+    ----------
+    mesh : :class:`pybamm.UnstructuredSubMesh`
+        The mesh whose cells hold the values.
+    primary : tuple of (str, array_like) or (str, array_like, (float, float)), optional
+        The name, points and optionally ``(lower, upper)`` bounds of a 1D axis
+        that comes before the mesh cells in the values, e.g.
+        ``("x", x_nodes, (0, L))`` for an x-dependent variable on a y-z mesh.
+        The bounds default to the extent of the points.
+    """
+
+    def __init__(
+        self,
+        mesh: pybamm.UnstructuredSubMesh,
+        primary: tuple[str, npt.ArrayLike]
+        | tuple[str, npt.ArrayLike, tuple[float, float]]
+        | None = None,
+    ):
+        self.mesh = mesh
+        self.primary = None
+        self.axis_names = list(mesh.axis_names)
+        if primary is not None:
+            points = np.asarray(primary[1], dtype=np.float64)
+            bounds = primary[2] if len(primary) > 2 else (points.min(), points.max())
+            self.primary = (primary[0], points, bounds)
+            self.axis_names.insert(0, primary[0])
+        self._points = None
+        self._boundary_owners = None
+        self._triangulation = None
+
+    @classmethod
+    def with_primary(
+        cls,
+        mesh: pybamm.UnstructuredSubMesh,
+        primary_name: str,
+        primary_mesh: pybamm.SubMesh1D,
+        size: int,
+    ) -> UnstructuredGrid:
+        """
+        Grid for a variable on a 1D primary mesh whose secondary mesh is
+        unstructured, taking the primary nodes or edges to match ``size``.
+
+        Parameters
+        ----------
+        mesh : :class:`pybamm.UnstructuredSubMesh`
+            The secondary mesh.
+        primary_name : str
+            The coordinate name of the primary mesh, e.g. ``"x"``.
+        primary_mesh : :class:`pybamm.SubMesh1D`
+            The primary mesh.
+        size : int
+            The number of entries of the variable.
+
+        Raises
+        ------
+        pybamm.ShapeError
+            If ``size`` is not the primary nodes or edges times the mesh cells.
+        """
+        n_primary, remainder = divmod(size, mesh.npts)
+        for points in (primary_mesh.nodes, primary_mesh.edges):
+            if remainder == 0 and n_primary == len(points):
+                bounds = (primary_mesh.edges[0], primary_mesh.edges[-1])
+                return cls(mesh, primary=(primary_name, points, bounds))
+        raise pybamm.ShapeError(
+            f"{size} entries is not the primary mesh size times the unstructured "
+            f"secondary mesh size ({mesh.npts})"
+        )
+
+    def interpolate(
+        self,
+        values: npt.ArrayLike,
+        queries: Mapping[str, Any],
+        fill_value: float = np.nan,
+    ) -> npt.NDArray[np.float64]:
+        """
+        Interpolate values at a tensor grid of query points.
+
+        Parameters
+        ----------
+        values : array_like
+            Shape ``(n_cells, n_t)``, or ``(n_primary, n_cells, n_t)`` with a
+            primary axis.
+        queries : mapping of str to array_like or None
+            The points along each coordinate. A coordinate that is not queried
+            defaults to the middle of the domain; if none is queried, the values
+            are returned unchanged.
+        fill_value : float, optional
+            The value at points outside the domain. Default is NaN.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(*query_shape, n_t)``: one axis per coordinate, in the order
+            of :attr:`axis_names`.
+
+        Raises
+        ------
+        ValueError
+            If a query names a coordinate the grid does not have.
+        """
+        queries = {name: q for name, q in queries.items() if q is not None}
+        unknown = sorted(set(queries) - set(self.axis_names))
+        if {"r", "R"} & set(unknown):
+            raise ValueError("An unstructured mesh has no r or R coordinates.")
+        if unknown:
+            raise ValueError(
+                f"This unstructured mesh has no {' or '.join(unknown)} coordinate; "
+                f"its coordinates are {self.axis_names}."
+            )
+        values = np.asarray(values, dtype=np.float64)
+        if not queries:
+            return values
+        n_t = values.shape[-1]
+
+        n_primary_queries = None
+        if self.primary is not None:
+            from scipy.interpolate import interp1d
+
+            name, points, (lower, upper) = self.primary
+            query = self._query_axis(queries.get(name), points)
+            if len(points) == 1:
+                # one primary cell: the value is constant across it
+                values = np.repeat(values, len(query), axis=0)
+            else:
+                values = interp1d(points, values, axis=0, fill_value="extrapolate")(
+                    query
+                )
+            values[(query < lower) | (query > upper)] = fill_value
+            n_primary_queries = len(query)
+            values = np.moveaxis(values, 0, 1).reshape(self.mesh.npts, -1)
+
+        vertices = self.mesh.vertices
+        axes = [
+            self._query_axis(queries.get(name), vertices[:, col])
+            for col, name in enumerate(self.mesh.axis_names)
+        ]
+        grid = np.meshgrid(*axes, indexing="ij")
+        query_points = np.column_stack([g.ravel() for g in grid])
+        result = self._interpolate_cells(values, query_points, fill_value)
+
+        if n_primary_queries is None:
+            return result.reshape(*grid[0].shape, n_t)
+        result = result.reshape(*grid[0].shape, n_primary_queries, n_t)
+        return np.moveaxis(result, -2, 0)
+
+    @staticmethod
+    def _query_axis(query, points):
+        """The 1D query points along one axis, the axis middle if not queried."""
+        if query is None:
+            return np.array([0.5 * (points.min() + points.max())])
+        return np.asarray(query, dtype=np.float64).ravel()
+
+    def _interpolate_cells(self, values, query_points, fill_value):
+        """Interpolate ``(n_cells, n_columns)`` values to ``query_points``."""
+        from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+        from scipy.spatial import Delaunay
+
+        mesh = self.mesh
+        if self._triangulation is None:
+            boundary_start = mesh._boundary_face_start
+            self._points = np.concatenate(
+                [mesh.cell_centroids, mesh.face_centroids[boundary_start:]]
+            )
+            self._boundary_owners = mesh.face_owner[boundary_start:]
+            self._triangulation = Delaunay(self._points)
+        values = np.concatenate([values, values[self._boundary_owners]])
+        result = LinearNDInterpolator(self._triangulation, values)(query_points)
+
+        # Only all-NaN rows are outside the hull; a NaN input must stay NaN
+        # rather than be nearest-filled.
+        inside = mesh.contains_points(query_points)
+        outside = None if inside is None else ~inside
+        refill = np.isnan(result).all(axis=1)
+        if outside is not None:
+            refill &= ~outside
+        if np.any(refill):
+            nearest = NearestNDInterpolator(self._points, values)
+            result[refill] = nearest(query_points[refill])
+        if outside is not None:
+            result[outside] = fill_value
+        return result
 
 
 class _AxisQuery(NamedTuple):

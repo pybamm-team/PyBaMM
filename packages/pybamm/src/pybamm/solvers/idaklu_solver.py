@@ -1,5 +1,4 @@
 # mypy: ignore-errors
-import dataclasses
 import logging
 import numbers
 import warnings
@@ -18,6 +17,15 @@ from pybamm.solvers.observation import OutputAssembly
 from pybamm.solvers.rust_lowering import RustModelLowering
 
 _UNSET = object()
+
+# The SolverStatistics fields IDAS reports; the others keep their defaults
+_IDAS_STATISTICS = (
+    "number_of_steps",
+    "number_of_linear_solver_setups",
+    "number_of_nonlinear_solver_iterations",
+    "number_of_nonlinear_solver_fails",
+    "number_of_error_test_failures",
+)
 
 
 def _state_sensitivities(yS: np.ndarray, sensitivity_names: list[str]) -> dict:
@@ -145,15 +153,21 @@ class IDAKLUSolver(pybamm.BaseSolver):
         or a list, tuple or array with one value per state (default is 1e-6).
     root_method : str or pybamm algebraic solver class, optional
         The method to use to find initial conditions (for DAE solvers).
-        Default is None, which uses a custom Newton solver for consistent
-        initial conditions (recommended). If "casadi", the solver uses
-        casadi's Newton rootfinding algorithm as a fallback.
-        Otherwise, the solver uses 'scipy.optimize.root' with method
-        specified by 'root_method' (e.g. "lm", "hybr", ...)
+        By default, the consistent initial conditions are found by the solver's
+        internal Newton solver (recommended), or by "nonlinear_solver", the same
+        Newton solver called from Python, if the ``calc_ic`` option is off. Any
+        other string is passed as the ``method`` of :func:`scipy.optimize.root`
+        (e.g. "lm", "hybr", ...) through :class:`pybamm.AlgebraicSolver`. An
+        algebraic solver instance can also be passed directly. "casadi" is
+        deprecated.
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not (default is 0).
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "warn".
@@ -485,70 +499,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         # The Newton initialisation, built before IDAS checks this, needs one trial step
         if options["max_linesearch_backtracks_ic"] < 1:
             raise pybamm.SolverError("max_linesearch_backtracks_ic must be >= 1.")
-
-    def _check_atol_type(
-        self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
-    ) -> np.ndarray:
-        """Widen an absolute tolerance to one value per state.
-
-        Parameters
-        ----------
-        atol : float, list, tuple or :class:`numpy.ndarray`
-            One tolerance for every state, or one per state with shape ``(n,)``
-            or ``(n, 1)``, where ``n`` is the number of states.
-        model : :class:`pybamm.BaseModel`
-            The discretised model.
-
-        Returns
-        -------
-        :class:`numpy.ndarray`
-            Float64 tolerances with shape ``(n,)``.
-
-        Raises
-        ------
-        :class:`pybamm.SolverError`
-            If ``atol`` is not a real number, or a list, tuple or array of real
-            numbers with one value per state.
-        """
-        number_of_states = model.len_rhs_and_alg
-        if isinstance(atol, bool) or not isinstance(
-            atol, numbers.Real | list | tuple | np.ndarray
-        ):
-            raise pybamm.SolverError(
-                "Absolute tolerances must be a float, or a list, tuple or array "
-                f"of floats with one value per state, not {type(atol).__name__}"
-            )
-        if isinstance(atol, numbers.Real):
-            return np.full(number_of_states, float(atol))
-
-        try:
-            values = np.asarray(atol)
-        except ValueError as error:
-            raise pybamm.SolverError(
-                "Absolute tolerances must be a flat list, tuple or array"
-            ) from error
-        # NumPy upcasts a bool beside numbers to 1.0 or 0.0, losing it
-        if isinstance(atol, list | tuple) and any(
-            isinstance(value, bool | np.bool_)
-            for value in np.asarray(atol, dtype=object).ravel()
-        ):
-            raise pybamm.SolverError(
-                "Absolute tolerances must be real numbers, not booleans"
-            )
-        # Bool and complex arrays would otherwise cast to float silently
-        if values.dtype.kind not in "iuf":
-            raise pybamm.SolverError(
-                "Absolute tolerances must be real numbers, not an array of "
-                f"dtype {values.dtype}"
-            )
-        if values.ndim == 0:
-            return np.full(number_of_states, float(values))
-        if values.shape not in ((number_of_states,), (number_of_states, 1)):
-            raise pybamm.SolverError(
-                f"Absolute tolerances have shape {values.shape} but "
-                f"({number_of_states},) was expected (one value per state)"
-            )
-        return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
     def _check_and_prepare_model_inplace(self, model):
         super()._check_and_prepare_model_inplace(model)
@@ -1050,7 +1000,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             raise pybamm.SolverError("; ".join(failures))
         if self._on_failure == "warn":
             for failure in failures:
-                warnings.warn(failure + ", returning a partial solution.", stacklevel=2)
+                warnings.warn(
+                    failure + ", returning a partial solution.",
+                    pybamm.SolverWarning,
+                    stacklevel=2,
+                )
 
         return [
             self._post_process_solution(
@@ -1199,10 +1153,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         newsol.integration_time = integration_time
         newsol.solver_statistics = pybamm.SolverStatistics(
-            **{
-                field.name: getattr(sol.stats, field.name)
-                for field in dataclasses.fields(pybamm.SolverStatistics)
-            }
+            **{name: getattr(sol.stats, name) for name in _IDAS_STATISTICS}
         )
         if not save_outputs_only:
             return newsol
