@@ -3816,10 +3816,13 @@ class TestIDAKLUNativeObservation:
 
     def test_spatial_1d_2d_variables_match_casadi(self):
         t_interp = np.linspace(0, 3600, 51)
-        cas = pybamm.IDAKLUSolver().solve(
+        # Tight enough that the backends agree to within 0.07 of the comparison
+        # tolerance however their steps diverge; at rtol 1e-4 they can differ by 1.1
+        tolerances = {"rtol": 1e-9, "atol": 1e-11}
+        cas = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("casadi"), [0, 3600], t_interp=t_interp
         )
-        rust = pybamm.IDAKLUSolver().solve(
+        rust = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("rust"), [0, 3600], t_interp=t_interp
         )
         off = t_interp[:-1] + np.diff(t_interp) / 3
