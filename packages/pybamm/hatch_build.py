@@ -86,8 +86,14 @@ def unpack_sources(archive: Path, destination: Path) -> Path:
     Raises
     ------
     RuntimeError
-        If the archive does not hold exactly one top-level directory.
+        If Python predates tarfile's extraction filters, or the archive does not
+        hold exactly one top-level directory.
     """
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError(
+            "Building the pybamm sdist requires Python 3.11.4 or later, for "
+            "tarfile's extraction filters."
+        )
     destination.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as source:
         source.extractall(destination, filter="data")
@@ -106,20 +112,21 @@ def unpack_sources(archive: Path, destination: Path) -> Path:
 class RustBuildHook(BuildHookInterface):
     """Build the Rust extension into the wheel, and add its Cargo workspace to the sdist."""
 
-    _staging: Path | None = None
+    _staging: tempfile.TemporaryDirectory | None = None
 
     def initialize(self, version: str, build_data: dict) -> None:
         """Add the Rust sources to an sdist, or build the extension into a wheel."""
         crate_root = self._crate_root()
 
         if self.target_name == "sdist":
-            staging = Path(tempfile.mkdtemp())
+            # Read by hatchling while it writes the sdist. Hatchling skips `finalize`
+            # if that write fails, so the TemporaryDirectory's finalizer is the fallback.
+            staging = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
             try:
-                sources = self._package_sources(crate_root, staging)
+                sources = self._package_sources(crate_root, Path(staging.name))
             except BaseException:
-                shutil.rmtree(staging, ignore_errors=True)
+                staging.cleanup()
                 raise
-            # Read by hatchling while it writes the sdist; `finalize` removes it.
             self._staging = staging
             build_data["force_include"][str(sources)] = SDIST_DESTINATION
             return
@@ -136,7 +143,7 @@ class RustBuildHook(BuildHookInterface):
     def finalize(self, version: str, build_data: dict, artifact_path: str) -> None:
         """Remove the Rust sources unpacked for an sdist."""
         if self._staging is not None:
-            shutil.rmtree(self._staging, ignore_errors=True)
+            self._staging.cleanup()
             self._staging = None
 
     def _crate_root(self) -> Path:
@@ -212,7 +219,9 @@ class RustBuildHook(BuildHookInterface):
         subprocess.CalledProcessError
             If maturin fails.
         """
-        arguments = ["build"]
+        # Target the interpreter building pybamm: maturin then skips abi3 where it
+        # can't load, as on free-threaded CPython.
+        arguments = ["build", "--interpreter", sys.executable]
         if sys.platform.startswith("linux"):
             # Let auditwheel own manylinux compliance and retagging downstream.
             arguments += ["--compatibility", "linux", "--auditwheel", "skip"]

@@ -23,7 +23,12 @@ runs:
         size=$(stat -c%s deploy/*.tar.gz)
         echo "sdist is $size bytes"
         test "$size" -lt 52428800 || { echo "sdist over 50 MB - check what it vendors"; exit 1; }
-        ! tar -tzf deploy/*.tar.gz | grep -q "pybamm-rust/target/"
+        # Captured, not piped, so a tar error fails the step and grep -q can't SIGPIPE tar into a pass.
+        contents=$(tar -tzf deploy/*.tar.gz)
+        if grep -q "pybamm-rust/target/" <<< "$contents"; then
+          echo "sdist vendors pybamm-rust/target/"
+          exit 1
+        fi
 
     - name: Check sdist metadata
       shell: bash

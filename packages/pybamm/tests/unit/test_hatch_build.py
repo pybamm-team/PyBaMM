@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import io
 import subprocess
@@ -209,6 +210,19 @@ class TestBuildInvocation:
         assert tag == "cp311-abi3-linux_x86_64"
         assert artifact.name == "_core.abi3.so"
 
+    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+    def test_targets_the_interpreter_running_the_build(
+        self, tmp_path, monkeypatch, platform
+    ):
+        recorded, _, _ = self._build(
+            tmp_path,
+            monkeypatch,
+            platform,
+            ["pybamm_python-0.1.0-cp314-cp314t-linux_x86_64.whl"],
+        )
+        command = recorded["command"]
+        assert command[command.index("--interpreter") + 1] == sys.executable
+
     def test_linux_build_targets_plain_linux(self, tmp_path, monkeypatch):
         recorded, _, _ = self._build(
             tmp_path,
@@ -277,6 +291,14 @@ class TestUnpackSources:
         archive = make_sdist(tmp_path / "s.tar.gz", ["a/Cargo.toml", "b/Cargo.toml"])
         with pytest.raises(RuntimeError, match=r"Expected one top-level directory"):
             module.unpack_sources(archive, tmp_path / "sources")
+
+    def test_requires_tarfile_extraction_filters(self, tmp_path, monkeypatch):
+        module = load_hook_module()
+        archive = make_sdist(tmp_path / "s.tar.gz", ["a/Cargo.toml"])
+        monkeypatch.delattr(module.tarfile, "data_filter")
+        with pytest.raises(RuntimeError, match=r"requires Python 3\.11\.4"):
+            module.unpack_sources(archive, tmp_path / "sources")
+        assert not (tmp_path / "sources").exists()
 
 
 class TestPackageSources:
@@ -353,23 +375,28 @@ class TestBuildDataWiring:
         assert "tag" not in build_data
         assert build_data["artifacts"] == ["/src/pybamm/rust/_core.abi3.so"]
 
-    def _initialize_sdist(self, tmp_path, monkeypatch, package_sources):
-        module, hook = make_hook(tmp_path, target_name="sdist")
-        staging = tmp_path / "staging"
-        staging.mkdir()
-        monkeypatch.setattr(module.tempfile, "mkdtemp", lambda: str(staging))
-        monkeypatch.setattr(hook, "_crate_root", lambda: tmp_path)
-        monkeypatch.setattr(hook, "_package_sources", package_sources)
+    def _sdist_hook(self, tmp_path, package_sources):
+        """Return an sdist hook and the list its packaging step appends its staging to."""
+        _, hook = make_hook(tmp_path, target_name="sdist")
+        staged = []
+
+        def record(crate_root, staging):
+            staged.append(staging)
+            return package_sources(crate_root, staging)
+
+        # Set on the instance, not by monkeypatch, which would keep the hook alive.
+        hook._crate_root = lambda: tmp_path
+        hook._package_sources = record
+        return hook, staged
+
+    def test_sdist_includes_the_sources_and_removes_them_after(self, tmp_path):
+        hook, staged = self._sdist_hook(
+            tmp_path, lambda _, staging: staging / "sources"
+        )
         build_data = {"artifacts": [], "force_include": {}}
         hook.initialize("standard", build_data)
-        return hook, staging, build_data
-
-    def test_sdist_includes_the_sources_and_removes_them_after(
-        self, tmp_path, monkeypatch
-    ):
-        hook, staging, build_data = self._initialize_sdist(
-            tmp_path, monkeypatch, lambda _, staging: staging / "sources"
-        )
+        (staging,) = staged
+        assert staging.is_dir()
         assert build_data == {
             "artifacts": [],
             "force_include": {str(staging / "sources"): "pybamm-rust"},
@@ -378,12 +405,29 @@ class TestBuildDataWiring:
         hook.finalize("standard", build_data, "pybamm.tar.gz")
         assert not staging.exists()
 
-    def test_failed_sdist_packaging_removes_the_staging_directory(
-        self, tmp_path, monkeypatch
-    ):
+    def test_failed_sdist_packaging_removes_the_staging_directory(self, tmp_path):
         def fail(_, staging):
             raise RuntimeError("maturin failed")
 
+        hook, staged = self._sdist_hook(tmp_path, fail)
         with pytest.raises(RuntimeError, match=r"maturin failed"):
-            self._initialize_sdist(tmp_path, monkeypatch, fail)
-        assert not (tmp_path / "staging").exists()
+            hook.initialize("standard", {"artifacts": [], "force_include": {}})
+        (staging,) = staged
+        assert not staging.exists()
+
+    def test_sdist_staging_is_removed_when_finalize_never_runs(self, tmp_path):
+        # Hatchling skips `finalize` when writing the sdist archive fails.
+        def initialize_then_drop():
+            hook, staged = self._sdist_hook(
+                tmp_path, lambda _, staging: staging / "sources"
+            )
+            hook.initialize("standard", {"artifacts": [], "force_include": {}})
+            (staging,) = staged
+            assert staging.is_dir()
+            del hook
+            gc.collect()
+            return staging
+
+        with pytest.warns(ResourceWarning, match=r"Implicitly cleaning up"):
+            staging = initialize_then_drop()
+        assert not staging.exists()
