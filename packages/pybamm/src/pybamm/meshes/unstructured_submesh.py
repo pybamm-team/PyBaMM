@@ -511,6 +511,12 @@ class UnstructuredSubMesh(SubMesh):
                 f"types: {sorted(t.value for t in element_types)}. All domains "
                 f"must use the same element type."
             )
+        axis_names = {tuple(sm.axis_names) for sm in submeshes}
+        if len(axis_names) > 1:
+            raise pybamm.GeometryError(
+                "Cannot combine unstructured submeshes with different axis "
+                f"names: {sorted(axis_names)}."
+            )
 
         # Weld coincident nodes across submeshes regardless of which face tag
         # they belong to, so that interfaces of arbitrary topology (star, tree,
@@ -1738,7 +1744,11 @@ def _tag_tabs(submesh, tabs):
                 submesh.boundary_faces[tab["tag"]] = np.concatenate(
                     [submesh.boundary_faces.get(tab["tag"], []), indices[in_tab]]
                 ).astype(int)
-                submesh.boundary_faces[side] = indices[~in_tab]
+                if in_tab.all():
+                    # an empty side would silently drop any BC given on it
+                    del submesh.boundary_faces[side]
+                else:
+                    submesh.boundary_faces[side] = indices[~in_tab]
         if tab["tag"] not in submesh.boundary_faces:
             raise pybamm.GeometryError(f"no boundary faces under the {tab['tag']}")
 

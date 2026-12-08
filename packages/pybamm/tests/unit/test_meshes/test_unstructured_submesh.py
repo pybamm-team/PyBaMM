@@ -758,6 +758,14 @@ class TestUnstructuredMeshGenerator:
         with pytest.raises(pybamm.GeometryError, match="no boundary faces under"):
             self._current_collector(tabs, 4)
 
+    def test_full_width_tab_replaces_its_side(self):
+        tabs = {"negative": {"y_centre": 1.0, "z_centre": 1.0, "width": 2.0}}
+        mesh = self._current_collector(tabs, 4)
+        assert "top" not in mesh.boundary_faces
+        np.testing.assert_allclose(
+            mesh.face_areas[mesh.boundary_faces["negative tab"]].sum(), 2.0
+        )
+
     def test_tab_off_the_boundary_raises(self):
         tabs = {"negative": {"y_centre": 0.5, "z_centre": 0.5, "width": 0.1}}
         with pytest.raises(pybamm.GeometryError, match="negative tab centre"):
@@ -1565,6 +1573,13 @@ class TestMeshIntegration:
             pybamm.GeometryError, match=r"quad.*triangle|triangle.*quad"
         ):
             UnstructuredSubMesh.combine([tri, quad])
+
+    def test_combine_different_axis_names_raises(self):
+        nodes, elements = _unit_square_two_triangles()
+        x_z = UnstructuredSubMesh(nodes, elements)
+        y_z = UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+        with pytest.raises(pybamm.GeometryError, match="different axis names"):
+            UnstructuredSubMesh.combine([x_z, y_z])
 
     def test_combine_disconnected_domains_raises(self):
         """A non-conforming interface must raise, not solve silently to garbage."""
