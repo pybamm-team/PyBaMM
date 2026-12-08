@@ -27,9 +27,9 @@ class Experiment:
     operating_conditions : list
         The steps, each a string or :class:`pybamm.step.BaseStep`, or tuples of
         steps that each make up a cycle.
-    period : str, optional
-        Period (1/frequency) at which to record outputs, as a number followed by a
-        unit of seconds ("s", "sec", "second", "seconds"), minutes ("m", "min",
+    period : str or float, optional
+        Period (1/frequency) at which to record outputs, as a number of seconds or
+        as a number followed by a unit of seconds ("s", "sec", "second", "seconds"), minutes ("m", "min",
         "minute", "minutes") or hours ("h", "hr", "hour", "hours"), e.g.
         "30 seconds" or "0.5 hours". Default is 1 minute. Can be overwritten by
         individual operating conditions.

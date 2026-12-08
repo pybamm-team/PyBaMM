@@ -193,6 +193,10 @@ class TestMesh:
         assert submesh.internal_boundaries == [0.1]
         with pytest.raises(pybamm.DomainError):
             mesh.combine_submeshes("negative electrode", "positive electrode")
+        with pytest.raises(KeyError, match=r"'not a domain' is not a domain"):
+            mesh["not a domain"]
+        with pytest.raises(KeyError, match=r"'not a domain' is not a domain"):
+            mesh[("negative electrode", "not a domain")]
 
         # test errors
         geometry = {

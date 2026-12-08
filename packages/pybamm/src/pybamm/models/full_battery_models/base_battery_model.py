@@ -34,8 +34,8 @@ class BaseBatteryModel(pybamm.BaseModel):
     :meth:`build_model` then collects their equations into ``rhs``, ``algebraic``,
     ``boundary_conditions``, ``initial_conditions``, ``events`` and ``variables``.
 
-    The class also supplies the defaults that :class:`pybamm.Simulation` uses when
-    none are given: ``default_parameter_values``, ``default_geometry``,
+    The class also supplies defaults for the rest of the pipeline:
+    ``default_parameter_values``, ``default_geometry``,
     ``default_var_pts``, ``default_submesh_types``, ``default_spatial_methods``
     and ``default_solver``.
 

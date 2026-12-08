@@ -61,7 +61,10 @@ class FuzzyDict(dict):
         Raises
         ------
         KeyError
-            If the key is not found. The message lists the closest keys.
+            If the key is not found. The message lists the closest keys or, for a
+            key that has been renamed, gives its new name. Deprecated
+            diffusivity keys are redirected to their new name with a warning
+            instead.
         """
         try:
             return super().__getitem__(key)

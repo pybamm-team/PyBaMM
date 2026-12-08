@@ -286,6 +286,13 @@ class Mesh(dict):
         -------
         :class:`pybamm.SubMesh`
             The submesh, combined across ``domains`` if there are several.
+
+        Raises
+        ------
+        KeyError
+            If a domain is not in the mesh.
+        :class:`pybamm.DomainError`
+            If the domains cannot be combined because they are not adjacent.
         """
         if isinstance(domains, str):
             domains = (domains,)
@@ -293,6 +300,12 @@ class Mesh(dict):
         try:
             return super().__getitem__(domains)
         except KeyError:
+            if len(domains) == 1:
+                # Combining a single missing domain would look it up again forever
+                names = [key[0] for key in self if len(key) == 1]
+                raise KeyError(
+                    f"'{domains[0]}' is not a domain of the mesh. Domains are {names}"
+                ) from None
             value = self.combine_submeshes(*domains)
             self[domains] = value
             return value

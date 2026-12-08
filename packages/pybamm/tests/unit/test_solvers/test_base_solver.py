@@ -26,6 +26,11 @@ class TestBaseSolver:
         solver.rtol = 1e-7
         assert solver.rtol == 1e-7
 
+    def test_extrap_tol(self):
+        assert pybamm.BaseSolver().extrap_tol == pytest.approx(-1e-10)
+        assert pybamm.BaseSolver(extrap_tol=0).extrap_tol == 0
+        assert pybamm.BaseSolver(extrap_tol=-1e-3).extrap_tol == pytest.approx(-1e-3)
+
     def test_root_method_takes_the_tightest_entry_of_a_per_state_atol(self):
         # The root solver takes a single tolerance, so a per-state atol has to
         # reduce rather than reach the comparison against root_tol as an array.

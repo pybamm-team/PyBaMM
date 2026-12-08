@@ -394,9 +394,13 @@ class Symbol:
 
     - ``+``, ``-``, ``*``, ``/``, ``**``, ``%``, ``@`` (matrix multiplication),
       unary ``-`` and ``abs`` give the matching arithmetic node. Numbers on either
-      side are converted to :class:`pybamm.Scalar`.
+      side are converted to :class:`pybamm.Scalar`, except for ``%``, which needs
+      the symbol on the left.
     - ``<``, ``<=``, ``>`` and ``>=`` give a Heaviside step function, which is 1
       where the comparison holds and 0 elsewhere.
+    - Comparisons and ``abs`` are exact by default. If
+      ``pybamm.settings.heaviside_smoothing`` or ``pybamm.settings.abs_smoothing``
+      is set to a number, they return a smooth approximation instead.
     - ``==`` is not symbolic: it returns True if the two trees are the same.
 
     A symbol has no truth value, so it cannot be used in ``if``, ``and``, ``or``,

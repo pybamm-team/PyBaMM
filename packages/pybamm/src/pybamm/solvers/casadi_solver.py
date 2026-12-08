@@ -52,9 +52,10 @@ class CasadiSolver(pybamm.BaseSolver):
         the default value is 600 seconds.
     extrap_tol : float, optional
         The tolerance for extrapolation, i.e. evaluating an interpolant outside the
-        range of its data. Extrapolation is reported when the input is beyond the
-        range by more than the magnitude of this (negative) tolerance. Default is
-        None, which uses -1e-10.
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "error".

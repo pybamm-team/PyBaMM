@@ -42,17 +42,18 @@ class BaseSolver:
     root_method : str or pybamm algebraic solver class, optional
         The method to use to find initial conditions (for DAE solvers).
         Default is "nonlinear_solver", which uses a custom Newton solver for consistent
-        initial conditions (recommended). If "casadi", the solver uses
-        casadi's Newton rootfinding algorithm as a fallback.
-        Otherwise, the solver uses 'scipy.optimize.root' with method
-        specified by 'root_method' (e.g. "lm", "hybr", ...)
+        initial conditions (recommended). Any other string is passed as the
+        ``method`` of :func:`scipy.optimize.root` (e.g. "lm", "hybr", ...) through
+        :class:`pybamm.AlgebraicSolver`. An algebraic solver instance can also be
+        passed directly. "casadi" is deprecated.
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
         The tolerance for extrapolation, i.e. evaluating an interpolant outside the
-        range of its data. Extrapolation is reported when the input is beyond the
-        range by more than the magnitude of this (negative) tolerance. Default is
-        None, which uses -1e-10.
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     output_variables : list[str], optional
         List of variables to calculate and return. If none are specified then
         the complete state vector is returned (can be very large) (default is [])
@@ -101,7 +102,7 @@ class BaseSolver:
         # the parent's failure policy down to the constructed root solver.
         self.on_failure = on_failure or "error"
         self.root_method = root_method
-        self.extrap_tol = extrap_tol or -1e-10
+        self.extrap_tol = -1e-10 if extrap_tol is None else extrap_tol
         self.output_variables = [] if output_variables is None else output_variables
         if not isinstance(store_first_last, bool):
             raise TypeError("store_first_last must be a bool")
