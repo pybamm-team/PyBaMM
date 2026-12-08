@@ -1,5 +1,3 @@
-from warnings import warn
-
 import pybamm
 
 
@@ -72,18 +70,8 @@ class CRateTermination(BaseTermination):
         return abs(variables["C-rate"]) - self.value
 
 
-class CrateTermination(CRateTermination):
-    """
-    Termination based on C-rate, created when a string termination of the C-rate type
-    (e.g. "C/10") is provided
-    """
-
-    def __init__(self, value, operator=None):
-        super().__init__(value, operator)
-        warning = DeprecationWarning(
-            "CrateTermination is deprecated and will be removed in a future release. Use CRateTermination instead."
-        )
-        warn(warning, stacklevel=2)
+# Pickles from before 26.12 can name the removed CrateTermination subclass
+CrateTermination = CRateTermination
 
 
 class CurrentTermination(BaseTermination):

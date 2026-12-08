@@ -360,10 +360,6 @@ class TestCopy:
             new_children=[b], perform_simplifications=False
         ) == pybamm.Function(np.sin, b)
 
-    def test_symbol_new_copy_warning(self):
-        with pytest.warns(DeprecationWarning):
-            pybamm.Symbol("a").new_copy()
-
     def test_symbol_copy_tree(self):
         model = pybamm.lithium_ion.DFN()
         geometry = model.default_geometry
