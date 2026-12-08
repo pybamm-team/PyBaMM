@@ -37,8 +37,9 @@ class BaseSolver:
         The method to use for integration, specific to each solver
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
-    atol : float, optional
-        The absolute tolerance for the solver (default is 1e-6).
+    atol : float or array-like, optional
+        The absolute tolerance for the solver, one value or one per state
+        (default is 1e-6). Only IDAKLU and Diffsol solvers honour per-state values.
     root_method : str or pybamm algebraic solver class, optional
         The method to use to find initial conditions (for DAE solvers).
         Default is "nonlinear_solver", which uses a custom Newton solver for consistent
@@ -205,7 +206,7 @@ class BaseSolver:
                 "root_method='casadi' is deprecated and will be removed in a future "
                 "release. Use root_method='nonlinear_solver' instead.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
             # CasadiAlgebraicSolver is itself deprecated; its warning is redundant
             # with the one above for this kwarg, so suppress it here.
@@ -264,6 +265,70 @@ class BaseSolver:
         # clear _model_set_up
         new_solver._model_set_up = {}
         return new_solver
+
+    def _check_atol_type(
+        self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
+    ) -> np.ndarray:
+        """Widen an absolute tolerance to one value per state.
+
+        Parameters
+        ----------
+        atol : float, list, tuple or :class:`numpy.ndarray`
+            One tolerance for every state, or one per state with shape ``(n,)``
+            or ``(n, 1)``, where ``n`` is the number of states.
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Float64 tolerances with shape ``(n,)``.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If ``atol`` is not a real number, or a list, tuple or array of real
+            numbers with one value per state.
+        """
+        number_of_states = model.len_rhs_and_alg
+        if isinstance(atol, bool) or not isinstance(
+            atol, numbers.Real | list | tuple | np.ndarray
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a float, or a list, tuple or array "
+                f"of floats with one value per state, not {type(atol).__name__}"
+            )
+        if isinstance(atol, numbers.Real):
+            return np.full(number_of_states, float(atol))
+
+        try:
+            values = np.asarray(atol)
+        except ValueError as error:
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a flat list, tuple or array"
+            ) from error
+        # NumPy upcasts a bool beside numbers to 1.0 or 0.0, losing it
+        if isinstance(atol, list | tuple) and any(
+            isinstance(value, bool | np.bool_)
+            for value in np.asarray(atol, dtype=object).ravel()
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not booleans"
+            )
+        # Bool and complex arrays would otherwise cast to float silently
+        if values.dtype.kind not in "iuf":
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not an array of "
+                f"dtype {values.dtype}"
+            )
+        if values.ndim == 0:
+            return np.full(number_of_states, float(values))
+        if values.shape not in ((number_of_states,), (number_of_states, 1)):
+            raise pybamm.SolverError(
+                f"Absolute tolerances have shape {values.shape} but "
+                f"({number_of_states},) was expected (one value per state)"
+            )
+        return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
     def _upsampling_variable(self, model) -> tuple[str, pybamm.Symbol] | None:
         """The name and expression of the variable to upsample, or None for none."""
@@ -1689,7 +1754,15 @@ class BaseSolver:
 
         return start_indices, end_indices, t_eval
 
+    @property
+    def _internal_initialisation(self) -> bool:
+        """Whether the integrator finds consistent initial conditions itself."""
+        return False
+
     def _check_event_violation_on_initialisation(self, *args, **kwargs):
+        # An integrator that initialises itself is handed only a guess.
+        if self._internal_initialisation:
+            return
         self._check_event_violation(*args, **kwargs)
 
     def _check_event_violation_post_solve(self, *args, **kwargs):
@@ -1999,7 +2072,7 @@ class BaseSolver:
         model,
         dt,
         t_eval=None,
-        npts=None,
+        *,
         inputs=None,
         save=True,
         calculate_sensitivities=False,
@@ -2026,7 +2099,6 @@ class BaseSolver:
             By default, the solution is returned at t0 and t0 + dt. If no float lies
             between the start of the step and a discontinuity whose time depends on an
             input, the step starts just after the discontinuity.
-        npts : deprecated
         inputs : dict, optional
             Any input parameters to pass to the model when solving
         save : bool, optional
@@ -2089,15 +2161,7 @@ class BaseSolver:
         if dt <= 0:
             raise pybamm.SolverError("Step time must be >0")
 
-        # Raise deprecation warning for npts and convert it to t_eval
-        if npts is not None:
-            warnings.warn(
-                "The 'npts' parameter is deprecated, use 't_eval' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            t_eval = np.linspace(0, dt, npts)
-        elif t_eval is None:
+        if t_eval is None:
             t_eval = np.array([0, dt])
         elif t_eval[0] != 0:
             raise pybamm.SolverError(

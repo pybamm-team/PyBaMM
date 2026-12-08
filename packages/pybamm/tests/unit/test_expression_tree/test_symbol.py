@@ -136,8 +136,7 @@ class TestSymbol:
                 auxiliary_domains={"secondary": ["test sec"], "tertiary": ["test sec"]},
             )
 
-        with pytest.raises(NotImplementedError, match=r"auxiliary_domains"):
-            a.auxiliary_domains
+        assert not hasattr(a, "auxiliary_domains")
 
     def test_symbol_methods(self):
         a = pybamm.Symbol("a")

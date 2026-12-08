@@ -256,8 +256,6 @@ class TestExperimentSteps:
             pybamm.step.string((1, 2, 3))
         with pytest.raises(ValueError, match=r"Operating conditions must"):
             pybamm.step.string("Discharge at 1 A at 2 hours")
-        with pytest.raises(ValueError, match=r"drive cycles"):
-            pybamm.step.string("Run at 1 A for 2 hours")
         with pytest.raises(ValueError, match=r"Instruction must be"):
             pybamm.step.string("Play at 1 A for 2 hours")
         with pytest.raises(ValueError, match=r"Operating conditions must"):

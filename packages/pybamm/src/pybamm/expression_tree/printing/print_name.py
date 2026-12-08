@@ -38,7 +38,7 @@ GREEK_LETTERS = [
 def prettify_print_name(name):
     """Prettify print_name using regex"""
 
-    # Skip prettify_print_name() for cases like `new_copy()`
+    # Skip prettify_print_name() for cases like `create_copy()`
     if name is None or "{" in name or "\\" in name:
         return name
 

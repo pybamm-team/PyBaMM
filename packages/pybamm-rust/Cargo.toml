@@ -5,12 +5,14 @@ members = [
     "pybamm-python",
 ]
 
+# Floor set by the dep graph (nalgebra 0.35 needs 1.89), not by edition 2024.
 [workspace.package]
 rust-version = "1.89"
 
 # Versions both crates use; each crate pins the rest itself.
 [workspace.dependencies]
 bincode = "1"
+rayon = "1"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

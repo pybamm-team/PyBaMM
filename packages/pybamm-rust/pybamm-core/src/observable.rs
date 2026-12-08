@@ -269,7 +269,8 @@ impl ObservableSet {
     }
 
     /// Compute `dH/dp . v` into `out`; `dp` is `v` scattered to registration indices.
-    pub fn sens_action(
+    #[cfg(test)]
+    pub(crate) fn sens_action(
         &self,
         scratch: &mut ObservableScratch,
         t: f64,
@@ -286,7 +287,8 @@ impl ObservableSet {
     }
 
     /// Compute `dH/dy . v` over the whole family into `out`.
-    pub fn jac_action(
+    #[cfg(test)]
+    pub(crate) fn jac_action(
         &self,
         scratch: &mut ObservableScratch,
         t: f64,
@@ -302,6 +304,7 @@ impl ObservableSet {
         self.tangent_action(|tapes| &tapes.jac, scratch, t, y, inputs, &tangent, out);
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn tangent_action(
         &self,

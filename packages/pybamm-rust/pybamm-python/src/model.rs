@@ -9,10 +9,10 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCapsule, PyDict};
 
+use pybamm_core::ffi::FfiEvaluator;
 use pybamm_core::model as core_model;
 use pybamm_core::{
-    CompiledExpr, CsrData, DagRef, ModelEvaluator, NodeId, ObservableKind, ParamIdx, ParamRegistry,
-    Shape,
+    CompiledExpr, CsrData, DagRef, NodeId, ObservableKind, ParamIdx, ParamRegistry, Shape,
 };
 
 use crate::compiled_function::CompiledFunction;
@@ -132,7 +132,7 @@ impl CompiledModel {
         result
     }
 
-    /// Reject `y`, `yp` or packed `inputs` of another length, which would panic in evaluation.
+    /// Reject `y`, `yp` or packed `inputs` of another length than the model takes.
     fn check_eval_args(
         &self,
         method: &str,
@@ -503,6 +503,12 @@ impl CompiledModel {
             .map(|f| f.clone_ref(py))
     }
 
+    /// The retained derivation graph; roots lowered into it share the solve's indices.
+    #[getter]
+    fn graph(&self, py: Python<'_>) -> Py<ExprGraph> {
+        self.graph.clone_ref(py)
+    }
+
     /// Pure df/dy (cj = 0, no mass): the bundle's composed `JacobianData`.
     #[getter]
     fn jacobian(&self, py: Python<'_>) -> PyResult<Py<CompiledJacobian>> {
@@ -636,6 +642,8 @@ impl CompiledModel {
             )));
         }
 
+        // A longer buffer is allowed; the model writes its first n_states entries.
+        let output_slice = &mut output_slice[..self.compiled.n_states()];
         self.with_scratch(|compiled, ws| {
             compiled.eval_residual(ws, t, y_slice, yp_slice, inputs_slice, output_slice);
         });
@@ -751,6 +759,7 @@ impl CompiledModel {
             )));
         }
 
+        let jac_slice = &mut jac_slice[..nnz];
         self.with_scratch(|compiled, ws| {
             compiled.assemble_jacobian_csc_into(ws, t, y_slice, inputs_slice, cj, jac_slice);
         });
@@ -814,9 +823,6 @@ impl CompiledModel {
     ///
     /// It comes in a `pybamm.rust.evaluator` capsule, which a solver claims and then owns.
     fn evaluator<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyCapsule>> {
-        evaluator_capsule(
-            py,
-            ModelEvaluator::from_compiled(Arc::clone(&self.compiled)),
-        )
+        evaluator_capsule(py, FfiEvaluator::new(Arc::clone(&self.compiled)))
     }
 }

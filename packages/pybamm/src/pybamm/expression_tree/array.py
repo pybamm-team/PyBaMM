@@ -112,13 +112,6 @@ class Array(pybamm.Symbol):
     def entries_string(self):
         return self._entries_string
 
-    @entries_string.setter
-    def entries_string(self, value: tuple | None):
-        pybamm.expression_tree.symbol._warn_mutation(
-            "entries_string", "Construct a new Array with the desired entries."
-        )
-        object.__setattr__(self, "_entries_string", self._make_entries_string(value))
-
     def _make_entries_string(self, value: tuple | None) -> tuple:
         """The hashable form of the entries: ``value`` if given, else computed."""
         # We must include the entries in the hash, since different arrays can be
@@ -219,7 +212,7 @@ class Array(pybamm.Symbol):
         new_children=None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             self.entries,
             self.name,
