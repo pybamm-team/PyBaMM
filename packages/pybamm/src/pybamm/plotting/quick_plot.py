@@ -350,12 +350,28 @@ class QuickPlot:
                     )
                 self.spatial_variable_dict[variable_tuple] = {}
 
+            if (
+                isinstance(first_variable, pybamm.ProcessedVariableComputed)
+                and first_variable._unstructured_grid is not None
+            ):
+                raise NotImplementedError(
+                    f"QuickPlot cannot plot '{variable_tuple[0]}': output variables "
+                    "on unstructured meshes have no plotting support yet. Query "
+                    "them at points with solution[name](t, ...)."
+                )
             if first_variable.dimensions == 3:
                 if getattr(first_variable, "is_vector_field", False):
                     hint = (
                         "3D vector fields have no plotting support yet; query them "
                         "at points with solution[name](t, x=..., y=..., z=...)."
                     )
+                elif isinstance(
+                    first_variable, pybamm.ProcessedVariableSecondaryUnstructuredFVM
+                ):
+                    coords = ", ".join(
+                        f"{axis}=..." for axis in first_variable._grid().axis_names
+                    )
+                    hint = f"Query it at points with solution[name](t, {coords})."
                 elif isinstance(
                     first_variable,
                     pybamm.ProcessedVariableUnstructuredFVM
@@ -806,7 +822,8 @@ class QuickPlot:
         previous = self.plots[key][0].get(0)
         if previous is not None:
             previous.remove()
-        X, Z, U, W = quiver_data(variable, t, self._unstructured_grids[key])
+        grid = self._unstructured_grids[key]
+        X, Z, U, W = quiver_data(variable, t, grid)
         mag = np.sqrt(U**2 + W**2)
         vmin, vmax = self.variable_limits[key]
         if vmin is None:
@@ -815,8 +832,9 @@ class QuickPlot:
             # samples outside the domain are NaN, so reduce with nanmax
             vmax = float(np.nanmax(mag)) if np.any(mag > 0) else 1.0
         safe_mag = np.where(mag > 0, mag, 1.0)
-        ax.set_xlabel(f"x [{self.spatial_unit}]")
-        ax.set_ylabel(f"z [{self.spatial_unit}]")
+        x_name, y_name = grid
+        ax.set_xlabel(f"{x_name} [{self.spatial_unit}]")
+        ax.set_ylabel(f"{y_name} [{self.spatial_unit}]")
         self.plots[key][0][0] = ax.quiver(
             X * self.spatial_factor,
             Z * self.spatial_factor,
