@@ -112,27 +112,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: 3.14
-
-      - name: Build sdist
-        run: pipx run build --sdist packages/pybamm --outdir deploy
-
-      - name: Guard the sdist size
-        # A mis-scoped force-include would vendor the multi-GB Cargo target/ tree.
-        run: |
-          size=$(stat -c%s deploy/*.tar.gz)
-          echo "sdist is $size bytes"
-          test "$size" -lt 52428800 || { echo "sdist over 50 MB - check sdist force-include"; exit 1; }
-          ! tar -tzf deploy/*.tar.gz | grep -q "pybamm-rust/target/"
-
-      - name: Check sdist metadata
-        run: pipx run twine check --strict deploy/*.tar.gz
-
-      - name: Build a wheel from the sdist
-        # PyPy, musllinux and free-threaded installs build from the sdist
-        run: pipx run --spec uv uv build --wheel deploy/*.tar.gz --out-dir sdist-wheel
+      # Shared with the pull-request check in test_on_push.yml.
+      - uses: $/.github/actions/build-sdist
 
       - name: Upload sdist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

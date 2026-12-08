@@ -51,6 +51,11 @@ The pybamm package declares `cache-keys` over both crates' sources and manifests
 `uv sync --extra all --group dev` and `uv run` rebuild the extension whenever Rust code
 changes. Reaching for maturin by hand produces a wheel the Python side will not pick up.
 
+The extension's maturin settings (features, profile, `locked`) live in this directory's
+`pyproject.toml`, which pybamm's build hook uses for its wheel. For pybamm's sdist, the
+hook runs `maturin sdist`, which lists each crate's files with `cargo package`: a crate's
+`exclude` decides what ships, so never exclude a file the library build reads.
+
 For work that stays inside Rust, the usual cargo commands apply from this directory:
 
 ```bash

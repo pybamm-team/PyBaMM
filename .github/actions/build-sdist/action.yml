@@ -1,0 +1,35 @@
+name: Build and check the pybamm sdist
+description: Build the pybamm sdist into deploy/, check its size and metadata, then build a wheel from it.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: 3.14
+    # No cache: the release publishes this sdist, and a PR-poisoned entry could reach it.
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "latest"
+        enable-cache: false
+
+    - name: Build sdist
+      shell: bash
+      run: uv build --sdist packages/pybamm --out-dir deploy
+
+    - name: Guard the sdist size
+      # Catches the multi-GB Cargo target/ tree being vendored.
+      shell: bash
+      run: |
+        size=$(stat -c%s deploy/*.tar.gz)
+        echo "sdist is $size bytes"
+        test "$size" -lt 52428800 || { echo "sdist over 50 MB - check what it vendors"; exit 1; }
+        ! tar -tzf deploy/*.tar.gz | grep -q "pybamm-rust/target/"
+
+    - name: Check sdist metadata
+      shell: bash
+      run: uvx twine check --strict deploy/*.tar.gz
+
+    - name: Build a wheel from the sdist
+      # PyPy, musllinux and free-threaded installs build from the sdist.
+      shell: bash
+      run: uv build --wheel deploy/*.tar.gz --out-dir sdist-wheel

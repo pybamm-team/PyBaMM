@@ -1,9 +1,13 @@
-"""Unit tests for the Rust build hook, using synthetic wheels (no Rust toolchain)."""
+"""Unit tests for the Rust build hook, using synthetic wheels and sdists (no Rust toolchain)."""
 
 from __future__ import annotations
 
 import importlib.util
+import io
+import subprocess
 import sys
+import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +15,9 @@ from types import SimpleNamespace
 import pytest
 
 HOOK_PATH = Path(__file__).resolve().parents[2] / "hatch_build.py"
+MATURIN_PROJECT_PATH = (
+    Path(__file__).resolve().parents[3] / "pybamm-rust" / "pyproject.toml"
+)
 
 
 def load_hook_module():
@@ -21,7 +28,7 @@ def load_hook_module():
     return module
 
 
-def make_hook(root):
+def make_hook(root, target_name="wheel"):
     module = load_hook_module()
     hook = module.RustBuildHook(
         root=str(root),
@@ -29,7 +36,7 @@ def make_hook(root):
         build_config=None,
         metadata=None,
         directory="",
-        target_name="wheel",
+        target_name=target_name,
     )
     return module, hook
 
@@ -38,6 +45,16 @@ def make_wheel(path, members):
     with zipfile.ZipFile(path, "w") as archive:
         for name in members:
             archive.writestr(name, b"\x7fELF fake")
+    return path
+
+
+def make_sdist(path, members):
+    with tarfile.open(path, "w:gz") as archive:
+        for name in members:
+            data = b"[package]\n"
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     return path
 
 
@@ -134,16 +151,16 @@ class TestExtractExtension:
 
 class TestCrateRootResolution:
     def test_finds_crate_in_monorepo_layout(self, tmp_path):
-        (tmp_path / "packages" / "pybamm-rust" / "pybamm-python").mkdir(parents=True)
-        (tmp_path / "packages" / "pybamm-rust" / "pybamm-python" / "Cargo.toml").touch()
+        (tmp_path / "packages" / "pybamm-rust").mkdir(parents=True)
+        (tmp_path / "packages" / "pybamm-rust" / "pyproject.toml").touch()
         package = tmp_path / "packages" / "pybamm"
         package.mkdir()
         _, hook = make_hook(package)
         assert hook._crate_root() == tmp_path / "packages" / "pybamm-rust"
 
     def test_finds_crate_in_sdist_layout(self, tmp_path):
-        (tmp_path / "pybamm-rust" / "pybamm-python").mkdir(parents=True)
-        (tmp_path / "pybamm-rust" / "pybamm-python" / "Cargo.toml").touch()
+        (tmp_path / "pybamm-rust").mkdir()
+        (tmp_path / "pybamm-rust" / "pyproject.toml").touch()
         _, hook = make_hook(tmp_path)
         assert hook._crate_root() == tmp_path / "pybamm-rust"
 
@@ -179,9 +196,7 @@ class TestBuildInvocation:
         artifact, tag = hook._build_extension(tmp_path)
         return recorded, artifact, tag
 
-    def test_runs_a_locked_release_build_through_the_interpreter(
-        self, tmp_path, monkeypatch
-    ):
+    def test_runs_maturin_build_through_the_interpreter(self, tmp_path, monkeypatch):
         recorded, artifact, tag = self._build(
             tmp_path,
             monkeypatch,
@@ -190,23 +205,9 @@ class TestBuildInvocation:
         )
 
         assert recorded["command"][:4] == [sys.executable, "-m", "maturin", "build"]
-        assert "--locked" in recorded["command"]
-        assert "--release" in recorded["command"]
         assert recorded["cwd"] == tmp_path
         assert tag == "cp311-abi3-linux_x86_64"
         assert artifact.name == "_core.abi3.so"
-
-    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
-    def test_builds_the_abi3_py311_feature(self, tmp_path, monkeypatch, platform):
-        recorded, _, _ = self._build(
-            tmp_path,
-            monkeypatch,
-            platform,
-            ["pybamm_python-0.1.0-cp311-abi3-linux_x86_64.whl"],
-        )
-        command = recorded["command"]
-        features = command[command.index("--features") + 1].split(",")
-        assert "pyo3/abi3-py311" in features
 
     def test_linux_build_targets_plain_linux(self, tmp_path, monkeypatch):
         recorded, _, _ = self._build(
@@ -241,8 +242,86 @@ class TestBuildInvocation:
         ],
     )
     def test_rejects_anything_but_one_wheel(self, tmp_path, monkeypatch, wheel_names):
-        with pytest.raises(RuntimeError, match=r"exactly one wheel"):
+        with pytest.raises(RuntimeError, match=r"exactly one \.whl file"):
             self._build(tmp_path, monkeypatch, "linux", wheel_names)
+
+
+class TestMaturinProject:
+    def settings(self):
+        return tomllib.loads(MATURIN_PROJECT_PATH.read_text())["tool"]["maturin"]
+
+    def test_builds_abi3_py311_with_diffsol(self):
+        settings = self.settings()
+        assert settings["manifest-path"] == "pybamm-python/Cargo.toml"
+        assert {"pyo3/abi3-py311", "diffsol"} <= set(settings["features"])
+
+    def test_builds_a_locked_release(self):
+        settings = self.settings()
+        assert settings["profile"] == "release"
+        assert settings["locked"] is True
+
+
+class TestUnpackSources:
+    def test_returns_the_project_without_its_pkg_info(self, tmp_path):
+        module = load_hook_module()
+        archive = make_sdist(
+            tmp_path / "s.tar.gz",
+            ["pybamm_python-0.1.0/PKG-INFO", "pybamm_python-0.1.0/Cargo.toml"],
+        )
+        project = module.unpack_sources(archive, tmp_path / "sources")
+        assert project == tmp_path / "sources" / "pybamm_python-0.1.0"
+        assert sorted(path.name for path in project.iterdir()) == ["Cargo.toml"]
+
+    def test_rejects_more_than_one_top_level_entry(self, tmp_path):
+        module = load_hook_module()
+        archive = make_sdist(tmp_path / "s.tar.gz", ["a/Cargo.toml", "b/Cargo.toml"])
+        with pytest.raises(RuntimeError, match=r"Expected one top-level directory"):
+            module.unpack_sources(archive, tmp_path / "sources")
+
+
+class TestPackageSources:
+    def _package(self, tmp_path, monkeypatch, lock_is_current=True):
+        module, hook = make_hook(tmp_path, target_name="sdist")
+        monkeypatch.setattr(module.shutil, "which", lambda _: "/usr/bin/cargo")
+        calls = []
+
+        def fake_run(command, cwd, check, **kwargs):
+            calls.append((command, cwd))
+            if command[0] == "cargo":
+                if not lock_is_current:
+                    raise module.subprocess.CalledProcessError(101, command)
+                return
+            out = Path(command[command.index("--out") + 1])
+            make_sdist(
+                out / "pybamm_python-0.1.0.tar.gz", ["pybamm_python-0.1.0/Cargo.toml"]
+            )
+
+        monkeypatch.setattr(module.subprocess, "run", fake_run)
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        return calls, lambda: hook._package_sources(tmp_path, staging)
+
+    def test_checks_the_lockfile_then_runs_maturin_sdist(self, tmp_path, monkeypatch):
+        calls, package = self._package(tmp_path, monkeypatch)
+        sources = package()
+
+        (lock_check, lock_cwd), (maturin, maturin_cwd) = calls
+        assert lock_check[:3] == ["cargo", "metadata", "--locked"]
+        assert maturin[:4] == [sys.executable, "-m", "maturin", "sdist"]
+        assert lock_cwd == maturin_cwd == tmp_path
+        assert (sources / "Cargo.toml").is_file()
+
+    def test_a_stale_lockfile_stops_before_maturin(self, tmp_path, monkeypatch):
+        calls, package = self._package(tmp_path, monkeypatch, lock_is_current=False)
+        with pytest.raises(subprocess.CalledProcessError):
+            package()
+        assert [command[0] for command, _ in calls] == ["cargo"]
+
+    def test_missing_cargo_raises_actionable_error(self, tmp_path, monkeypatch):
+        module, hook = make_hook(tmp_path, target_name="sdist")
+        monkeypatch.setattr(module.shutil, "which", lambda _: None)
+        with pytest.raises(RuntimeError, match=r"requires a Rust toolchain"):
+            hook._package_sources(tmp_path, tmp_path)
 
 
 class TestBuildDataWiring:
@@ -273,3 +352,38 @@ class TestBuildDataWiring:
         build_data = self._initialize(tmp_path, monkeypatch, "editable")
         assert "tag" not in build_data
         assert build_data["artifacts"] == ["/src/pybamm/rust/_core.abi3.so"]
+
+    def _initialize_sdist(self, tmp_path, monkeypatch, package_sources):
+        module, hook = make_hook(tmp_path, target_name="sdist")
+        staging = tmp_path / "staging"
+        staging.mkdir()
+        monkeypatch.setattr(module.tempfile, "mkdtemp", lambda: str(staging))
+        monkeypatch.setattr(hook, "_crate_root", lambda: tmp_path)
+        monkeypatch.setattr(hook, "_package_sources", package_sources)
+        build_data = {"artifacts": [], "force_include": {}}
+        hook.initialize("standard", build_data)
+        return hook, staging, build_data
+
+    def test_sdist_includes_the_sources_and_removes_them_after(
+        self, tmp_path, monkeypatch
+    ):
+        hook, staging, build_data = self._initialize_sdist(
+            tmp_path, monkeypatch, lambda _, staging: staging / "sources"
+        )
+        assert build_data == {
+            "artifacts": [],
+            "force_include": {str(staging / "sources"): "pybamm-rust"},
+        }
+
+        hook.finalize("standard", build_data, "pybamm.tar.gz")
+        assert not staging.exists()
+
+    def test_failed_sdist_packaging_removes_the_staging_directory(
+        self, tmp_path, monkeypatch
+    ):
+        def fail(_, staging):
+            raise RuntimeError("maturin failed")
+
+        with pytest.raises(RuntimeError, match=r"maturin failed"):
+            self._initialize_sdist(tmp_path, monkeypatch, fail)
+        assert not (tmp_path / "staging").exists()
