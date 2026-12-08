@@ -54,7 +54,10 @@ changes. Reaching for maturin by hand produces a wheel the Python side will not 
 The extension's maturin settings (features, profile, `locked`) live in this directory's
 `pyproject.toml`, which pybamm's build hook uses for its wheel. For pybamm's sdist, the
 hook runs `maturin sdist`, which lists each crate's files with `cargo package`: a crate's
-`exclude` decides what ships, so never exclude a file the library build reads.
+`exclude` decides what ships, so never exclude a file the library build reads. If
+building the sdist fails with cargo's `No such file or directory (os error 2)`, run
+`git submodule update --init --recursive` first: `cargo package` has failed that way in
+git worktrees whose submodules were not fully checked out.
 
 For work that stays inside Rust, the usual cargo commands apply from this directory:
 
