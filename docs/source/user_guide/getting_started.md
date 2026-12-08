@@ -43,6 +43,15 @@ GitHub. In addition, full details of classes and methods can be found in the [](
 Additional supporting material can be found
 [here](https://github.com/pybamm-team/pybamm-supporting-material/).
 
+## Getting help
+
+If you have a question about how to use PyBaMM:
+
+- Check the [example notebooks](../examples/index.rst) first. They cover most common tasks, from running and comparing models to setting parameters, running experiments and writing your own models.
+- Ask on the [PyBaMM Discourse forum](https://pybamm.discourse.group/). Search for an existing answer first and, when posting, include a minimal script that reproduces the problem and the version of PyBaMM you are using.
+
+If you have found a bug, please report it on the [issue tracker](https://github.com/pybamm-team/PyBaMM/issues).
+
 ## Licence and commercial use
 
 PyBaMM is released under the [BSD 3-Clause licence](https://github.com/pybamm-team/PyBaMM/blob/main/LICENSE.txt), a permissive open-source licence.

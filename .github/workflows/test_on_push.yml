@@ -40,6 +40,7 @@ jobs:
       pybamm: ${{ steps.filter.outputs.pybamm }}
       docs: ${{ steps.filter.outputs.docs }}
       model_zoo: ${{ steps.filter.outputs.model_zoo }}
+      run_sdist: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && steps.queue.outputs.validated != 'true') || steps.filter.outputs.sdist == 'true' }}
       full_push: ${{ github.event_name == 'push' && steps.queue.outputs.validated != 'true' }}
       style_checked: ${{ steps.style_preflight.outcome == 'success' }}
       # Routing decisions, resolved once here rather than repeated in every job's `if`.
@@ -116,6 +117,12 @@ jobs:
               - '.github/actions/**'
             docs:
               - 'docs/**'
+            # What decides the sdist's contents and how a wheel builds from it.
+            sdist:
+              - 'packages/pybamm-rust/**'
+              - 'packages/pybamm/*'
+              - '.github/actions/build-sdist/**'
+              - '.github/workflows/{test_on_push,publish_pypi}.yml'
             examples:
               - 'docs/source/examples/**'
               - 'noxfile.py'
@@ -233,6 +240,21 @@ jobs:
         run: >
           cargo test --manifest-path packages/pybamm-rust/Cargo.toml
           --locked --workspace --all-features
+
+  # The release's sdist check. Every other job builds from the full checkout, which
+  # hides a file the sdist leaves out, such as a declared Cargo target.
+  build_sdist:
+    needs: changes
+    if: ${{ needs.changes.outputs.run_sdist == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    name: Build a wheel from the sdist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/build-sdist
 
   style:
     needs: changes
@@ -504,6 +526,7 @@ jobs:
       - style
       - rust_msrv
       - rust_tests
+      - build_sdist
       - build_solver
       - run_unit_tests
       - run_coverage

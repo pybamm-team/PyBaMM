@@ -163,6 +163,8 @@ def _variable_kind(pv):
     node-centred unstructured data, ``"scalar"`` for a 0D time series and
     ``None`` for anything VTKQuickPlot cannot draw.
     """
+    if isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM):
+        return None
     if isinstance(pv, pybamm.ProcessedVariableUnstructuredFVM):
         return "cell"
     if isinstance(pv, pybamm.ProcessedVariableUnstructured):
@@ -287,6 +289,11 @@ class VTKQuickPlot:
 
         for name in output_variables:
             pv = self.solution[name]
+            if isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM):
+                raise pybamm.OptionError(
+                    f"VTKQuickPlot cannot plot '{name}': variables with a secondary "
+                    "unstructured mesh are not supported."
+                )
             kind = _variable_kind(pv)
             if kind in ("cell", "node"):
                 self.spatial_names.append(name)
@@ -440,9 +447,10 @@ class VTKQuickPlot:
             panel_mesh = pv_by_name[name].mesh
             panel_nodes = _mesh_vertices(panel_mesh)
             dim = panel_nodes.shape[1]
-            # column k of the vertex array is drawn on VTK axis k; 2D meshes
-            # store their in-plane coordinates as (x, z)
-            axis_names = ("x", "z") if dim == 2 else ("x", "y", "z")
+            # column k of the vertex array is drawn on VTK axis k
+            axis_names = getattr(panel_mesh, "axis_names", None) or (
+                ("x", "z") if dim == 2 else ("x", "y", "z")
+            )
             axis_columns = {axis: k for k, axis in enumerate(axis_names)}
             var_scale = _resolve_scale(opts.get("scale", "auto"), panel_mesh)
             is_cell_data = is_cell_data_by_name[name]

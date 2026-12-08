@@ -24,7 +24,28 @@ __all__ = [
 
 class BaseBatteryModel(pybamm.BaseModel):
     """
-    Base model class with some default settings and required variables
+    Base class for battery models, with default settings and required variables.
+
+    A battery model is assembled from submodels, each of which contributes the
+    equations and variables for one piece of physics (particles, electrolyte,
+    thermal, ...). Subclasses such as :class:`pybamm.lithium_ion.DFN` choose the
+    submodels from the ``options`` and store them in ``submodels``, and
+    :meth:`build_model` then collects their equations into ``rhs``, ``algebraic``,
+    ``boundary_conditions``, ``initial_conditions``, ``events`` and ``variables``.
+
+    The class also supplies defaults for the rest of the pipeline:
+    ``default_parameter_values``, ``default_geometry``,
+    ``default_var_pts``, ``default_submesh_types``, ``default_spatial_methods``
+    and ``default_solver``.
+
+    It is not used directly. Use one of the models in ``pybamm.lithium_ion``,
+    ``pybamm.lead_acid`` or ``pybamm.sodium_ion``, or subclass it to write a
+    new one. See the notebooks on `model options
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/models/using-model-options_thermal-example.ipynb>`_,
+    `swapping submodels
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/models/using-submodels.ipynb>`_
+    and `creating a submodel
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/creating_models/7-creating-a-submodel.ipynb>`_.
 
     Parameters
     ----------
@@ -37,6 +58,16 @@ class BaseBatteryModel(pybamm.BaseModel):
         :class:`pybamm.BatteryModelOptions`.
     name : str, optional
         The name of the model. The default is "Unnamed battery model".
+
+    Examples
+    --------
+    >>> model = pybamm.lithium_ion.SPM({"particle": "uniform profile"})
+    >>> model.options["particle"]
+    'uniform profile'
+    >>> type(model.submodels["negative primary particle"]).__name__
+    'XAveragedPolynomialProfile'
+    >>> "Voltage [V]" in model.variables
+    True
     """
 
     def __init__(self, options=None, name="Unnamed battery model"):
@@ -121,7 +152,9 @@ class BaseBatteryModel(pybamm.BaseModel):
             base_submeshes["current collector"] = pybamm.Uniform1DSubMesh
 
         elif self.options["dimensionality"] == 2:
-            base_submeshes["current collector"] = pybamm.ScikitUniform2DSubMesh
+            base_submeshes["current collector"] = pybamm.UnstructuredMeshGenerator(
+                element_type="quad"
+            )
         elif self.options["dimensionality"] == 3:
             base_submeshes["current collector"] = pybamm.SubMesh0D
             geom_type = self.options.get("cell geometry", "pouch")
@@ -160,7 +193,9 @@ class BaseBatteryModel(pybamm.BaseModel):
         elif self.options["dimensionality"] == 1:
             base_spatial_methods["current collector"] = pybamm.FiniteVolume()
         elif self.options["dimensionality"] == 2:
-            base_spatial_methods["current collector"] = pybamm.ScikitFiniteElement()
+            base_spatial_methods["current collector"] = (
+                pybamm.FiniteVolumeUnstructured()
+            )
         elif self.options["dimensionality"] == 3:
             base_spatial_methods["current collector"] = (
                 pybamm.ZeroDimensionalSpatialMethod()
