@@ -2216,6 +2216,19 @@ class TestVarPtsSerialization:
 
 
 class TestSubmeshTypesSerialization:
+    def test_2plus1d_default_submesh_types_round_trip(self):
+        model = pybamm.lithium_ion.SPM(
+            {"current collector": "potential pair", "dimensionality": 2}
+        )
+        data = json.loads(
+            json.dumps(Serialise.serialise_submesh_types(model.default_submesh_types))
+        )
+        loaded = Serialise.load_submesh_types(data)
+        geometry = model.default_geometry
+        model.default_parameter_values.process_geometry(geometry)
+        mesh = pybamm.Mesh(geometry, loaded, model.default_var_pts)
+        assert isinstance(mesh["current collector"], pybamm.UnstructuredSubMesh)
+
     def test_serialise_and_load_submesh_types(self):
         """Test saving and loading submesh types to/from file."""
         # Create submesh types dict

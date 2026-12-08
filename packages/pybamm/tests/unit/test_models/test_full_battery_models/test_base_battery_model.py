@@ -140,9 +140,9 @@ class TestBaseBatteryModel:
             pybamm.Uniform1DSubMesh,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
-        assert issubclass(
+        assert isinstance(
             model.default_submesh_types["current collector"],
-            pybamm.ScikitUniform2DSubMesh,
+            pybamm.UnstructuredMeshGenerator,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert issubclass(
@@ -194,7 +194,7 @@ class TestBaseBatteryModel:
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
         assert isinstance(
             model.default_spatial_methods["current collector"],
-            pybamm.ScikitFiniteElement,
+            pybamm.FiniteVolumeUnstructured,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert isinstance(

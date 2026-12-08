@@ -152,7 +152,9 @@ class BaseBatteryModel(pybamm.BaseModel):
             base_submeshes["current collector"] = pybamm.Uniform1DSubMesh
 
         elif self.options["dimensionality"] == 2:
-            base_submeshes["current collector"] = pybamm.ScikitUniform2DSubMesh
+            base_submeshes["current collector"] = pybamm.UnstructuredMeshGenerator(
+                element_type="quad"
+            )
         elif self.options["dimensionality"] == 3:
             base_submeshes["current collector"] = pybamm.SubMesh0D
             geom_type = self.options.get("cell geometry", "pouch")
@@ -191,7 +193,9 @@ class BaseBatteryModel(pybamm.BaseModel):
         elif self.options["dimensionality"] == 1:
             base_spatial_methods["current collector"] = pybamm.FiniteVolume()
         elif self.options["dimensionality"] == 2:
-            base_spatial_methods["current collector"] = pybamm.ScikitFiniteElement()
+            base_spatial_methods["current collector"] = (
+                pybamm.FiniteVolumeUnstructured()
+            )
         elif self.options["dimensionality"] == 3:
             base_spatial_methods["current collector"] = (
                 pybamm.ZeroDimensionalSpatialMethod()
