@@ -169,25 +169,15 @@ version.fallback-version = "0.0.0"
 build.targets.sdist.include = ["src/pybamm", "CITATION.cff"]
 build.hooks.vcs.version-file = "src/pybamm/_version.py"
 
-# Force-included directories ignore `exclude`: never point an entry at ../pybamm-rust.
-[tool.hatch.build.targets.sdist.force-include]
-"../pybamm-rust/Cargo.toml" = "pybamm-rust/Cargo.toml"
-"../pybamm-rust/Cargo.lock" = "pybamm-rust/Cargo.lock"
-"../pybamm-rust/pybamm-core/Cargo.toml" = "pybamm-rust/pybamm-core/Cargo.toml"
-"../pybamm-rust/pybamm-core/src" = "pybamm-rust/pybamm-core/src"
-# cargo requires every declared [[bench]] target, even for a lib-only build.
-"../pybamm-rust/pybamm-core/benches" = "pybamm-rust/pybamm-core/benches"
-"../pybamm-rust/pybamm-python/Cargo.toml" = "pybamm-rust/pybamm-python/Cargo.toml"
-"../pybamm-rust/pybamm-python/src" = "pybamm-rust/pybamm-python/src"
-
-# Runs hatch_build.py; `editable` is a version of the wheel target, so this covers it too.
-[tool.hatch.build.targets.wheel.hooks.custom]
+# Runs hatch_build.py for the sdist and the wheel, of which `editable` is a version.
+[tool.hatch.build.hooks.custom]
 
 # Replaces uv's default, so list every build input; keep globs out of Cargo's target/.
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "hatch_build.py" },
+    { file = "../pybamm-rust/pyproject.toml" },
     { file = "../pybamm-rust/Cargo.toml" },
     { file = "../pybamm-rust/Cargo.lock" },
     { file = "../pybamm-rust/pybamm-core/Cargo.toml" },

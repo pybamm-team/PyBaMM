@@ -5,9 +5,11 @@ members = [
     "pybamm-python",
 ]
 
-# Floor set by the dep graph (nalgebra 0.35 needs 1.89), not by edition 2024.
 [workspace.package]
+# Floor set by the dep graph (nalgebra 0.35 needs 1.89), not by edition 2024.
 rust-version = "1.89"
+license = "BSD-3-Clause"
+repository = "https://github.com/pybamm-team/PyBaMM"
 
 # Versions both crates use; each crate pins the rest itself.
 [workspace.dependencies]

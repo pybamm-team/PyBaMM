@@ -3,6 +3,9 @@ name = "pybamm-python"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
+description = "PyO3 bindings for pybamm-core, exposed in Python as pybamm.rust"
+license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "_core"
