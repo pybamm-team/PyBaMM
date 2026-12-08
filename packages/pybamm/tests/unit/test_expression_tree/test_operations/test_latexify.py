@@ -162,7 +162,13 @@ class TestLatexify:
         class Model(pybamm.BaseModel):
             @property
             def default_geometry(self):
-                return {"current collector": {pybamm.standard_spatial_vars.z: z_range}}
+                # The tabs have no range, so they must not name the spatial variable
+                return {
+                    "current collector": {
+                        pybamm.standard_spatial_vars.z: z_range,
+                        "tabs": {"negative": {"z_centre": 1}},
+                    }
+                }
 
         model = Model()
         var = pybamm.Variable("u", domain="current collector")
