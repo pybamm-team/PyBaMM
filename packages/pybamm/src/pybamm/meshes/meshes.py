@@ -300,7 +300,7 @@ class Mesh(dict):
         try:
             return super().__getitem__(domains)
         except KeyError:
-            if len(domains) == 1:
+            if len(domains) == 1 and isinstance(domains[0], str):
                 # Combining a single missing domain would look it up again forever
                 names = [key[0] for key in self if len(key) == 1]
                 raise KeyError(

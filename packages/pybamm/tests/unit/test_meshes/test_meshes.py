@@ -197,6 +197,8 @@ class TestMesh:
             mesh["not a domain"]
         with pytest.raises(KeyError, match=r"'not a domain' is not a domain"):
             mesh[("negative electrode", "not a domain")]
+        nested = mesh[[("negative electrode", "separator")]]
+        np.testing.assert_array_equal(nested.nodes, submesh.nodes)
 
         # test errors
         geometry = {
