@@ -39,7 +39,8 @@ class SensitivityCase:
     """A simulation that runs to ``t_end``, with a sensitivity to every input.
 
     ``steps`` overrides ``DEFAULT_STEP``, relative to the input's value or absolute
-    for an input whose value is zero.
+    for an input whose value is zero. ``tolerances`` overrides ``RELATIVE_TOLERANCE``
+    for an input whose finite differences no step resolves that finely.
     """
 
     model: Callable[[], pybamm.BaseModel]
@@ -48,6 +49,7 @@ class SensitivityCase:
     outputs: tuple[str, ...] = ("Voltage [V]",)
     t_end: float = 1800.0
     steps: dict[str, float] = dataclasses.field(default_factory=dict)
+    tolerances: dict[str, float] = dataclasses.field(default_factory=dict)
     var_pts: dict[str, int] | None = dataclasses.field(
         default_factory=lambda: COARSE_MESH
     )
@@ -178,7 +180,13 @@ CASES = {
             "Initial temperature [K]": 298.15,
         },
         outputs=("Voltage [V]", "X-averaged cell temperature [K]"),
-        steps={NEGATIVE_DIFFUSIVITY: MIXING_STEP},
+        steps={
+            NEGATIVE_DIFFUSIVITY: MIXING_STEP,
+            "Total heat transfer coefficient [W.m-2.K-1]": WEAK_STEP,
+        },
+        # Temperature barely feels the diffusivity: no step resolves its differences
+        # finer than about 1e-4 once the two solves take different steps
+        tolerances={NEGATIVE_DIFFUSIVITY: 3e-4},
     ),
     "DFN": SensitivityCase(
         lithium_ion.DFN,
@@ -444,6 +452,7 @@ class TestIDAKLUSensitivities:
         solver = _solver()
         for name, value in case.inputs.items():
             step = case.steps.get(name, DEFAULT_STEP)
+            tolerance = case.tolerances.get(name, RELATIVE_TOLERANCE)
             fine = _central_differences(case, solver, model, name, step)
             coarse = _central_differences(case, solver, model, name, 2 * step)
             for output in case.outputs:
@@ -460,14 +469,14 @@ class TestIDAKLUSensitivities:
                 )
                 scale = max(np.abs(fine[output]).max(), floor)
                 convergence = np.abs(fine[output] - coarse[output]).max() / scale
-                assert convergence <= RELATIVE_TOLERANCE, (
+                assert convergence <= tolerance, (
                     f"{label}: finite differences not converged ({convergence:.1e})"
                 )
                 np.testing.assert_allclose(
                     sensitivity,
                     fine[output],
                     rtol=0,
-                    atol=RELATIVE_TOLERANCE * scale,
+                    atol=tolerance * scale,
                     err_msg=label,
                 )
 
