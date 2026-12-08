@@ -27,9 +27,6 @@ class AlgebraicSolver(pybamm.BaseSolver):
         The tolerance for the solver (default is 1e-6).
         Each equation's absolute residual must be below this value for the
         solution to be accepted.
-        For minimization, SciPy uses tol**2 because the objective squares the
-        equation errors.
-        SciPy's stopping settings can be overridden through extra_options.
     extra_options : dict, optional
         Any options to pass to the rootfinder. Vary depending on which method is chosen.
         Please consult `SciPy documentation
