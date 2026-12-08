@@ -305,7 +305,8 @@ class Latexify:
                 # When equations are too huge, set output resolution to default
                 except RuntimeError:
                     warnings.warn(
-                        "RuntimeError - Setting the output resolution to default",
+                        "The equations are too large to render at 900 dpi; "
+                        "rendering at the default resolution instead.",
                         stacklevel=2,
                     )
                     return sympy.preview(

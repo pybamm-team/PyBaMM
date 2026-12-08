@@ -423,24 +423,6 @@ class TestBaseSimulationRecomputeIC:
         assert sim._needs_ic_rebuild is False
 
 
-class TestBaseSimulationDeprecations:
-    """Tests for deprecated methods."""
-
-    def test_set_parameters_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        sim = pybamm.BaseSimulation(model)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_parameters()
-        assert sim._model_with_set_params is not None
-
-    def test_set_initial_soc_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        sim = pybamm.BaseSimulation(model)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_initial_soc(0.5, None)
-        assert sim._built_initial_soc == 0.5
-
-
 class TestBaseSimulationPlotErrors:
     """Tests for plot/create_gif/plot_voltage_components unsolved errors."""
 

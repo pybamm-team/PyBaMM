@@ -393,8 +393,7 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
                 partial(_exchange_current_density, k_ref=k, Ea=Ea_k)
             )
 
-            # diffusivity — emit under the current "particle" name; the deprecated
-            # "electrode diffusivity" name would otherwise duplicate and clobber it
+            # diffusivity is a particle parameter in PyBaMM
             particle = (
                 negative_particle
                 if domain.name == "negative electrode"
@@ -556,7 +555,7 @@ def _bpx_to_domain_param_dict(instance: BPX, pybamm_dict: dict, domain: Domain) 
     does need it.
     """
     # Loop over fields in BPX instance and add to pybamm dictionary
-    for name, field in instance.model_fields.items():
+    for name, field in type(instance).model_fields.items():
         value = getattr(instance, name)
         # Handle blended electrodes, where the field is now an instance of
         # ElectrodeBlended or ElectrodeBlendedSPM
@@ -569,7 +568,9 @@ def _bpx_to_domain_param_dict(instance: BPX, pybamm_dict: dict, domain: Domain) 
             for i, phase_name in enumerate(particle_instance.keys()):
                 phase_instance = particle_instance[phase_name]
                 # Loop over fields in phase instance and add to pybamm dictionary
-                for name_to_add, field_to_add in phase_instance.model_fields.items():
+                for name_to_add, field_to_add in type(
+                    phase_instance
+                ).model_fields.items():
                     value = getattr(phase_instance, name_to_add)
                     if value is None:  # absent optional field: omit, don't emit None
                         continue

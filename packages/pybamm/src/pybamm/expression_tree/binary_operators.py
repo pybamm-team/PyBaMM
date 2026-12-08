@@ -208,31 +208,9 @@ class BinaryOperator(pybamm.Symbol):
     def left(self) -> pybamm.Symbol:
         return self._children[0]
 
-    @left.setter
-    def left(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "left", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[0] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
-
     @property
     def right(self) -> pybamm.Symbol:
         return self._children[1]
-
-    @right.setter
-    def right(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "right", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[1] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
 
     @classmethod
     def _from_json(cls, snippet: dict):
@@ -274,7 +252,7 @@ class BinaryOperator(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
 
         if new_children and len(new_children) != 2:
             raise ValueError(

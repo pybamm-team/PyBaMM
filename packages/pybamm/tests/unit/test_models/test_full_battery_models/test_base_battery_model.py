@@ -159,12 +159,12 @@ class TestBaseBatteryModel:
             "x_n": 20,
             "x_s": 20,
             "x_p": 20,
-            "r_n": 20,
-            "r_n_prim": 20,
-            "r_n_sec": 20,
-            "r_p": 20,
-            "r_p_prim": 20,
-            "r_p_sec": 20,
+            "r_n": 6,
+            "r_n_prim": 6,
+            "r_n_sec": 6,
+            "r_p": 6,
+            "r_p_prim": 6,
+            "r_p_sec": 6,
             "y": 10,
             "z": 10,
             "R_n": 30,
@@ -1161,16 +1161,16 @@ class TestOptions:
     )
     def test_renamed_hysteresis_ocp(self, ocp_option):
         # check old option is renamed to new option
-        assert (
-            BatteryModelOptions(
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            options = BatteryModelOptions(
                 {
                     "particle phases": ("2", "1"),
                     "surface form": "algebraic",
                     "open-circuit potential": ocp_option[0],
                 }
-            ).get("open-circuit potential")
-            == ocp_option[1]
-        )
+            )
+        assert options.get("open-circuit potential") == ocp_option[1]
+        assert all(warning.filename == __file__ for warning in record)
 
     def test_default_options_independent_of_possible_options_order(self):
         """Defaults should be set explicitly, not derived from possible_options[0]."""

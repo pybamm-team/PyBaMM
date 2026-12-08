@@ -629,6 +629,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
+    # Set by each subclass
+    npts: int
+
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
@@ -636,6 +639,11 @@ class SubMesh:
 
     def __init__(self):
         pass
+
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.npts + 1
 
     @classmethod
     def to_config(cls) -> dict:
@@ -670,6 +678,51 @@ class MeshGenerator:
 
     def __repr__(self):
         return f"Generator for {self.submesh_type.__name__}"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        A subclass with its own constructor must define its own
+        ``generator_params`` and, if its constructor does not take these as
+        keyword arguments, :meth:`from_generator_params`.
+
+        Returns
+        -------
+        dict
+            Keyword arguments for the generator's constructor. Empty for a
+            generator built by ``MeshGenerator.__init__``, whose state is its
+            submesh type and params.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            If the generator has its own constructor but does not define
+            ``generator_params``.
+        """
+        if type(self).__init__ is not MeshGenerator.__init__:
+            raise pybamm.SerialisationError(
+                f"{type(self).__module__}.{type(self).__qualname__} does not "
+                "define generator_params, so its settings cannot be serialised."
+            )
+        return {}
+
+    @classmethod
+    def from_generator_params(cls, params: dict) -> MeshGenerator:
+        """
+        Rebuild a generator from the output of :meth:`generator_params`.
+
+        Parameters
+        ----------
+        params : dict
+            Keyword arguments for the generator's constructor.
+
+        Returns
+        -------
+        MeshGenerator
+            The rebuilt generator.
+        """
+        return cls(**params)
 
     def to_config(self) -> dict:
         """Serialise this MeshGenerator to a JSON-serialisable dict (for submesh_types)."""

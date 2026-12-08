@@ -1,5 +1,4 @@
 import functools
-import warnings
 
 import numpy as np
 
@@ -8,30 +7,6 @@ from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
 from pybamm.solvers.variable_observer import as_observer
 
 from .base_processed_variable import BaseProcessedVariable
-
-
-def _deprecated_leaves_keyword(init):
-    """Accept the deprecated ``base_variables_casadi`` keyword as ``observer``."""
-
-    @functools.wraps(init)
-    def wrapper(self, *args, **kwargs):
-        if "base_variables_casadi" in kwargs:
-            if "observer" in kwargs or len(args) > 2:
-                raise TypeError(
-                    "Pass the CasADi functions once, as `observer` (not also as "
-                    "`base_variables_casadi`)."
-                )
-            warnings.warn(
-                "The `base_variables_casadi` argument is deprecated and will be "
-                "removed in a future release; pass the CasADi functions as "
-                "`observer` instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs["observer"] = kwargs.pop("base_variables_casadi")
-        return init(self, *args, **kwargs)
-
-    return wrapper
 
 
 class ProcessedVariable(BaseProcessedVariable):
@@ -54,15 +29,13 @@ class ProcessedVariable(BaseProcessedVariable):
     observer : :class:`pybamm.solvers.variable_observer.VariableObserver`
         Evaluates the variable's per-sub-solution leaves. A bare list of
         :class:`casadi.Function` is accepted and wrapped in a
-        :class:`CasadiObserver`, one function per sub-solution. Passing it as
-        ``base_variables_casadi`` is deprecated.
+        :class:`CasadiObserver`, one function per sub-solution.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
         Not none if the variable is to be time-integrated (default is None)
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -82,7 +55,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self.all_inputs_stacked = solution.all_inputs_stacked
         self.sensitivity_names = solution.sensitivity_names
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.time_integral = time_integral
@@ -126,17 +99,6 @@ class ProcessedVariable(BaseProcessedVariable):
         # A variable pickled by 26.10 or earlier may hold an unused xarray cache
         state.pop("_xr_array_raw", None)
         self.__dict__.update(state)
-
-    @property
-    def base_variables_casadi(self):
-        """The per-sub-solution CasADi functions (deprecated)."""
-        warnings.warn(
-            "`ProcessedVariable.base_variables_casadi` is deprecated and will be "
-            "removed in a future release; evaluate the variable by calling it.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._observer.leaves
 
     def initialise(self):
         if self.entries_raw_initialized:
@@ -487,7 +449,6 @@ class ProcessedVariable(BaseProcessedVariable):
 
 
 class ProcessedVariable0D(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -508,9 +469,12 @@ class ProcessedVariable0D(ProcessedVariable):
     def _observe_postfix(self, entries, t):
         if self.time_integral is None:
             return entries
-        return self.time_integral.postfix(
-            entries, self.t_pts, self.all_inputs_stacked[0]
-        )
+        # A CasADi post-sum takes stacked inputs; the symbolic fallback takes the dict
+        if self.time_integral.post_sum is None:
+            inputs = self.all_inputs[0]
+        else:
+            inputs = self.all_inputs_stacked[0]
+        return self.time_integral.postfix(entries, self.t_pts, inputs)
 
     def _interp_setup(self, entries, t):
         # save attributes for interpolation
@@ -547,7 +511,6 @@ class ProcessedVariable1D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -574,15 +537,8 @@ class ProcessedVariable1D(ProcessedVariable):
         elif entries.shape[0] == len(edges):
             space = edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        space, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self.spatial_variable_names = {
@@ -594,9 +550,6 @@ class ProcessedVariable1D(ProcessedVariable):
         # assign attributes for reference
         pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
-
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
 
         # save attributes for interpolation
         coords_for_interp = {self.first_dimension: pts_for_interp, "t": t}
@@ -633,7 +586,6 @@ class ProcessedVariable2D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -677,21 +629,8 @@ class ProcessedVariable2D(ProcessedVariable):
 
         second_dim_pts = second_dim_nodes
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_pts, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -737,7 +676,7 @@ class ProcessedVariable2D(ProcessedVariable):
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # save attributes for interpolation
@@ -780,7 +719,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -827,7 +765,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
 
 
 class ProcessedVariable2DFVM(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -901,7 +838,6 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     on cell centroids; query it at arbitrary points with ``pv(t, x=, y=, z=)``.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -996,7 +932,6 @@ class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM
     its ``entries``.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1040,7 +975,6 @@ class ProcessedVariableVectorFieldUnstructuredFVM:
     data.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1059,21 +993,21 @@ class ProcessedVariableVectorFieldUnstructuredFVM:
         self.internal_boundaries = []
 
         self._component_vars = []
-        leaves = as_observer(observer).leaves
+        observer = as_observer(observer)
         for k in range(vf.n_components):
             comp_base_k = [bv.components[k] for bv in base_variables]
-            comp_casadi_k = []
-            for bvc in leaves:
+            comp_leaves_k = []
+            for bvc in observer.leaves:
                 if isinstance(bvc, list):
-                    comp_casadi_k.append(bvc[k])
+                    comp_leaves_k.append(bvc[k])
                 elif isinstance(bvc, pybamm.VectorField):
-                    comp_casadi_k.append(bvc.components[k])
+                    comp_leaves_k.append(bvc.components[k])
                 else:
-                    comp_casadi_k.append(bvc)
+                    comp_leaves_k.append(bvc)
             pv = ProcessedVariableUnstructuredFVM(
                 f"{name}[{k}]",
                 comp_base_k,
-                comp_casadi_k,
+                observer.with_leaves(comp_leaves_k),
                 solution,
                 time_integral=time_integral,
             )
@@ -1143,7 +1077,6 @@ class ProcessedVariable3D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1339,7 +1272,6 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1434,7 +1366,6 @@ class ProcessedVariableUnstructured(ProcessedVariable):
         If provided, the processed variable will handle time integration using this object.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1570,7 +1501,7 @@ def process_variable(name: str, base_variables, *args, **kwargs):
     n = mesh.npts
     base_shape = base_eval_shape[0]
     # Try some shapes that could make the variable a 1D variable
-    if base_shape in [n, n + 1]:
+    if base_shape in [n, mesh.n_edges]:
         return ProcessedVariable1D(name, base_variables, *args, **kwargs)
 
     # Try some shapes that could make the variable a 2D variable
