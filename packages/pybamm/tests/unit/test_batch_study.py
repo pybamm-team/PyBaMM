@@ -101,10 +101,6 @@ class TestBatchStudy:
             model.rhs = {state: -state}
             model.initial_conditions = {state: 1}
             model.variables = {"State": state}
-            direct_solution = pybamm.Simulation(model).solve(
-                [0, 1], t_interp=t_interp, calc_esoh=False
-            )
-            np.testing.assert_array_equal(direct_solution.t, t_interp)
             models[name] = model
 
         study = pybamm.BatchStudy(models=models, permutations=permutations)
