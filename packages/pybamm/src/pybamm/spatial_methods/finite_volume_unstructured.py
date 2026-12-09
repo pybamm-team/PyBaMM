@@ -124,7 +124,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         :func:`pybamm.meshes.unstructured_submesh._geometric_tolerance`
         (``tol_factor`` of the smallest element edge) are paired, unless the
         meshes have different dimensions or lie in different coordinate
-        planes (``coordinate_axes``).  Returns ``(a_idx, b_idx, matched)``
+        planes (``axis_names``).  Returns ``(a_idx, b_idx, matched)``
         where ``matched`` is True iff the meshes share at least one face.
         """
         from scipy.spatial import cKDTree
@@ -474,9 +474,10 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             col = direction_cols[direction]
         else:
             axis_name = symbol.name.split("_")[0]
-            name_cols = {name: col for col, name in enumerate(symbol_mesh.axis_names)}
+            axis_names = symbol_mesh.resolved_axis_names
+            name_cols = {name: col for col, name in enumerate(axis_names)}
             if axis_name not in name_cols:
-                valid = "/".join(f"'{name}'" for name in symbol_mesh.axis_names)
+                valid = "/".join(f"'{name}'" for name in axis_names)
                 raise pybamm.DomainError(
                     f"Cannot infer a coordinate for spatial variable "
                     f"{symbol.name!r} on a {dim}D unstructured mesh; name it "

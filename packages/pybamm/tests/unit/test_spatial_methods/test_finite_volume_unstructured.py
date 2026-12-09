@@ -3384,20 +3384,18 @@ class TestInterfacePlaneMatching:
         npts = {first_var.name: 2, z.name: 3}
         return pybamm.UnstructuredMeshGenerator(element_type=element_type)(lims, npts)
 
-    def test_generator_records_coordinate_axes(self):
+    def test_generator_records_axis_names(self):
         x_n = pybamm.standard_spatial_vars.x_n
         y = pybamm.standard_spatial_vars.y
-        assert self._generate(x_n, (0, 1)).coordinate_axes == ("x", "z")
-        assert self._generate(y, (0, 1)).coordinate_axes == ("y", "z")
+        assert self._generate(x_n, (0, 1)).axis_names == ["x", "z"]
+        assert self._generate(y, (0, 1)).axis_names == ["y", "z"]
 
-        # direction names the axis only when the name token is not x/y/z
-        through = pybamm.SpatialVariable(
-            "w", "current collector", coord_sys="cartesian", direction="fb"
+        x, y, z = (pybamm.SpatialVariable(name, "cell") for name in "xyz")
+        box = pybamm.UnstructuredMeshGenerator()(
+            {var: {"min": 0.0, "max": 1.0} for var in (x, y, z)},
+            {"x": 1, "y": 1, "z": 1},
         )
-        assert self._generate(through, (0, 1)).coordinate_axes == ("y", "z")
-
-        unnamed = pybamm.SpatialVariable("w", "current collector")
-        assert self._generate(unnamed, (0, 1)).coordinate_axes is None
+        assert box.axis_names == ["x", "y", "z"]
 
     def test_y_with_lr_direction_is_a_y_axis(self):
         # direction="lr" selects mesh column 0, which holds y on a y-z mesh
@@ -3405,7 +3403,7 @@ class TestInterfacePlaneMatching:
             "y", "current collector", coord_sys="cartesian", direction="lr"
         )
         collector = self._generate(y_lr, (1, 2))
-        assert collector.coordinate_axes == ("y", "z")
+        assert collector.axis_names == ["y", "z"]
 
         electrode = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
         _, _, matched = FiniteVolumeUnstructured._interface_face_match(
@@ -3469,7 +3467,7 @@ class TestInterfacePlaneMatching:
         right = self._generate(
             pybamm.standard_spatial_vars.x_s, (0.5, 1), element_type="triangle"
         )
-        assert left.coordinate_axes is None
+        assert left.axis_names is None
         assert FiniteVolumeUnstructured._interface_face_match(left, right)[2]
 
     def test_mesh_skips_stack_pairing_across_planes(self):
@@ -3493,8 +3491,8 @@ class TestInterfacePlaneMatching:
         negative = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
         separator = self._generate(pybamm.standard_spatial_vars.x_s, (1, 2))
         combined = UnstructuredSubMesh.combine([negative, separator])
-        assert combined.coordinate_axes == ("x", "z")
+        assert combined.axis_names == ["x", "z"]
 
         collector = self._generate(pybamm.standard_spatial_vars.y, (1, 2))
-        with pytest.raises(pybamm.GeometryError, match=r"different coordinate"):
+        with pytest.raises(pybamm.GeometryError, match=r"different axis names"):
             UnstructuredSubMesh.combine([negative, collector])
