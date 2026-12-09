@@ -701,6 +701,8 @@ fn classify_node(
 
         // A parameter tangent seeds outside the state index space, so resolves nothing.
         Node::TangentParameter { .. } => NodeInfo::Seeded(Coeffs::unresolved(1)),
+        // Reads parameter seeds, as `TangentParameter` does, whatever its argument.
+        Node::InputInterpolant1DLinearTangent { .. } => NodeInfo::Seeded(Coeffs::unresolved(len)),
 
         Node::Neg(a) => match child_info(info, *a) {
             NodeInfo::Primal => NodeInfo::Primal,
@@ -809,6 +811,34 @@ mod tests {
 
         let (pattern, varying, entries) = classify_states(&arena, root, 1, 1);
         assert_eq!(pattern.nnz(), 1);
+        assert!(varying[0], "the entry must be swept, not folded");
+        assert_eq!(entries, Vec::<(usize, f64)>::new());
+    }
+
+    #[test]
+    fn an_input_tables_parameter_tangent_is_seeded() {
+        // 2 dy plus the table read over the parameter seeds, so the entry is not a constant 2.
+        let mut arena = Arena::new();
+        let dy = arena.alloc(Node::TangentStateVector { start: 0, end: 1 });
+        let two = arena.alloc(Node::Scalar(2.0));
+        let by_state = arena.alloc(Node::Mul(two, dy));
+        let x = arena.alloc(Node::Scalar(0.25));
+        let ordinates = (0..2)
+            .map(|index| crate::node::Ordinate::Input {
+                index,
+                offset: index,
+            })
+            .collect();
+        let data =
+            crate::node::InputInterpolantData::try_new(vec![0.0, 1.0], ordinates).expect("valid");
+        let by_seeds = arena.alloc(Node::InputInterpolant1DLinearTangent {
+            data: Box::new(data),
+            child: x,
+        });
+        let root = arena.alloc(Node::Add(by_state, by_seeds));
+
+        let pattern = CsrPattern::dense(1, 1);
+        let (varying, entries) = classify_constant_entries(DagRef::new(&arena, root), &pattern);
         assert!(varying[0], "the entry must be swept, not folded");
         assert_eq!(entries, Vec::<(usize, f64)>::new());
     }
