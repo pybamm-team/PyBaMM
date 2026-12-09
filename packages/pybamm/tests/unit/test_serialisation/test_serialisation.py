@@ -610,7 +610,10 @@ class TestSerialise:
     def test_interpolant_symbolic_y_serialisation(self):
         values = [pybamm.InputParameter(f"v{i}") for i in range(3)]
         interp = pybamm.Interpolant(
-            np.linspace(0, 1, 3), values, pybamm.Variable("z"), name="fitted"
+            np.linspace(0, 1, 3),
+            pybamm.numpy_concatenation(*values),
+            pybamm.Variable("z"),
+            name="fitted",
         )
         interp2 = convert_symbol_from_json(convert_symbol_to_json(interp))
 
@@ -1908,7 +1911,9 @@ class TestExpressionFunctionParameter:
 
     def test_interpolant_symbolic_y_raises(self):
         sto = pybamm.Parameter("sto")
-        values = [pybamm.Parameter("a"), pybamm.Parameter("b")]
+        values = pybamm.numpy_concatenation(
+            pybamm.Parameter("a"), pybamm.Parameter("b")
+        )
         interp = pybamm.Interpolant(np.array([0.0, 1.0]), values, sto, name="fit")
         efp = ExpressionFunctionParameter("f", interp, "f", ["sto"])
         with pytest.raises(NotImplementedError, match=r"'fit' has symbolic y"):

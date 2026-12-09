@@ -539,15 +539,20 @@ class TestInterpolantSymbolicY:
 
     def _fitted(self, child):
         values = [pybamm.InputParameter(name) for name in self.NAMES]
-        return pybamm.Interpolant(self.KNOTS, values, child, name="R")
+        return pybamm.Interpolant(
+            self.KNOTS, pybamm.numpy_concatenation(*values), child, name="R"
+        )
 
     def test_evaluates_as_the_fixed_table_of_its_values(self):
         child = pybamm.StateVector(slice(0, 5))
         fitted = self._fitted(child)
         fixed = pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child, name="R")
         assert fitted.y is None
-        assert fitted.children[0] == child
-        assert [c.name for c in fitted.children[1:]] == list(self.NAMES)
+        x_child, y_child = fitted.children
+        assert x_child == child
+        assert y_child == pybamm.numpy_concatenation(
+            *(pybamm.InputParameter(name) for name in self.NAMES)
+        )
         assert fitted != fixed
         # Below, on, between and past the knots.
         y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
@@ -572,13 +577,17 @@ class TestInterpolantSymbolicY:
         )
         values = [pybamm.InputParameter(name) for name in names]
         point = pybamm.Interpolant(
-            knots, values, pybamm.StateVector(slice(0, 1)), extrapolate=extrapolate
+            knots,
+            pybamm.numpy_concatenation(*values),
+            pybamm.StateVector(slice(0, 1)),
+            extrapolate=extrapolate,
         )
+        ordinates = np.array(list(inputs.values()))
         # One point at a time, so a value it needs but skips shows as NaN
         for x in xs:
             np.testing.assert_array_equal(
                 point.evaluate(y=np.array([x]), inputs=inputs).ravel(),
-                point.function(np.array([x]), *inputs.values()).ravel(),
+                point.function(np.array([x]), ordinates).ravel(),
                 err_msg=f"x={x!r}",
             )
 
@@ -586,20 +595,39 @@ class TestInterpolantSymbolicY:
         beside = {name: inputs[name] for name in ("v1", "v2")}
         np.testing.assert_array_equal(
             point.evaluate(y=np.array([0.2]), inputs=beside).ravel(),
-            point.function(np.array([0.2]), *inputs.values()).ravel(),
+            point.function(np.array([0.2]), ordinates).ravel(),
+        )
+
+    def test_a_vector_input_evaluates_as_the_fixed_table_of_its_values(self):
+        child = pybamm.StateVector(slice(0, 5))
+        values = pybamm.InputParameter("R", expected_size=len(self.KNOTS))
+        fitted = pybamm.Interpolant(self.KNOTS, values, child, name="R")
+        fixed = pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child, name="R")
+        assert fitted.children == [child, values]
+        y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        np.testing.assert_allclose(
+            fitted.evaluate(y=y, inputs={"R": np.array(self.VALUES)}),
+            fixed.evaluate(y=y),
+            rtol=1e-15,
         )
 
     def test_constant_values_make_a_fixed_table(self):
         child = pybamm.StateVector(slice(0, 1))
-        values = [pybamm.Scalar(self.VALUES[0]), *self.VALUES[1:]]
-        interp = pybamm.Interpolant(self.KNOTS, values, child)
-        assert interp == pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child)
-        assert interp.children == [child]
+        fixed = pybamm.Interpolant(self.KNOTS, np.array(self.VALUES), child)
+        for values in (
+            pybamm.Vector(np.array(self.VALUES)),
+            pybamm.NumpyConcatenation(*(pybamm.Scalar(v) for v in self.VALUES)),
+        ):
+            interp = pybamm.Interpolant(self.KNOTS, values, child)
+            assert interp == fixed
+            assert interp.children == [child]
 
     def test_parameter_values_set_symbolic_or_fixed_values(self):
         child = pybamm.StateVector(slice(0, 1))
         parameters = [pybamm.Parameter(name) for name in self.NAMES]
-        interp = pybamm.Interpolant(self.KNOTS, parameters, child, name="R")
+        interp = pybamm.Interpolant(
+            self.KNOTS, pybamm.numpy_concatenation(*parameters), child, name="R"
+        )
         fitted = pybamm.ParameterValues(dict.fromkeys(self.NAMES, "[input]"))
         processed = fitted.process_symbol(interp)
         assert processed == self._fitted(child)
@@ -611,18 +639,24 @@ class TestInterpolantSymbolicY:
 
     def test_errors(self):
         child = pybamm.StateVector(slice(0, 1))
-        values = [pybamm.InputParameter(name) for name in self.NAMES]
+        inputs = [pybamm.InputParameter(name) for name in self.NAMES]
+        values = pybamm.numpy_concatenation(*inputs)
         with pytest.raises(NotImplementedError, match=r"1D linear interpolation"):
             pybamm.Interpolant(self.KNOTS, values, child, interpolator="cubic")
         with pytest.raises(NotImplementedError, match=r"1D linear interpolation"):
             pybamm.Interpolant([self.KNOTS, self.KNOTS], values, [child, child])
-        with pytest.raises(pybamm.ShapeError, match=r"len\(y\)=3"):
-            pybamm.Interpolant(self.KNOTS, values[:3], child)
+        with pytest.raises(pybamm.ShapeError, match=r"y.shape=\(3, 1\)"):
+            pybamm.Interpolant(
+                self.KNOTS, pybamm.numpy_concatenation(*inputs[:3]), child
+            )
         with pytest.raises(ValueError, match=r"monotonically increasing"):
             pybamm.Interpolant(self.KNOTS[::-1], values, child)
-        wide = pybamm.InputParameter("wide", expected_size=2)
-        with pytest.raises(pybamm.ShapeError, match=r"should be a scalar"):
-            pybamm.Interpolant(self.KNOTS, [*values[:3], wide], child)
+        with pytest.raises(pybamm.ShapeError, match=r"at least 2 points"):
+            pybamm.Interpolant(
+                self.KNOTS[:1], pybamm.numpy_concatenation(inputs[0]), child
+            )
+        with pytest.raises(TypeError, match=r"pybamm.numpy_concatenation"):
+            pybamm.Interpolant(self.KNOTS, inputs, child)
         with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
             self._fitted(child).diff(child)
 
@@ -654,16 +688,17 @@ class TestInterpolantSymbolicY:
         """The table's values as inputs, some fixed, or in the slopes formulation."""
         inputs = [pybamm.InputParameter(name) for name in self.NAMES]
         if construction == "inputs":
-            return inputs
+            return pybamm.numpy_concatenation(*inputs)
         if construction == "some fixed":
-            return [inputs[0], self.VALUES[1], *inputs[2:]]
+            fixed = pybamm.Scalar(self.VALUES[1])
+            return pybamm.numpy_concatenation(inputs[0], fixed, *inputs[2:])
         # The first value, then each the one before plus a slope times the knot spacing
         values = [inputs[0]]
         for knot, slope in enumerate(inputs[1:], start=1):
             values.append(
                 values[-1] + slope * (self.KNOTS[knot] - self.KNOTS[knot - 1])
             )
-        return values
+        return pybamm.numpy_concatenation(*values)
 
     @pytest.mark.parametrize("construction", ["inputs", "some fixed", "slopes"])
     def test_fitted_values_solve_with_sensitivities_as_on_casadi(self, construction):

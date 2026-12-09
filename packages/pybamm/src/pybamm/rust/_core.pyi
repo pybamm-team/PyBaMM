@@ -156,10 +156,10 @@ class ExprGraph:
     def interpolant_1d_linear(
         self,
         x_data: _FloatSequence,
-        y_data: _FloatSequence | Sequence[Expr],
+        y_data: _FloatSequence | Expr,
         child: Expr,
     ) -> Expr:
-        """``y_data`` is numbers, or one scalar ``Expr`` per knot."""
+        """``y_data`` is numbers, or one ``Expr`` with an element per knot."""
 
     def interpolant_1d_cubic(
         self, breakpoints: _FloatSequence, coeffs: _FloatSequence, child: Expr

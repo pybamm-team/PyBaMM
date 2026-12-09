@@ -401,7 +401,7 @@ class TestInterpolantOfExprs:
         """scale * table(y), the table's ordinates the scalar inputs v0..v3."""
         g = ExprGraph()
         inputs = {name: g.input_parameter(name) for name in self.REGISTRATION_ORDER}
-        values = [inputs[f"v{i}"] for i in range(len(self.KNOTS))]
+        values = g.concat([inputs[f"v{i}"] for i in range(len(self.KNOTS))])
         table = g.interpolant_1d_linear(self.KNOTS, values, g.state_vector(0, n_states))
         return g.compile(g.mul(inputs["scale"], table))
 
@@ -450,7 +450,7 @@ class TestInterpolantOfExprs:
         y = g.state_vector(0, 4)
         values = [g.input_parameter("v0"), g.scalar(self.ORDINATES[1])]
         values += [g.input_parameter(f"v{i}") for i in (2, 3)]
-        mixed = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        mixed = g.compile(g.interpolant_1d_linear(self.KNOTS, g.concat(values), y))
         fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
         points = np.array([0.05, 0.1, 0.2, 0.5])
         inputs = mixed.pack({f"v{i}": self.ORDINATES[i] for i in (0, 2, 3)})
@@ -462,7 +462,7 @@ class TestInterpolantOfExprs:
     def test_expression_values_match_the_fixed_table_and_differentiate(self):
         g = ExprGraph()
         a, b = (g.input_parameter(name) for name in "ab")
-        values = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        values = g.concat([a, g.add(a, b), g.mul(a, b), g.scalar(0.05)])
         y = g.state_vector(0, 1)
         table = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
         p = table.pack({"a": 0.2, "b": -1.5})
@@ -488,7 +488,7 @@ class TestInterpolantOfExprs:
         expressions = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
         constants = [g.scalar(value) for value in self.ORDINATES]
         tables = [
-            g.interpolant_1d_linear(self.KNOTS, values, y)
+            g.interpolant_1d_linear(self.KNOTS, g.concat(values), y)
             for values in (some_fixed, expressions, constants)
         ]
         fn = g.compile(g.concat(tables))
@@ -505,26 +505,38 @@ class TestInterpolantOfExprs:
         restored = pickle.loads(pickle.dumps(g))
         assert restored.n_nodes == g.n_nodes
 
+    def test_a_vector_input_is_read_as_the_values(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        values = g.input_parameter("v", len(self.KNOTS))
+        fitted = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+        p = fitted.pack({"v": np.array(self.ORDINATES)})
+        np.testing.assert_array_equal(fitted(0.0, points, p), fixed(0.0, points, p))
+
     def test_a_refused_value_leaves_the_graph_unchanged(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
-        wide, one = g.state_vector(0, 2), g.scalar(1.0)
+        values = g.concat([g.state_vector(0, 2), g.scalar(1.0)])
         before = g.n_nodes
-        with pytest.raises(ValueError, match=r"value 0 has width 2, not 1"):
-            g.interpolant_1d_linear([0.0, 1.0], [wide, one], y)
+        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+            g.interpolant_1d_linear([0.0, 1.0], values, y)
         assert g.n_nodes == before
 
-    def test_values_must_be_scalars_one_per_knot(self):
+    def test_values_must_hold_one_element_per_knot(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
         a, b = (g.input_parameter(name) for name in "ab")
         wide = g.input_parameter("wide", 2)
-        with pytest.raises(ValueError, match=r"value 1 has width 2, not 1"):
-            g.interpolant_1d_linear([0.0, 1.0], [a, wide], y)
         with pytest.raises(ValueError, match=r"3 values for 2 knots"):
-            g.interpolant_1d_linear([0.0, 1.0], [a, b, a], y)
+            g.interpolant_1d_linear([0.0, 1.0], g.concat([a, wide]), y)
+        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+            g.interpolant_1d_linear([0.0, 1.0], g.concat([a, b, a]), y)
+        with pytest.raises(ValueError, match=r"1 values for 2 knots"):
+            g.interpolant_1d_linear([0.0, 1.0], a, y)
         with pytest.raises(ValueError, match=r"at least 2 knots"):
-            g.interpolant_1d_linear([0.0], [a], y)
+            g.interpolant_1d_linear([0.0], g.concat([a]), y)
 
 
 class TestJacobian:

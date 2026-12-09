@@ -208,10 +208,13 @@ impl ExprGraph {
         Ok(CompiledExpr::new(dag))
     }
 
-    /// Where each of `values` reads from, if every one is a scalar input parameter or a
-    /// constant.
-    fn ordinates(&self, values: &[NodeId]) -> Option<Vec<Ordinate>> {
-        values
+    /// Where each element of `values` reads from, if it concatenates scalar input parameters
+    /// and constants.
+    fn ordinates(&self, values: NodeId) -> Option<Vec<Ordinate>> {
+        let Node::Concat(children) = &self.arena[values] else {
+            return None;
+        };
+        children
             .iter()
             .map(|&id| match self.arena[id] {
                 Node::InputParameter {
@@ -226,30 +229,25 @@ impl ExprGraph {
             .collect()
     }
 
-    /// `values` as one vector, refusing any that is not a single element before allocating it.
-    fn scalar_concat(&mut self, values: Vec<NodeId>) -> PyResult<NodeId> {
-        self.check_supported(values.iter().copied())?;
-        let order = self.arena.topological_order_of(values.iter().copied());
-        let widths = infer_sizes(&self.arena, &order);
-        if let Some((knot, id)) = values
-            .iter()
-            .enumerate()
-            .find(|(_, id)| widths[id.index()] != 1)
-        {
+    /// Refuse `values` unless it is supported and holds one element per knot.
+    fn check_ordinate_width(&self, values: NodeId, n_knots: usize) -> PyResult<()> {
+        self.check_supported([values])?;
+        let order = self.arena.topological_order_of([values]);
+        let width = infer_sizes(&self.arena, &order)[values.index()];
+        if width != n_knots {
             return Err(PyValueError::new_err(format!(
-                "interpolant_1d_linear: value {knot} has width {}, not 1",
-                widths[id.index()]
+                "interpolant_1d_linear: {width} values for {n_knots} knots"
             )));
         }
-        Ok(self.arena.alloc(Node::Concat(values)))
+        Ok(())
     }
 }
 
-/// A linear interpolant's ordinates: numbers, or one expression per knot.
+/// A linear interpolant's ordinates: numbers, or one expression with an element per knot.
 #[derive(FromPyObject)]
 enum LinearOrdinates<'py> {
     Fixed(Vec<f64>),
-    Exprs(Vec<Bound<'py, Expr>>),
+    Expr(Bound<'py, Expr>),
 }
 
 /// Every node id of `arena`, in allocation order.
@@ -462,9 +460,9 @@ impl ExprGraph {
 
     /// Build a 1D linear interpolant over `x_data`.
     ///
-    /// `y_data` holds its ordinates: numbers, or one scalar expression per knot. Scalar input
-    /// parameters and constants are read in place, the parameters in any registration order;
-    /// any other expression is evaluated as the table's values.
+    /// `y_data` holds its ordinates: numbers, or one expression with an element per knot. A
+    /// concatenation of scalar input parameters and constants is read in place, the parameters
+    /// in any registration order; any other expression is evaluated as the table's values.
     fn interpolant_1d_linear(
         slf: Py<Self>,
         py: Python<'_>,
@@ -482,17 +480,11 @@ impl ExprGraph {
                 };
                 return Self::alloc(slf, py, node);
             },
-            LinearOrdinates::Exprs(values) => Self::node_ids_in(&slf, &values)?,
+            LinearOrdinates::Expr(values) => values.get().node_id_in(&slf)?,
         };
-        if values.len() != x_data.len() {
-            return Err(PyValueError::new_err(format!(
-                "interpolant_1d_linear: {} values for {} knots",
-                values.len(),
-                x_data.len()
-            )));
-        }
-        let mut graph = Self::borrow_graph_mut(&slf, py)?;
-        let node = if let Some(ordinates) = graph.ordinates(&values) {
+        let graph = Self::borrow_graph(&slf, py)?;
+        graph.check_ordinate_width(values, x_data.len())?;
+        let node = if let Some(ordinates) = graph.ordinates(values) {
             let constants: Option<Vec<f64>> = ordinates
                 .iter()
                 .map(|ordinate| match *ordinate {
@@ -519,7 +511,7 @@ impl ExprGraph {
             let data = ExprInterpolantData::try_new(x_data).map_err(core_err_to_py)?;
             Node::ExprInterpolant1DLinear {
                 data: Box::new(data),
-                values: graph.scalar_concat(values)?,
+                values,
                 child: child_id,
             }
         };
