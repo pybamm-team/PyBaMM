@@ -283,7 +283,7 @@ jobs:
         with:
           workspaces: packages/pybamm-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "latest"
           enable-cache: true
@@ -297,7 +297,7 @@ jobs:
         if: needs.changes.outputs.style_checked == 'true'
         run: uvx pre-commit run cargo-fmt --all-files
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-hack@0.6.46
       - name: Lint every feature combination
@@ -413,7 +413,7 @@ jobs:
         with:
           workspaces: packages/pybamm-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "latest"
           enable-cache: true
