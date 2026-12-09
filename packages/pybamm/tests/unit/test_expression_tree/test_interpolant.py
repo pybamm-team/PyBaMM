@@ -360,9 +360,11 @@ class TestInterpolant:
             match=r"differentiation not implemented for functions with more than one child",
         ):
             interp.diff(var1)
-        # nor can a differentiated N-D interpolant be rebuilt, e.g. from JSON
-        with pytest.raises(NotImplementedError, match=r"more than one child"):
+        # only 1D splines carry a derivative order, e.g. when rebuilt from JSON
+        with pytest.raises(NotImplementedError, match=r"only 1D 'cubic' and 'pchip'"):
             pybamm.Interpolant(x, z, (var1, var2), _num_derivatives=1)
+        with pytest.raises(NotImplementedError, match=r"only 1D 'cubic' and 'pchip'"):
+            pybamm.Interpolant(x[0], x[0], var1, _num_derivatives=1)
 
         # a linear interpolant of a single point has no slope to take
         lone = pybamm.Interpolant(np.array([1.0]), np.array([2.0]), var1)
@@ -476,26 +478,18 @@ class TestInterpolant:
         for symbol in symbols:
             f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
             graph = ExprGraph()
-            try:
-                compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
-            except pybamm.ModelError:
-                # Rust refuses a differentiated linear interpolant
-                assert interpolator == "linear" and symbol._num_derivatives > 0
-                compiled = None
+            compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
             for point in points:
                 expected = evaluate(symbol, point)
                 np.testing.assert_allclose(
                     np.array(f(point)).ravel(), expected, rtol=1e-10, atol=1e-10
                 )
-                if compiled is not None:
-                    np.testing.assert_allclose(
-                        np.asarray(
-                            compiled(0.0, np.array([point]), np.array([]))
-                        ).ravel(),
-                        expected,
-                        rtol=1e-10,
-                        atol=1e-10,
-                    )
+                np.testing.assert_allclose(
+                    np.asarray(compiled(0.0, np.array([point]), np.array([]))).ravel(),
+                    expected,
+                    rtol=1e-10,
+                    atol=1e-10,
+                )
 
     @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
     @pytest.mark.parametrize("ndim", [2, 3])
@@ -580,7 +574,10 @@ class TestInterpolant:
         points = np.array([0.25, 1.0, 2.5])
         interp = pybamm.Interpolant(x, y, child)
 
+        # the derivative is itself a linear interpolant, stepping at each knot
         first = interp.diff(child)
+        assert first.interpolator == "linear"
+        np.testing.assert_array_equal(first.x[0], [0.0, 0.5, 0.5, 2.0, 2.0, 3.0])
         np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [4.0, -1 / 1.5, 4.0])
         second = first.diff(child)
         np.testing.assert_allclose(second.evaluate(y=points)[:, 0], 0.0)
@@ -603,6 +600,8 @@ class TestInterpolant:
         interp = pybamm.Interpolant(x, y, child)
         np.testing.assert_allclose(interp.evaluate(y=points)[:, 0], [0.5, 5, 5, 5])
         first = interp.diff(child)
+        # the zero-width segment of the step has no slope of its own
+        np.testing.assert_array_equal(first.x[0], [0.0, 1.0, 1.0, 3.0])
         np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [1.0, 0, 0, 0])
         assert_casadi_matches_evaluate(first, casadi_child, points)
 
@@ -652,12 +651,21 @@ class TestInterpolant:
         derivative = parameter_values.process_symbol(
             model.variables["Open-circuit voltage [V]"].diff(pybamm.t)
         )
-        interpolants = [
+        (interpolant,) = [
             node
             for node in derivative.pre_order()
             if isinstance(node, pybamm.Interpolant)
         ]
-        assert [node._num_derivatives for node in interpolants] == [1]
+        (open_circuit_voltage,) = [
+            node
+            for node in parameter_values.process_symbol(
+                model.variables["Open-circuit voltage [V]"]
+            ).pre_order()
+            if isinstance(node, pybamm.Interpolant)
+        ]
+        x, y = open_circuit_voltage._linear_derivative_data()
+        np.testing.assert_array_equal(interpolant.x[0], x)
+        np.testing.assert_array_equal(interpolant.y, y)
 
     def test_processing(self):
         x = np.linspace(0, 1, 200)

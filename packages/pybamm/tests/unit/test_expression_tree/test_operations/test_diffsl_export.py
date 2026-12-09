@@ -812,7 +812,7 @@ class TestDiffSLExport:
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")
         x = np.linspace(0.0, 1.0, 12)
-        interp = pybamm.Interpolant(x, x**2, y, name="square")
+        interp = pybamm.Interpolant(x, x**2, y, name="square", interpolator="cubic")
         model.rhs = {y: -interp.diff(y)}
         model.initial_conditions = {y: pybamm.Scalar(0.5)}
         model.variables = {"y": y}

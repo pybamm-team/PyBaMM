@@ -1918,7 +1918,9 @@ class TestExpressionFunctionParameter:
         # The derivative order is part of the constructor call
         x_data = np.array([0.0, 0.5, 1.0])
         sto = pybamm.Parameter("sto")
-        interp = pybamm.Interpolant([x_data], x_data**2, sto, name="D_interp")
+        interp = pybamm.Interpolant(
+            [x_data], x_data**2, sto, name="D_interp", interpolator="cubic"
+        )
         efp = ExpressionFunctionParameter("D_func", interp.diff(sto), "D_func", ["sto"])
         assert "_num_derivatives=1" in efp.to_source()
         assert (
