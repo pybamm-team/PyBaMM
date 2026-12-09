@@ -357,12 +357,17 @@ class TestInterpolantToRust:
         np.testing.assert_array_equal(result, expected)
         assert result[3] == pytest.approx(2.0)
 
-    def test_1d_linear_refused_table_raises_model_error(self):
-        # The first segment extrapolates, so it may not have zero width
-        x = np.array([0.0, 0.0, 1.0])
-        interp = pybamm.Interpolant(x, np.array([1.0, 2.0, 3.0]), pybamm.t)
-        with pytest.raises(pybamm.ModelError, match=r"repeat.*convert_to_format"):
-            interp.to_rust(ExprGraph(), {})
+    def test_1d_linear_step_at_an_end_matches_evaluate(self):
+        # A step at an end has no segment past it, so it is dropped, as evaluate
+        # does, rather than making an end segment zero-width
+        x = np.array([0.0, 0.0, 1.0, 1.0])
+        interp = pybamm.Interpolant(x, np.array([1.0, 2.0, 3.0, 7.0]), pybamm.t)
+        g = ExprGraph()
+        rust_expr = interp.to_rust(g, {})
+        for t in [-1.0, 0.0, 0.5, 1.0, 2.0]:
+            assert g.eval_to_float(rust_expr, t, [], [], []) == pytest.approx(
+                interp.evaluate(t=t).item()
+            )
 
     def test_spline_above_cubic_raises_model_error(self, monkeypatch):
         from scipy import interpolate

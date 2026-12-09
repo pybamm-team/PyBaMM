@@ -139,10 +139,11 @@ class Interpolant(pybamm.Function):
             if interpolator == "linear":
                 x1, y_linear = self._trim_end_steps(x1, y)
                 if len(x1) == 1:
-                    # A lone point (DiscreteTimeData) has no segment to spline
+                    # A lone point is a constant; "linear" would divide by zero
                     interpolating_function = interpolate.interp1d(
                         x1,
                         y_linear,
+                        kind="nearest",
                         bounds_error=False,
                         fill_value="extrapolate" if extrapolate else np.nan,
                         axis=0,
@@ -198,8 +199,11 @@ class Interpolant(pybamm.Function):
         """Drop the zero-width segments of a step at either end of 1D data.
 
         Each end keeps the value on the side of the data, so the end segments are
-        never zero-width and extrapolate along the data.
+        never zero-width and extrapolate along the data. Data at a single x keeps
+        its last value.
         """
+        if x[0] == x[-1]:
+            return x[-1:], y[-1:]
         start = np.searchsorted(x, x[0], side="right") - 1
         stop = np.searchsorted(x, x[-1], side="left") + 1
         return x[start:stop], y[start:stop]
@@ -215,10 +219,8 @@ class Interpolant(pybamm.Function):
             np.asarray(self.y, dtype=np.float64),
         )
         if len(x) == 1:
-            raise NotImplementedError(
-                "differentiation not implemented for a linear interpolant with a "
-                "single x value"
-            )
+            # A constant
+            return x, np.zeros_like(y)
         dx = np.diff(x)
         segments = dx > 0
         slopes = np.diff(y, axis=0)[segments] / dx[segments].reshape(
@@ -339,6 +341,12 @@ class Interpolant(pybamm.Function):
     def _linear_to_casadi(self, converted_children):
         if self.dimension == 1:
             x1, y = self._trim_end_steps(self.x[0], self.y)
+            if len(x1) == 1:
+                # A constant; interpn_linear would divide by zero
+                (child,) = converted_children
+                if y.ndim > 1:
+                    return casadi.MX(y.reshape(-1, 1))
+                return casadi.MX.ones(child.shape) * float(y[0])
             grid, v = [x1], y.flatten()
         else:
             grid, v = self.x, self.y.ravel(order="F")
@@ -449,8 +457,9 @@ class Interpolant(pybamm.Function):
         self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
     ) -> list[pybamm.rust.Expr]:
         """Allocate one 1D linear table per column of ``y``."""
-        breakpoints = self.x[0].tolist()
-        values = self.y.reshape(self.y.shape[0], -1)
+        x, y = self._trim_end_steps(self.x[0], self.y)
+        breakpoints = x.tolist()
+        values = y.reshape(y.shape[0], -1)
         return [
             self._rust_table(
                 graph.interpolant_1d_linear,

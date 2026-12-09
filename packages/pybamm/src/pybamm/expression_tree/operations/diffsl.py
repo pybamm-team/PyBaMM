@@ -1345,6 +1345,8 @@ def _interpolant_data_tensors(equation, float_precision=20):
     """
     data = {}
     for breakpoints, values, _ in _interpolant_tables(equation):
+        if len(breakpoints) == 1:
+            continue  # exported as a constant
         data[_interp_tensor_name("x", breakpoints)] = breakpoints
         data[_interp_tensor_name("y", values)] = values
     return [
@@ -1363,13 +1365,15 @@ def _linear_table_to_diffeq(table, q, float_precision):
     def number(value):
         return f"{value:.{float_precision}g}"
 
+    if len(breakpoints) == 1:
+        return number(values[0])
+
     xs = _interp_tensor_name("x", breakpoints)
     ys = _interp_tensor_name("y", values)
     terms = [f"interp1d({xs}_i, {ys}_i, {q})"]
-    if len(breakpoints) > 1:
-        slopes = np.diff(values) / np.diff(breakpoints)
-        terms.append(f"{number(slopes[0])} * min({q} - {number(breakpoints[0])}, 0)")
-        terms.append(f"{number(slopes[-1])} * max({q} - {number(breakpoints[-1])}, 0)")
+    slopes = np.diff(values) / np.diff(breakpoints)
+    terms.append(f"{number(slopes[0])} * min({q} - {number(breakpoints[0])}, 0)")
+    terms.append(f"{number(slopes[-1])} * max({q} - {number(breakpoints[-1])}, 0)")
     terms += [
         f"{number(jump)} * heaviside({q} - {number(position)})"
         for position, jump in steps

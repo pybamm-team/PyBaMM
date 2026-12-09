@@ -554,7 +554,7 @@ class TestDiffSLExport:
     @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
     def test_linear_interpolant_with_steps_matches_evaluate(self):
         # Steps (including at the ends and repeated), the derivative (a step at
-        # every knot) and both sides outside the data all match evaluate
+        # every knot), a single x, and both sides outside the data match evaluate
         x = np.array([1.0, 1.0, 2.0, 4.0, 4.0, 4.0, 7.0, 9.0, 9.0])
         y = np.array([9.0, 0.0, 2.0, 1.0, 5.0, 8.0, 4.0, 6.0, -3.0])
         knots = np.unique(x)
@@ -562,7 +562,15 @@ class TestDiffSLExport:
             np.concatenate([np.linspace(0.0, 11.0, 221), knots, knots - 1e-9])
         )
         interp = pybamm.Interpolant(x, y, pybamm.t, name="steps")
-        for symbol in (interp, interp.diff(pybamm.t)):
+        constant = pybamm.Interpolant(
+            np.array([3.0, 3.0]), np.array([1.0, 2.0]), pybamm.t, name="constant"
+        )
+        for symbol in (
+            interp,
+            interp.diff(pybamm.t),
+            constant,
+            constant.diff(pybamm.t),
+        ):
             expected = np.array([symbol.evaluate(t=time).item() for time in t])
             np.testing.assert_allclose(
                 self._solve_interpolant_of_time(symbol, t),

@@ -366,11 +366,6 @@ class TestInterpolant:
         with pytest.raises(NotImplementedError, match=r"only 1D 'cubic' and 'pchip'"):
             pybamm.Interpolant(x[0], x[0], var1, _num_derivatives=1)
 
-        # a linear interpolant of a single point has no slope to take
-        lone = pybamm.Interpolant(np.array([1.0]), np.array([2.0]), var1)
-        with pytest.raises(NotImplementedError, match=r"single x value"):
-            lone.diff(var1)
-
     @pytest.fixture
     def assert_casadi_matches_evaluate(self):
         def _check(diff_expr, casadi_sym, test_point):
@@ -531,6 +526,38 @@ class TestInterpolant:
                 rtol=1e-10,
                 atol=1e-10,
             )
+
+    @pytest.mark.parametrize(
+        ("x", "data", "value"),
+        [
+            ([2.0], [3.0], 3.0),
+            # all at one x: a step, so the last value is taken
+            ([2.0, 2.0, 2.0], [3.0, 5.0, 1.0], 1.0),
+        ],
+    )
+    def test_linear_single_x_is_a_constant(self, x, data, value):
+        from pybamm.rust import ExprGraph
+
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        interp = pybamm.Interpolant(np.array(x), np.array(data), child)
+        points = [-1.0, 2.0, 7.0]
+        for symbol, expected in ((interp, value), (interp.diff(child), 0.0)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            graph = ExprGraph()
+            compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
+            for point in points:
+                assert symbol.evaluate(y=np.array([point])).item() == expected
+                assert float(f(point)) == expected
+                assert compiled(0.0, np.array([point]), np.array([])).item() == expected
+        # without extrapolation it is only defined at its x
+        bounded = pybamm.Interpolant(
+            np.array(x), np.array(data), child, extrapolate=False
+        )
+        np.testing.assert_array_equal(
+            bounded.evaluate(y=np.array([7.0])).item(), np.nan
+        )
+        assert bounded.diff(child).evaluate(y=np.array([2.0])).item() == 0.0
 
     def test_linear_values_and_extrapolation(self):
         # Building the linear interpolant on a degree-1 spline must not change
