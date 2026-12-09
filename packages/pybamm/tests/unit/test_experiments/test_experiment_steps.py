@@ -696,6 +696,22 @@ class TestExperimentSteps:
             experiment.steps[1].input_explicit["Coolant temperature [K]"], changed
         )
 
+    def test_function_of_time_with_pybamm_operators(self):
+        step = pybamm.step.current(lambda t: 1 + 0.1 * pybamm.sin(2 * np.pi * t))
+        assert isinstance(step, pybamm.step.Current)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            lambda t: np.inf,
+            lambda t: pybamm.Scalar(np.inf),
+            lambda t: np.array([1.0, 2.0]),
+        ],
+    )
+    def test_function_of_time_must_return_real_number(self, value):
+        with pytest.raises(ValueError, match=r"must return a real number output"):
+            pybamm.step.current(value)
+
     def test_control_step_errors(self):
         with pytest.raises(ValueError, match=r"at least one control"):
             pybamm.step.ControlStep()
