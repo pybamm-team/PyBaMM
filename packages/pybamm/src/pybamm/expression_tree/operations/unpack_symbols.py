@@ -48,11 +48,23 @@ class SymbolUnpacker:
         set of :class:`pybamm.Symbol`
             Set of unpacked symbols with class in `self.classes_to_find`
         """
-        all_instances = set()
-        for symbol in list_of_symbols:
-            new_instances = self.unpack_symbol(symbol)
-            all_instances.update(new_instances)
-
+        # One walk, stepping into each equal subtree once: a set per node, as
+        # unpack_symbol keeps, grows with the square of a running sum's length
+        all_instances: set[pybamm.Symbol] = set()
+        visited: set[pybamm.Symbol] = set()
+        stack = list(list_of_symbols)
+        while stack:
+            symbol = stack.pop()
+            if symbol in visited:
+                continue
+            visited.add(symbol)
+            unpacked = self._unpacked_symbols.get(symbol)
+            if unpacked is not None:
+                all_instances.update(unpacked)
+            elif isinstance(symbol, self.classes_to_find):
+                all_instances.add(symbol)
+            else:
+                stack.extend(symbol.leaves)
         return all_instances
 
     def unpack_parameter_values(
