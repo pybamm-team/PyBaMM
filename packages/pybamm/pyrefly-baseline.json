@@ -1,0 +1,1306 @@
+{
+  "errors": [
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/batch_study.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `sims` is implicitly defined by assignment in method `solve`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/citations.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `_papers_to_cite` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/citations.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `_unknown_citations` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/citations.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `_citation_tags` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/discretisations/discretisation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_y_slices` is implicitly defined by assignment in method `y_slices`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/discretisations/discretisation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `y_slices_explicit` is implicitly defined by assignment in method `set_variable_slices`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/discretisations/discretisation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `bounds` is implicitly defined by assignment in method `set_variable_slices`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/discretisations/discretisation.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `_handlers` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/expression_tree/broadcasts.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `broadcast_domain` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/expression_tree/broadcasts.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `broadcast_type` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/expression_tree/concatenations.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `_scale` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/expression_tree/concatenations.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `_reference` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/expression_tree/concatenations.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `_bounds` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/diffsl.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_has_experiment` is implicitly defined by assignment in method `_preprocess_model`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/diffsl.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `model` is implicitly defined by assignment in method `_preprocess_model`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/diffsl.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_all_vars` is implicitly defined by assignment in method `_preprocess_model`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/diffsl.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_base_input_names` is implicitly defined by assignment in method `_preprocess_model`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/diffsl.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_schedule_states` is implicitly defined by assignment in method `_get_stop_expressions`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/evaluate_python.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `__constants` is implicitly defined by assignment in method `_constants`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/evaluate_python.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_jac_evaluate` is implicitly defined by assignment in method `get_jacobian`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/expression_tree/operations/evaluate_python.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_sens_evaluate` is implicitly defined by assignment in method `get_sensitivities`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "packages/pybamm/src/pybamm/expression_tree/unary_operators.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `_integration_dimension` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/meshes.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_geometry` is implicitly defined by assignment in method `geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/meshes/meshes.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `npts` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/meshes/one_dimensional_submeshes.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `length` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "packages/pybamm/src/pybamm/meshes/one_dimensional_submeshes.py",
+      "name": "possibly-uninitialized-attribute",
+      "concise_description": "Attribute `min` may be uninitialized",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/scikit_fem_submeshes_3d.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `element_volumes` is implicitly defined by assignment in method `_compute_element_volumes`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/scikit_fem_submeshes_3d.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `element_centroids` is implicitly defined by assignment in method `_compute_element_centroids`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `cell_centroids` is implicitly defined by assignment in method `_compute_cell_geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `cell_volumes` is implicitly defined by assignment in method `_compute_cell_geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `faces` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `face_owner` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `face_neighbor` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `n_internal_faces` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_n_boundary_faces` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_boundary_face_start` is implicitly defined by assignment in method `_build_face_connectivity`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `face_centroids` is implicitly defined by assignment in method `_compute_face_geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `face_areas` is implicitly defined by assignment in method `_compute_face_geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `face_normals` is implicitly defined by assignment in method `_compute_face_geometry`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/meshes/unstructured_submesh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_cached_boundary_loops` is implicitly defined by assignment in method `contains_points`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `len_rhs` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `len_alg` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `schema_version` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `calculate_sensitivities` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `y0_list` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `y0S_list` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `initial_conditions_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jacp_initial_conditions_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `rhs_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `rhs_algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_rhs_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_rhs_action_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jacp_rhs_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_algebraic_action_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jacp_algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_rhs_algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jac_rhs_algebraic_action_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `jacp_rhs_algebraic_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `terminate_events_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `interpolant_extrapolation_events_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `discontinuity_events_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `discontinuity_periods_eval` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `t_discon_constant_symbols` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_rhs` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_switch_events` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_algebraic` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_sensitivities` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_sensitivities_rhs` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "uninitialized-instance-variable",
+      "concise_description": "Instance attribute `casadi_sensitivities_algebraic` is declared but never initialized",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_name` is implicitly defined by assignment in method `name`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_convert_to_format` is implicitly defined by assignment in method `convert_to_format`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_variables_and_events` is implicitly defined by assignment in method `variables_and_events`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_jacobian_rhs` is implicitly defined by assignment in method `jacobian_rhs`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/base_model.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_param` is implicitly defined by assignment in method `param`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/battery_model_options.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_phases` is implicitly defined by assignment in method `phases`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/battery_model_options.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_electrode_types` is implicitly defined by assignment in method `electrode_types`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/lead_acid/loqs.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `reaction_submodels` is implicitly defined by assignment in method `set_intercalation_kinetics_submodel`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/lithium_ion/electrode_soh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `__dict__` is implicitly defined by assignment in method `__setstate__`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/lithium_ion/electrode_soh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `V_max` is implicitly defined by assignment in method `_check_esoh_feasible`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/full_battery_models/lithium_ion/electrode_soh.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `V_min` is implicitly defined by assignment in method `_check_esoh_feasible`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/models/submodels/base_submodel.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `phase_name` is implicitly defined by assignment in method `set_phase`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/submodels/base_submodel.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `phase` is implicitly defined by assignment in method `set_phase`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/models/submodels/base_submodel.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_domain` is implicitly defined by assignment in method `domain`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "packages/pybamm/src/pybamm/models/submodels/base_submodel.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_Domain` is implicitly defined by assignment in method `domain`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/models/submodels/interface/kinetics/coupled_ion_electron_transfer.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_concentrations` is implicitly defined by assignment in method `get_coupled_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/plot_vtk.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_window` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/plot_vtk.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_interactor` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/plot_vtk.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_slider` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/plot_vtk.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_time_text` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/plot_vtk.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_time_markers` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `variables` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `spatial_variable_dict` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_spatial_variable` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_spatial_variable` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `x_first_and_y_second` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `is_y_z` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `is_vector_field` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_unstructured_grids` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_wireframes` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `subplot_positions` is implicitly defined by assignment in method `set_output_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `axis_limits` is implicitly defined by assignment in method `reset_axis`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `fig` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `gridspec` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `plots` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `time_lines` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `colorbars` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `axes` is implicitly defined by assignment in method `plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/plotting/quick_plot.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `slider` is implicitly defined by assignment in method `dynamic_plot`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/simulation/base_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `__dict__` is implicitly defined by assignment in method `__setstate__`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_input_names` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_current_index` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_cached_M` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_cached_b` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_matrix_model` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_output_jacobian` is implicitly defined by assignment in method `_build_matrix_problem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/simulation/eis_simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `solve_time` is implicitly defined by assignment in method `solve`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/simulation/simulation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `experiment_unique_steps_to_model` is implicitly defined by assignment in method `_set_up_unified_experiment_model`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/algebraic_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_tol` is implicitly defined by assignment in method `tol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_on_extrapolation` is implicitly defined by assignment in method `on_extrapolation`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_on_failure` is implicitly defined by assignment in method `on_failure`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_root_method` is implicitly defined by assignment in method `root_method`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_rust_root_method` is implicitly defined by assignment in method `root_method`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_time_integral_vars` is implicitly defined by assignment in method `set_up`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `computed_dvar_dy_fcns` is implicitly defined by assignment in method `set_up`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/base_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `computed_dvar_dp_fcns` is implicitly defined by assignment in method `set_up`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/casadi_algebraic_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_tol` is implicitly defined by assignment in method `tol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/casadi_algebraic_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_step_tol` is implicitly defined by assignment in method `step_tol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_idaklu_jax_lock` is implicitly defined by assignment in method `_cached_solve`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_model` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_input_names` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_t_eval` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_t_interp` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_output_variables` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jax_calculate_sensitivities` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_jax.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `jaxify_f` is implicitly defined by assignment in method `_jaxify`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/idaklu_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_setup` is implicitly defined by assignment in method `_set_up_rust_integrator`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/nonlinear_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_atol` is implicitly defined by assignment in method `atol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/nonlinear_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_rtol` is implicitly defined by assignment in method `rtol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/nonlinear_solver.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_step_tol` is implicitly defined by assignment in method `step_tol`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/observation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_names` is implicitly defined by assignment in method `_set_layout`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/observation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_time_integrals` is implicitly defined by assignment in method `_set_layout`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/observation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_n_rows` is implicitly defined by assignment in method `_set_layout`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/observation.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_rows` is implicitly defined by assignment in method `_set_layout`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `t` is implicitly defined by assignment in method `as_computed`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `spatial_variable_names` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `internal_boundaries` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `spatial_variable_names` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `y_sol` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `z_sol` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_unstructured_grid` is implicitly defined by assignment in method `_grid`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `spatial_variable_names` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `third_dimension` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `third_dim_pts` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `x_sol` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `y_sol` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `z_sol` is implicitly defined by assignment in method `_interp_setup`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_entries` is implicitly defined by assignment in method `initialise_unstructured`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dim_pts` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `first_dimension` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `r_sol` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `x_sol` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `z_sol` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `R_sol` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `internal_boundaries` is implicitly defined by assignment in method `initialise_1D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dimension` is implicitly defined by assignment in method `initialise_2D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `second_dim_pts` is implicitly defined by assignment in method `initialise_2D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `y_sol` is implicitly defined by assignment in method `initialise_2D_scikit_fem`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `third_dimension` is implicitly defined by assignment in method `initialise_3D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/processed_variable_computed.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `third_dim_pts` is implicitly defined by assignment in method `initialise_3D`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/solution.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_initial_start_time` is implicitly defined by assignment in method `initial_start_time`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "packages/pybamm/src/pybamm/solvers/solution.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `all_summary_variables` is implicitly defined by assignment in method `update_summary_variables`, which is not a constructor",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "packages/pybamm/src/pybamm/solvers/summary_variable.py",
+      "name": "implicitly-defined-attribute",
+      "concise_description": "Attribute `_all_variables` is implicitly defined by assignment in method `all_variables`, which is not a constructor",
+      "severity": "error"
+    }
+  ]
+}

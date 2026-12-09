@@ -7,7 +7,12 @@ import pybamm
 class BaseParameters:
     """
     Overload the `__setattr__` method to record what the variable was called.
+
+    Parameter groups that belong to a domain (an electrode, or the separator) set
+    ``_domain`` in their ``__init__``; the rest leave it ``None``.
     """
+
+    _domain: str | None = None
 
     def __getattribute__(self, name):
         """
@@ -43,8 +48,9 @@ class BaseParameters:
             raise
 
     def __setattr__(self, name, value):
-        if hasattr(self, "domain"):
-            d = self.domain[0]
+        domain = self._domain
+        if domain is not None:
+            d = domain[0]
             print_name = f"{name}_{d}"
         else:
             print_name = name
@@ -52,45 +58,44 @@ class BaseParameters:
             value.print_name = print_name
         super().__setattr__(name, value)
 
-    @property
-    def options(self):
-        return self._options
-
-    @options.setter
-    def options(self, extra_options):
+    @staticmethod
+    def _as_options(extra_options):
+        """
+        Normalise ``extra_options``, which may be ``None``, a ``dict``, or already
+        model options, into a :class:`pybamm.BatteryModelOptions`.
+        """
         if extra_options is None or type(extra_options) == dict:
-            self._options = pybamm.BatteryModelOptions(extra_options)
-        else:
-            self._options = extra_options
+            return pybamm.BatteryModelOptions(extra_options)
+        return extra_options
 
     @property
-    def domain(self):
+    def domain(self) -> str:
+        """The domain of this parameter group; ``AttributeError`` if it has none."""
+        if self._domain is None:
+            raise AttributeError(f"{type(self).__name__} has no domain")
         return self._domain
 
-    @domain.setter
-    def domain(self, domain):
-        self._domain = domain
-        if domain is not None:
-            self._Domain = domain.capitalize()
-
     @property
-    def domain_Domain(self):
-        return self.domain, self._Domain
+    def domain_Domain(self) -> tuple[str, str]:
+        """The domain and its capitalised form, e.g. ``("negative", "Negative")``."""
+        return self.domain, self.domain.capitalize()
 
-    def set_phase_name(self):
+    def _phase_names(self, phase, main_options):
+        """
+        Return the ``(phase_name, phase_prefactor)`` pair used when naming a
+        particle's variables.
+        """
         if (
-            self.phase == "primary"
-            and getattr(self.main_param.options, self.domain)["particle phases"] == "1"
+            phase == "primary"
+            and getattr(main_options, self.domain)["particle phases"] == "1"
         ):
             # Only one phase, no need to distinguish between
             # "primary" and "secondary"
-            self.phase_name = ""
-            self.phase_prefactor = ""
+            return "", ""
         else:
             # add a space so that we can use "" or (e.g.) "primary " interchangeably
             # when naming variables
-            self.phase_name = self.phase + " "
-            self.phase_prefactor = self.phase.capitalize() + ": "
+            return phase + " ", phase.capitalize() + ": "
 
 
 class NullParameters:
@@ -100,6 +105,3 @@ class NullParameters:
             return pybamm.Scalar(0)
         else:
             return super().__getattribute__(name)
-
-    def _set_parameters(self):
-        pass

@@ -22,28 +22,13 @@ class LithiumIonParameters(BaseParameters):
     """
 
     def __init__(self, options=None):
-        self.options = options
+        self.options = self._as_options(options)
 
         # Get geometric, electrical and thermal parameters
         self.geo = pybamm.GeometricParameters(options)
         self.elec = pybamm.electrical_parameters
         self.therm = pybamm.thermal_parameters
 
-        # Initialize domain parameters
-        self.n = DomainLithiumIonParameters("negative", self)
-        self.s = DomainLithiumIonParameters("separator", self)
-        self.p = DomainLithiumIonParameters("positive", self)
-        self.domain_params = {
-            "negative": self.n,
-            "separator": self.s,
-            "positive": self.p,
-        }
-
-        # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters"""
         # Physical constants
         self.R = pybamm.constants.R
         self.F = pybamm.constants.F
@@ -97,9 +82,15 @@ class LithiumIonParameters(BaseParameters):
         self.ocp_soc_0 = self.elec.ocp_soc_0
         self.ocp_soc_100 = self.elec.ocp_soc_100
 
-        # Domain parameters
-        for domain in self.domain_params.values():
-            domain._set_parameters()
+        # Initialize domain parameters, which read the parameters above
+        self.n = DomainLithiumIonParameters("negative", self)
+        self.s = DomainLithiumIonParameters("separator", self)
+        self.p = DomainLithiumIonParameters("positive", self)
+        self.domain_params = {
+            "negative": self.n,
+            "separator": self.s,
+            "positive": self.p,
+        }
 
         # Electrolyte properties
         self.epsilon_init = pybamm.concatenation(
@@ -205,26 +196,12 @@ class LithiumIonParameters(BaseParameters):
 
 class DomainLithiumIonParameters(BaseParameters):
     def __init__(self, domain, main_param):
-        self.domain = domain
+        self._domain = domain
         self.main_param = main_param
 
         self.geo = getattr(main_param.geo, domain[0])
         self.therm = getattr(main_param.therm, domain[0])
 
-        if domain != "separator":
-            self.prim = ParticleLithiumIonParameters("primary", self)
-            phases_option = int(getattr(main_param.options, domain)["particle phases"])
-            if phases_option >= 2:
-                self.sec = ParticleLithiumIonParameters("secondary", self)
-            else:
-                self.sec = NullParameters()
-        else:
-            self.prim = NullParameters()
-            self.sec = NullParameters()
-
-        self.phase_params = {"primary": self.prim, "secondary": self.sec}
-
-    def _set_parameters(self):
         main = self.main_param
         domain, Domain = self.domain_Domain
 
@@ -240,6 +217,9 @@ class DomainLithiumIonParameters(BaseParameters):
         self.h_tab = self.therm.h_tab
 
         if domain == "separator":
+            self.prim = NullParameters()
+            self.sec = NullParameters()
+
             x = pybamm.standard_spatial_vars.x_s
             y = pybamm.PrimaryBroadcast(pybamm.standard_spatial_vars.y, "separator")
             z = pybamm.PrimaryBroadcast(pybamm.standard_spatial_vars.z, "separator")
@@ -252,69 +232,75 @@ class DomainLithiumIonParameters(BaseParameters):
                 },
             )
             self.epsilon_inactive = 1 - self.epsilon_init
-            return
+        else:
+            self.rho_c_p_cc = self.therm.rho_c_p_cc
+            self.lambda_cc = self.therm.lambda_cc
 
-        self.rho_c_p_cc = self.therm.rho_c_p_cc
-        self.lambda_cc = self.therm.lambda_cc
-
-        x = pybamm.SpatialVariable(
-            f"x_{domain[0]}",
-            domain=[f"{domain} electrode"],
-            auxiliary_domains={"secondary": "current collector"},
-            coord_sys="cartesian",
-        )
-        y = pybamm.PrimaryBroadcast(
-            pybamm.standard_spatial_vars.y, f"{domain} electrode"
-        )
-        z = pybamm.PrimaryBroadcast(
-            pybamm.standard_spatial_vars.z, f"{domain} electrode"
-        )
-
-        # Macroscale geometry
-        self.L_cc = self.geo.L_cc
-
-        for phase in self.phase_params.values():
-            phase._set_parameters()
-
-        # Tab geometry (for pouch cells)
-        self.L_tab = self.geo.L_tab
-        self.centre_y_tab = self.geo.centre_y_tab
-        self.centre_z_tab = self.geo.centre_z_tab
-        self.A_tab = self.geo.A_tab
-
-        # Particle properties
-        self.sigma_cc = pybamm.Parameter(
-            f"{Domain} current collector conductivity [S.m-1]"
-        )
-        if main.options.electrode_types[domain] == "porous":
-            self.epsilon_init = pybamm.FunctionParameter(
-                f"{Domain} electrode porosity",
-                {
-                    "Through-cell distance (x) [m]": x,
-                    "Horizontal distance (y) [m]": y,
-                    "Vertical distance (z) [m]": z,
-                },
+            x = pybamm.SpatialVariable(
+                f"x_{domain[0]}",
+                domain=[f"{domain} electrode"],
+                auxiliary_domains={"secondary": "current collector"},
+                coord_sys="cartesian",
             )
-            epsilon_s_tot = sum(phase.epsilon_s for phase in self.phase_params.values())
-            self.epsilon_inactive = 1 - self.epsilon_init - epsilon_s_tot
+            y = pybamm.PrimaryBroadcast(
+                pybamm.standard_spatial_vars.y, f"{domain} electrode"
+            )
+            z = pybamm.PrimaryBroadcast(
+                pybamm.standard_spatial_vars.z, f"{domain} electrode"
+            )
 
-            self.Q_init = sum(phase.Q_init for phase in self.phase_params.values())
-            # Use primary phase to set the reference potential
+            # Macroscale geometry
+            self.L_cc = self.geo.L_cc
 
-        self.n_Li_init = sum(phase.n_Li_init for phase in self.phase_params.values())
-        self.Q_Li_init = sum(phase.Q_Li_init for phase in self.phase_params.values())
+            # Particle phases, which read the geometry above
+            self.prim = ParticleLithiumIonParameters("primary", self)
+            phases_option = int(getattr(main.options, domain)["particle phases"])
+            if phases_option >= 2:
+                self.sec = ParticleLithiumIonParameters("secondary", self)
+            else:
+                self.sec = NullParameters()
 
-        # Tortuosity parameters
-        self.b_s = self.geo.b_s
-        self.tau_s = self.geo.tau_s
+            # Tab geometry (for pouch cells)
+            self.L_tab = self.geo.L_tab
+            self.centre_y_tab = self.geo.centre_y_tab
+            self.centre_z_tab = self.geo.centre_z_tab
+            self.A_tab = self.geo.A_tab
 
-        # Utilisation parameters
-        self.u_init = pybamm.Parameter(
-            f"Initial {domain} electrode interface utilisation"
-        )
-        self.beta_utilisation = pybamm.Parameter(
-            f"{Domain} electrode current-driven interface utilisation factor [m3.mol-1]"
-        )
+            self.sigma_cc = pybamm.Parameter(
+                f"{Domain} current collector conductivity [S.m-1]"
+            )
+            phases = (self.prim, self.sec)
+            if main.options.electrode_types[domain] == "porous":
+                self.epsilon_init = pybamm.FunctionParameter(
+                    f"{Domain} electrode porosity",
+                    {
+                        "Through-cell distance (x) [m]": x,
+                        "Horizontal distance (y) [m]": y,
+                        "Vertical distance (z) [m]": z,
+                    },
+                )
+                epsilon_s_tot = sum(phase.epsilon_s for phase in phases)
+                self.epsilon_inactive = 1 - self.epsilon_init - epsilon_s_tot
+
+                self.Q_init = sum(phase.Q_init for phase in phases)
+                # Use primary phase to set the reference potential
+
+            self.n_Li_init = sum(phase.n_Li_init for phase in phases)
+            self.Q_Li_init = sum(phase.Q_Li_init for phase in phases)
+
+            # Tortuosity parameters
+            self.b_s = self.geo.b_s
+            self.tau_s = self.geo.tau_s
+
+            # Utilisation parameters
+            self.u_init = pybamm.Parameter(
+                f"Initial {domain} electrode interface utilisation"
+            )
+            self.beta_utilisation = pybamm.Parameter(
+                f"{Domain} electrode current-driven interface utilisation factor [m3.mol-1]"
+            )
+
+        self.phase_params = {"primary": self.prim, "secondary": self.sec}
 
     def C_dl(self, T):
         """Dimensional double-layer capacity [F.m-2]"""
@@ -355,17 +341,18 @@ class DomainLithiumIonParameters(BaseParameters):
 class ParticleLithiumIonParameters(BaseParameters):
     def __init__(self, phase, domain_param):
         self.domain_param = domain_param
-        self.domain = domain_param.domain
+        self._domain = domain_param.domain
         self.main_param = domain_param.main_param
         self.phase = phase
-        self.set_phase_name()
+        self.phase_name, self.phase_prefactor = self._phase_names(
+            phase, self.main_param.options
+        )
         if self.phase == "primary":
             self.geo = domain_param.geo.prim
         elif self.phase == "secondary":
             self.geo = domain_param.geo.sec
         self.options = getattr(self.main_param.options, self.domain)
 
-    def _set_parameters(self):
         main = self.main_param
         domain, Domain = self.domain_Domain
         phase_name = self.phase_name

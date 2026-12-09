@@ -37,3 +37,18 @@ class TestBaseParameters:
         # domain gets added as a subscript
         param = pybamm.GeometricParameters()
         assert param.n.L.print_name == r"L_{\mathrm{n}}"
+
+    def test_domain(self):
+        param = pybamm.LithiumIonParameters({"particle phases": ("2", "1")})
+        assert param.n.domain_Domain == ("negative", "Negative")
+        assert param.s.domain == "separator"
+        assert (param.n.prim.phase_name, param.n.prim.phase_prefactor) == (
+            "primary ",
+            "Primary: ",
+        )
+        assert (param.p.prim.phase_name, param.p.prim.phase_prefactor) == ("", "")
+
+        # groups without a domain raise, so `hasattr(param, "domain")` is False
+        assert not hasattr(param, "domain")
+        with pytest.raises(AttributeError, match=r"LithiumIonParameters has no domain"):
+            param.domain

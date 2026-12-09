@@ -16,11 +16,6 @@ class ElectricalParameters(BaseParameters):
         self.geo = pybamm.geometric_parameters
 
         # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-
         self.Q = pybamm.Parameter("Nominal cell capacity [A.h]")
         self.n_cells = pybamm.Parameter(
             "Number of cells connected in series to make a battery"
