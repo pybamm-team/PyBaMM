@@ -547,7 +547,7 @@ class BaseSolver:
         self._check_and_prepare_model_inplace(model)
 
         # set default calculate sensitivities on model
-        if not hasattr(model, "calculate_sensitivities"):
+        if model.calculate_sensitivities is None:
             model.calculate_sensitivities = []
 
         self._set_up_model_sensitivities_inplace(model)
@@ -1154,7 +1154,7 @@ class BaseSolver:
             )
 
         calculate_sensitivities_list.sort()
-        if not hasattr(model, "calculate_sensitivities"):
+        if model.calculate_sensitivities is None:
             model.calculate_sensitivities = []
 
         # Check that calculate_sensitivites have not been updated
@@ -1234,22 +1234,27 @@ class BaseSolver:
 
         inputs_list = inputs_list or [{}]
 
+        y0_list = model.y0_list
+        if y0_list is None:
+            raise pybamm.SolverError(
+                "The model has no initial conditions; call set_up first"
+            )
+
         if len(inputs_list) == 1:
             new_solutions = [
-                self._integrate_single(model, t_eval, inputs_list[0], model.y0_list[0])
+                self._integrate_single(model, t_eval, inputs_list[0], y0_list[0])
             ]
         elif nproc == 1:
             # A one-process pool runs the same solves in the same order as this
             # loop, plus a spawn and a pickle of the model per input set.
             new_solutions = [
                 self._integrate_single(model, t_eval, inputs, y0)
-                for inputs, y0 in zip(inputs_list, model.y0_list, strict=True)
+                for inputs, y0 in zip(inputs_list, y0_list, strict=True)
             ]
         else:
             with mp.get_context(self._mp_context).Pool(processes=nproc) as p:
                 model_list = [model] * len(inputs_list)
                 t_eval_list = [t_eval] * len(inputs_list)
-                y0_list = model.y0_list
                 new_solutions = p.starmap(
                     self._integrate_single,
                     zip(
@@ -1965,7 +1970,7 @@ class BaseSolver:
             The initial state sensitivities, one array per name in
             ``model.calculate_sensitivities``.
         """
-        names = model.calculate_sensitivities
+        names = model.calculate_sensitivities or []
         last_state = solution.last_state
         y0 = casadi.DM(model.y0_list[0]).full().ravel()
         p_casadi = {
@@ -2210,7 +2215,7 @@ class BaseSolver:
         self._check_single_model(model)
 
         # process calculate_sensitivities argument
-        previous_sensitivities = getattr(model, "calculate_sensitivities", [])
+        previous_sensitivities = model.calculate_sensitivities or []
         sensitivity_names, sensitivities_have_changed = (
             BaseSolver._solve_process_calculate_sensitivities_arg(
                 model_inputs, model, calculate_sensitivities

@@ -203,7 +203,7 @@ class EISSimulation(BaseSimulation):
 
         # Only compile Jacobian/model functions on first call; the compiled
         # functions persist on the model and work with any inputs/y0 values.
-        if getattr(model, "jac_rhs_algebraic_eval", None) is None:
+        if model.jac_rhs_algebraic_eval is None:
             solver = pybamm.BaseSolver()
             solver.set_up(model, inputs=inputs_dict)
 

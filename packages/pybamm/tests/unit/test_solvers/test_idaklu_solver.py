@@ -4268,7 +4268,7 @@ class TestIDAKLUAtol:
         model.convert_to_format = convert_to_format
         with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
             pybamm.IDAKLUSolver(atol=np.full(3, 1e-6)).set_up(model)
-        assert getattr(model, "rhs_eval", None) is None
+        assert model.rhs_eval is None
 
     @pytest.mark.parametrize(
         "atol",

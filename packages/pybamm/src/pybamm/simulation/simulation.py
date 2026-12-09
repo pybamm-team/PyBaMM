@@ -945,7 +945,7 @@ class Simulation(BaseSimulation):
             vars_for_processing = pybamm.BaseSolver._get_vars_for_processing(
                 previous_model, ordered_compile_inputs
             )
-            if not hasattr(previous_model, "calculate_sensitivities"):
+            if previous_model.calculate_sensitivities is None:
                 previous_model.calculate_sensitivities = []
             # step() maps sensitivities by forward-mode AD of f, not with jacobians
             f, jac, jacp, _jac_action = process(
