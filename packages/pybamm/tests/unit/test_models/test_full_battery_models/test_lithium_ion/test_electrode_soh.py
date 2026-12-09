@@ -431,6 +431,24 @@ class TestElectrodeSOHComposite:
                 - param.n.prim.U(results["x_init_1"], param.T_ref)
             ) == pytest.approx(V_target, abs=1e-05)
 
+    def test_chen2020_composite_integer_soc_matches_float(self):
+        pvals = pybamm.ParameterValues("Chen2020_composite")
+        options = {"particle phases": ("2", "1")}
+        param = pybamm.LithiumIonParameters(options=options)
+        pvals.update(
+            {
+                "Secondary: Initial concentration in negative electrode [mol.m-3]": 2.3512e05
+            }
+        )
+        from_int = pybamm.lithium_ion.get_initial_stoichiometries_composite(
+            1, pvals, param=param, options=options
+        )
+        from_float = pybamm.lithium_ion.get_initial_stoichiometries_composite(
+            1.0, pvals, param=param, options=options
+        )
+        for key in ("x_init_1", "y_init_1"):
+            assert from_int[key] == pytest.approx(from_float[key])
+
     def test_chen2020_composite_default_solve(self):
         pvals = pybamm.ParameterValues("Chen2020_composite")
         options = {"particle phases": ("2", "1")}
