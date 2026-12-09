@@ -360,11 +360,8 @@ class TestInterpolant:
             match=r"differentiation not implemented for functions with more than one child",
         ):
             interp.diff(var1)
-        # only 1D splines carry a derivative order, e.g. when rebuilt from JSON
-        with pytest.raises(NotImplementedError, match=r"only 1D 'cubic' and 'pchip'"):
+        with pytest.raises(NotImplementedError, match=r"N-D interpolants"):
             pybamm.Interpolant(x, z, (var1, var2), _num_derivatives=1)
-        with pytest.raises(NotImplementedError, match=r"only 1D 'cubic' and 'pchip'"):
-            pybamm.Interpolant(x[0], x[0], var1, _num_derivatives=1)
 
     @pytest.fixture
     def assert_casadi_matches_evaluate(self):
@@ -601,10 +598,7 @@ class TestInterpolant:
         points = np.array([0.25, 1.0, 2.5])
         interp = pybamm.Interpolant(x, y, child)
 
-        # the derivative is itself a linear interpolant, stepping at each knot
         first = interp.diff(child)
-        assert first.interpolator == "linear"
-        np.testing.assert_array_equal(first.x[0], [0.0, 0.5, 0.5, 2.0, 2.0, 3.0])
         np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [4.0, -1 / 1.5, 4.0])
         second = first.diff(child)
         np.testing.assert_allclose(second.evaluate(y=points)[:, 0], 0.0)
@@ -683,16 +677,8 @@ class TestInterpolant:
             for node in derivative.pre_order()
             if isinstance(node, pybamm.Interpolant)
         ]
-        (open_circuit_voltage,) = [
-            node
-            for node in parameter_values.process_symbol(
-                model.variables["Open-circuit voltage [V]"]
-            ).pre_order()
-            if isinstance(node, pybamm.Interpolant)
-        ]
-        x, y = open_circuit_voltage._linear_derivative_data()
-        np.testing.assert_array_equal(interpolant.x[0], x)
-        np.testing.assert_array_equal(interpolant.y, y)
+        assert interpolant.interpolator == "linear"
+        assert interpolant._num_derivatives == 1
 
     def test_processing(self):
         x = np.linspace(0, 1, 200)

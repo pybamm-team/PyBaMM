@@ -125,39 +125,12 @@ class Interpolant(pybamm.Function):
                 "child should have size 1 if y is two-dimensional and len(x)==1"
             )
 
-        if _num_derivatives > 0 and (ndim > 1 or interpolator == "linear"):
-            # A linear interpolant's derivative is itself a linear interpolant (see
-            # _function_diff), so only 1D splines carry a derivative order
-            raise NotImplementedError(
-                "only 1D 'cubic' and 'pchip' interpolants can be built differentiated"
-            )
-
         # Create interpolating function
         self.dimension = ndim
         if ndim == 1:
             x1 = x[0]
             if interpolator == "linear":
-                x1, y_linear = self._trim_end_steps(x1, y)
-                if len(x1) == 1:
-                    # A lone point is a constant; "linear" would divide by zero
-                    interpolating_function = interpolate.interp1d(
-                        x1,
-                        y_linear,
-                        kind="nearest",
-                        bounds_error=False,
-                        fill_value="extrapolate" if extrapolate else np.nan,
-                        axis=0,
-                    )
-                else:
-                    # Takes the later value at a step, as CasADi does (interp1d
-                    # takes the earlier); make_interp_spline rejects a step
-                    interpolating_function = interpolate.BSpline(
-                        np.concatenate([x1[:1], x1, x1[-1:]]),
-                        y_linear,
-                        1,
-                        extrapolate=extrapolate,
-                        axis=0,
-                    )
+                interpolating_function = self._linear_polynomial(x1, y, extrapolate)
             elif interpolator == "cubic":
                 interpolating_function = interpolate.CubicSpline(
                     x1, y, extrapolate=extrapolate
@@ -184,6 +157,10 @@ class Interpolant(pybamm.Function):
         self._entries_string = self._make_entries_string(entries_string)
 
         # Differentiate the interpolating function if necessary
+        if _num_derivatives > 0 and len(x) > 1:
+            raise NotImplementedError(
+                "differentiation not implemented for N-D interpolants"
+            )
         self._num_derivatives = _num_derivatives
         for _ in range(_num_derivatives):
             interpolating_function = interpolating_function.derivative()
@@ -195,39 +172,30 @@ class Interpolant(pybamm.Function):
         self.extrapolate = extrapolate
 
     @staticmethod
-    def _trim_end_steps(x, y):
-        """Drop the zero-width segments of a step at either end of 1D data.
+    def _linear_polynomial(x, y, extrapolate):
+        """A 1D linear interpolant as a degree-1 piecewise polynomial.
 
-        Each end keeps the value on the side of the data, so the end segments are
-        never zero-width and extrapolate along the data. Data at a single x keeps
-        its last value.
+        Unlike ``interp1d``, it can be differentiated. A repeated x is a step whose
+        zero-width segment is dropped, so the later value is taken at it, as in
+        CasADi, and a step at an end leaves the end segment to extrapolate. Data
+        at a single x is a constant.
         """
-        if x[0] == x[-1]:
-            return x[-1:], y[-1:]
-        start = np.searchsorted(x, x[0], side="right") - 1
-        stop = np.searchsorted(x, x[-1], side="left") + 1
-        return x[start:stop], y[start:stop]
+        from scipy import interpolate
 
-    def _linear_derivative_data(self):
-        """Breakpoints and values of the derivative of a 1D linear interpolant.
-
-        Each segment of nonzero width contributes its slope at both of its ends,
-        so the derivative steps from one slope to the next at each interior knot.
-        """
-        x, y = self._trim_end_steps(
-            np.asarray(self.x[0], dtype=np.float64),
-            np.asarray(self.y, dtype=np.float64),
-        )
-        if len(x) == 1:
-            # A constant
-            return x, np.zeros_like(y)
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
         dx = np.diff(x)
-        segments = dx > 0
-        slopes = np.diff(y, axis=0)[segments] / dx[segments].reshape(
+        keep = dx > 0
+        if not keep.any():
+            constant = np.stack([np.zeros_like(y[-1:]), y[-1:]])
+            return interpolate.PPoly(constant, x[-1:].repeat(2), extrapolate)
+        slopes = np.diff(y, axis=0)[keep] / dx[keep].reshape(
             (-1,) + (1,) * (y.ndim - 1)
         )
-        breakpoints = np.column_stack([x[:-1][segments], x[1:][segments]]).ravel()
-        return breakpoints, np.repeat(slopes, 2, axis=0)
+        breakpoints = np.append(x[:-1][keep], x[-1])
+        return interpolate.PPoly(
+            np.stack([slopes, y[:-1][keep]]), breakpoints, extrapolate
+        )
 
     @classmethod
     def _from_json(cls, snippet: dict):
@@ -327,42 +295,22 @@ class Interpolant(pybamm.Function):
             t, y, y_dot, inputs, casadi_symbols
         )
 
-        if self.interpolator == "linear":
-            return self._linear_to_casadi(converted_children)
-        elif self.interpolator == "pchip":
-            return self._pchip_to_casadi(converted_children)
-        elif self.interpolator == "cubic":
-            return self._cubic_to_casadi(converted_children)
-        else:
-            raise NotImplementedError(  # pragma: no cover
-                f"Unknown interpolator: {self.interpolator}"
-            )
-
-    def _linear_to_casadi(self, converted_children):
-        if self.dimension == 1:
-            x1, y = self._trim_end_steps(self.x[0], self.y)
-            if len(x1) == 1:
-                # A constant; interpn_linear would divide by zero
-                (child,) = converted_children
-                if y.ndim > 1:
-                    return casadi.MX(y.reshape(-1, 1))
-                return casadi.MX.ones(child.shape) * float(y[0])
-            grid, v = [x1], y.flatten()
-        else:
-            grid, v = self.x, self.y.ravel(order="F")
-        # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
-        lookup_modes = ["binary"] * len(grid)
-        result = casadi.MX.interpn_linear(
-            grid, v, converted_children, {"lookup_mode": lookup_modes}
-        )
-        if result.shape[0] == 1 and result.shape[1] > 1:
-            result = result.T
-        return result
-
-    def _cubic_to_casadi(self, converted_children):
         if self.dimension == 1:
             return self._piecewise_polynomial_to_casadi(converted_children[0])
-        return self._nd_cubic_to_casadi(converted_children)
+        elif self.interpolator == "linear":
+            return self._linear_to_casadi(converted_children)
+        else:
+            return self._nd_cubic_to_casadi(converted_children)
+
+    def _linear_to_casadi(self, converted_children):
+        # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
+        lookup_modes = ["binary"] * len(self.x)
+        return casadi.MX.interpn_linear(
+            self.x,
+            self.y.ravel(order="F"),
+            converted_children,
+            {"lookup_mode": lookup_modes},
+        )
 
     def _nd_cubic_to_casadi(self, converted_children):
         """The per-cell tensor-product cubic that :meth:`evaluate` uses.
@@ -399,9 +347,6 @@ class Interpolant(pybamm.Function):
                 ]
             )
         return casadi.sum2(coefficients[row, :] * monomials)
-
-    def _pchip_to_casadi(self, converted_children):
-        return self._piecewise_polynomial_to_casadi(converted_children[0])
 
     def _piecewise_polynomial_to_casadi(self, child):
         """The (differentiated) 1D piecewise polynomial that :meth:`evaluate` uses.
@@ -446,35 +391,15 @@ class Interpolant(pybamm.Function):
                 f"(y.ndim={self.y.ndim}). {self._RUST_FALLBACK_HINT}"
             )
         (child,) = converted_children
-        if self.interpolator == "linear":
-            tables = self._linear_tables_to_rust(graph, child)
-        else:
-            tables = self._spline_tables_to_rust(graph, child)
+        tables = self._spline_tables_to_rust(graph, child)
         # Vector-valued y (n, m): one table per column, in evaluate()'s order
         return graph.concat(tables) if self.y.ndim == 2 else tables[0]
-
-    def _linear_tables_to_rust(
-        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
-    ) -> list[pybamm.rust.Expr]:
-        """Allocate one 1D linear table per column of ``y``."""
-        x, y = self._trim_end_steps(self.x[0], self.y)
-        breakpoints = x.tolist()
-        values = y.reshape(y.shape[0], -1)
-        return [
-            self._rust_table(
-                graph.interpolant_1d_linear,
-                breakpoints,
-                values[:, column].tolist(),
-                child,
-            )
-            for column in range(values.shape[1])
-        ]
 
     def _spline_tables_to_rust(
         self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
     ) -> list[pybamm.rust.Expr]:
-        """Allocate one 1D cubic table per column of ``y``, from the piecewise
-        polynomial :meth:`evaluate` uses."""
+        """Allocate one 1D cubic table per column of ``y``, from the (linear or
+        spline) piecewise polynomial :meth:`evaluate` uses."""
         from scipy import interpolate
 
         polynomial = cast(interpolate.PPoly, self.function)
@@ -489,7 +414,10 @@ class Interpolant(pybamm.Function):
                 f"its {self.interpolator} spline has degree {degree}, above 3. "
                 f"{self._RUST_FALLBACK_HINT}"
             )
-        breakpoints = polynomial.x.tolist()
+        breakpoints = polynomial.x
+        if breakpoints[0] == breakpoints[-1]:
+            # A constant: any segment width gives the same values
+            breakpoints = breakpoints[0] + np.array([0.0, 1.0])
         tables = []
         for column in range(coefficients.shape[2]):
             # Ascending powers [c0, c1, c2, c3] per segment, zero-padded to a cubic
@@ -498,7 +426,7 @@ class Interpolant(pybamm.Function):
             tables.append(
                 self._rust_table(
                     graph.interpolant_1d_cubic,
-                    breakpoints,
+                    breakpoints.tolist(),
                     powers.ravel().tolist(),
                     child,
                 )
@@ -589,18 +517,7 @@ class Interpolant(pybamm.Function):
             raise NotImplementedError(
                 "differentiation not implemented for functions with more than one child"
             )
-        elif self.interpolator == "linear":
-            # The slope of each segment, as a linear interpolant with a step at
-            # every interior knot
-            x, y = self._linear_derivative_data()
-            return Interpolant(
-                x,
-                y,
-                children,
-                name=self.name,
-                interpolator="linear",
-                extrapolate=self.extrapolate,
-            )
+
         else:
             # keep using "derivative" as derivative
             return Interpolant(

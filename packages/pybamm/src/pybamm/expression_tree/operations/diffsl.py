@@ -1302,38 +1302,57 @@ def _interp_tensor_block(name, values, float_precision):
     return "\n".join(lines) + "\n}"
 
 
-def _linear_table(x, y):
-    """``interp1d`` data reproducing a 1D linear Interpolant of scalar data.
+def _check_exportable(equation):
+    """Raise for an Interpolant ``interp1d`` cannot represent exactly."""
+    dim = equation.dimension
+    if dim > 2:
+        raise NotImplementedError(
+            f"DiffSL export for {dim}D Interpolant not implemented"
+        )
+    if (dim == 1 and equation.function.c.shape[0] > 2) or (
+        dim == 2 and equation.interpolator != "linear"
+    ):
+        # interp1d is piecewise linear; refuse rather than export a different curve
+        raise NotImplementedError(
+            f"DiffSL export for {equation.interpolator} Interpolant "
+            f"'{equation.name}' "
+            "not implemented"
+        )
+    if dim == 1 and np.asarray(equation.y).ndim > 1:
+        raise NotImplementedError(
+            f"DiffSL export for vector-valued Interpolant '{equation.name}' "
+            "not implemented"
+        )
 
-    ``interp1d`` needs strictly increasing x, so each step is removed from the
-    data and returned as a jump at its x. Returns the breakpoints, the continuous
-    values, and the (x, jump) of each step.
+
+def _linear_tables(equation):
+    """The piecewise-linear tables a 1D or 2D Interpolant is exported as, each as
+    (breakpoints, continuous values, (x, jump) of each step, end slopes).
+
+    1D is the Interpolant's own piecewise polynomial, so its derivatives and steps
+    are included; 2D is one table per row along the inner axis. ``interp1d``
+    needs strictly increasing breakpoints, so steps are split off as jumps.
     """
-    x, y = pybamm.Interpolant._trim_end_steps(
-        np.asarray(x, dtype=np.float64).ravel(),
-        np.asarray(y, dtype=np.float64).ravel(),
-    )
-    distinct = x[1:] != x[:-1]
-    first = np.concatenate([[True], distinct])
-    last = np.concatenate([distinct, [True]])
-    jumps = y[last] - y[first]
-    before = np.concatenate([[0.0], np.cumsum(jumps)[:-1]])
-    breakpoints = x[first]
-    steps = [(breakpoints[k], jumps[k]) for k in np.flatnonzero(jumps)]
-    return breakpoints, y[first] - before, steps
-
-
-def _interpolant_tables(equation):
-    """The ``_linear_table`` of each 1D table an Interpolant is exported as: the
-    Interpolant itself in 1D, or each row along the inner axis in 2D."""
     if equation.dimension == 1:
-        return [_linear_table(equation.x[0], equation.y)]
-    if equation.dimension == 2:
+        polynomials = [equation.function]
+    else:
         x0 = np.asarray(equation.x[0]).ravel()
         x1 = np.asarray(equation.x[1]).ravel()
-        y_2d = np.asarray(equation.y).reshape(len(x0), len(x1))
-        return [_linear_table(x1, row) for row in y_2d]
-    return []
+        polynomials = [
+            pybamm.Interpolant._linear_polynomial(x1, row, True)
+            for row in np.asarray(equation.y).reshape(len(x0), len(x1))
+        ]
+    tables = []
+    for polynomial in polynomials:
+        coefficients = polynomial.c.reshape(polynomial.c.shape[:2])  # scalar y
+        x = polynomial.x
+        slopes = coefficients[-2] if len(coefficients) > 1 else 0 * coefficients[-1]
+        rises = slopes * np.diff(x)
+        values = coefficients[-1][0] + np.concatenate([[0.0], np.cumsum(rises)])
+        jumps = coefficients[-1][1:] - (coefficients[-1] + rises)[:-1]
+        steps = [(x[i + 1], jump) for i, jump in enumerate(jumps) if jump != 0]
+        tables.append((x, values, steps, (slopes[0], slopes[-1])))
+    return tables
 
 
 def _interpolant_data_tensors(equation, float_precision=20):
@@ -1343,37 +1362,40 @@ def _interpolant_data_tensors(equation, float_precision=20):
     same (content-hashed) names. Higher dimensions have no ``interp2d`` yet, so
     none are declared and the emit path raises.
     """
+    try:
+        _check_exportable(equation)
+    except NotImplementedError:
+        return []  # the emit path raises
     data = {}
-    for breakpoints, values, _ in _interpolant_tables(equation):
-        if len(breakpoints) == 1:
-            continue  # exported as a constant
-        data[_interp_tensor_name("x", breakpoints)] = breakpoints
-        data[_interp_tensor_name("y", values)] = values
+    for x, values, _, _ in _linear_tables(equation):
+        if x[0] != x[-1]:  # a constant needs no table
+            data[_interp_tensor_name("x", x)] = x
+            data[_interp_tensor_name("y", values)] = values
     return [
-        (name, _interp_tensor_block(name, values, float_precision))
-        for name, values in data.items()
+        (name, _interp_tensor_block(name, vals, float_precision))
+        for name, vals in data.items()
     ]
 
 
 def _linear_table_to_diffeq(table, q, float_precision):
-    """A ``_linear_table`` at ``q``, matching the Interpolant inside and outside
-    the data: ``interp1d`` holds the end values, so the end segments are extended
-    by their slopes, and each step is a jump (``heaviside(0)`` is 1, so the later
-    value is taken at the step, as ``evaluate`` does)."""
-    breakpoints, values, steps = table
+    """A piecewise-linear table at ``q``: ``interp1d`` plus a jump at each step
+    (``heaviside(0)`` is 1, so a step takes its later value, as ``evaluate``
+    does), and the end segments continued outside the data, where ``interp1d``
+    would hold the end values."""
+    x, values, steps, (first_slope, last_slope) = table
 
     def number(value):
         return f"{value:.{float_precision}g}"
 
-    if len(breakpoints) == 1:
+    if x[0] == x[-1]:
         return number(values[0])
-
-    xs = _interp_tensor_name("x", breakpoints)
+    xs = _interp_tensor_name("x", x)
     ys = _interp_tensor_name("y", values)
-    terms = [f"interp1d({xs}_i, {ys}_i, {q})"]
-    slopes = np.diff(values) / np.diff(breakpoints)
-    terms.append(f"{number(slopes[0])} * min({q} - {number(breakpoints[0])}, 0)")
-    terms.append(f"{number(slopes[-1])} * max({q} - {number(breakpoints[-1])}, 0)")
+    terms = [
+        f"interp1d({xs}_i, {ys}_i, {q})",
+        f"{number(first_slope)} * min({q} - {number(x[0])}, 0)",
+        f"{number(last_slope)} * max({q} - {number(x[-1])}, 0)",
+    ]
     terms += [
         f"{number(jump)} * heaviside({q} - {number(position)})"
         for position, jump in steps
@@ -1388,25 +1410,16 @@ def _interpolant_to_diffeq(
     float_precision=20,
     transpose=False,
 ):
-    """Convert a 1D or 2D pybamm.Interpolant to a DiffSL expression.
+    """Convert a pybamm.Interpolant to a DiffSL expression using ``interp1d``.
 
-    Built on DiffSL's piecewise-linear ``interp1d`` over table data declared as
-    constant tensors (see ``_interpolant_data_tensors``). 2D is successive 1D:
-    interpolate along the inner axis at each outer breakpoint, then blend those
-    linearly along the outer axis (until DiffSL gains an ``interp2d``). Outside
-    the data, the edge segments continue, as in ``evaluate``.
+    DiffSL's ``interp1d(xs, ys, q)`` interpolates linearly over table data
+    declared as constant tensors (see ``_interpolant_data_tensors``), so only
+    piecewise-linear Interpolants are exported. 2D is successive 1D: interpolate
+    along the inner axis at each outer breakpoint, then blend those linearly
+    along the outer axis (until DiffSL gains an ``interp2d``). Outside the data
+    the edge segments continue, as in ``evaluate``.
     """
-    if equation.interpolator != "linear":
-        # interp1d is piecewise linear; refuse rather than export a different curve
-        raise NotImplementedError(
-            f"DiffSL export for {equation.interpolator} Interpolant "
-            f"'{equation.name}' not implemented"
-        )
-    if equation.dimension == 1 and np.asarray(equation.y).ndim > 1:
-        raise NotImplementedError(
-            f"DiffSL export for vector-valued Interpolant '{equation.name}' "
-            "not implemented"
-        )
+    _check_exportable(equation)
     args = [
         _equation_to_diffeq(
             child,
@@ -1417,34 +1430,27 @@ def _interpolant_to_diffeq(
         )
         for child in equation.children
     ]
-
-    dim = equation.dimension
-    tables = _interpolant_tables(equation)
-    if dim == 1:
+    tables = _linear_tables(equation)
+    if equation.dimension == 1:
         return _linear_table_to_diffeq(tables[0], args[0], float_precision)
-    elif dim == 2:
-        x0 = np.asarray(equation.x[0]).ravel()
-        rows = [
-            _linear_table_to_diffeq(table, args[1], float_precision) for table in tables
-        ]
-        # Linear blend of the rows along x0, bilinear inside the data; the first
-        # and last weights are unbounded outside it, so the edge cells continue
-        terms = [rows[0]]
-        last = len(x0) - 2
-        for i in range(len(x0) - 1):
-            xi = f"{x0[i]:.{float_precision}g}"
-            dxi = f"{x0[i + 1] - x0[i]:.{float_precision}g}"
-            weight = f"(({args[0]} - {xi}) / {dxi})"
-            if i < last:
-                weight = f"min({weight}, 1)"
-            if i > 0:
-                weight = f"max({weight}, 0)"
-            terms.append(f"({weight} * ({rows[i + 1]} - {rows[i]}))")
-        return "(" + " + ".join(terms) + ")"
-    else:
-        raise NotImplementedError(
-            f"DiffSL export for {dim}D Interpolant not implemented"
+    x0 = np.asarray(equation.x[0]).ravel()
+    rows = [
+        _linear_table_to_diffeq(table, args[1], float_precision) for table in tables
+    ]
+    # Linear blend of the rows along x0; the first and last weights are unbounded
+    # so the edge cells continue outside the data
+    terms = [rows[0]]
+    for i in range(len(x0) - 1):
+        weight = (
+            f"(({args[0]} - {x0[i]:.{float_precision}g}) "
+            f"/ {x0[i + 1] - x0[i]:.{float_precision}g})"
         )
+        if i < len(x0) - 2:
+            weight = f"min({weight}, 1)"
+        if i > 0:
+            weight = f"max({weight}, 0)"
+        terms.append(f"({weight} * ({rows[i + 1]} - {rows[i]}))")
+    return "(" + " + ".join(terms) + ")"
 
 
 def _equation_to_diffeq(
