@@ -382,25 +382,7 @@ class Interpolant(pybamm.Function):
         from scipy import interpolate
 
         if self.dimension == 1:
-            # A cubic differentiated three or more times gives a degree-0
-            # (piecewise-constant) spline, which CasADi mis-evaluates at the
-            # knots (returns 0), so refuse rather than return wrong values (#5582).
-            if self._num_derivatives >= 3:
-                raise NotImplementedError(
-                    "CasADi cannot evaluate the degree-0 spline produced by "
-                    "differentiating a 'cubic' interpolant three or more times."
-                )
-            bspline = interpolate.make_interp_spline(self.x[0], self.y, k=3)
-            # Differentiate the spline to match scipy's evaluate (#5582)
-            for _ in range(self._num_derivatives):
-                bspline = bspline.derivative()
-            c_flat = bspline.c.flatten()
-            n_basis = len(bspline.t) - bspline.k - 1
-            m = c_flat.size // n_basis
-            f = casadi.Function.bspline(
-                self.name, [bspline.t], c_flat.tolist(), [bspline.k], m
-            )
-            return f(converted_children[0])
+            return self._piecewise_polynomial_to_casadi(converted_children[0])
         elif self.dimension == 2:
             bspline = interpolate.RectBivariateSpline(self.x[0], self.x[1], self.y)
             [tx, ty, c] = bspline.tck
@@ -412,64 +394,30 @@ class Interpolant(pybamm.Function):
             return LUT(casadi.hcat(converted_children).T).T
 
     def _pchip_to_casadi(self, converted_children):
+        return self._piecewise_polynomial_to_casadi(converted_children[0])
+
+    def _piecewise_polynomial_to_casadi(self, child):
+        """The (differentiated) 1D piecewise polynomial that :meth:`evaluate` uses.
+
+        Built from a segment lookup and Horner evaluation rather than a CasADi
+        b-spline, which returns 0 outside the knots and mis-evaluates a degree-0
+        spline at them (#5582). The end segments continue outside the data.
+        """
         from scipy import interpolate
 
-        x_np = np.asarray(self.x[0], dtype=np.float64)
-        y_np = np.asarray(self.y, dtype=np.float64)
-        d_np = interpolate.PchipInterpolator(x_np, y_np).derivative()(x_np)
-
-        n = len(x_np) - 1
-        h = np.diff(x_np)
-        is_vector_valued = y_np.ndim > 1
-        y_2d = y_np if is_vector_valued else y_np[:, np.newaxis]
-        d_2d = d_np if d_np.ndim > 1 else d_np[:, np.newaxis]
-        m = y_2d.shape[1]
-
-        # Precompute Hermite cubic coefficients per interval, pre-divided by h^k.
-        # p(dx) = c0 + c1*dx + c2*dx² + c3*dx³,  dx = x - x_lo
-        stride = 5
-        coeffs = np.empty((n, stride, m))
-
-        y0 = y_2d[:-1]  # (n, m)
-        y1 = y_2d[1:]
-        inv_h = (1.0 / h)[:, np.newaxis]  # (n, 1) for broadcasting
-        hd0 = h[:, np.newaxis] * d_2d[:-1]
-        hd1 = h[:, np.newaxis] * d_2d[1:]
-
-        coeffs[:, 0] = y0
-        coeffs[:, 1] = hd0 * inv_h
-        coeffs[:, 2] = (-3 * y0 - 2 * hd0 + 3 * y1 - hd1) * inv_h**2
-        coeffs[:, 3] = (2 * y0 + hd0 - 2 * y1 + hd1) * inv_h**3
-        coeffs[:, 4, :] = x_np[:-1, np.newaxis]
-
-        # Honour _num_derivatives (#5582): since dx = x - x_lo, d/dx == d/d(dx),
-        # so differentiating just shifts/scales the coeffs (x_lo row untouched).
-        # Each row reads the next one up, so this is safe to do in place.
-        for _ in range(self._num_derivatives):
-            coeffs[:, 0, :] = coeffs[:, 1, :]
-            coeffs[:, 1, :] = 2 * coeffs[:, 2, :]
-            coeffs[:, 2, :] = 3 * coeffs[:, 3, :]
-            coeffs[:, 3, :] = 0.0
-
-        coeffs_flat = casadi.MX(coeffs.reshape(n * stride, m))
-
-        # 1. Single interval index lookup (clamp handles extrapolation)
-        x = converted_children[0]
-        idx = casadi.low(casadi.MX(x_np), x, {"lookup_mode": "binary"})
-        idx = casadi.fmin(casadi.fmax(idx, 0), n - 1)
-        base = idx * stride
-
-        # 2. Compute dx = x - x_lo
-        dx = x - coeffs_flat[base + 4, 0]
-
-        # 3. Coefficient lookup and Horner evaluation
-        c0 = coeffs_flat[base, :]
-        c1 = coeffs_flat[base + 1, :]
-        c2 = coeffs_flat[base + 2, :]
-        c3 = coeffs_flat[base + 3, :]
-        result = c0 + (c1 + (c2 + c3 * dx) * dx) * dx
-
-        if is_vector_valued:
+        polynomial = cast(interpolate.PPoly, self.function)
+        breakpoints = np.asarray(polynomial.x, dtype=np.float64)
+        # Indexed (degree - power, segment, column); scalar y gains a column axis
+        coefficients = polynomial.c.reshape(
+            polynomial.c.shape[0], polynomial.c.shape[1], -1
+        )
+        idx = casadi.low(casadi.MX(breakpoints), child, {"lookup_mode": "binary"})
+        idx = casadi.fmin(casadi.fmax(idx, 0), len(breakpoints) - 2)
+        dx = child - casadi.MX(breakpoints)[idx]
+        result = casadi.MX(coefficients[0])[idx, :]
+        for power_coefficients in coefficients[1:]:
+            result = result * dx + casadi.MX(power_coefficients)[idx, :]
+        if self.y.ndim > 1:
             result = result.T
         return result
 

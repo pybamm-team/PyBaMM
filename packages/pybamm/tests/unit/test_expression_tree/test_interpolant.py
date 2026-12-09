@@ -2,6 +2,7 @@
 # Tests for the Function classes
 #
 
+import itertools
 import re
 
 import casadi
@@ -443,30 +444,58 @@ class TestInterpolant:
             interp.diff(child), casadi_child, np.array([0.4])
         )
 
-    def test_diff_to_casadi_pchip_third_derivative(
-        self, assert_casadi_matches_evaluate
-    ):
-        # pchip uses a Horner polynomial, not a b-spline, so its (nonzero,
-        # piecewise-constant) third derivative converts correctly, unlike cubic.
-        x = np.linspace(0, 1, 50)
-        y = pybamm.StateVector(slice(0, 1))
-        casadi_y = casadi.MX.sym("y", 1)
-        third = pybamm.Interpolant(x, x**3, y, interpolator="pchip")
-        for _ in range(3):
-            third = third.diff(y)
-        assert_casadi_matches_evaluate(third, casadi_y, np.array([0.3673]))
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    @pytest.mark.parametrize("vector_valued", [False, True])
+    def test_derivatives_follow_the_interpolant(self, interpolator, vector_valued):
+        # Each derivative matches a finite difference of the one below it, inside
+        # and outside the data, and CasADi and Rust match evaluate()
+        from pybamm.rust import ExprGraph
 
-    def test_diff_to_casadi_cubic_degree_zero_raises(self):
-        # A cubic differentiated three times is a degree-0 spline that CasADi
-        # mis-evaluates, so it must raise rather than return wrong values (#5582).
-        x = np.linspace(0, 1, 50)
-        y = pybamm.StateVector(slice(0, 1))
-        casadi_y = casadi.MX.sym("y", 1)
-        third = pybamm.Interpolant(x, x**3, y, interpolator="cubic")
+        rng = np.random.default_rng(0)
+        x = np.concatenate([[0.0], np.sort(rng.uniform(0, 10, 7)), [10.0]])
+        y = rng.normal(size=(9, 2) if vector_valued else 9)
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        points = np.concatenate([[-2.0, -0.3, 10.4, 12.0], x, (x[:-1] + x[1:]) / 2])
+
+        def evaluate(symbol, point):
+            return symbol.evaluate(y=np.array([point])).ravel()
+
+        symbols = [pybamm.Interpolant(x, y, child, interpolator=interpolator)]
         for _ in range(3):
-            third = third.diff(y)
-        with pytest.raises(NotImplementedError, match="degree-0"):
-            third.to_casadi(y=casadi_y)
+            symbols.append(symbols[-1].diff(child))
+        h = 1e-6
+        for lower, symbol in itertools.pairwise(symbols):
+            for point in points[~np.isin(points, x)]:
+                finite_difference = (
+                    evaluate(lower, point + h) - evaluate(lower, point - h)
+                ) / (2 * h)
+                np.testing.assert_allclose(
+                    evaluate(symbol, point), finite_difference, rtol=1e-4, atol=1e-4
+                )
+        for symbol in symbols:
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            graph = ExprGraph()
+            try:
+                compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
+            except pybamm.ModelError:
+                # Rust refuses a differentiated linear interpolant
+                assert interpolator == "linear" and symbol._num_derivatives > 0
+                compiled = None
+            for point in points:
+                expected = evaluate(symbol, point)
+                np.testing.assert_allclose(
+                    np.array(f(point)).ravel(), expected, rtol=1e-10, atol=1e-10
+                )
+                if compiled is not None:
+                    np.testing.assert_allclose(
+                        np.asarray(
+                            compiled(0.0, np.array([point]), np.array([]))
+                        ).ravel(),
+                        expected,
+                        rtol=1e-10,
+                        atol=1e-10,
+                    )
 
     def test_linear_values_and_extrapolation(self):
         # Building the linear interpolant on a degree-1 spline must not change
