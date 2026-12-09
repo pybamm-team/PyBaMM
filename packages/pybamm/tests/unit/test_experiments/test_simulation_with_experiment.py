@@ -2711,6 +2711,34 @@ class TestSimulationExperiment:
                 assert len(set(sim.steps_to_built_models.values())) == 1
                 assert "Rest for padding" not in sim.steps_to_built_models
 
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_skipped_step_before_start_time_continues(self, experiment_model_mode):
+        # At full charge the charge is skipped, then padded with a rest to 8:30
+        experiment = pybamm.Experiment(
+            [
+                (
+                    pybamm.step.string(
+                        "Rest for 10 minutes", start_time=datetime(2024, 1, 1, 8, 0, 0)
+                    ),
+                    "Charge at 1C until 4.1 V",
+                    pybamm.step.string(
+                        "Discharge at 1C for 10 minutes",
+                        start_time=datetime(2024, 1, 1, 8, 30, 0),
+                    ),
+                )
+            ]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=pybamm.ParameterValues("Chen2020"),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        solution = sim.solve(initial_soc=1, calc_esoh=False)
+
+        assert solution.t[-1] == pytest.approx(40 * 60)
+        assert len(solution.cycles[0].steps) == 3
+
     def test_experiment_custom_steps(self, subtests):
         model = pybamm.lithium_ion.SPM()
 
