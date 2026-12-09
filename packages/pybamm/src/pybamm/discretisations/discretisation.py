@@ -5,6 +5,7 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable
+from typing import ClassVar
 
 import numpy as np
 from scipy.sparse import block_diag, csr_matrix
@@ -1014,8 +1015,8 @@ class Discretisation:
 
     # classes whose handler discretises what it needs itself (see is_leaf)
     _self_discretising: tuple[type, ...] = ()
-    # Replaced after the class body, once the handler methods it names exist
-    _handlers: dict[type, Callable] = {}
+    # assigned after the class body, once the handler methods exist
+    _handlers: ClassVar[dict[type, Callable]]
 
     @classmethod
     @functools.cache

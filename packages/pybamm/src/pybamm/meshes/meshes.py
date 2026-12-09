@@ -669,12 +669,11 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
-    # Declared for the subclasses, each of which sets its own count, so the
-    # base value is never observed
-    npts: int
+    # Each subclass sets its own count
+    npts: int  # pyrefly: ignore[uninitialized-instance-variable]
 
     def __init__(self):
-        self.npts = 0
+        pass
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
