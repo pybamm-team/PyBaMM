@@ -107,11 +107,27 @@ class UnstructuredSubMesh(SubMesh):
                 f"Unsupported: {verts_per_cell} vertices per cell in {self.dimension}D"
             )
 
-        self._compute_cell_geometry()
-        self._build_face_connectivity()
-        self._compute_face_geometry()
+        cell_centroids, cell_volumes = self._compute_cell_geometry()
+        self.cell_centroids = cell_centroids
+        self.cell_volumes = cell_volumes
+
+        faces, face_owner, face_neighbor, n_internal_faces, n_boundary_faces = (
+            self._build_face_connectivity()
+        )
+        self.faces = faces
+        self.face_owner = face_owner
+        self.face_neighbor = face_neighbor
+        self.n_internal_faces = n_internal_faces
+        self._n_boundary_faces = n_boundary_faces
+        self._boundary_face_start = n_internal_faces
+
+        face_centroids, face_areas, face_normals = self._compute_face_geometry()
+        self.face_centroids = face_centroids
+        self.face_areas = face_areas
+        self.face_normals = face_normals
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
+        self._cached_boundary_loops: list | None = None
         if axis_names is None:
             axis_names = ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
         if len(axis_names) != self.dimension:
@@ -209,14 +225,14 @@ class UnstructuredSubMesh(SubMesh):
         ]
         # Vertex mean is the exact centroid for simplices (triangles, tets);
         # quads and hexes overwrite it with the true area/volume centroid.
-        self.cell_centroids = np.mean(verts, axis=0)
+        cell_centroids = np.mean(verts, axis=0)
 
         if self.element_type == ElementType.TRIANGLE:
             v0, v1, v2 = verts
             cross = (v1[:, 0] - v0[:, 0]) * (v2[:, 1] - v0[:, 1]) - (
                 v1[:, 1] - v0[:, 1]
             ) * (v2[:, 0] - v0[:, 0])
-            self.cell_volumes = 0.5 * np.abs(cross)
+            cell_volumes = 0.5 * np.abs(cross)
         elif self.element_type == ElementType.QUAD:
             # Shoelace formula for arbitrary simple quadrilaterals
             # Vertices ordered: v0, v1, v2, v3 (counterclockwise or clockwise)
@@ -227,12 +243,12 @@ class UnstructuredSubMesh(SubMesh):
             y_next = np.roll(y, -1, axis=1)
             cross = x * y_next - x_next * y
             signed_area = 0.5 * np.sum(cross, axis=1)
-            self.cell_volumes = np.abs(signed_area)
+            cell_volumes = np.abs(signed_area)
             # Polygon centroid (exact for non-parallelogram quads, where the
             # vertex mean is not)
             cx = np.sum((x + x_next) * cross, axis=1) / (6.0 * signed_area)
             cy = np.sum((y + y_next) * cross, axis=1) / (6.0 * signed_area)
-            self.cell_centroids = np.column_stack([cx, cy])
+            cell_centroids = np.column_stack([cx, cy])
         elif self.element_type == ElementType.TETRAHEDRON:
             v0, v1, v2, v3 = verts
             d1 = v1 - v0
@@ -243,7 +259,7 @@ class UnstructuredSubMesh(SubMesh):
                 - d1[:, 1] * (d2[:, 0] * d3[:, 2] - d2[:, 2] * d3[:, 0])
                 + d1[:, 2] * (d2[:, 0] * d3[:, 1] - d2[:, 1] * d3[:, 0])
             )
-            self.cell_volumes = np.abs(det) / 6.0
+            cell_volumes = np.abs(det) / 6.0
         elif self.element_type == ElementType.HEXAHEDRON:
             # 5-tet split, exact for planar-faced hexes; signed sum so an
             # inverted cell cannot cancel into a plausible positive volume
@@ -256,12 +272,14 @@ class UnstructuredSubMesh(SubMesh):
                 # Volume-weighted tet centroids: exact for planar-faced hexes
                 # such as frusta, where the vertex mean is not
                 moment += tet_vol[:, None] * (p0 + p1 + p2 + p3) / 4.0
-            self.cell_volumes = np.abs(vol)
+            cell_volumes = np.abs(vol)
             safe_vol = np.where(vol == 0.0, 1.0, vol)
             nonzero = (vol != 0.0)[:, None]
-            self.cell_centroids = np.where(
-                nonzero, moment / safe_vol[:, None], self.cell_centroids
+            cell_centroids = np.where(
+                nonzero, moment / safe_vol[:, None], cell_centroids
             )
+
+        return cell_centroids, cell_volumes
 
     # ------------------------------------------------------------------
     # Face-cell connectivity
@@ -320,12 +338,14 @@ class UnstructuredSubMesh(SubMesh):
         n_internal = len(internal_owner)
         n_boundary = len(bnd_owners)
 
-        self.faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
-        self.face_owner = np.concatenate([internal_owner, bnd_owners])
-        self.face_neighbor = internal_neighbor
-        self.n_internal_faces = n_internal
-        self._n_boundary_faces = n_boundary
-        self._boundary_face_start = n_internal
+        faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
+        return (
+            faces,
+            np.concatenate([internal_owner, bnd_owners]),
+            internal_neighbor,
+            n_internal,
+            n_boundary,
+        )
 
     # Standard hex vertex ordering:
     #   0=(i,j,k)   1=(i+1,j,k)   2=(i+1,j+1,k)   3=(i,j+1,k)
@@ -354,12 +374,12 @@ class UnstructuredSubMesh(SubMesh):
         face_verts = [
             self.vertices[self.faces[:, i]] for i in range(self.faces.shape[1])
         ]
-        self.face_centroids = np.mean(face_verts, axis=0)
+        face_centroids = np.mean(face_verts, axis=0)
 
         if self.dimension == 2:
             v0, v1 = face_verts
             edge = v1 - v0
-            self.face_areas = np.linalg.norm(edge, axis=1)
+            face_areas = np.linalg.norm(edge, axis=1)
             normals = np.column_stack([edge[:, 1], -edge[:, 0]])
         elif self.element_type == ElementType.HEXAHEDRON:
             # Face = quad: 4 vertices. Area via cross product of diagonals.
@@ -388,7 +408,7 @@ class UnstructuredSubMesh(SubMesh):
             diag1 = v2 - v0
             diag2 = v3 - v1
             cross = _cross(diag1, diag2)
-            self.face_areas = 0.5 * np.sqrt(_dot(cross, cross))
+            face_areas = 0.5 * np.sqrt(_dot(cross, cross))
             normals = cross
 
             # Area-weighted centroid over the (0,1,2)/(0,2,3) triangle split:
@@ -407,12 +427,12 @@ class UnstructuredSubMesh(SubMesh):
                 area1[:, None] * (v0 + v1 + v2) + area2[:, None] * (v0 + v2 + v3)
             ) / (3.0 * safe_total[:, None])
             nonzero = np.abs(total) >= 1e-30
-            self.face_centroids[nonzero] = weighted[nonzero]
+            face_centroids[nonzero] = weighted[nonzero]
         else:
             # Face = triangle: 3 vertices
             v0, v1, v2 = face_verts
             cross = np.cross(v1 - v0, v2 - v0)
-            self.face_areas = 0.5 * np.linalg.norm(cross, axis=1)
+            face_areas = 0.5 * np.linalg.norm(cross, axis=1)
             normals = cross
 
         # Normalize
@@ -423,12 +443,12 @@ class UnstructuredSubMesh(SubMesh):
         # Orient outward from owner cell: if the normal points from the
         # owner centroid toward the face centroid, keep it; otherwise flip.
         owner_centroids = self.cell_centroids[self.face_owner]
-        to_face = self.face_centroids - owner_centroids
+        to_face = face_centroids - owner_centroids
         dot = np.sum(normals * to_face, axis=1)
         flip = dot < 0
         normals[flip] *= -1
 
-        self.face_normals = normals
+        return face_centroids, face_areas, normals
 
     # ------------------------------------------------------------------
     # Boundary identification
@@ -671,7 +691,7 @@ class UnstructuredSubMesh(SubMesh):
         if self.dimension == 3:
             inside = self.contains_points_3d(query_pts)
         else:
-            if not hasattr(self, "_cached_boundary_loops"):
+            if self._cached_boundary_loops is None:
                 self._cached_boundary_loops = self.boundary_loops()
             loops = self._cached_boundary_loops
             if loops is None or len(loops) == 0:

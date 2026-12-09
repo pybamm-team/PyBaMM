@@ -1765,10 +1765,10 @@ class TestContainsPoints:
             mesh.contains_points(points), mesh.contains_points_3d(points)
         )
 
-    def test_2d_without_boundary_loops_returns_none(self):
+    def test_2d_without_boundary_loops_returns_none(self, monkeypatch):
         nodes, elements = _unit_square_two_triangles()
         mesh = UnstructuredSubMesh(nodes, elements)
-        mesh._cached_boundary_loops = None
+        monkeypatch.setattr(mesh, "boundary_loops", lambda: None)
         assert mesh.contains_points(np.array([[0.5, 0.5]])) is None
 
     def test_3d_surface_points_are_inside(self):

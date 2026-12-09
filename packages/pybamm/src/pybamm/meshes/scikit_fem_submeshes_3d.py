@@ -396,8 +396,8 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
                 normals = facet_basis.normals
                 setattr(self, f"{name}_normals", normals)
 
-        self._compute_element_volumes()
-        self._compute_element_centroids()
+        self.element_volumes = self._compute_element_volumes()
+        self.element_centroids = self._compute_element_centroids()
         self.internal_boundaries = []
 
     def _compute_element_volumes(self):
@@ -406,11 +406,11 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         v1 = vertices[:, 1] - vertices[:, 0]
         v2 = vertices[:, 2] - vertices[:, 0]
         v3 = vertices[:, 3] - vertices[:, 0]
-        self.element_volumes = np.abs(np.einsum("ij,ij->i", np.cross(v1, v2), v3)) / 6
+        return np.abs(np.einsum("ij,ij->i", np.cross(v1, v2), v3)) / 6
 
     def _compute_element_centroids(self):
         """Compute centroids of all tetrahedral elements."""
-        self.element_centroids = np.mean(self.nodes[self.elements], axis=1)
+        return np.mean(self.nodes[self.elements], axis=1)
 
     def to_json(self):
         """Convert mesh to JSON format."""
