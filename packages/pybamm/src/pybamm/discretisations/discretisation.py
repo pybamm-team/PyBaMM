@@ -1362,7 +1362,12 @@ class Discretisation:
         )
 
     def _disc_concatenation(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).concatenation(list(disc_children))
+        spatial_method = self._spatial_method_of(symbol)
+        if spatial_method is None:
+            # A concatenation without a domain, as a NumpyConcatenation always is, needs no
+            # mesh: its discretised children join as they are
+            return symbol.create_copy(list(disc_children))
+        return spatial_method.concatenation(list(disc_children))
 
     def _disc_input_parameter(self, symbol, disc_children):
         if symbol.domain != []:
