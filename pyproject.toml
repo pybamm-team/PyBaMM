@@ -30,7 +30,7 @@ dev = [
     # installed with --no-build-isolation (above) and rebuilds itself on import.
     "scikit-build-core>=1.1.2",
     "pybind11>=3.1.0",
-    "cmake>=4.4.5",
+    "cmake>=4.5.1",
     "ninja",
 ]
 
