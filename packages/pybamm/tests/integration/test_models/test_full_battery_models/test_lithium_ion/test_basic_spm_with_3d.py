@@ -1,7 +1,22 @@
 import numpy as np
 
 import pybamm
-from pybamm.meshes.unstructured_submesh import UnstructuredMeshGenerator
+
+
+def _final_rise_along(solution, centroids, axis):
+    """
+    Final cell temperature at the outermost centroid along ``axis`` (through the
+    middle of the other axes), high end minus low end.
+    """
+    low, high = centroids.min(axis=0), centroids.max(axis=0)
+    middle = (low + high) / 2
+    temperature = solution["Cell temperature [K]"]
+    t_end = solution.t[-1]
+    ends = []
+    for end in (low, high):
+        x, y, z = np.where(np.arange(3) == axis, end, middle)
+        ends.append(float(np.squeeze(temperature(t_end, x=x, y=y, z=z))))
+    return ends[1] - ends[0]
 
 
 class TestBasicSPMWith3DThermal:
@@ -26,7 +41,7 @@ class TestBasicSPMWith3DThermal:
             }
         )
         submesh_types = dict(model.default_submesh_types)
-        submesh_types["cell"] = UnstructuredMeshGenerator()
+        submesh_types["cell"] = pybamm.UnstructuredMeshGenerator()
         spatial_methods = dict(model.default_spatial_methods)
         spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
         var_pts = dict(model.default_var_pts)
@@ -43,26 +58,16 @@ class TestBasicSPMWith3DThermal:
         )
         solution = sim.solve()
 
-        # Probe the outermost cell centroids along y and z through the middle
         centroids = sim.mesh["cell"].cell_centroids
         low, high = centroids.min(axis=0), centroids.max(axis=0)
-        middle = (low + high) / 2
-        temperature = solution["Cell temperature [K]"]
-        t_end = solution.t[-1]
-
-        def rise_along(axis):
-            ends = []
-            for end in (low, high):
-                x, y, z = np.where(np.arange(3) == axis, end, middle)
-                ends.append(float(np.squeeze(temperature(t_end, x=x, y=y, z=z))))
-            return ends[1] - ends[0]
 
         # The cell follows the ambient gradient, damped by in-plane conduction
         for axis, ambient_rise in (
             (1, 15 * (high[1] - low[1]) / L_y),
             (2, 10 * (high[2] - low[2]) / L_z),
         ):
-            assert 0.5 * ambient_rise < rise_along(axis) < ambient_rise
+            rise = _final_rise_along(solution, centroids, axis)
+            assert 0.5 * ambient_rise < rise < ambient_rise
 
     def test_spm_3d_vs_lumped_pouch(self):
         models = {
@@ -236,7 +241,7 @@ class TestBasicSPMWith3DThermal:
         experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
 
         submesh_types = dict(finite_volume.default_submesh_types)
-        submesh_types["cell"] = UnstructuredMeshGenerator()
+        submesh_types["cell"] = pybamm.UnstructuredMeshGenerator()
         spatial_methods = dict(finite_volume.default_spatial_methods)
         spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
         var_pts = dict(finite_volume.default_var_pts)
@@ -261,24 +266,19 @@ class TestBasicSPMWith3DThermal:
 
         # Probe both fields at the outermost finite-volume cell centroids
         centroids = finite_volume_sim.mesh["cell"].cell_centroids
-        low, high = centroids.min(axis=0), centroids.max(axis=0)
-        middle = (low + high) / 2
         ambient = parameter_values["Ambient temperature [K]"]
 
         def summary(sim):
             solution = sim.solution
             t_end = solution.t[-1]
-            temperature = solution["Cell temperature [K]"]
-
-            def at(axis, end):
-                point = middle.copy()
-                point[axis] = end[axis]
-                x, y, z = point
-                return float(np.squeeze(temperature(t_end, x=x, y=y, z=z)))
-
             rise = solution["Volume-averaged cell temperature [K]"](t_end) - ambient
             # far end minus cooled end along y and z
-            return t_end, rise, at(1, high) - at(1, low), at(2, low) - at(2, high)
+            return (
+                t_end,
+                rise,
+                _final_rise_along(solution, centroids, 1),
+                -_final_rise_along(solution, centroids, 2),
+            )
 
         fv_t_end, fv_rise, fv_dy, fv_dz = summary(finite_volume_sim)
         fe_t_end, fe_rise, fe_dy, fe_dz = summary(finite_element_sim)
