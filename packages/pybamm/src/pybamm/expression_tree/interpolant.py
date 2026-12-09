@@ -379,19 +379,45 @@ class Interpolant(pybamm.Function):
         return result
 
     def _cubic_to_casadi(self, converted_children):
-        from scipy import interpolate
-
         if self.dimension == 1:
             return self._piecewise_polynomial_to_casadi(converted_children[0])
-        elif self.dimension == 2:
-            bspline = interpolate.RectBivariateSpline(self.x[0], self.x[1], self.y)
-            [tx, ty, c] = bspline.tck
-            [kx, ky] = bspline.degrees
-            f = casadi.Function.bspline(self.name, [tx, ty], c.tolist(), [kx, ky], 1)
-            return f(casadi.hcat(converted_children).T).T
-        else:
-            LUT = casadi.interpolant("LUT", "bspline", self.x, self.y.ravel(order="F"))
-            return LUT(casadi.hcat(converted_children).T).T
+        return self._nd_cubic_to_casadi(converted_children)
+
+    def _nd_cubic_to_casadi(self, converted_children):
+        """The per-cell tensor-product cubic that :meth:`evaluate` uses.
+
+        Built from the same coefficients as the Rust conversion rather than a CasADi
+        b-spline, which fits a different spline and returns 0 outside the knots.
+        The edge cells continue outside the data.
+        """
+        order, flat_coefficients = self._nd_cubic_coeffs()
+        n_segments = [len(xi) - 1 for xi in self.x]
+        # One row per cell (axis 0 slowest), one column per power combination
+        coefficients = casadi.MX(
+            flat_coefficients.reshape(math.prod(n_segments), order**self.dimension)
+        )
+        row = casadi.MX(0)
+        monomials = casadi.MX(1)
+        for xi, segments, child in zip(
+            self.x, n_segments, converted_children, strict=True
+        ):
+            breakpoints = np.asarray(xi, dtype=np.float64)
+            idx = casadi.low(casadi.MX(breakpoints), child, {"lookup_mode": "binary"})
+            idx = casadi.fmin(casadi.fmax(idx, 0), segments - 1)
+            row = row * segments + idx
+            dx = child - casadi.MX(breakpoints)[idx]
+            powers = [casadi.MX.ones(dx.shape)]
+            for _ in range(order - 1):
+                powers.append(powers[-1] * dx)
+            # Row-wise Kronecker product, so this axis's power varies fastest
+            monomials = casadi.horzcat(
+                *[
+                    monomials[:, i] * power
+                    for i in range(monomials.shape[1])
+                    for power in powers
+                ]
+            )
+        return casadi.sum2(coefficients[row, :] * monomials)
 
     def _pchip_to_casadi(self, converted_children):
         return self._piecewise_polynomial_to_casadi(converted_children[0])

@@ -497,6 +497,47 @@ class TestInterpolant:
                         atol=1e-10,
                     )
 
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
+    @pytest.mark.parametrize("ndim", [2, 3])
+    def test_nd_to_casadi_and_rust_match_evaluate(self, interpolator, ndim):
+        # Inside, at and outside the data, on a non-uniform grid, for scalar and
+        # vector children
+        from pybamm.rust import ExprGraph
+
+        rng = np.random.default_rng(1)
+        x = [
+            np.concatenate([[0.0], np.sort(rng.uniform(0, 1, 4 + axis)), [1.0]])
+            for axis in range(ndim)
+        ]
+        data = rng.normal(size=[len(xi) for xi in x])
+        n = 12
+        points = np.concatenate(
+            [rng.uniform(-0.4, 1.4, (n - 2, ndim)), [[0.0] * ndim, [1.0] * ndim]]
+        )
+        y = points.T.ravel()
+        children = [pybamm.StateVector(slice(a * n, (a + 1) * n)) for a in range(ndim)]
+        casadi_y = casadi.MX.sym("y", ndim * n)
+        interp = pybamm.Interpolant(x, data, children, interpolator=interpolator)
+        expected = interp.evaluate(y=y).ravel()
+
+        f = casadi.Function("f", [casadi_y], [interp.to_casadi(y=casadi_y)])
+        np.testing.assert_allclose(
+            np.array(f(y)).ravel(), expected, rtol=1e-10, atol=1e-10
+        )
+        scalar_children = [pybamm.StateVector(slice(a, a + 1)) for a in range(ndim)]
+        scalar_interp = pybamm.Interpolant(
+            x, data, scalar_children, interpolator=interpolator
+        )
+        graph = ExprGraph()
+        compiled = graph.compile(scalar_interp.to_rust(graph, {}), n_states=ndim)
+        for point, value in zip(points, expected, strict=True):
+            np.testing.assert_allclose(
+                np.asarray(compiled(0.0, point, np.array([]))).ravel(),
+                value,
+                rtol=1e-10,
+                atol=1e-10,
+            )
+
     def test_linear_values_and_extrapolation(self):
         # Building the linear interpolant on a degree-1 spline must not change
         # its values, nor its NaN / linear behaviour outside the data
