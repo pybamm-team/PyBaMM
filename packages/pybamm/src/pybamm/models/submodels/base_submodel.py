@@ -62,7 +62,7 @@ class BaseSubModel(pybamm.BaseModel):
         phase=None,
     ):
         super().__init__(name)
-        self.domain = domain
+        self._domain, self._Domain = self._check_domain(domain)
         self.name = name
         self.external = external
 
@@ -80,31 +80,34 @@ class BaseSubModel(pybamm.BaseModel):
                 self.phase_param = self.domain_param.phase_params[phase]
 
         # Error checks for phase and domain
-        self.set_phase(phase)
+        self.phase_name = self._phase_name(phase)
+        self.phase = phase
 
     def set_phase(self, phase):
-        if phase is not None:
-            if self.domain is None:
-                raise ValueError("Phase must be None if domain is None")
-            options_phase = getattr(self.options, self.domain)["particle phases"]
-            if options_phase == "1" and phase != "primary":
-                raise ValueError("Phase must be 'primary' if there is only one phase")
-            elif options_phase == "2" and phase not in ["primary", "secondary"]:
-                raise ValueError(
-                    "Phase must be either 'primary' or 'secondary' "
-                    "if there are two phases"
-                )
-
-            if options_phase == "1" and phase == "primary":
-                # Only one phase, no need to distinguish between
-                # "primary" and "secondary"
-                self.phase_name = ""
-            else:
-                # add a space so that we can use "" or (e.g.) "primary " interchangeably
-                # when naming variables
-                self.phase_name = phase + " "
-
+        self.phase_name = self._phase_name(phase)
         self.phase = phase
+
+    def _phase_name(self, phase):
+        """
+        Validate ``phase`` and return the prefix for its variable names: ``None`` with no
+        phase, ``""`` for the only phase, otherwise e.g. ``"primary "``.
+        """
+        if phase is None:
+            return None
+        if self.domain is None:
+            raise ValueError("Phase must be None if domain is None")
+        options_phase = getattr(self.options, self.domain)["particle phases"]
+        if options_phase == "1" and phase != "primary":
+            raise ValueError("Phase must be 'primary' if there is only one phase")
+        elif options_phase == "2" and phase not in ["primary", "secondary"]:
+            raise ValueError(
+                "Phase must be either 'primary' or 'secondary' if there are two phases"
+            )
+        if options_phase == "1" and phase == "primary":
+            # Only one phase, no need to distinguish between "primary" and "secondary"
+            return ""
+        # add a space so that we can use "" or (e.g.) "primary " interchangeably
+        return phase + " "
 
     @property
     def domain(self):
@@ -112,17 +115,19 @@ class BaseSubModel(pybamm.BaseModel):
 
     @domain.setter
     def domain(self, domain):
+        self._domain, self._Domain = self._check_domain(domain)
+
+    @staticmethod
+    def _check_domain(domain):
+        """Lower-case and validate ``domain``; return it and its capitalised form."""
         if domain is not None:
             domain = domain.lower()
         ok_domain_list = ["negative", "separator", "positive", None]
-        if domain in ok_domain_list:
-            self._domain = domain
-            if domain is not None:
-                self._Domain = domain.capitalize()
-        else:
+        if domain not in ok_domain_list:
             raise pybamm.DomainError(
                 f"Domain '{domain}' not recognised (must be one of {ok_domain_list})"
             )
+        return domain, domain.capitalize() if domain is not None else None
 
     @property
     def domain_Domain(self):

@@ -59,6 +59,7 @@ class CoupledIonElectronTransfer(BaseKinetics):
             )
         pybamm.citations.register("Fraggedakis2021")
         pybamm.citations.register("Zeng2014")
+        self._concentrations = None
 
     def get_coupled_variables(self, variables):
         # The rate law needs the concentrations, but BaseKinetics only passes j0
@@ -110,6 +111,10 @@ class CoupledIonElectronTransfer(BaseKinetics):
         return k0 * pybamm.sqrt(np.pi * lambda_T) * pybamm.erfc(arg)
 
     def _get_kinetics(self, j0, ne, eta_r, T, u):
+        if self._concentrations is None:
+            raise pybamm.ModelError(
+                "get_coupled_variables must run before the kinetics"
+            )
         stoichiometry, relative_c_e = (
             self._broadcast_to_eta_r_domain(c, eta_r) for c in self._concentrations
         )

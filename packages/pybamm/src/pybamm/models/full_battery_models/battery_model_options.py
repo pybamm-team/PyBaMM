@@ -1383,19 +1383,16 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             )
         super().__init__(options.items())
 
-    @property
+    @cached_property
     def phases(self):
-        try:
-            return self._phases
-        except AttributeError:
-            self._phases = {}
-            for domain in ["negative", "positive"]:
-                number = int(getattr(self, domain)["particle phases"])
-                phases = ["primary"]
-                if number >= 2:
-                    phases.append("secondary")
-                self._phases[domain] = phases
-            return self._phases
+        phases = {}
+        for domain in ["negative", "positive"]:
+            number = int(getattr(self, domain)["particle phases"])
+            domain_phases = ["primary"]
+            if number >= 2:
+                domain_phases.append("secondary")
+            phases[domain] = domain_phases
+        return phases
 
     @cached_property
     def whole_cell_domains(self):
@@ -1406,18 +1403,15 @@ class BatteryModelOptions(pybamm.FuzzyDict):
         else:
             raise NotImplementedError  # future proofing
 
-    @property
+    @cached_property
     def electrode_types(self):
-        try:
-            return self._electrode_types
-        except AttributeError:
-            self._electrode_types = {}
-            for domain in ["negative", "positive"]:
-                if f"{domain} electrode" in self.whole_cell_domains:
-                    self._electrode_types[domain] = "porous"
-                else:
-                    self._electrode_types[domain] = "planar"
-            return self._electrode_types
+        electrode_types = {}
+        for domain in ["negative", "positive"]:
+            if f"{domain} electrode" in self.whole_cell_domains:
+                electrode_types[domain] = "porous"
+            else:
+                electrode_types[domain] = "planar"
+        return electrode_types
 
     def print_options(self):
         """
