@@ -531,3 +531,56 @@ class TestDiffSLExport:
             pybamm.CasadiSolver(rtol=1e-8, atol=1e-10).solve(model, t_interp)["y"].data
         )
         np.testing.assert_allclose(y_diffsol, y_pybamm, rtol=1e-5, atol=1e-5)
+
+    @staticmethod
+    def _solve_interpolant_of_time(interp, t):
+        import pydiffsol as ds
+
+        model = pybamm.BaseModel()
+        z = pybamm.Variable("z")
+        model.rhs = {z: pybamm.Scalar(0.0) * z}
+        model.initial_conditions = {z: pybamm.Scalar(1.0)}
+        model.variables = {"f": interp}
+        pybamm.Discretisation().process_model(model)
+        ode = ds.Ode(
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["f"]),
+            matrix_type=ds.faer_sparse,
+            scalar_type=ds.f64,
+            linear_solver=ds.lu,
+            ode_solver=ds.bdf,
+        )
+        return ode.solve_dense(np.array([], dtype=np.float64), t).ys.ravel()
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_linear_interpolant_with_steps_matches_evaluate(self):
+        # Steps (including at the ends and repeated), the derivative (a step at
+        # every knot) and both sides outside the data all match evaluate
+        x = np.array([1.0, 1.0, 2.0, 4.0, 4.0, 4.0, 7.0, 9.0, 9.0])
+        y = np.array([9.0, 0.0, 2.0, 1.0, 5.0, 8.0, 4.0, 6.0, -3.0])
+        knots = np.unique(x)
+        t = np.unique(
+            np.concatenate([np.linspace(0.0, 11.0, 221), knots, knots - 1e-9])
+        )
+        interp = pybamm.Interpolant(x, y, pybamm.t, name="steps")
+        for symbol in (interp, interp.diff(pybamm.t)):
+            expected = np.array([symbol.evaluate(t=time).item() for time in t])
+            np.testing.assert_allclose(
+                self._solve_interpolant_of_time(symbol, t),
+                expected,
+                rtol=1e-9,
+                atol=1e-9,
+            )
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_2d_linear_interpolant_matches_evaluate_outside_the_data(self):
+        x0 = np.array([0.0, 1.5, 2.0, 4.0, 6.0])
+        x1 = np.array([0.0, 0.7, 1.0, 2.5])
+        data = np.random.default_rng(3).normal(size=(5, 4))
+        # The path crosses both axes' ranges in both directions
+        children = (pybamm.t - 1, 3.0 - 0.5 * pybamm.t)
+        interp = pybamm.Interpolant([x0, x1], data, children, name="grid")
+        t = np.linspace(0.0, 9.0, 181)
+        expected = np.array([interp.evaluate(t=time).item() for time in t])
+        np.testing.assert_allclose(
+            self._solve_interpolant_of_time(interp, t), expected, rtol=1e-9, atol=1e-9
+        )

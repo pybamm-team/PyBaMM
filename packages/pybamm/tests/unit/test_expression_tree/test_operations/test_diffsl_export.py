@@ -806,19 +806,35 @@ class TestDiffSLExport:
         assert "interpolant" not in export.lower()
         assert "interp1d(" in export
 
-    def test_differentiated_interpolant_not_supported(self):
-        # interp1d has no derivative form, so a differentiated table must not be
-        # exported as its undifferentiated values
+    @pytest.mark.parametrize("interpolator", ["cubic", "pchip"])
+    def test_spline_interpolant_not_supported(self, interpolator):
+        # interp1d is piecewise linear, so a spline must not be exported as one
+        x = np.linspace(0.0, 1.0, 12)
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")
-        x = np.linspace(0.0, 1.0, 12)
-        interp = pybamm.Interpolant(x, x**2, y, name="square", interpolator="cubic")
-        model.rhs = {y: -interp.diff(y)}
+        interp = pybamm.Interpolant(
+            x, x**2, y, name="square", interpolator=interpolator
+        )
+        model.rhs = {y: -interp}
         model.initial_conditions = {y: pybamm.Scalar(0.5)}
         model.variables = {"y": y}
         pybamm.Discretisation().process_model(model)
-        with pytest.raises(NotImplementedError, match="differentiated Interpolant"):
+        with pytest.raises(NotImplementedError, match=f"{interpolator} Interpolant"):
             pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
+    def test_vector_valued_interpolant_not_supported(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 5)
+        interp = pybamm.Interpolant(
+            x, np.column_stack([x, x**2]), pybamm.t, name="pair"
+        )
+        model.rhs = {y: pybamm.Scalar(0.0)}
+        model.initial_conditions = {y: pybamm.Scalar(0.5)}
+        model.variables = {"y": y, "pair": interp}
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(NotImplementedError, match="vector-valued Interpolant"):
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["pair"])
 
     def test_interpolant_2d_exports_interp1d(self):
         # 2D Interpolant exports via successive 1D interpolation (interp1d along
