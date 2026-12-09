@@ -528,6 +528,23 @@ class TestInterpolant:
         np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [1.0, 0, 0, 0])
         assert_casadi_matches_evaluate(first, casadi_child, points)
 
+    def test_linear_step_at_an_end(self, assert_casadi_matches_evaluate):
+        # A step at either end of the data has no segment past it, so it is
+        # dropped and the end segment extrapolates along the data
+        child = pybamm.StateVector(slice(0, 5))
+        casadi_child = casadi.MX.sym("y", 5)
+        points = np.array([-1.0, 0.0, 1.0, 2.0, 3.0])
+        for x, y, expected in [
+            ([0.0, 0.0, 2.0], [1.0, 3.0, 5.0], [2.0, 3.0, 4.0, 5.0, 6.0]),
+            ([0.0, 2.0, 2.0], [1.0, 3.0, 5.0], [0.0, 1.0, 2.0, 3.0, 4.0]),
+        ]:
+            interp = pybamm.Interpolant(np.array(x), np.array(y), child)
+            np.testing.assert_allclose(interp.evaluate(y=points)[:, 0], expected)
+            assert_casadi_matches_evaluate(interp, casadi_child, points)
+            first = interp.diff(child)
+            np.testing.assert_allclose(first.evaluate(y=points)[:, 0], 1.0)
+            assert_casadi_matches_evaluate(first, casadi_child, points)
+
     def test_linear_diff_vector_valued(self, assert_casadi_matches_evaluate):
         x = np.array([0.0, 1.0, 3.0])
         data = np.column_stack([[0.0, 2.0, 2.0], [1.0, 0.0, 4.0]])
@@ -551,7 +568,7 @@ class TestInterpolant:
 
     def test_ecm_example_open_circuit_voltage_time_derivative(self):
         # The OCV of ECM_Example is a 1D linear interpolant of the state of
-        # charge, so its time derivative must process (#6204 reproducer)
+        # charge, so its time derivative must process
         model = pybamm.equivalent_circuit.Thevenin()
         parameter_values = pybamm.ParameterValues("ECM_Example")
         derivative = parameter_values.process_symbol(

@@ -130,11 +130,12 @@ class Interpolant(pybamm.Function):
         if ndim == 1:
             x1 = x[0]
             if interpolator == "linear":
+                x1, y_linear = self._trim_end_steps(x1, y)
                 if len(x1) == 1:
                     # A lone point (DiscreteTimeData) has no segment to spline
                     interpolating_function = interpolate.interp1d(
                         x1,
-                        y,
+                        y_linear,
                         bounds_error=False,
                         fill_value="extrapolate" if extrapolate else np.nan,
                         axis=0,
@@ -144,7 +145,7 @@ class Interpolant(pybamm.Function):
                     # knots, as make_interp_spline rejects the repeated x of a step.
                     interpolating_function = interpolate.BSpline(
                         np.concatenate([x1[:1], x1, x1[-1:]]),
-                        y,
+                        y_linear,
                         1,
                         extrapolate=extrapolate,
                         axis=0,
@@ -154,7 +155,7 @@ class Interpolant(pybamm.Function):
                     # so build the piecewise-constant derivative itself
                     interpolating_function = interpolate.BSpline(
                         x1,
-                        self._linear_slopes(x1, y, _num_derivatives),
+                        self._linear_slopes(x1, y_linear, _num_derivatives),
                         0,
                         extrapolate=extrapolate,
                         axis=0,
@@ -186,7 +187,7 @@ class Interpolant(pybamm.Function):
 
         # Differentiate the interpolating function if necessary
         self._num_derivatives = _num_derivatives
-        if interpolator != "linear" or ndim != 1 or len(x[0]) == 1:
+        if interpolator != "linear" or ndim != 1 or len(x1) == 1:
             for _ in range(_num_derivatives):
                 interpolating_function = interpolating_function.derivative()
 
@@ -195,6 +196,17 @@ class Interpolant(pybamm.Function):
         # Store information as attributes
         self.interpolator = interpolator
         self.extrapolate = extrapolate
+
+    @staticmethod
+    def _trim_end_steps(x, y):
+        """Drop the zero-width segments of a step at either end of 1D data.
+
+        Each end keeps the value on the side of the data, so the end segments are
+        never zero-width and extrapolate along the data.
+        """
+        start = np.searchsorted(x, x[0], side="right") - 1
+        stop = np.searchsorted(x, x[-1], side="left") + 1
+        return x[start:stop], y[start:stop]
 
     @staticmethod
     def _linear_slopes(x, y, num_derivatives):
@@ -322,13 +334,14 @@ class Interpolant(pybamm.Function):
         if self.dimension == 1 and self._num_derivatives > 0:
             return self._linear_derivative_to_casadi(converted_children[0])
         if self.dimension == 1:
-            v = self.y.flatten()
+            x1, y = self._trim_end_steps(self.x[0], self.y)
+            grid, v = [x1], y.flatten()
         else:
-            v = self.y.ravel(order="F")
+            grid, v = self.x, self.y.ravel(order="F")
         # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
-        lookup_modes = ["binary"] * len(self.x)
+        lookup_modes = ["binary"] * len(grid)
         result = casadi.MX.interpn_linear(
-            self.x, v, converted_children, {"lookup_mode": lookup_modes}
+            grid, v, converted_children, {"lookup_mode": lookup_modes}
         )
         if result.shape[0] == 1 and result.shape[1] > 1:
             result = result.T
@@ -340,8 +353,10 @@ class Interpolant(pybamm.Function):
         Built from a segment lookup rather than a degree-0 b-spline, which CasADi
         mis-evaluates at the knots (#5582).
         """
-        x = np.asarray(self.x[0], dtype=np.float64)
-        y = np.asarray(self.y, dtype=np.float64)
+        x, y = self._trim_end_steps(
+            np.asarray(self.x[0], dtype=np.float64),
+            np.asarray(self.y, dtype=np.float64),
+        )
         slopes = self._linear_slopes(x, y, self._num_derivatives)
         slopes = slopes if y.ndim > 1 else slopes[:, np.newaxis]
         idx = casadi.low(casadi.MX(x), child, {"lookup_mode": "binary"})
