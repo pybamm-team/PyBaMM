@@ -252,22 +252,20 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # ------------------------------------------------------------------
 
     def set_internal_bcs_for_concat(self, disc, var, children, outer_bcs):
-        """Build internal BC dict for each ``Concatenation`` child by walking
-        its mesh's ``interface_data`` graph instead of assuming consecutive
-        1D-stack pairs.
+        """Internal boundary conditions for each ``Concatenation`` child,
+        from its mesh's ``interface_data`` graph.
 
-        Returns ``None`` when no ``iface_<other>`` face buckets exist in any
-        child mesh — that means there's no graph-discovered topology, so
-        the caller should fall through to the legacy 1D-stack pairwise
-        routine.
+        Each child keeps the ``outer_bcs`` entries on its exterior face tags
+        and takes a Neumann condition, the internal gradient to the
+        neighboring child, on the tag of each shared interface. That tag is
+        ``iface_<neighbor>``, or the named side holding the shared faces of
+        a pair stacked along x.
 
-        For each child ``T_a`` on submesh ``mesh_a`` (graph case):
-          - Pass through any user-supplied ``outer_bcs`` whose tag matches an
-            external boundary tag present in ``mesh_a.boundary_faces``.
-          - For each interface ``mesh_a ↔ mesh_b`` (one entry per neighbor
-            in ``mesh_a.interface_data``), set ``iface_<b>`` to the
-            discretised internal Neumann gradient between ``T_a`` and the
-            matching child ``T_b``.
+        Returns
+        -------
+        dict or None
+            ``{child: boundary conditions}``, or ``None`` when no child mesh
+            has an ``iface_*`` bucket, which selects the 1D-stack routine.
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
@@ -287,29 +285,42 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         bcs_out = {}
         name_to_child = {c.domain[0]: c for c in children}
+        # Face tag carrying each child's interface with each neighboring child
+        interface_tags = {}
         for child in children:
             primary = child.domain[0]
             child_mesh = self.mesh[primary]
             if not isinstance(child_mesh, UnstructuredSubMesh):
                 continue  # leave default handling for non-unstructured children
-            bcs = {}
-            for tag, bc_value in outer_bcs.items():
-                if tag in child_mesh.boundary_faces:
-                    bcs[tag] = bc_value
-            for neighbor_name in child_mesh.interface_data:
-                neighbor_child = name_to_child.get(neighbor_name)
-                if neighbor_child is None:
-                    continue
-                if f"iface_{neighbor_name}" not in child_mesh.boundary_faces:
+            interface_tags[primary] = {
+                neighbor_name: self._interface_tag(child_mesh, neighbor_name)
+                for neighbor_name in child_mesh.interface_data
+                if neighbor_name in name_to_child
+            }
+        for child in children:
+            primary = child.domain[0]
+            if primary not in interface_tags:
+                continue
+            child_mesh = self.mesh[primary]
+            internal_tags = set(interface_tags[primary].values())
+            bcs = {
+                side: bc_value
+                for side, bc_value in outer_bcs.items()
+                if (tag := self._side_tag(child_mesh, side))
+                in child_mesh.boundary_faces
+                and tag not in internal_tags
+            }
+            for neighbor_name, tag in interface_tags[primary].items():
+                if tag is None:
                     pybamm.logger.warning(
                         f"Domain {primary!r} has interface data for "
-                        f"{neighbor_name!r} but no 'iface_{neighbor_name}' "
-                        "face bucket; skipping the internal BC, so these "
+                        f"{neighbor_name!r} but no face bucket holding exactly "
+                        "those faces; skipping the internal BC, so these "
                         "domains will not be coupled."
                     )
                     continue
                 left_disc = disc.process_symbol(child)
-                right_disc = disc.process_symbol(neighbor_child)
+                right_disc = disc.process_symbol(name_to_child[neighbor_name])
                 neighbor_mesh = self.mesh[neighbor_name]
                 # External conditions feed the interface gradient's cross
                 # term; the interface faces themselves enter as cross rows.
@@ -318,20 +329,66 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     right_disc,
                     child_mesh,
                     neighbor_mesh,
-                    left_bcs=self._external_bcs(child_mesh, outer_bcs),
-                    right_bcs=self._external_bcs(neighbor_mesh, outer_bcs),
+                    left_bcs=self._external_bcs(child_mesh, outer_bcs, internal_tags),
+                    right_bcs=self._external_bcs(
+                        neighbor_mesh,
+                        outer_bcs,
+                        set(interface_tags.get(neighbor_name, {}).values()),
+                    ),
                 )
-                bcs[f"iface_{neighbor_name}"] = (grad, "Neumann")
+                # grad is outward-normal; named sides take coordinate values
+                grad = self._neumann_sign(tag) * grad
+                faces = child_mesh.interface_data[neighbor_name]["left_faces"]
+                bucket = child_mesh.boundary_faces[tag]
+                if not np.array_equal(bucket, faces):
+                    # grad follows the interface face order, BCs the bucket's
+                    position = {int(face): i for i, face in enumerate(faces)}
+                    columns = [position[int(face)] for face in bucket]
+                    n_faces = len(columns)
+                    permutation = csr_matrix(
+                        (np.ones(n_faces), (np.arange(n_faces), columns)),
+                        shape=(n_faces, n_faces),
+                    )
+                    repeats = self._get_auxiliary_domain_repeats(left_disc.domains)
+                    grad = (
+                        pybamm.Matrix(self._block_diagonal(permutation, repeats)) @ grad
+                    )
+                bcs[tag] = (grad, "Neumann")
             bcs_out[child] = bcs
         return bcs_out
 
     @staticmethod
-    def _external_bcs(submesh, outer_bcs):
+    def _interface_tag(submesh, neighbor_name):
+        """Face tag of ``submesh`` that holds its interface with a neighbor.
+
+        This is ``iface_<neighbor>`` for an interface found by face matching.
+        A pair stacked along x by :class:`pybamm.Mesh` keeps its shared faces
+        in a named side bucket (``"left"``/``"right"``), which is returned
+        when it holds exactly the interface faces.
+
+        Returns
+        -------
+        str or None
+            The tag, or ``None`` if no bucket holds exactly those faces.
+        """
+        iface_tag = f"iface_{neighbor_name}"
+        if iface_tag in submesh.boundary_faces:
+            return iface_tag
+        faces = np.asarray(submesh.interface_data[neighbor_name]["left_faces"])
+        for tag, bucket in submesh.boundary_faces.items():
+            if len(bucket) == len(faces) and np.isin(bucket, faces).all():
+                return tag
+        return None
+
+    @classmethod
+    def _external_bcs(cls, submesh, outer_bcs, internal_tags=()):
         """The entries of ``outer_bcs`` on this mesh's exterior face tags."""
         return {
-            tag: bc
-            for tag, bc in outer_bcs.items()
-            if tag in submesh.boundary_faces and not tag.startswith("iface_")
+            side: bc
+            for side, bc in outer_bcs.items()
+            if (tag := cls._side_tag(submesh, side)) in submesh.boundary_faces
+            and not tag.startswith("iface_")
+            and tag not in internal_tags
         }
 
     @staticmethod
@@ -417,9 +474,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             col = direction_cols[direction]
         else:
             axis_name = symbol.name.split("_")[0]
-            name_cols = {"x": 0, "y": 1, "z": dim - 1}
-            if axis_name not in name_cols or (axis_name == "y" and dim == 2):
-                valid = "'x'/'z'" if dim == 2 else "'x'/'y'/'z'"
+            name_cols = {name: col for col, name in enumerate(symbol_mesh.axis_names)}
+            if axis_name not in name_cols:
+                valid = "/".join(f"'{name}'" for name in symbol_mesh.axis_names)
                 raise pybamm.DomainError(
                     f"Cannot infer a coordinate for spatial variable "
                     f"{symbol.name!r} on a {dim}D unstructured mesh; name it "
@@ -923,6 +980,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         # Boundary conditions
         bc_rhs = pybamm.Vector(np.zeros(n * repeats))
         if bcs:
+            self._check_distinct_sides(submesh, bcs)
             for side, (bc_value, bc_type) in bcs.items():
                 self._check_bc_type(bc_type)
                 fi_arr = self._boundary_faces_for_side(submesh, side)
@@ -988,6 +1046,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         diag_correction = np.zeros(n)
         cross_diag = np.zeros((d, n))
 
+        self._check_distinct_sides(submesh, bcs)
         for side, (bc_value, bc_type) in bcs.items():
             self._check_bc_type(bc_type)
             face_indices = self._boundary_faces_for_side(submesh, side)
@@ -1024,22 +1083,66 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             L = csr_matrix(L)
         return L, bc_rhs
 
-    @staticmethod
-    def _boundary_faces_for_side(submesh, side):
+    # Axis-extreme face names of the scikit-fem 3D box mesh and the 3D box tag
+    # holding the same faces.
+    _BOX_FACE_ALIASES = {
+        "x_min": "left",
+        "x_max": "right",
+        "y_min": "front",
+        "y_max": "back",
+        "z_min": "bottom",
+        "z_max": "top",
+    }
+
+    @classmethod
+    def _side_tag(cls, submesh, side):
+        """The ``submesh.boundary_faces`` key holding the faces of ``side``.
+
+        On a 3D mesh, a side that is not itself a tag but is an axis-extreme
+        name (``x_min`` ... ``z_max``) resolves to the matching box tag;
+        anything else is returned unchanged.
+        """
+        if side in submesh.boundary_faces or submesh.dimension != 3:
+            return side
+        return cls._BOX_FACE_ALIASES.get(side, side)
+
+    @classmethod
+    def _boundary_faces_for_side(cls, submesh, side):
         """Boundary-face indices for a BC side, raising when the tag is unknown.
 
-        BC sides map directly onto ``submesh.boundary_faces`` keys; a missing
-        key means the BC cannot be applied, so failing loudly here is what
-        stops typos and interface-consumed sides from silently dropping BCs.
+        BC sides map onto ``submesh.boundary_faces`` keys (see
+        :meth:`_side_tag`); a missing key means the BC cannot be applied, so
+        failing loudly here is what stops typos and interface-consumed sides
+        from silently dropping BCs.
         """
-        if side not in submesh.boundary_faces:
+        tag = cls._side_tag(submesh, side)
+        if tag not in submesh.boundary_faces:
             raise pybamm.DiscretisationError(
                 f"No boundary faces tagged {side!r} on this mesh (available "
                 f"tags: {sorted(submesh.boundary_faces)}). The side may be "
                 "misspelled, or its faces were absorbed into an internal "
                 "interface by interface discovery."
             )
-        return submesh.boundary_faces[side]
+        return submesh.boundary_faces[tag]
+
+    @classmethod
+    def _check_distinct_sides(cls, submesh, bcs):
+        """Raise if two BC sides resolve to the same face tag.
+
+        Raises
+        ------
+        pybamm.DiscretisationError
+            If, e.g., both ``"left"`` and ``"x_min"`` are given.
+        """
+        seen = {}
+        for side in bcs:
+            tag = cls._side_tag(submesh, side)
+            if tag in seen:
+                raise pybamm.DiscretisationError(
+                    f"Boundary conditions {seen[tag]!r} and {side!r} both "
+                    f"apply to the faces tagged {tag!r}; give only one."
+                )
+            seen[tag] = side
 
     @staticmethod
     def _check_bc_type(bc_type):
@@ -1084,7 +1187,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         bcs = boundary_conditions.get(symbol, {})
         if bcs:
-            missing = [tag for tag in submesh.boundary_faces if tag not in bcs]
+            covered = {self._side_tag(submesh, side) for side in bcs}
+            missing = [tag for tag in submesh.boundary_faces if tag not in covered]
             if missing:
                 pybamm.logger.warning(
                     f"Gradient of {symbol.name!r}: boundary face buckets "
@@ -1111,6 +1215,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """Per-face row kind (see the ``_ROW_*`` constants)."""
         kinds = np.full(len(submesh.face_owner), self._ROW_NO_BC, dtype=int)
         kinds[: submesh.n_internal_faces] = self._ROW_INTERNAL
+        self._check_distinct_sides(submesh, bcs)
         for side, (_, bc_type) in bcs.items():
             self._check_bc_type(bc_type)
             faces = self._boundary_faces_for_side(submesh, side)
@@ -1197,6 +1302,16 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         normal_rows = (row_kind == self._ROW_NEUMANN) | (row_kind == self._ROW_NO_BC)
         direction[normal_rows] = submesh.face_normals[row_face[normal_rows]]
         length[normal_rows] = 1.0
+        if interface is not None:
+            # Faces on the mesh's other interfaces are not zero-flux: with no
+            # condition given they get an empty row rather than b = 0.
+            elsewhere = np.setdiff1d(
+                np.concatenate(
+                    [data["left_faces"] for data in submesh.interface_data.values()]
+                ),
+                interface_faces,
+            ).astype(int)
+            direction[elsewhere[kinds[elsewhere] == self._ROW_NO_BC]] = 0.0
 
         counts = np.bincount(cell, minlength=n)
         if np.any(counts != counts[0]):
@@ -1507,17 +1622,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         repeats = self._get_auxiliary_domain_repeats(child.domains)
 
         if region == "entire":
-            # every exterior boundary face; iface_* buckets are internal
-            # interfaces, not part of the domain boundary
-            iface = [
-                indices
-                for tag, indices in submesh.boundary_faces.items()
-                if tag.startswith("iface_")
-            ]
-            face_indices = np.setdiff1d(
-                np.arange(submesh._boundary_face_start, len(submesh.face_owner)),
-                np.concatenate(iface) if iface else np.array([], dtype=int),
-            )
+            face_indices = self._exterior_faces(submesh)
         else:
             face_indices = self._boundary_faces_for_side(submesh, region)
         n = submesh.npts
@@ -1531,6 +1636,33 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         mat = self._block_diagonal(mat, repeats)
 
         return pybamm.Matrix(mat) @ discretised_child
+
+    @staticmethod
+    def _exterior_faces(submesh):
+        """Every exterior boundary face; ``iface_*`` buckets are internal
+        interfaces, not part of the domain boundary."""
+        iface = [
+            indices
+            for tag, indices in submesh.boundary_faces.items()
+            if tag.startswith("iface_")
+        ]
+        return np.setdiff1d(
+            np.arange(submesh._boundary_face_start, len(submesh.face_owner)),
+            np.concatenate(iface) if iface else np.array([], dtype=int),
+        )
+
+    def boundary_mass_matrix(self, symbol, boundary_conditions):
+        """Diagonal matrix of exterior face area over cell volume, so that
+        ``BoundaryMass(u) @ q`` adds a boundary flux ``q`` as a cell source."""
+        submesh = self.mesh[symbol.domain]
+        face_indices = self._exterior_faces(submesh)
+        weights = np.zeros(submesh.npts)
+        np.add.at(
+            weights, submesh.face_owner[face_indices], submesh.face_areas[face_indices]
+        )
+        block = diags(weights / submesh.cell_volumes)
+        repeats = self._get_auxiliary_domain_repeats(symbol.domains)
+        return pybamm.Matrix(self._block_diagonal(block, repeats))
 
     # ------------------------------------------------------------------
     # boundary_value_or_flux
@@ -1566,10 +1698,18 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         n_bnd = len(face_indices)
         owners = submesh.face_owner[face_indices]
 
-        sub_matrix = csr_matrix(
-            (np.ones(n_bnd), (np.arange(n_bnd), owners)),
-            shape=(n_bnd, n),
-        )
+        if side in ("negative tab", "positive tab"):
+            # Tab values are area-weighted averages over the tab
+            areas = submesh.face_areas[face_indices]
+            sub_matrix = csr_matrix(
+                (areas / areas.sum(), (np.zeros(n_bnd, dtype=int), owners)),
+                shape=(1, n),
+            )
+        else:
+            sub_matrix = csr_matrix(
+                (np.ones(n_bnd), (np.arange(n_bnd), owners)),
+                shape=(n_bnd, n),
+            )
 
         mat = self._block_diagonal(sub_matrix, repeats)
         bv_vector = pybamm.Matrix(mat)

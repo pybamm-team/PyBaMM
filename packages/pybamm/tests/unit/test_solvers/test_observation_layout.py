@@ -53,7 +53,7 @@ class TestLayoutContract:
 
 
 class TestOutputAssembly:
-    """A scalar, a 20-component vector and a second scalar.
+    """A scalar, a vector of one value per radial node and a second scalar.
 
     An ordinal-indexed reader would return one component for the vector and
     shift the scalar after it.
@@ -80,16 +80,25 @@ class TestOutputAssembly:
         data = np.tile(np.arange(assembly.n_rows, dtype=float), (len(solution.t), 1))
         return assembly, data
 
+    @staticmethod
+    def _vector_length(solution):
+        model = solution.all_models[0]
+        shape = model.get_processed_variable_or_event(
+            TestOutputAssembly._NAMES[1]
+        ).shape
+        return int(np.prod(shape))
+
     def test_rows_are_sliced_by_component_count_not_ordinal(self, solution):
         assembly, data = self._assembly(solution)
         assembly.attach(solution, data)
+        n = self._vector_length(solution)
 
         np.testing.assert_allclose(solution["Voltage [V]"].entries, 0.0)
         np.testing.assert_allclose(
-            solution[self._NAMES[1]].entries[:, 0], np.arange(1.0, 21.0)
+            solution[self._NAMES[1]].entries[:, 0], np.arange(1.0, n + 1)
         )
-        # 21, not 2: the vector consumed rows 1--20 rather than row 1 alone.
-        np.testing.assert_allclose(solution["Current [A]"].entries, 21.0)
+        # n + 1, not 2: the vector consumed rows 1 to n rather than row 1 alone.
+        np.testing.assert_allclose(solution["Current [A]"].entries, n + 1.0)
 
     def test_a_payload_of_the_wrong_width_is_rejected(self, solution):
         assembly, data = self._assembly(solution)
@@ -139,14 +148,34 @@ class TestOutputAssembly:
         assembly.attach(solution, data)
 
         assert solution["Voltage [V]"].base_variables_casadi == [None]
+        n = lens[1]
         np.testing.assert_allclose(
-            solution[self._NAMES[1]].entries[:, 0], np.arange(1.0, 21.0)
+            solution[self._NAMES[1]].entries[:, 0], np.arange(1.0, n + 1)
         )
-        np.testing.assert_allclose(solution["Current [A]"].entries, 21.0)
+        np.testing.assert_allclose(solution["Current [A]"].entries, n + 1.0)
 
     def test_a_dense_layout_needs_one_length_per_name(self):
         with pytest.raises(pybamm.SolverError, match=r"Output layout mismatch"):
             OutputAssembly.dense(["Voltage [V]", "Current [A]"], [1])
+
+    def test_parameter_blocks_stack_into_the_attachable_layout(self, solution):
+        assembly, _ = self._assembly(solution, ["Voltage [V]"])
+        n_t = len(solution.t)
+        blocks = [np.arange(n_t, dtype=float), np.arange(n_t, dtype=float) * -1.0]
+
+        stacked = assembly.stack_parameter_blocks(blocks, n_t, ["a", "b"])
+
+        assert stacked.shape == (n_t, 1, 2)
+        np.testing.assert_allclose(stacked[:, 0, 0], blocks[0])
+        np.testing.assert_allclose(stacked[:, 0, 1], blocks[1])
+
+    def test_one_block_per_parameter_is_required(self, solution):
+        assembly, _ = self._assembly(solution, ["Voltage [V]"])
+        n_t = len(solution.t)
+        with pytest.raises(
+            pybamm.SolverError, match=r"Sensitivity block count mismatch"
+        ):
+            assembly.stack_parameter_blocks([np.zeros(n_t)], n_t, ["a", "b"])
 
     def test_a_solve_without_sensitivities_leaves_an_empty_mapping(self, solution):
         # Empty, not None: an outputs-only solve keeps no state to compute them from

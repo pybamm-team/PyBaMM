@@ -116,12 +116,6 @@ def string(text, **kwargs):
     if text.startswith("Rest"):
         step_class = Rest
         value = 0
-    elif text.startswith("Run"):
-        raise ValueError(
-            "Simulating drive cycles with 'Run' has been deprecated. Use the "
-            "pybamm.step.current/voltage/power/c_rate/resistance() functions "
-            "instead."
-        )
     else:
         # split by what is before and after "at"
         # e.g. "Charge at 4 A" -> ["Charge", "4 A"]

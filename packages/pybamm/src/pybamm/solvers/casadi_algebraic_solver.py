@@ -47,7 +47,7 @@ class CasadiAlgebraicSolver(pybamm.BaseSolver):
             "pybamm.CasadiAlgebraicSolver is deprecated and will be removed in a "
             "future release. Use pybamm.NonlinearSolver instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         super().__init__()
         default_extra_options = {

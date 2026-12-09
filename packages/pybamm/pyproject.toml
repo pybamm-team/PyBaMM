@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.13.0,<0.14.0",
+    "pybammsolvers>=0.14.0,<0.15.0",
     "black",
     "numpy>=2.0.0",
     "packaging>=26.4",
@@ -54,7 +54,7 @@ Changelog = "https://github.com/pybamm-team/PyBaMM/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # For example notebooks and scripts, which read data with pandas
-examples = ["jupyter", "pandas>=1.5.0"]
+examples = ["jupyter", "pandas>=3.1.2"]
 plot = [
     # Note: matplotlib is loaded for debug plots, but to ensure PyBaMM runs
     # on systems without an attached display, it should never be imported
@@ -128,6 +128,8 @@ dev = [
     "hatchling>=1.32.0",
     # `mypy.stubtest` of pybamm/rust/_core.pyi
     "mypy>=1.14",
+    # check_comment_slop.py's unit tests import it; pinned as in .pre-commit-config.yaml.
+    "comment-slop==0.3.0",
 ]
 
 [project.entry-points."pybamm_parameter_sets"]
@@ -158,7 +160,7 @@ DFN = "pybamm.models.full_battery_models.lithium_ion.dfn:DFN"
 SPMe = "pybamm.models.full_battery_models.lithium_ion.spme:SPMe"
 MPM = "pybamm.models.full_battery_models.lithium_ion.mpm:MPM"
 MSMR = "pybamm.models.full_battery_models.lithium_ion.msmr:MSMR"
-NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobian:NewmanTobias"
+NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobias:NewmanTobias"
 Yang2017 = "pybamm.models.full_battery_models.lithium_ion.Yang2017:Yang2017"
 
 [tool.hatch]
@@ -167,25 +169,15 @@ version.fallback-version = "0.0.0"
 build.targets.sdist.include = ["src/pybamm", "CITATION.cff"]
 build.hooks.vcs.version-file = "src/pybamm/_version.py"
 
-# Force-included directories ignore `exclude`: never point an entry at ../pybamm-rust.
-[tool.hatch.build.targets.sdist.force-include]
-"../pybamm-rust/Cargo.toml" = "pybamm-rust/Cargo.toml"
-"../pybamm-rust/Cargo.lock" = "pybamm-rust/Cargo.lock"
-"../pybamm-rust/pybamm-core/Cargo.toml" = "pybamm-rust/pybamm-core/Cargo.toml"
-"../pybamm-rust/pybamm-core/src" = "pybamm-rust/pybamm-core/src"
-# cargo requires every declared [[bench]] target, even for a lib-only build.
-"../pybamm-rust/pybamm-core/benches" = "pybamm-rust/pybamm-core/benches"
-"../pybamm-rust/pybamm-python/Cargo.toml" = "pybamm-rust/pybamm-python/Cargo.toml"
-"../pybamm-rust/pybamm-python/src" = "pybamm-rust/pybamm-python/src"
-
-# Runs hatch_build.py; `editable` is a version of the wheel target, so this covers it too.
-[tool.hatch.build.targets.wheel.hooks.custom]
+# Runs hatch_build.py for the sdist and the wheel, of which `editable` is a version.
+[tool.hatch.build.hooks.custom]
 
 # Replaces uv's default, so list every build input; keep globs out of Cargo's target/.
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "hatch_build.py" },
+    { file = "../pybamm-rust/pyproject.toml" },
     { file = "../pybamm-rust/Cargo.toml" },
     { file = "../pybamm-rust/Cargo.lock" },
     { file = "../pybamm-rust/pybamm-core/Cargo.toml" },
@@ -241,6 +233,9 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
     "ignore::RuntimeWarning",
+    # A DeprecationWarning attributed to pybamm is hidden from users: a stacklevel
+    # that stops inside pybamm, or a dependency's deprecation that pybamm triggers
+    'error::DeprecationWarning:pybamm(\.|$)',
 ]
 
 # Logging configuration

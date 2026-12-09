@@ -7,7 +7,6 @@ from scipy.interpolate import CubicHermiteSpline
 
 import pybamm
 import tests
-from pybamm.solvers.processed_variable import ProcessedVariable0D
 
 _hermite_args = [True, False]
 
@@ -2314,36 +2313,14 @@ class TestProcessedVariable:
         solution = pybamm.Solution(t_sol, y_sol, pybamm.BaseModel(), {})
         return var, to_casadi(var, y_sol), solution
 
-    @pytest.mark.parametrize(
-        "constructor",
-        [pybamm.ProcessedVariable, ProcessedVariable0D, pybamm.process_variable],
-    )
-    def test_base_variables_casadi_keyword_is_deprecated(self, constructor):
+    def test_base_variables_casadi_is_removed(self):
         var, var_casadi, solution = self._scalar_variable()
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            processed_var = constructor(
+        with pytest.raises(TypeError, match=r"base_variables_casadi"):
+            pybamm.ProcessedVariable(
                 "test", [var], base_variables_casadi=[var_casadi], solution=solution
             )
-        assert processed_var._observer.leaves == [var_casadi]
-
-    def test_base_variables_casadi_keyword_cannot_repeat_the_observer(self):
-        var, var_casadi, solution = self._scalar_variable()
-        with pytest.raises(TypeError, match=r"once"):
-            pybamm.ProcessedVariable(
-                "test",
-                [var],
-                [var_casadi],
-                base_variables_casadi=[var_casadi],
-                solution=solution,
-            )
-
-    def test_base_variables_casadi_attribute_is_deprecated(self):
-        var, var_casadi, solution = self._scalar_variable()
         processed_var = pybamm.process_variable("test", [var], [var_casadi], solution)
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            assert processed_var.base_variables_casadi == [var_casadi]
-        with pytest.raises(AttributeError):
-            processed_var.base_variables_casadi = [var_casadi]
+        assert not hasattr(processed_var, "base_variables_casadi")
 
 
 class TestProcessedVariableUnstructuredFVM:
@@ -2607,9 +2584,10 @@ class TestProcessedVariableUnstructuredFVM:
         outside = pv(0.5, x=np.array([-1.0]), y=np.array([0.5]), z=np.array([0.5]))
         assert np.isnan(outside).all()
 
-    def test_vector_field_via_solution_2d(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_via_solution_2d(self, convert_to_format):
         """Requesting a VectorField variable from a Solution goes through the
-        per-component casadi wiring and the unstructured vector-field PV."""
+        per-component wiring and the unstructured vector-field PV."""
         geometry, submesh, disc, var, _ = self._make_setup(dim=2, n=4)
         domain = "negative electrode"
 
@@ -2623,6 +2601,7 @@ class TestProcessedVariableUnstructuredFVM:
         model.variables = {"u": var, "flux": flux}
         model_disc = disc.process_model(model, inplace=False)
         model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
 
         centroid_x = submesh.cell_centroids[:, 0]
         t_sol = np.array([0.0, 1.0])
@@ -2637,6 +2616,10 @@ class TestProcessedVariableUnstructuredFVM:
         assert flux_pv.is_vector_field
         assert flux_pv.n_components == 2
         assert flux_pv.dimensions == 2
+        # A rust model reads each component natively
+        observer = {"casadi": "CasadiObserver", "rust": "NativeObserver"}
+        for component in flux_pv._component_vars:
+            assert type(component._observer).__name__ == observer[convert_to_format]
 
         # entries returns one array per component
         entries = flux_pv.entries
@@ -2655,6 +2638,30 @@ class TestProcessedVariableUnstructuredFVM:
         quick_plot = pybamm.QuickPlot(solution, ["u"])
         assert list(quick_plot._unstructured_grids[("u",)]) == ["x", "z"]
         pybamm.close_plots()
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_with_time_integral_raises(self, convert_to_format):
+        geometry, _, disc, var, _ = self._make_setup(dim=2, n=4)
+        one = pybamm.PrimaryBroadcast(pybamm.Scalar(1), "negative electrode")
+        model = pybamm.BaseModel()
+        model.rhs = {var: pybamm.Scalar(0)}
+        model.initial_conditions = {var: pybamm.Scalar(0)}
+        model.variables = {
+            "u": var,
+            "flux": pybamm.VectorField(
+                2 * pybamm.ExplicitTimeIntegral(one, pybamm.Scalar(0)), one
+            ),
+        }
+        model_disc = disc.process_model(model, inplace=False)
+        model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
+        t_sol = np.array([0.0, 1.0])
+        solution = pybamm.Solution(
+            t_sol, np.zeros((model_disc.len_rhs_and_alg, 2)), model_disc, {}
+        )
+
+        with pytest.raises(NotImplementedError, match=r"'flux'.*time integral"):
+            solution["flux"]
 
     def test_vector_field_3d(self):
         geometry, submesh, disc, _, _ = self._make_setup(dim=3, n=3)
@@ -2732,3 +2739,16 @@ class TestProcessedVariableUnstructuredFVM:
         assert np.isnan(in_hole).all()
         in_domain = pv(0.5, x=np.array([1 / 6]), z=np.array([1 / 6]))
         np.testing.assert_allclose(in_domain, 3.0, rtol=1e-10)
+
+
+class TestProcessedVariableSecondaryUnstructuredFVM:
+    def test_call(self):
+        pv = tests.get_secondary_unstructured_solution_for_testing()["field"]
+        assert isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM)
+        n_cells = pv.mesh.npts
+        assert pv(t=0.5).shape == (2, n_cells)
+        assert pv(t=[0.0, 1.0]).shape == (2, n_cells, 2)
+        result = pv(t=0.5, x=[0.0, 0.25, 1.0], y=[1.0], z=[0.5])
+        assert result.shape == (3, 1, 1)
+        np.testing.assert_allclose(result, 1.0)
+        assert np.isnan(pv(t=0.5, x=[2.0], y=[1.0], z=[0.5])).all()

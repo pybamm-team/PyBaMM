@@ -18,7 +18,7 @@ requires-python = ">=3.11,<3.16"
 license-files = ["LICENSE"]
 readme = "README.md"
 # version.py stays the source of truth; a pre-commit hook mirrors it here.
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
     "casadi==3.8.1",
     "numpy>=2.0.0",
@@ -35,7 +35,7 @@ dev = [
     # build tools available in the venv.
     "scikit-build-core>=1.1.2",
     "pybind11>=3.1.0",
-    "cmake>=4.4.2",
+    "cmake>=4.5.1",
     "ninja",
 ]
 

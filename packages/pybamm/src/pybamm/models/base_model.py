@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import numbers
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable
 from enum import StrEnum
@@ -237,8 +236,12 @@ class BaseModel:
     @classmethod
     def generic_deserialise(cls, instance, properties):
         # Initialise model with stored variables that have already been discretised
-        instance.convert_to_format = properties.get(
+        convert_to_format = properties.get(
             "convert_to_format", instance.convert_to_format
+        )
+        # Files saved with the removed None format meant "python"
+        instance.convert_to_format = (
+            "python" if convert_to_format is None else convert_to_format
         )
         instance._concatenated_rhs = properties["concatenated_rhs"]
         instance._concatenated_algebraic = properties["concatenated_algebraic"]
@@ -300,13 +303,15 @@ class BaseModel:
         if "convert_to_format" in state:
             state = dict(state)
             state["_convert_to_format"] = state.pop("convert_to_format")
+        if "_convert_to_format" in state and state["_convert_to_format"] is None:
+            state = {**state, "_convert_to_format": "python"}
         # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
         self._rust_lowering = None
         self.__dict__.update(state)
 
     @property
-    def convert_to_format(self) -> str | None:
+    def convert_to_format(self) -> str:
         """
         The format the solver converts the RHS, algebraic equations, Jacobian and
         events to. Options are:
@@ -316,22 +321,13 @@ class BaseModel:
             - "jax": convert to JAX expression tree.
             - "rust": convert to a compiled Rust expression graph.
 
-        Default is "casadi". ``None`` is deprecated: it evaluates as "python" and
-        raises a ``DeprecationWarning`` when set.
+        Default is "casadi".
         """
         return self._convert_to_format
 
     @convert_to_format.setter
-    def convert_to_format(self, value: str | None) -> None:
-        if value is None:
-            warnings.warn(
-                "convert_to_format=None is deprecated and will be removed in a "
-                "future release. It evaluates as 'python'; set "
-                "convert_to_format='python' or leave the default instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        elif value not in self._VALID_CONVERT_TO_FORMATS:
+    def convert_to_format(self, value: str) -> None:
+        if value not in self._VALID_CONVERT_TO_FORMATS:
             valid = ", ".join(repr(v) for v in self._VALID_CONVERT_TO_FORMATS)
             raise pybamm.OptionError(
                 f"convert_to_format must be one of {valid}, got {value!r}"
@@ -2237,20 +2233,6 @@ class BaseModel:
         symbol = pybamm.convert_to_symbol(symbol)
         return self.symbol_processor(name=str(symbol.id), symbol=symbol)
 
-    def process_parameters_and_discretise(self, symbol, parameter_values, disc):
-        """
-        Process parameters and discretise a symbol.
-
-        This method is deprecated. Please process the model first with
-        :meth:`ParameterValues.process_model` and :meth:`Discretisation.process_model`,
-        then call :meth:`model.process_symbol(symbol)`.
-        """
-        raise NotImplementedError(
-            "process_parameters_and_discretise is deprecated.\n"
-            "Please first process the model with `ParameterValues.process_model` "
-            "and `Discretisation.process_model`, then run `model.observe(symbol)`."
-        )
-
     def save_model(self, filename=None, mesh=None, variables=None):
         """
         Write out a discretised model to a JSON file
@@ -2258,20 +2240,16 @@ class BaseModel:
         Parameters
         ----------
         filename: str, optional
-        The desired name of the JSON file. If no name is provided, one will be created
-        based on the model name, and the current datetime.
+            The desired name of the JSON file. If no name is provided, one will be
+            created based on the model name, and the current datetime.
+        mesh: :class:`pybamm.Mesh`, optional
+            The mesh the model was discretised on, needed to plot the loaded model.
+        variables: optional
+            Deprecated and ignored: processed variables are always saved.
         """
-        if variables and not mesh:
-            warnings.warn(
-                """
-                Serialisation: Variables are being saved without a mesh.
-                Plotting may not be available.
-                """,
-                pybamm.ModelWarning,
-                stacklevel=2,
-            )
-
-        Serialise().save_model(self, filename=filename, mesh=mesh, variables=variables)
+        if variables is not None:
+            pybamm.expression_tree.operations.serialise.warn_save_model_variables()
+        Serialise().save_model(self, filename=filename, mesh=mesh)
 
     def to_json(
         self, filename: str | Path | None = None, compress: bool = False
