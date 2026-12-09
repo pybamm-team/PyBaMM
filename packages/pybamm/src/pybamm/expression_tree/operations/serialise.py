@@ -121,7 +121,12 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
                 child._print_name = (
                     f"pybamm.Interpolant([{x_arrays}], {y_array}, {input_vars}, "
                     f'name="{child.name}", interpolator="{child.interpolator}", '
-                    f"extrapolate={child.extrapolate})"
+                    f"extrapolate={child.extrapolate}"
+                    + (
+                        f", _num_derivatives={child._num_derivatives})"
+                        if child._num_derivatives
+                        else ")"
+                    )
                 )
             elif isinstance(child, pybamm.FunctionParameter):
                 # Replace FunctionParameter with a constructor call

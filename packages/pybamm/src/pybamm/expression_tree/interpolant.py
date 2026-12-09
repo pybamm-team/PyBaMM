@@ -131,6 +131,11 @@ class Interpolant(pybamm.Function):
             x1 = x[0]
             if interpolator == "linear":
                 x1, y_linear = self._trim_end_steps(x1, y)
+                if len(x1) == 1 and _num_derivatives > 0:
+                    raise NotImplementedError(
+                        "differentiation not implemented for a linear interpolant "
+                        "with a single x value"
+                    )
                 if len(x1) == 1:
                     # A lone point (DiscreteTimeData) has no segment to spline
                     interpolating_function = interpolate.interp1d(
@@ -169,6 +174,11 @@ class Interpolant(pybamm.Function):
                     x1, y, extrapolate=extrapolate
                 )
         else:
+            if _num_derivatives > 0:
+                raise NotImplementedError(
+                    "differentiation not implemented for functions with more than "
+                    "one child"
+                )
             fill_value = None if extrapolate else np.nan
             interpolating_function = interpolate.RegularGridInterpolator(
                 tuple(x),
@@ -187,7 +197,7 @@ class Interpolant(pybamm.Function):
 
         # Differentiate the interpolating function if necessary
         self._num_derivatives = _num_derivatives
-        if interpolator != "linear" or ndim != 1 or len(x1) == 1:
+        if interpolator != "linear":
             for _ in range(_num_derivatives):
                 interpolating_function = interpolating_function.derivative()
 

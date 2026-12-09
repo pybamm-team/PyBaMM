@@ -359,6 +359,14 @@ class TestInterpolant:
             match=r"differentiation not implemented for functions with more than one child",
         ):
             interp.diff(var1)
+        # nor can a differentiated N-D interpolant be rebuilt, e.g. from JSON
+        with pytest.raises(NotImplementedError, match=r"more than one child"):
+            pybamm.Interpolant(x, z, (var1, var2), _num_derivatives=1)
+
+        # a linear interpolant of a single point has no slope to take
+        lone = pybamm.Interpolant(np.array([1.0]), np.array([2.0]), var1)
+        with pytest.raises(NotImplementedError, match=r"single x value"):
+            lone.diff(var1)
 
     @pytest.fixture
     def assert_casadi_matches_evaluate(self):

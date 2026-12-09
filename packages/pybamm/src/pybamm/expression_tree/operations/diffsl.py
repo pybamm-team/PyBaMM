@@ -1347,6 +1347,12 @@ def _interpolant_to_diffeq(
     inner axis at each outer breakpoint, then linearly blend those along the
     outer axis (until DiffSL gains an ``interp2d``).
     """
+    if equation._num_derivatives > 0:
+        # interp1d has no derivative form; refuse rather than export the values
+        raise NotImplementedError(
+            f"DiffSL export for differentiated Interpolant '{equation.name}' "
+            "not implemented"
+        )
     args = [
         _equation_to_diffeq(
             child,
