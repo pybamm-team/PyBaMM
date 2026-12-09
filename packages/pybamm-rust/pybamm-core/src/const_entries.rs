@@ -764,7 +764,7 @@ mod tests {
     use super::*;
     use crate::arena::Dag;
     use crate::eval::{SplitCompiledExpr, TangentInputs};
-    use crate::node::{ArrayData, CsrData, Shape};
+    use crate::node::{ArrayData, CsrData, InputInterpolantData, Ordinate, Shape};
     use crate::simplify::simplify_pipeline;
     use crate::sparsity::detect_sparsity_per_output;
     use crate::tangent::tangent_wrt_states;
@@ -824,13 +824,12 @@ mod tests {
         let by_state = arena.alloc(Node::Mul(two, dy));
         let x = arena.alloc(Node::Scalar(0.25));
         let ordinates = (0..2)
-            .map(|index| crate::node::Ordinate::Input {
+            .map(|index| Ordinate::Input {
                 index,
                 offset: index,
             })
             .collect();
-        let data =
-            crate::node::InputInterpolantData::try_new(vec![0.0, 1.0], ordinates).expect("valid");
+        let data = InputInterpolantData::try_new(vec![0.0, 1.0], ordinates).expect("valid");
         let by_seeds = arena.alloc(Node::InputInterpolant1DLinearTangent {
             data: Box::new(data),
             child: x,

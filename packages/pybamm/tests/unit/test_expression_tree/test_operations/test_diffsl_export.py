@@ -660,7 +660,7 @@ class TestDiffSLExport:
         x = np.linspace(0.0, 1.0, 4)
         values = [pybamm.InputParameter(f"v{i}") for i in range(4)]
         model = self._interpolant_ode(x, pybamm.numpy_concatenation(*values), "fitted")
-        with pytest.raises(NotImplementedError, match=r"'fitted', whose y values"):
+        with pytest.raises(NotImplementedError, match=r"'fitted', whose y is a symbol"):
             pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
 
     def test_interpolant_2d_exports_interp1d(self):

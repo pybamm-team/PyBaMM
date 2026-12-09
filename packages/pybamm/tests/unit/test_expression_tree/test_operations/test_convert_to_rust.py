@@ -390,7 +390,8 @@ class TestInterpolantToRust:
         values = pybamm.numpy_concatenation(
             pybamm.InputParameter("a"),
             pybamm.Scalar(-1.3),
-            *map(pybamm.InputParameter, "bc"),
+            pybamm.InputParameter("b"),
+            pybamm.InputParameter("c"),
         )
         sv = pybamm.StateVector(slice(0, 1))
         fitted = pybamm.Interpolant(x, values, sv)

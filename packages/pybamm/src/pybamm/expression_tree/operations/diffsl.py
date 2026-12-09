@@ -1220,11 +1220,11 @@ def _interp_tensor_block(name, values, float_precision):
 
 
 def _refuse_symbolic_values(equation):
-    """Raise for an Interpolant whose y values are symbols, which DiffSL cannot hold."""
+    """Raise for an Interpolant whose y is a symbol, which DiffSL cannot hold."""
     if equation.y is None:
         raise NotImplementedError(
             f"DiffSL export does not support Interpolant '{equation.name}', "
-            "whose y values are symbols"
+            "whose y is a symbol"
         )
 
 

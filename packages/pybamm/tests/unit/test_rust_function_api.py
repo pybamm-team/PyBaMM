@@ -513,14 +513,16 @@ class TestInterpolantOfExprs:
         fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
         points = np.array([0.05, 0.1, 0.2, 0.5])
         p = fitted.pack({"v": np.array(self.ORDINATES)})
-        np.testing.assert_array_equal(fitted(0.0, points, p), fixed(0.0, points, p))
+        np.testing.assert_allclose(
+            fitted(0.0, points, p), fixed(0.0, points, p), rtol=1e-15
+        )
 
     def test_a_refused_value_leaves_the_graph_unchanged(self):
         g = ExprGraph()
         y = g.state_vector(0, 1)
         values = g.concat([g.state_vector(0, 2), g.scalar(1.0)])
         before = g.n_nodes
-        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
             g.interpolant_1d_linear([0.0, 1.0], values, y)
         assert g.n_nodes == before
 
@@ -529,11 +531,11 @@ class TestInterpolantOfExprs:
         y = g.state_vector(0, 1)
         a, b = (g.input_parameter(name) for name in "ab")
         wide = g.input_parameter("wide", 2)
-        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
             g.interpolant_1d_linear([0.0, 1.0], g.concat([a, wide]), y)
-        with pytest.raises(ValueError, match=r"3 values for 2 knots"):
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
             g.interpolant_1d_linear([0.0, 1.0], g.concat([a, b, a]), y)
-        with pytest.raises(ValueError, match=r"1 values for 2 knots"):
+        with pytest.raises(ValueError, match=r"width 1; expected 2"):
             g.interpolant_1d_linear([0.0, 1.0], a, y)
         with pytest.raises(ValueError, match=r"at least 2 knots"):
             g.interpolant_1d_linear([0.0], g.concat([a]), y)

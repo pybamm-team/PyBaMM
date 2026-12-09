@@ -236,7 +236,7 @@ impl ExprGraph {
         let width = infer_sizes(&self.arena, &order)[values.index()];
         if width != n_knots {
             return Err(PyValueError::new_err(format!(
-                "interpolant_1d_linear: {width} values for {n_knots} knots"
+                "interpolant_1d_linear: values have width {width}; expected {n_knots}, one per knot"
             )));
         }
         Ok(())
