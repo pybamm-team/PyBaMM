@@ -639,10 +639,15 @@ class ConcatenationVariable(Concatenation):
                 raise ValueError("Cannot concatenate symbols with different bounds")
         super().__init__(*children, name=name)
 
-        print_name = intersect(children[0]._raw_print_name, children[1]._raw_print_name)
-        for child in children[2:]:
-            print_name = intersect(print_name, child._raw_print_name)
-        print_name = print_name.removesuffix("_")
+        raw_print_names = [child._raw_print_name for child in children]
+        if any(raw_print_name is None for raw_print_name in raw_print_names):
+            # A child without a print name has nothing to share
+            print_name = None
+        else:
+            print_name = intersect(raw_print_names[0], raw_print_names[1])
+            for raw_print_name in raw_print_names[2:]:
+                print_name = intersect(print_name, raw_print_name)
+            print_name = print_name.removesuffix("_")
 
         self.print_name = print_name
 

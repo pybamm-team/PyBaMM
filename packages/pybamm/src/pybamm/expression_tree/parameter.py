@@ -215,7 +215,7 @@ class FunctionParameter(pybamm.Symbol):
             input_dict,
             diff_variable=variable,
             # A parameter without a print name (e.g. one made inside a private
-            # helper) stays without one, and to_equation falls back to the name
+            # helper) stays without one; to_equation falls back to the name
             print_name=None if self.print_name is None else self.print_name + "'",
             post_processor=self.post_processor,
         )
@@ -248,6 +248,8 @@ class FunctionParameter(pybamm.Symbol):
 
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
+        elif self.diff_variable is not None:
+            return sympy.Symbol(self.name + "'")
         else:
             return sympy.Symbol(self.name)
 

@@ -63,6 +63,12 @@ class TestVariable:
         # Test name
         assert pybamm.Variable("name").to_equation() == sympy.Symbol("name")
 
+        # Without a print name it is still a symbol, so expressions on it convert
+        var = pybamm.Variable("name")
+        var.print_name = None
+        assert var.to_equation() == sympy.Symbol("name")
+        assert (-var).to_equation() == -sympy.Symbol("name")
+
     def test_to_json(self):
         func = pybamm.Variable(
             "test_string", scale=pybamm.Scalar(2.0), reference=pybamm.Scalar(1.0)

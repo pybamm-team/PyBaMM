@@ -114,7 +114,7 @@ class TestFunctionParameter:
         param = pybamm.FunctionParameter("my function", {"t": t}, print_name=None)
         derivative = param.diff(t)
         assert derivative.print_name is None
-        assert derivative.to_equation() == sympy.Symbol("my function")
+        assert derivative.to_equation() == sympy.Symbol("my function'")
 
         param.print_name = "f"
         assert param.diff(t).print_name == "f'"
