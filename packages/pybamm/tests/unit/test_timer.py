@@ -4,6 +4,8 @@
 # The code in this file is adapted from Pints
 # (see https://github.com/pints-team/pints)
 #
+import pytest
+
 import pybamm
 
 
@@ -11,9 +13,6 @@ class TestTimer:
     """
     Tests the basic methods of the Timer class.
     """
-
-    def __init__(self, name):
-        super().__init__(name)
 
     def test_timing(self):
         t = pybamm.Timer()
@@ -69,3 +68,21 @@ class TestTimer:
 
         assert pybamm.TimerTime(1) == pybamm.TimerTime(1)
         assert pybamm.TimerTime(1) != pybamm.TimerTime(2)
+
+    def test_timer_operations_with_other_types(self):
+        t = pybamm.TimerTime(1.5)
+        assert t == 1.5
+        assert t != 2
+        assert t != None
+        assert t != "1.5"
+        for op in (
+            lambda: t + "x",
+            lambda: "x" + t,
+            lambda: t - "x",
+            lambda: "x" - t,
+            lambda: t * None,
+            lambda: t / "x",
+            lambda: "x" / t,
+        ):
+            with pytest.raises(TypeError):
+                op()
