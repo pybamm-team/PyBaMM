@@ -7,7 +7,7 @@ import numbers
 import platform
 import re
 import warnings
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -22,6 +22,8 @@ from pybamm.models.base_model import ModelSolutionObservability
 from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
@@ -37,19 +39,25 @@ class BaseSolver:
         The method to use for integration, specific to each solver
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
-    atol : float, optional
-        The absolute tolerance for the solver (default is 1e-6).
+    atol : float or array-like, optional
+        The absolute tolerance for the solver, one value or one per state
+        (default is 1e-6). Only IDAKLU and Diffsol solvers honour per-state values.
     root_method : str or pybamm algebraic solver class, optional
-        The method to use to find initial conditions (for DAE solvers).
-        Default is "nonlinear_solver", which uses a custom Newton solver for consistent
-        initial conditions (recommended). If "casadi", the solver uses
-        casadi's Newton rootfinding algorithm as a fallback.
-        Otherwise, the solver uses 'scipy.optimize.root' with method
-        specified by 'root_method' (e.g. "lm", "hybr", ...)
+        The method to use to find initial conditions (for DAE solvers). Default is
+        None, which skips the consistent initialisation; subclasses set their own
+        default. "nonlinear_solver" uses a custom Newton solver for consistent
+        initial conditions (recommended). Any other string is passed as the
+        ``method`` of :func:`scipy.optimize.root` (e.g. "lm", "hybr", ...) through
+        :class:`pybamm.AlgebraicSolver`. An algebraic solver instance can also be
+        passed directly. "casadi" is deprecated.
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not. Default is 0.
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     output_variables : list[str], optional
         List of variables to calculate and return. If none are specified then
         the complete state vector is returned (can be very large) (default is [])
@@ -98,7 +106,7 @@ class BaseSolver:
         # the parent's failure policy down to the constructed root solver.
         self.on_failure = on_failure or "error"
         self.root_method = root_method
-        self.extrap_tol = extrap_tol or -1e-10
+        self.extrap_tol = -1e-10 if extrap_tol is None else extrap_tol
         self.output_variables = [] if output_variables is None else output_variables
         if not isinstance(store_first_last, bool):
             raise TypeError("store_first_last must be a bool")
@@ -264,6 +272,70 @@ class BaseSolver:
         # clear _model_set_up
         new_solver._model_set_up = {}
         return new_solver
+
+    def _check_atol_type(
+        self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
+    ) -> np.ndarray:
+        """Widen an absolute tolerance to one value per state.
+
+        Parameters
+        ----------
+        atol : float, list, tuple or :class:`numpy.ndarray`
+            One tolerance for every state, or one per state with shape ``(n,)``
+            or ``(n, 1)``, where ``n`` is the number of states.
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Float64 tolerances with shape ``(n,)``.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If ``atol`` is not a real number, or a list, tuple or array of real
+            numbers with one value per state.
+        """
+        number_of_states = model.len_rhs_and_alg
+        if isinstance(atol, bool) or not isinstance(
+            atol, numbers.Real | list | tuple | np.ndarray
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a float, or a list, tuple or array "
+                f"of floats with one value per state, not {type(atol).__name__}"
+            )
+        if isinstance(atol, numbers.Real):
+            return np.full(number_of_states, float(atol))
+
+        try:
+            values = np.asarray(atol)
+        except ValueError as error:
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a flat list, tuple or array"
+            ) from error
+        # NumPy upcasts a bool beside numbers to 1.0 or 0.0, losing it
+        if isinstance(atol, list | tuple) and any(
+            isinstance(value, bool | np.bool_)
+            for value in np.asarray(atol, dtype=object).ravel()
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not booleans"
+            )
+        # Bool and complex arrays would otherwise cast to float silently
+        if values.dtype.kind not in "iuf":
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not an array of "
+                f"dtype {values.dtype}"
+            )
+        if values.ndim == 0:
+            return np.full(number_of_states, float(values))
+        if values.shape not in ((number_of_states,), (number_of_states, 1)):
+            raise pybamm.SolverError(
+                f"Absolute tolerances have shape {values.shape} but "
+                f"({number_of_states},) was expected (one value per state)"
+            )
+        return np.ascontiguousarray(values.ravel(), dtype=np.float64)
 
     def _upsampling_variable(self, model) -> tuple[str, pybamm.Symbol] | None:
         """The name and expression of the variable to upsample, or None for none."""
@@ -776,10 +848,7 @@ class BaseSolver:
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
-        # Check for heaviside and modulo functions in rhs and algebraic and add
-        # discontinuity events if these exist.
-        # Note: only checks for the case of t < X, t <= X, X < t, or X <= t,
-        # but also accounts for the fact that t might be dimensional
+        # Only switches of the form t < X, t <= X, X < t or X <= t restart the solver
 
         def supports_t_eval_discontinuities(expr):
             # Only IDAKLUSolver supports discontinuities represented by t_eval
@@ -789,28 +858,19 @@ class BaseSolver:
             # Evaluated as the residual is, since numpy can round it differently
             return process(expression, name, vars_for_processing, use_jacobian=False)[0]
 
-        def add_discontinuity_event(name, expression):
-            # Set-up reruns on the same model, which may already have this event
-            for event in model.events:
-                if (
-                    event.event_type == pybamm.EventType.DISCONTINUITY
-                    and event.name == name
-                    and event.expression == expression
-                ):
-                    return
-            model.events.append(
-                pybamm.Event(name, expression, pybamm.EventType.DISCONTINUITY)
-            )
-
         # Find all the constant time-based discontinuities
         t_discon_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] = []
+        # Switches at times that change with the inputs, each with its time
+        switches: dict[_Heaviside, pybamm.Symbol] = {}
         # Periods of `t mod period` that restart the solver, expanded at each solve,
         # with their evaluators
         discontinuity_periods = []
 
+        # Each node once: a repeat only re-adds events and stop times, which are
+        # deduplicated
         for symbol in itertools.chain(
-            model.concatenated_rhs.pre_order(),
-            model.concatenated_algebraic.pre_order(),
+            model.concatenated_rhs.pre_order(unique=True),
+            model.concatenated_algebraic.pre_order(unique=True),
         ):
             if isinstance(symbol, _Heaviside):
                 if symbol.right == pybamm.t:
@@ -826,7 +886,7 @@ class BaseSolver:
                     # save the symbol and expression ready for evaluation later
                     t_discon_symbols.append((symbol, expr))
                 else:
-                    add_discontinuity_event(str(symbol), expr)
+                    switches[symbol] = expr
 
             elif isinstance(symbol, pybamm.Modulo) and symbol.left == pybamm.t:
                 expr = symbol.right
@@ -842,13 +902,16 @@ class BaseSolver:
         casadi_switch_events = []
         terminate_events = []
         interpolant_extrapolation_events = []
-        discontinuity_events = []
+        # Evaluated before the solver is called, for each input set
+        discontinuity_events: list[tuple[_Heaviside | None, Callable[..., Any]]] = [
+            (symbol, process_time(expr, f"switch_event_{n}"))
+            for n, (symbol, expr) in enumerate(switches.items())
+        ]
         skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
-                # Evaluated before the solver is called, for each input set
                 discontinuity_events.append(
-                    process_time(event.expression, f"event_{n}")
+                    (None, process_time(event.expression, f"event_{n}"))
                 )
             elif event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
@@ -1633,13 +1696,28 @@ class BaseSolver:
                 return np.array(value.elements())
             return np.ravel(value)
 
-        # The last float before and the first float after each discontinuity
+        # Only a solver that restarts at each time in t_eval restarts inside a segment
+        restarts_in_segment = self.supports_t_eval_discontinuities
+        # An integrator fails on a jump in an algebraic state inside a segment
+        jump_in_segment = (
+            restarts_in_segment or self._algebraic_solver or model.len_alg == 0
+        )
+
+        # Adjacent floats either side of each discontinuity, the switch time on the
+        # side whose value the switch takes there
         stops, restarts = [], []
-        for event in model.discontinuity_events_eval:
+        for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            # Either side of a switch time may be continuous, so skip it
-            stops.append(np.nextafter(t_discon, -np.inf))
-            restarts.append(np.nextafter(t_discon, np.inf))
+            if switch is not None:
+                t_next = switch._t_discon_next(t_discon)
+            else:
+                # An event's side is unknown, so its time restarts on its own if it can
+                t_next = np.nextafter(t_discon, np.inf)
+                if restarts_in_segment:
+                    stops.append(np.nextafter(t_discon, -np.inf))
+                    restarts.append(t_discon)
+            stops.append(np.minimum(t_discon, t_next))
+            restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
             period = evaluate(period_eval)[0]
             if not period > 0:
@@ -1680,16 +1758,23 @@ class BaseSolver:
                 )
                 end_indices.append(lower + 1)
                 start_indices.append(lower + 1)
-            else:
-                # No time to stop in since the segment started, so start it after
-                t_eval = np.concatenate(
-                    [t_eval[:segment_start], [after], t_eval[upper:]]
-                )
+            elif before == t_eval[segment_start]:
+                # The segment starts at the stop, and keeps it if it can hold the jump
+                keep = segment_start + 1 if jump_in_segment else segment_start
+                t_eval = np.concatenate([t_eval[:keep], [after], t_eval[upper:]])
         end_indices.append(len(t_eval))
 
         return start_indices, end_indices, t_eval
 
+    @property
+    def _internal_initialisation(self) -> bool:
+        """Whether the integrator finds consistent initial conditions itself."""
+        return False
+
     def _check_event_violation_on_initialisation(self, *args, **kwargs):
+        # An integrator that initialises itself is handed only a guess.
+        if self._internal_initialisation:
+            return
         self._check_event_violation(*args, **kwargs)
 
     def _check_event_violation_post_solve(self, *args, **kwargs):
@@ -2585,10 +2670,11 @@ def validate_rust_input_widths(model: pybamm.BaseModel, inputs: dict) -> None:
         expected = widths.get(name)
         if value is None or expected is None:
             continue
-        if np.size(value) != expected:
+        # `np.size` dominates a check over thousands of scalar inputs.
+        size = 1 if isinstance(value, float | int) else np.size(value)
+        if size != expected:
             raise pybamm.SolverError(
-                f"Input '{name}' has {np.size(value)} value(s), but the model "
-                f"expects {expected}."
+                f"Input '{name}' has {size} value(s), but the model expects {expected}."
             )
 
 
@@ -2630,12 +2716,16 @@ def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     """
     if not inputs_dict:
         return np.zeros(0, dtype=np.float64)
-    return np.concatenate(
-        [
-            np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
-            for v in inputs_dict.values()
-        ]
-    )
+    try:
+        # One conversion when every value has the same shape, as all-scalar inputs do.
+        return np.asarray(list(inputs_dict.values()), dtype=np.float64).reshape(-1)
+    except ValueError:
+        return np.concatenate(
+            [
+                np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
+                for v in inputs_dict.values()
+            ]
+        )
 
 
 def stack_inputs(
@@ -2660,10 +2750,7 @@ def stack_inputs(
         return flatten_inputs(inputs_dict)
     if not inputs_dict:
         return casadi.DM.zeros(0, 1)
-    stacked = np.concatenate(
-        [np.asarray(value, dtype=float).reshape(-1) for value in inputs_dict.values()]
-    )
-    return to_casadi_dm(stacked)
+    return to_casadi_dm(flatten_inputs(inputs_dict))
 
 
 def process(

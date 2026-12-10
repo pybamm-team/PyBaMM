@@ -51,7 +51,11 @@ class CasadiSolver(pybamm.BaseSolver):
         The maximum global step size (in seconds) used in "safe" mode. If None
         the default value is 600 seconds.
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not. Default is 0.
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "error".

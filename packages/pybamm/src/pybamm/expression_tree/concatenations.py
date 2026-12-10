@@ -265,8 +265,33 @@ class NumpyConcatenation(Concatenation):
     def _to_rust(
         self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
     ) -> pybamm.rust.Expr:
-        converted_children = self._children_to_rust(graph, rust_symbols)
+        converted_children = [
+            self._child_to_rust(child, graph, rust_symbols) for child in self.children
+        ]
         return graph.concat(converted_children)
+
+    @staticmethod
+    def _child_to_rust(
+        child: pybamm.Symbol, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        """
+        Allocate ``child`` into a Rust graph, without the column that holds a scalar.
+
+        Rust has no column shape, so ``Vector([c])`` lowers as the scalar ``c`` and
+        ``Vector([1]) * value`` as ``value``.
+        """
+        if isinstance(child, pybamm.Vector) and child.size == 1:
+            return graph.scalar(child.entries.item())
+        if isinstance(child, pybamm.Multiplication):
+            one, value = child.children
+            if (
+                isinstance(one, pybamm.Vector)
+                and one.size == 1
+                and one.entries.item() == 1
+                and value.evaluates_to_number()
+            ):
+                return value._to_rust_inner(graph, rust_symbols)
+        return child._to_rust_inner(graph, rust_symbols)
 
     def _concatenation_jac(self, children_jacs):
         """See :meth:`pybamm.Concatenation.concatenation_jac()`."""

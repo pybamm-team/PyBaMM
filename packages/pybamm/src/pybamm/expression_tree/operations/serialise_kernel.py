@@ -389,7 +389,13 @@ _hook_codec = HookCodec()
 # the introspection-default home; Event/Mesh define hooks on the base; SubMesh has
 # none at the base -- its concrete subclasses do, and the no-hook guard in
 # _lookup_codec raises loudly if a subclass missing a hook is ever encoded.
-_KNOWN_BASES = (pybamm.Symbol, pybamm.Event, pybamm.Mesh, pybamm.SubMesh)
+_KNOWN_BASES = (
+    pybamm.Symbol,
+    pybamm.Event,
+    pybamm.Mesh,
+    pybamm.SubMesh,
+    pybamm.RegulariseSqrtAndPower,
+)
 
 
 def _overrides_hooks(cls: type) -> bool:

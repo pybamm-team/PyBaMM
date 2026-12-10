@@ -2,6 +2,7 @@
 # Shared methods and classes for testing
 #
 import importlib.metadata as importlib_metadata
+import itertools
 import re
 import socket
 
@@ -437,6 +438,25 @@ def get_base_model_with_battery_geometry(**kwargs):
     return model
 
 
+def get_secondary_unstructured_solution_for_testing():
+    """A solution holding ``"field"``, on a 1D x mesh by a y-z quad mesh."""
+    from pybamm.meshes.unstructured_submesh import _make_quad_grid
+
+    nodes, elements = _make_quad_grid(np.linspace(0, 2, 9), np.linspace(0, 1, 5))
+    mesh = pybamm.UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+    mesh.detect_box_boundaries()
+    line_mesh = pybamm.SubMesh1D(np.array([0.0, 0.5, 1.0]), "cartesian")
+    field = pybamm.StateVector(
+        slice(0, 2 * mesh.npts),
+        domains={"primary": ["line"], "secondary": ["current collector"]},
+    ).with_mesh(line_mesh, secondary_mesh=mesh)
+    model = pybamm.BaseModel()
+    model._geometry = {"line": {"x": {}}, "current collector": {"y": {}, "z": {}}}
+    model.variables = {"field": field}
+    model.update_processed_variables(model.variables)
+    return pybamm.Solution(np.array([0.0, 1.0]), np.ones((2 * mesh.npts, 2)), model, {})
+
+
 def get_broken_input_model(convert_to_format=None):
     """Return the discretised model ``dv/dt = -sqrt(k) * v``.
 
@@ -635,6 +655,25 @@ def concatenated_states(states):
     if isinstance(states[0], casadi.DM | casadi.MX):
         return casadi.horzcat(*states)
     return np.hstack(states)
+
+
+def assert_sub_solutions_meet(solution):
+    """Assert each sub-solution starts at the float after the previous one ends.
+
+    Parameters
+    ----------
+    solution : :class:`pybamm.Solution`
+        The solution whose sub-solutions to check.
+    """
+    sub_solutions = [sub for sub in solution.sub_solutions if len(sub.t)]
+    for before, after in itertools.pairwise(sub_solutions):
+        end = before.t[-1]
+        np.testing.assert_array_equal(
+            after.t[0],
+            np.nextafter(end, np.inf),
+            err_msg=f"a sub-solution ends at {end!r} but the next starts at "
+            f"{after.t[0]!r}",
+        )
 
 
 POUCH_OPTIONS = {"current collector": "potential pair", "dimensionality": 2}
