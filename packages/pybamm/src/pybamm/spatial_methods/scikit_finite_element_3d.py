@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 from scipy.sparse import csc_matrix
 
@@ -10,6 +12,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
     A class which implements the steps specific to the 3D finite element method
     during discretisation using scikit-fem.
 
+    .. deprecated:: 27.1
+        Use :class:`pybamm.FiniteVolumeUnstructured` instead.
+
     Parameters
     ----------
     options : dict-like, optional
@@ -17,6 +22,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
     """
 
     def __init__(self, options=None):
+        warnings.warn(
+            "ScikitFiniteElement3D is deprecated and will be removed in a future release. "
+            "Use pybamm.FiniteVolumeUnstructured instead.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
         super().__init__(options)
         pybamm.citations.register("Gustafsson2020")
 

@@ -3,6 +3,11 @@ import pytest
 
 import pybamm
 
+# The scikit-fem classes are deprecated; these tests exercise them on purpose
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:.* is deprecated and will be removed:DeprecationWarning"
+)
+
 
 class TestScikitFEM3DFixes:
     """Guards for 3D FEM gradient calculation bug fixes."""
