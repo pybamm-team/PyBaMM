@@ -6,10 +6,18 @@ import pybamm
 from pybamm import (
     BaseModel,
     Discretisation,
+    FiniteVolumeUnstructured,
     Scalar,
-    ScikitFiniteElement3D,
     SpatialVariable,
 )
+
+
+def interpolate(nodes, values, points):
+    """Linear interpolation, falling back to the nearest cell near the walls."""
+    result = griddata(nodes, values, points, method="linear")
+    missing = np.isnan(result)
+    result[missing] = griddata(nodes, values, points[missing], method="nearest")
+    return result
 
 Lx, Ly, Lz = 1.0, 0.8, 0.6
 alpha = 0.1
@@ -47,23 +55,23 @@ geometry = {
     }
 }
 
-submesh_types = {
-    "current collector": pybamm.ScikitFemGenerator3D(geom_type="pouch", h=0.15)
-}
-var_pts = {x: None, y: None, z: None}
+# A box is meshed with hexahedra by the built-in unstructured generator
+submesh_types = {"current collector": pybamm.UnstructuredMeshGenerator()}
+var_pts = {x: 20, y: 16, z: 12}
 mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
 
-spatial_methods = {"current collector": ScikitFiniteElement3D()}
+spatial_methods = {"current collector": FiniteVolumeUnstructured()}
 disc = Discretisation(mesh, spatial_methods)
 disc.process_model(model)
 
 solver = pybamm.AlgebraicSolver()
 solution = solver.solve(model)
 
-nodes = mesh["current collector"].nodes
+# Finite volume unknowns live at the cell centroids
+nodes = mesh["current collector"].cell_centroids
 T_solution = solution.all_ys[0].flatten()
 
-print(f"Number of FEM nodes: {nodes.shape[0]}")
+print(f"Number of cells: {nodes.shape[0]}")
 print(f"Temperature range: [{T_solution.min():.2f}, {T_solution.max():.2f}]°C")
 
 Nx_vis, Ny_vis, Nz_vis = 25, 20, 15
@@ -72,9 +80,9 @@ y_grid = np.linspace(0, Ly, Ny_vis)
 z_grid = np.linspace(0, Lz, Nz_vis)
 X, Y, Z = np.meshgrid(x_grid, y_grid, z_grid, indexing="ij")
 grid_points = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
-T_interp_3d = griddata(
-    nodes, T_solution, grid_points, method="linear", fill_value=0
-).reshape((Nx_vis, Ny_vis, Nz_vis))
+T_interp_3d = interpolate(nodes, T_solution, grid_points).reshape(
+    (Nx_vis, Ny_vis, Nz_vis)
+)
 
 fig, axes = plt.subplots(1, 3, figsize=(18, 5))
 mid_y = Ny_vis // 2
@@ -134,7 +142,7 @@ scatter = ax.scatter(
 ax.set_xlabel("x [m]")
 ax.set_ylabel("y [m]")
 ax.set_zlabel("z [m]")
-ax.set_title("3D Temperature Distribution (FEM Nodes)")
+ax.set_title("3D Temperature Distribution (cell centroids)")
 fig.colorbar(scatter, ax=ax, shrink=0.5, label="Temperature [°C]")
 plt.tight_layout()
 plt.show()
@@ -159,7 +167,7 @@ x_line_points = np.column_stack(
 T_line = griddata(nodes, T_solution, x_line_points, method="linear")
 
 plt.figure(figsize=(8, 5))
-plt.plot(x_line_points[:, 0], T_line, "b-", linewidth=2, label="FEM solution")
+plt.plot(x_line_points[:, 0], T_line, "b-", linewidth=2, label="Finite volume solution")
 plt.axhline(100, color="r", linestyle="--", alpha=0.7, label="Left BC (100°C)")
 plt.axhline(0, color="g", linestyle="--", alpha=0.7, label="Right BC (0°C)")
 plt.xlabel("x [m]")

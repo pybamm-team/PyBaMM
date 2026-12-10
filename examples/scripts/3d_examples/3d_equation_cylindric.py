@@ -1,16 +1,71 @@
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import tri
+from matplotlib.collections import PolyCollection
 from scipy.interpolate import griddata
 
 import pybamm
 from pybamm import (
     BaseModel,
     Discretisation,
+    FiniteVolumeUnstructured,
     Scalar,
-    ScikitFiniteElement3D,
 )
-from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D
+
+
+def interpolate(nodes, values, points):
+    """Linear interpolation, falling back to the nearest cell near the walls."""
+    result = griddata(nodes, values, points, method="linear")
+    missing = np.isnan(result)
+    result[missing] = griddata(nodes, values, points[missing], method="nearest")
+    return result
+
+
+def annular_cylinder_mesh(r_inner, r_outer, height, n_r, n_theta, n_z):
+    """Hexahedral mesh of a hollow cylinder, with tagged boundary faces."""
+    r = np.linspace(r_inner, r_outer, n_r + 1)
+    theta = np.linspace(0, 2 * np.pi, n_theta, endpoint=False)
+    z = np.linspace(0, height, n_z + 1)
+    R, Theta, Z = np.meshgrid(r, theta, z, indexing="ij")
+    vertices = np.column_stack(
+        [(R * np.cos(Theta)).ravel(), (R * np.sin(Theta)).ravel(), Z.ravel()]
+    )
+
+    def vertex(i, j, k):
+        return (i * n_theta + j % n_theta) * (n_z + 1) + k
+
+    i, j, k = (g.ravel() for g in np.mgrid[0:n_r, 0:n_theta, 0:n_z])
+    elements = np.column_stack(
+        [
+            vertex(i, j, k),
+            vertex(i + 1, j, k),
+            vertex(i + 1, j + 1, k),
+            vertex(i, j + 1, k),
+            vertex(i, j, k + 1),
+            vertex(i + 1, j, k + 1),
+            vertex(i + 1, j + 1, k + 1),
+            vertex(i, j + 1, k + 1),
+        ]
+    )
+    submesh = pybamm.UnstructuredSubMesh(vertices, elements)
+
+    # Tag the exterior faces by position: flat ends first, then inner/outer wall
+    faces = np.arange(submesh._boundary_face_start, len(submesh.face_owner))
+    centroids = submesh.face_centroids[faces]
+    radius = np.hypot(centroids[:, 0], centroids[:, 1])
+    is_end = np.abs(submesh.face_normals[faces, 2]) > 0.5
+    is_bottom = is_end & (centroids[:, 2] < height / 2)
+    is_top = is_end & ~is_bottom
+    is_inner = ~is_end & (radius < (r_inner + r_outer) / 2)
+    is_outer = ~is_end & ~is_inner
+    submesh.boundary_faces = {
+        "r_min": faces[is_inner],
+        "r_max": faces[is_outer],
+        "z_min": faces[is_bottom],
+        "z_max": faces[is_top],
+    }
+    return submesh
+
 
 R_outer = 0.6
 R_inner = 0.1
@@ -19,11 +74,6 @@ alpha = 0.1
 
 model = BaseModel()
 
-r = pybamm.SpatialVariable("r", ["current collector"], coord_sys="cylindrical polar")
-theta = pybamm.SpatialVariable(
-    "theta", ["current collector"], coord_sys="cylindrical polar"
-)
-z = pybamm.SpatialVariable("z", ["current collector"], coord_sys="cylindrical polar")
 T = pybamm.Variable("T", domain="current collector")
 
 model.algebraic = {T: alpha * pybamm.laplacian(T)}
@@ -37,38 +87,27 @@ model.boundary_conditions = {
     }
 }
 
-geometry = {
-    "current collector": {
-        r: {"min": pybamm.Scalar(R_inner), "max": pybamm.Scalar(R_outer)},
-        z: {"min": pybamm.Scalar(0), "max": pybamm.Scalar(H)},
-    }
-}
 
-# For unstructured 3D FEM meshes, we control the density and quality using a
-# characteristic length parameter 'h'. The generator will try to create
-# tetrahedral elements with edge lengths around this value.
+# The built-in generator only meshes boxes, so build the hollow cylinder here
+# and pass the prebuilt submesh in place of a generator (and its geometry)
 submesh_types = {
-    "current collector": ScikitFemGenerator3D(geom_type="cylinder", h=0.08)
+    "current collector": annular_cylinder_mesh(
+        R_inner, R_outer, H, n_r=20, n_theta=64, n_z=20
+    )
 }
-
-# The 'var_pts' dictionary is required by the pybamm.Mesh class for validation,
-# but our ScikitFemGenerator3D completely IGNORES it. The number of points
-# is determined by the meshing algorithm based on 'h', not by 'var_pts'.
-# We pass placeholder values to satisfy the class constructor.
-# We may want to pass var_pts anyway since other domains may not be in 3D in a simulation
-var_pts = {r: None, theta: None, z: None}
-mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
-spatial_methods = {"current collector": ScikitFiniteElement3D()}
+mesh = pybamm.Mesh({}, submesh_types, {})
+spatial_methods = {"current collector": FiniteVolumeUnstructured()}
 disc = Discretisation(mesh, spatial_methods)
 disc.process_model(model)
 
 solver = pybamm.AlgebraicSolver()
 solution = solver.solve(model)
 
-nodes = mesh["current collector"].nodes
+# Finite volume unknowns live at the cell centroids
+nodes = mesh["current collector"].cell_centroids
 T_solution = solution.all_ys[0].flatten()
 
-print(f"Number of FEM nodes: {nodes.shape[0]}")
+print(f"Number of cells: {nodes.shape[0]}")
 print(f"Temperature range: [{T_solution.min():.2f}, {T_solution.max():.2f}]°C")
 
 # Create a regular grid for visualization purposes.
@@ -82,11 +121,11 @@ X_grid = R_grid * np.cos(Theta_grid)
 Y_grid = R_grid * np.sin(Theta_grid)
 grid_points = np.column_stack([X_grid.ravel(), Y_grid.ravel(), Z_grid.ravel()])
 
-# Interpolate the unstructured FEM solution onto the regular visualization grid.
+# Interpolate the cell-centred solution onto the regular visualization grid.
 # This can sometimes make the plot look "lumpy" if the mesh is coarse.
-T_interpolated = griddata(
-    nodes, T_solution, grid_points, method="linear", fill_value=np.nan
-).reshape((Nr_vis, Ntheta_vis, Nz_vis))
+T_interpolated = interpolate(nodes, T_solution, grid_points).reshape(
+    (Nr_vis, Ntheta_vis, Nz_vis)
+)
 
 # Create the 4-panel plot
 fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 12))
@@ -116,18 +155,26 @@ ax2.set_title("T(r,z) at θ=0 (Interpolated)")
 ax2.set_aspect("equal")
 fig.colorbar(pcm2, ax=ax2)
 
-# Plot 3: Direct FEM solution plot at mid-height (no interpolation)
-unique_z_coords = np.unique(nodes[:, 2])
-mid_plane_z = unique_z_coords[np.argmin(np.abs(unique_z_coords - H / 2))]
+# Plot 3: Cell values on the layer closest to mid-height (no interpolation)
+# Cell centroids lie on layers in z; take the layer closest to mid-height
+mid_plane_z = nodes[np.argmin(np.abs(nodes[:, 2] - H / 2)), 2]
 print(
-    f"\nPlotting direct FEM solution on the mesh plane closest to mid-height (z={mid_plane_z:.3f}m)."
+    f"\nPlotting cell values on the mesh layer closest to mid-height (z={mid_plane_z:.3f}m)."
 )
 
-z_mid_indices = nodes[:, 2] == mid_plane_z
+z_mid_indices = np.isclose(nodes[:, 2], mid_plane_z)
 z_mid_nodes = nodes[z_mid_indices]
 T_mid = T_solution[z_mid_indices]
 
 triang = tri.Triangulation(z_mid_nodes[:, 0], z_mid_nodes[:, 1])
+# Hide the triangles that span the hollow core
+triang.set_mask(
+    np.hypot(
+        z_mid_nodes[triang.triangles, 0].mean(axis=1),
+        z_mid_nodes[triang.triangles, 1].mean(axis=1),
+    )
+    < R_inner
+)
 pcm3 = ax3.tricontourf(triang, T_mid, levels=20, cmap="viridis")
 ax3.plot(
     R_outer * np.cos(np.linspace(0, 2 * np.pi, 100)),
@@ -141,7 +188,7 @@ ax3.plot(
 )
 ax3.set_xlabel("x [m]")
 ax3.set_ylabel("y [m]")
-ax3.set_title("FEM Solution at Mid-Height (Direct)")
+ax3.set_title("Cell Values at Mid-Height (Direct)")
 ax3.set_aspect("equal")
 fig.colorbar(pcm3, ax=ax3, label="Temperature [°C]")
 
@@ -151,7 +198,7 @@ radial_points = np.column_stack(
     [r_line, np.zeros_like(r_line), np.full_like(r_line, H / 2)]
 )
 T_radial = griddata(nodes, T_solution, radial_points, method="linear")
-ax4.plot(r_line, T_radial, "b-", linewidth=3, label="FEM solution")
+ax4.plot(r_line, T_radial, "b-", linewidth=3, label="Finite volume solution")
 A = -100 / np.log(R_outer / R_inner)
 B = 100 - A * np.log(R_inner)
 T_analytical = A * np.log(r_line) + B
@@ -168,9 +215,16 @@ plt.show()
 # Mesh Visualisation
 print("\nGenerating mesh visualization...")
 fig_mesh, ax_mesh = plt.subplots(figsize=(8, 8))
-ax_mesh.triplot(triang, "k-", lw=0.5, alpha=0.7)
+# Outline each cell of the mid-height layer by its bottom face
+cell_vertices = mesh["current collector"].vertices
+mid_cells = mesh["current collector"].elements[z_mid_indices][:, :4]
+ax_mesh.add_collection(
+    PolyCollection(
+        cell_vertices[mid_cells][:, :, :2], facecolor="none", edgecolor="k", lw=0.5
+    )
+)
 ax_mesh.plot(z_mid_nodes[:, 0], z_mid_nodes[:, 1], "o", markersize=2, color="blue")
-ax_mesh.set_title(f"FEM Mesh Visualization (Slice at z={mid_plane_z:.3f}m)")
+ax_mesh.set_title(f"Mesh Visualization (Cell layer at z={mid_plane_z:.3f}m)")
 ax_mesh.set_xlabel("x [m]")
 ax_mesh.set_ylabel("y [m]")
 ax_mesh.set_aspect("equal")
@@ -192,9 +246,9 @@ mid_idx = find_closest_node(mid_point, nodes)
 print("\n" + "=" * 50)
 print("STEADY-STATE HEAT DISTRIBUTION ANALYSIS")
 print("=" * 50)
-print(f"FEM Inner surface temperature: {T_solution[inner_idx]:.2f}°C")
-print(f"FEM Outer surface temperature: {T_solution[outer_idx]:.2f}°C")
-print(f"FEM Mid-radius temperature: {T_solution[mid_idx]:.2f}°C")
+print(f"Inner surface temperature: {T_solution[inner_idx]:.2f}°C")
+print(f"Outer surface temperature: {T_solution[outer_idx]:.2f}°C")
+print(f"Mid-radius temperature: {T_solution[mid_idx]:.2f}°C")
 T_mid_analytical = A * np.log((R_inner + R_outer) / 2) + B
 print(f"Analytical mid-radius temperature: {T_mid_analytical:.2f}°C")
 error = abs(T_solution[mid_idx] - T_mid_analytical)
