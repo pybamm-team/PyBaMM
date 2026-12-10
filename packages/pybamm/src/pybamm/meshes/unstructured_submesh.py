@@ -79,6 +79,10 @@ class UnstructuredSubMesh(SubMesh):
         If ``None``, columns are ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D.
     """
 
+    # None until contains_points fills it; class-level so meshes unpickled from
+    # older versions get it too
+    _cached_boundary_loops: list | None = None
+
     def __init__(
         self,
         vertices,
@@ -107,27 +111,20 @@ class UnstructuredSubMesh(SubMesh):
                 f"Unsupported: {verts_per_cell} vertices per cell in {self.dimension}D"
             )
 
-        cell_centroids, cell_volumes = self._compute_cell_geometry()
-        self.cell_centroids = cell_centroids
-        self.cell_volumes = cell_volumes
-
-        faces, face_owner, face_neighbor, n_internal_faces, n_boundary_faces = (
-            self._build_face_connectivity()
+        self.cell_centroids, self.cell_volumes = self._compute_cell_geometry()
+        (
+            self.faces,
+            self.face_owner,
+            self.face_neighbor,
+            self.n_internal_faces,
+            self._n_boundary_faces,
+        ) = self._build_face_connectivity()
+        self._boundary_face_start = self.n_internal_faces
+        self.face_centroids, self.face_areas, self.face_normals = (
+            self._compute_face_geometry()
         )
-        self.faces = faces
-        self.face_owner = face_owner
-        self.face_neighbor = face_neighbor
-        self.n_internal_faces = n_internal_faces
-        self._n_boundary_faces = n_boundary_faces
-        self._boundary_face_start = n_internal_faces
-
-        face_centroids, face_areas, face_normals = self._compute_face_geometry()
-        self.face_centroids = face_centroids
-        self.face_areas = face_areas
-        self.face_normals = face_normals
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
-        self._cached_boundary_loops: list | None = None
         if axis_names is None:
             axis_names = ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
         if len(axis_names) != self.dimension:
@@ -219,6 +216,15 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_cell_geometry(self):
+        """
+        Compute each cell's centroid and area (2D) or volume (3D).
+
+        Returns
+        -------
+        tuple
+            ``(cell_centroids, cell_volumes)``, of shapes ``(n_cells, d)`` and
+            ``(n_cells,)``.
+        """
         # Contiguous (n_cells, d) array per local vertex
         verts = [
             self.vertices[self.elements[:, i]] for i in range(self.elements.shape[1])
@@ -286,7 +292,18 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _build_face_connectivity(self):
-        """Extract faces, identify internal / boundary, record owner-neighbor."""
+        """
+        Extract the faces, split them into internal and boundary faces, and return
+        each face's owner and neighbour cells.
+
+        Returns
+        -------
+        tuple
+            ``(faces, face_owner, face_neighbor, n_internal_faces,
+            n_boundary_faces)``: the face vertex indices, internal faces first; the
+            owner cell of every face; the neighbour cell of each internal face; and
+            the internal and boundary face counts.
+        """
         if self.element_type == ElementType.HEXAHEDRON:
             n_verts_per_face = 4
         else:
@@ -370,6 +387,16 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_face_geometry(self):
+        """
+        Compute each face's centroid, length (2D) or area (3D), and unit normal
+        pointing out of its owner cell.
+
+        Returns
+        -------
+        tuple
+            ``(face_centroids, face_areas, face_normals)``, of shapes
+            ``(n_faces, d)``, ``(n_faces,)`` and ``(n_faces, d)``.
+        """
         # Contiguous (n_faces, d) array per local vertex
         face_verts = [
             self.vertices[self.faces[:, i]] for i in range(self.faces.shape[1])

@@ -68,6 +68,13 @@ class SubMesh1D(SubMesh):
             # tabs have already been calculated by a serialised model
             self.tabs = tabs
 
+    def __setstate__(self, state: dict) -> None:
+        # Pickles from before length and min were properties store them unprefixed
+        state = dict(state)
+        state.setdefault("_length", state.pop("length", None))
+        state.setdefault("_min", state.pop("min", None))
+        self.__dict__.update(state)
+
     @property
     def length(self) -> pybamm.Symbol | float:
         """

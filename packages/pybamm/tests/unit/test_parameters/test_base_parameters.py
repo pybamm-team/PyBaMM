@@ -2,6 +2,8 @@
 Tests for the base_parameters.py
 """
 
+import pickle
+
 import pytest
 
 import pybamm
@@ -52,3 +54,20 @@ class TestBaseParameters:
         assert not hasattr(param, "domain")
         with pytest.raises(AttributeError, match=r"LithiumIonParameters has no domain"):
             param.domain
+
+    def test_unpickles_options_stored_before_it_was_an_attribute(self):
+        class EarlierPickle:
+            def __init__(self, cls, state):
+                self.cls, self.state = cls, state
+
+            def __reduce__(self):
+                return object.__new__, (self.cls,), self.state
+
+        param = pybamm.LithiumIonParameters()
+        for group in [param, param.n.prim, param.geo]:
+            # Earlier versions stored options behind a property, as _options
+            state = dict(vars(group))
+            state["_options"] = state.pop("options")
+            loaded = pickle.loads(pickle.dumps(EarlierPickle(type(group), state)))
+            assert loaded.options == group.options
+            assert "_options" not in vars(loaded)

@@ -58,6 +58,13 @@ class BaseParameters:
             value.print_name = print_name
         super().__setattr__(name, value)
 
+    def __setstate__(self, state: dict) -> None:
+        # Pickles from before options became a plain attribute store it as _options
+        state = dict(state)
+        if "_options" in state:
+            state.setdefault("options", state.pop("_options"))
+        self.__dict__.update(state)
+
     @staticmethod
     def _as_options(extra_options):
         """
