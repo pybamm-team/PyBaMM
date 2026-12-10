@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 from scipy.sparse import csc_matrix
 
 import pybamm
@@ -38,6 +39,14 @@ class EISSimulation(BaseSimulation):
     ``"Positive electrode impedance [Ohm]"`` and
     ``"Negative electrode impedance [Ohm]"``, alongside ``solution.impedance``.
     """
+
+    # None until solve sets them; class-level so simulations unpickled from older
+    # versions get them too. The cached matrices belong to _matrix_model.
+    solve_time: float | None = None
+    _matrix_model: pybamm.BaseModel | None = None
+    _input_names: list[str] | None = None
+    _cached_M: csc_matrix | None = None
+    _cached_b: npt.NDArray[np.float64] | None = None
 
     def __init__(
         self,
@@ -136,7 +145,7 @@ class EISSimulation(BaseSimulation):
         return components
 
     def _build_matrix_problem(self, inputs_dict=None):
-        """Build the mass matrix, Jacobian, and forcing vector.
+        """Build the mass matrix, Jacobian, forcing vector and output Jacobian.
 
         The mass matrix ``M`` and forcing vector ``b`` are cached after the
         first call because they do not depend on the operating point.  Only
@@ -156,6 +165,9 @@ class EISSimulation(BaseSimulation):
             Negated Jacobian in CSC format (pre-negated for the solve loop).
         b : np.ndarray
             Forcing vector with unit perturbation on the current variable.
+        output_jacobian : scipy.sparse matrix
+            Jacobian of the component potentials and the current with respect to
+            the states.
         """
         model = self._built_model
         potentials = [
@@ -165,7 +177,7 @@ class EISSimulation(BaseSimulation):
             *potentials, model.get_processed_variable("Current [A]")
         )
         # Input names, state ordering and matrices are fixed until the model is rebuilt
-        if getattr(self, "_matrix_model", None) is not model:
+        if self._matrix_model is not model:
             # Compile against only the inputs the compiled functions read, so
             # inputs used elsewhere (e.g. other output variables) never shift them
             unpacker = pybamm.SymbolUnpacker(pybamm.InputParameter)
@@ -182,10 +194,10 @@ class EISSimulation(BaseSimulation):
             indices = {
                 var.name: slices[0].start for var, slices in model.y_slices.items()
             }
-            self._current_index = indices["Current variable [A]"]
             self._cached_M = csc_matrix(model.mass_matrix.entries)
-            self._cached_b = np.zeros(model.len_rhs_and_alg)
-            self._cached_b[self._current_index] = -1
+            cached_b = np.zeros(model.len_rhs_and_alg)
+            cached_b[indices["Current variable [A]"]] = -1
+            self._cached_b = cached_b
             self._matrix_model = model
         inputs = pybamm.ParameterValues.check_parameter_values(inputs_dict or {})
         missing = [name for name in self._input_names if inputs.get(name) is None]
@@ -214,7 +226,7 @@ class EISSimulation(BaseSimulation):
                 ("eis outputs", outputs.id),
                 lambda: lowering.function(outputs, "eis_outputs"),
             )
-            self._output_jacobian = output_function.jacobian("y")(
+            output_jacobian = output_function.jacobian("y")(
                 0.0, np.ravel(y0), eval_inputs
             )
         else:
@@ -222,7 +234,7 @@ class EISSimulation(BaseSimulation):
 
             y = MX.sym("y", y0.size)
             output_expression = outputs.to_casadi(t=0, y=y, inputs=inputs_dict)
-            self._output_jacobian = Function(
+            output_jacobian = Function(
                 "eis_outputs", [y], [jacobian(output_expression, y)]
             )(y0).sparse()
         J = model.jac_rhs_algebraic_eval(0, y0, eval_inputs)
@@ -230,9 +242,9 @@ class EISSimulation(BaseSimulation):
             J = J.sparse()
         neg_J = -csc_matrix(J)
 
-        return self._cached_M, neg_J, self._cached_b
+        return self._cached_M, neg_J, self._cached_b, output_jacobian
 
-    def _calculate_impedance(self, frequency, M, neg_J, b):
+    def _calculate_impedance(self, frequency, M, neg_J, b, output_jacobian):
         """Calculate impedance at a single frequency.
 
         Parameters
@@ -245,6 +257,9 @@ class EISSimulation(BaseSimulation):
             Negated Jacobian.
         b : np.ndarray
             Forcing vector.
+        output_jacobian : scipy.sparse matrix
+            Jacobian of the component potentials and the current with respect to
+            the states.
 
         Returns
         -------
@@ -256,7 +271,7 @@ class EISSimulation(BaseSimulation):
 
         A = (1.0j * 2 * np.pi * frequency) * M + neg_J
         x = spsolve(A, b)
-        *potentials, current = self._output_jacobian @ x
+        *potentials, current = output_jacobian @ x
         return -np.asarray(potentials) / current
 
     # EIS solves in the frequency domain, so it takes frequencies, not t_eval
@@ -288,9 +303,14 @@ class EISSimulation(BaseSimulation):
 
         self.build(initial_soc=initial_soc, inputs=inputs)
 
-        M, neg_J, b = self._build_matrix_problem(inputs_dict=inputs)
+        M, neg_J, b, output_jacobian = self._build_matrix_problem(inputs_dict=inputs)
 
-        zs = np.array([self._calculate_impedance(f, M, neg_J, b) for f in frequencies])
+        zs = np.array(
+            [
+                self._calculate_impedance(f, M, neg_J, b, output_jacobian)
+                for f in frequencies
+            ]
+        )
         impedance = zs[:, 0]
 
         components = {}

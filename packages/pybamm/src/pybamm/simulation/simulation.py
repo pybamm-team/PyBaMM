@@ -109,6 +109,7 @@ class Simulation(BaseSimulation):
         self._built_experiment_solver = None
         self.steps_to_built_models = None
         self.steps_to_built_solvers = None
+        self.experiment_unique_steps_to_model = None
         self.model_state_mappers = {}
         self._compiled_model_state_mappers = {}
         self._experiment_model_mode = self._normalise_experiment_model_mode(
