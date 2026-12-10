@@ -12,8 +12,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use pybamm_core::{
-    Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, InterpolantData,
-    NdInterpolantData, Node, NodeId, ParamIdx, ParamRegistry, ReadExtents, Shape, validate,
+    Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, ExprInterpolantData,
+    InputInterpolantData, InterpolantData, NdInterpolantData, Node, NodeId, Ordinate, ParamIdx,
+    ParamRegistry, ReadExtents, Shape, infer_sizes, validate,
 };
 
 use crate::arrays;
@@ -206,6 +207,47 @@ impl ExprGraph {
         check_read_extents(dag, method, y, y_dot, inputs)?;
         Ok(CompiledExpr::new(dag))
     }
+
+    /// Where each element of `values` reads from, if it concatenates scalar input parameters
+    /// and constants.
+    fn ordinates(&self, values: NodeId) -> Option<Vec<Ordinate>> {
+        let Node::Concat(children) = &self.arena[values] else {
+            return None;
+        };
+        children
+            .iter()
+            .map(|&id| match self.arena[id] {
+                Node::InputParameter {
+                    index,
+                    offset,
+                    width: 1,
+                    ..
+                } => Some(Ordinate::Input { index, offset }),
+                Node::Scalar(value) => Some(Ordinate::Constant(value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Refuse `values` unless it is supported and holds one element per knot.
+    fn check_ordinate_width(&self, values: NodeId, n_knots: usize) -> PyResult<()> {
+        self.check_supported([values])?;
+        let order = self.arena.topological_order_of([values]);
+        let width = infer_sizes(&self.arena, &order)[values.index()];
+        if width != n_knots {
+            return Err(PyValueError::new_err(format!(
+                "interpolant_1d_linear: y_data has width {width}; expected {n_knots}, one per knot"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A linear interpolant's ordinates: numbers, or one expression with an element per knot.
+#[derive(FromPyObject)]
+enum LinearOrdinates<'py> {
+    Fixed(Vec<f64>),
+    Expr(Bound<'py, Expr>),
 }
 
 /// Every node id of `arena`, in allocation order.
@@ -416,19 +458,65 @@ impl ExprGraph {
         Self::alloc_unary(slf, py, a, Node::MinReduce)
     }
 
+    /// Build a 1D linear interpolant over `x_data`.
+    ///
+    /// `y_data` holds its ordinates: numbers, or one expression with an element per knot. A
+    /// concatenation of scalar input parameters and constants is read in place, the parameters
+    /// in any registration order, and constants alone make the fixed table; any other expression
+    /// is evaluated as the table's values.
     fn interpolant_1d_linear(
         slf: Py<Self>,
         py: Python<'_>,
         x_data: Vec<f64>,
-        y_data: Vec<f64>,
+        y_data: LinearOrdinates<'_>,
         child: &Expr,
     ) -> PyResult<Expr> {
         let child_id = child.node_id_in(&slf)?;
-        let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
-        let node = Node::Interpolant1DLinear {
-            data: Box::new(data),
-            child: child_id,
+        let values = match y_data {
+            LinearOrdinates::Fixed(y_data) => {
+                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                let node = Node::Interpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                };
+                return Self::alloc(slf, py, node);
+            },
+            LinearOrdinates::Expr(values) => values.get().node_id_in(&slf)?,
         };
+        let graph = Self::borrow_graph(&slf, py)?;
+        graph.check_ordinate_width(values, x_data.len())?;
+        let node = if let Some(ordinates) = graph.ordinates(values) {
+            let constants: Option<Vec<f64>> = ordinates
+                .iter()
+                .map(|ordinate| match *ordinate {
+                    Ordinate::Constant(value) => Some(value),
+                    Ordinate::Input { .. } => None,
+                })
+                .collect();
+            if let Some(y_data) = constants {
+                // No inputs to read: the fixed table of the same values.
+                let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
+                Node::Interpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                }
+            } else {
+                let data =
+                    InputInterpolantData::try_new(x_data, ordinates).map_err(core_err_to_py)?;
+                Node::InputInterpolant1DLinear {
+                    data: Box::new(data),
+                    child: child_id,
+                }
+            }
+        } else {
+            let data = ExprInterpolantData::try_new(x_data).map_err(core_err_to_py)?;
+            Node::ExprInterpolant1DLinear {
+                data: Box::new(data),
+                values,
+                child: child_id,
+            }
+        };
+        drop(graph);
         Self::alloc(slf, py, node)
     }
 

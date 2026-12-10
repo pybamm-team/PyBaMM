@@ -249,15 +249,15 @@ class FunctionParameter(pybamm.Symbol):
         else:
             return sympy.Symbol(self.name)
 
-    # inputs -> children + input_names; diff_variable -> a trailing child (flagged
-    # by has_diff_variable); post_processor is a non-serialisable transient callable.
+    # inputs -> children + input_names; diff_variable, post_processor -> trailing
+    # children flagged by has_diff_variable / has_post_processor.
     _serialise_derived_params = frozenset({"inputs", "diff_variable", "post_processor"})
 
     def to_json(self):
         children = list(self._children)
         if self.diff_variable is not None:
-            children = [*children, self.diff_variable]
-        return {
+            children.append(self.diff_variable)
+        node = {
             "name": self.name,
             "domains": self.domains,
             "input_names": list(self.input_names),
@@ -265,6 +265,10 @@ class FunctionParameter(pybamm.Symbol):
             "has_diff_variable": self.diff_variable is not None,
             "children": children,
         }
+        if self.post_processor is not None:
+            children.append(self.post_processor)
+            node["has_post_processor"] = True
+        return node
 
     @classmethod
     def _from_json(cls, snippet):
@@ -274,8 +278,11 @@ class FunctionParameter(pybamm.Symbol):
             names = snippet["input_names"]
             children = snippet["children"]
             inputs = {names[i]: children[i] for i in range(len(names))}
-            n = len(names)
-            diff_variable = children[n] if snippet["has_diff_variable"] else None
+            extra = iter(children[len(names) :])
+            diff_variable = next(extra) if snippet["has_diff_variable"] else None
+            post_processor = (
+                next(extra) if snippet.get("has_post_processor", False) else None
+            )
             print_name = snippet["print_name"]
         else:
             # Legacy compact shape: inputs is a name->node dict and diff_variable a
@@ -286,6 +293,7 @@ class FunctionParameter(pybamm.Symbol):
             diff_variable = snippet.get("diff_variable")
             if diff_variable is not None:
                 diff_variable = decode(diff_variable)
+            post_processor = None
             # Legacy reused the parameter name as print_name to avoid leaking the
             # serialiser frame name into displays.
             print_name = snippet["name"]
@@ -294,4 +302,5 @@ class FunctionParameter(pybamm.Symbol):
             inputs,
             diff_variable=diff_variable,
             print_name=print_name,
+            post_processor=post_processor,
         )

@@ -54,7 +54,7 @@ Changelog = "https://github.com/pybamm-team/PyBaMM/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # For example notebooks and scripts, which read data with pandas
-examples = ["jupyter", "pandas>=1.5.0"]
+examples = ["jupyter", "pandas>=3.1.2"]
 plot = [
     # Note: matplotlib is loaded for debug plots, but to ensure PyBaMM runs
     # on systems without an attached display, it should never be imported
@@ -160,7 +160,7 @@ DFN = "pybamm.models.full_battery_models.lithium_ion.dfn:DFN"
 SPMe = "pybamm.models.full_battery_models.lithium_ion.spme:SPMe"
 MPM = "pybamm.models.full_battery_models.lithium_ion.mpm:MPM"
 MSMR = "pybamm.models.full_battery_models.lithium_ion.msmr:MSMR"
-NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobian:NewmanTobias"
+NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobias:NewmanTobias"
 Yang2017 = "pybamm.models.full_battery_models.lithium_ion.Yang2017:Yang2017"
 
 [tool.hatch]
