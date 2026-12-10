@@ -2762,17 +2762,14 @@ class TestProcessModelConcatenationZStack:
         "lid": (0, 3, 1, 2),
     }
 
-    @staticmethod
-    def _stack_interface_gradients(mesh, disc, reverse_bucket=False):
-        """Internal gradients on the faces shared by ``a`` and ``b`` in the
-        ``_LID_BOXES`` geometry for a random state, as two
+    @classmethod
+    def _stack_interface_gradients(cls, mesh, disc, names, reverse_bucket=False):
+        """Internal gradients on the faces shared by ``a`` and ``b`` for a
+        random state over the ``names`` domains, as two
         ``{face height: value}`` dicts (``a`` side, ``b`` side)."""
         if reverse_bucket:
             mesh["b"].boundary_faces["left"] = mesh["b"].boundary_faces["left"][::-1]
-        names = list(TestProcessModelConcatenationZStack._LID_BOXES)
-        TestProcessModelConcatenationZStack._child_laplacian_residual(
-            mesh, disc, names, 3
-        )
+        cls._child_laplacian_residual(mesh, disc, names, 3)
         y = np.random.default_rng(0).random(sum(mesh[name].npts for name in names))
         gradients = []
         for name, side in (("a", "right"), ("b", "left")):
@@ -2788,7 +2785,9 @@ class TestProcessModelConcatenationZStack:
         stack interface next to graph interfaces see the same d/dx (the
         outward fluxes are opposite), face by face."""
         mesh, disc = self._box_discretisation(self._LID_BOXES, element_type)
-        from_a, from_b = self._stack_interface_gradients(mesh, disc)
+        from_a, from_b = self._stack_interface_gradients(
+            mesh, disc, list(self._LID_BOXES)
+        )
         assert from_a.keys() == from_b.keys()
         for height, value in from_a.items():
             assert value == pytest.approx(from_b[height], rel=1e-10)
@@ -2799,12 +2798,66 @@ class TestProcessModelConcatenationZStack:
         mesh, disc = self._box_discretisation(self._LID_BOXES)
         bucket = mesh["b"].boundary_faces["left"][::-1].copy()
         from_a, from_b = self._stack_interface_gradients(
-            mesh, disc, reverse_bucket=True
+            mesh, disc, list(self._LID_BOXES), reverse_bucket=True
         )
         np.testing.assert_array_equal(mesh["b"].boundary_faces["left"], bucket)
         assert len(set(from_a.values())) > 1
         for height, value in from_a.items():
             assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_plain_stack_interface_gradient_follows_bucket_order(self):
+        """Two x-stacked domains with no other interface: a reordered side
+        bucket still gets each face's own gradient."""
+        boxes = {"a": (0, 1, 0, 1), "b": (1, 2, 0, 1)}
+        mesh, disc = self._box_discretisation(boxes, "triangle")
+        assert not any(tag.startswith("iface_") for tag in mesh["b"].boundary_faces)
+        from_a, from_b = self._stack_interface_gradients(
+            mesh, disc, list(boxes), reverse_bucket=True
+        )
+        assert len(set(from_a.values())) > 1
+        for height, value in from_a.items():
+            assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_stack_interface_gradient_permuted_per_auxiliary_point(self):
+        """With a secondary domain the internal gradient holds one block per
+        secondary point, and each block follows the bucket order."""
+        left = _make_2d_mesh(1, 3, x_range=(0, 0.5))
+        right = _make_2d_mesh(1, 3, x_range=(0.5, 1))
+        pybamm.compute_interface_data(left, right, left_name="a", right_name="b")
+        method = FiniteVolumeUnstructured()
+        method._mesh = _MeshMap(
+            {
+                ("a",): left,
+                ("b",): right,
+                ("layers",): pybamm.SubMesh1D(np.linspace(0, 1, 3), "cartesian"),
+            }
+        )
+        n_layers = method.mesh["layers"].npts
+        children = [
+            pybamm.Variable(
+                f"u_{name}", domain=name, auxiliary_domains={"secondary": "layers"}
+            )
+            for name in ("a", "b")
+        ]
+        sizes = [left.npts * n_layers, right.npts * n_layers]
+
+        class Disc:
+            def process_symbol(self, child):
+                start = 0 if child is children[0] else sizes[0]
+                size = sizes[children.index(child)]
+                return pybamm.StateVector(
+                    slice(start, start + size), domains=child.domains
+                )
+
+        def interface_gradient():
+            bcs = method.set_internal_bcs_for_concat(Disc(), None, children, {})
+            y = np.random.default_rng(0).random(sum(sizes))
+            return bcs[children[1]]["left"][0].evaluate(y=y).reshape(n_layers, -1)
+
+        ordered = interface_gradient()
+        assert len(np.unique(np.round(ordered, 10))) == ordered.size
+        right.boundary_faces["left"] = right.boundary_faces["left"][::-1]
+        np.testing.assert_allclose(interface_gradient(), ordered[:, ::-1])
 
     @pytest.mark.parametrize("element_type", ["quad", "triangle"])
     def test_partial_stack_keeps_outer_bcs_on_graph_path(self, element_type):
