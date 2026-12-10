@@ -1509,7 +1509,7 @@ class TestSimulation:
             )
             t_eval = None if experiment else [0, 60]
             solution = sim.solve(t_eval, initial_soc=initial_soc)
-            np.testing.assert_allclose(solution["SoC"].entries[0], expected)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
 
     def test_initial_soc_equivalent_circuit_resolve(self):
         model = pybamm.equivalent_circuit.Thevenin()
@@ -1532,7 +1532,7 @@ class TestSimulation:
                 initial_soc, parameter_values, inplace=False, inputs=inputs
             )["Initial SoC"]
             solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
-            np.testing.assert_allclose(solution["SoC"].entries[0], expected)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
 
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
