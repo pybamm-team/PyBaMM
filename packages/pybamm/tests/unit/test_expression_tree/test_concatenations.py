@@ -256,6 +256,22 @@ class TestConcatenations:
         with pytest.raises(ValueError, match=r"Concatenation and children must have"):
             conc.create_slices(None)
 
+    def test_flux_concatenation(self):
+        mesh = get_mesh_for_testing()
+        whole_cell = ["negative electrode", "separator", "positive electrode"]
+        fluxes = [
+            pybamm.grad(pybamm.Variable(domain, domain=domain)) for domain in whole_cell
+        ]
+        flux = pybamm.FluxConcatenation(fluxes, mesh)
+        # neighbouring domains share the edge between them
+        number_of_edges = sum(mesh[domain].npts for domain in whole_cell) + 1
+        assert flux.evaluate_for_shape().shape == (number_of_edges, 1)
+        assert flux.evaluates_on_edges("primary")
+
+        flux = flux._replace(secondary_dimensions_npts=2)
+        with pytest.raises(ValueError, match=r"Concatenation and children must have"):
+            flux.create_slices(fluxes[0])
+
     def test_concatenation_orphans(self):
         a = pybamm.Variable("a", domain=["negative electrode"])
         b = pybamm.Variable("b", domain=["separator"])
