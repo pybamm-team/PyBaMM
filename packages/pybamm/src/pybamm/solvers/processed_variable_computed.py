@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
 from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
@@ -54,6 +55,20 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     _interp_args = None
     _unstructured_grid = None
 
+    # None until initialise_* sets those that the variable's shape has
+    first_dimension: str | None = None
+    second_dimension: str | None = None
+    third_dimension: str | None = None
+    first_dim_pts: npt.NDArray[np.float64] | None = None
+    second_dim_pts: npt.NDArray[np.float64] | None = None
+    third_dim_pts: npt.NDArray[np.float64] | None = None
+    r_sol: npt.NDArray[np.float64] | None = None
+    x_sol: npt.NDArray[np.float64] | None = None
+    y_sol: npt.NDArray[np.float64] | None = None
+    z_sol: npt.NDArray[np.float64] | None = None
+    R_sol: npt.NDArray[np.float64] | None = None
+    internal_boundaries: list[float] | None = None
+
     def __init__(
         self,
         base_variables,
@@ -96,6 +111,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         # initialise_* runs lazily on the first read of the data
         self._initialised = False
+        self._entries: npt.NDArray[np.float64] | None = None
         # The (values, coords) grid that initialise_* sets for interpolation
         self._interp_args = None
         self._unstructured_grid = self._resolve_unstructured_grid()

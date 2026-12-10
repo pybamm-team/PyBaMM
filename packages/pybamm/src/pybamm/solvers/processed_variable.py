@@ -1,6 +1,8 @@
 import functools
+import types
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
 from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
@@ -393,32 +395,15 @@ class ProcessedVariable(BaseProcessedVariable):
         if sensitivities is None and self.all_solution_sensitivities:
             sensitivities = self.sensitivities
 
-        def _stub_solution(self):
-            """
-            Return a lightweight object that looks like the parts of
-            `pybamm.Solution` required by ProcessedVariableComputed, but without
-            keeping the full state vector in memory.
-            """
-
-            class StubSolution:
-                def __init__(
-                    self, ts, ys, inputs, inputs_stacked, sensitivities, t_pts
-                ):
-                    self.all_ts = ts
-                    self.all_ys = ys
-                    self.all_inputs = inputs
-                    self.all_inputs_stacked = inputs_stacked
-                    self.sensitivities = sensitivities
-                    self.t = t_pts
-
-            return StubSolution(
-                self.all_ts,
-                self.all_ys,
-                self.all_inputs,
-                self.all_inputs_stacked,
-                sensitivities or {},
-                self.t_pts,
-            )
+        # The parts of a pybamm.Solution that ProcessedVariableComputed reads
+        stub_solution = types.SimpleNamespace(
+            all_ts=self.all_ts,
+            all_ys=self.all_ys,
+            all_inputs=self.all_inputs,
+            all_inputs_stacked=self.all_inputs_stacked,
+            sensitivities=sensitivities or {},
+            t=self.t_pts,
+        )
 
         if self.time_integral is None:
             # Rows as an output_variables solve returns them: before per-class reordering
@@ -437,7 +422,7 @@ class ProcessedVariable(BaseProcessedVariable):
             self.base_variables,
             self._observer.leaves,
             base_data,
-            _stub_solution(self),
+            stub_solution,
             time_integral=self.time_integral,
         )
 
@@ -510,6 +495,12 @@ class ProcessedVariable1D(ProcessedVariable):
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     """
+
+    # None until the variable is first interpolated
+    spatial_variable_names: dict[str, str | None] | None = None
+    first_dimension: str | None = None
+    first_dim_pts: npt.NDArray[np.float64] | None = None
+    internal_boundaries: list[float] | None = None
 
     def __init__(
         self,
@@ -585,6 +576,13 @@ class ProcessedVariable2D(ProcessedVariable):
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     """
+
+    # None until the variable is first interpolated
+    spatial_variable_names: dict[str, str | None] | None = None
+    first_dimension: str | None = None
+    second_dimension: str | None = None
+    first_dim_pts: npt.NDArray[np.float64] | None = None
+    second_dim_pts: npt.NDArray[np.float64] | None = None
 
     def __init__(
         self,
@@ -719,6 +717,10 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
         The solution object to be used to create the processed variables
     """
 
+    # None until the variable is first interpolated
+    y_sol: npt.NDArray[np.float64] | None = None
+    z_sol: npt.NDArray[np.float64] | None = None
+
     def __init__(
         self,
         name: str,
@@ -765,6 +767,9 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
 
 
 class ProcessedVariable2DFVM(ProcessedVariable):
+    first_dimension = "x"
+    second_dimension = "z"
+
     def __init__(
         self,
         name: str,
@@ -816,8 +821,6 @@ class ProcessedVariable2DFVM(ProcessedVariable):
             )
 
     def _interp_setup(self, entries, t):
-        self.first_dimension = "x"
-        self.second_dimension = "z"
         coords_for_interp = {
             self.first_dimension: self.first_dim_pts,
             self.second_dimension: self.second_dim_pts,
@@ -837,6 +840,9 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     Spatial interpolation uses ``scipy.interpolate.LinearNDInterpolator``
     on cell centroids; query it at arbitrary points with ``pv(t, x=, y=, z=)``.
     """
+
+    # Built on first use; class-level so variables unpickled without it get it too
+    _unstructured_grid: UnstructuredGrid | None = None
 
     def __init__(
         self,
@@ -896,7 +902,7 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
 
     def _grid(self):
         """The interpolation grid over the mesh, built on first use."""
-        if getattr(self, "_unstructured_grid", None) is None:
+        if self._unstructured_grid is None:
             self._unstructured_grid = UnstructuredGrid(self.mesh)
         return self._unstructured_grid
 
@@ -1076,6 +1082,15 @@ class ProcessedVariable3D(ProcessedVariable):
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     """
+
+    # None until the variable is first interpolated
+    spatial_variable_names: dict[str, str | None] | None = None
+    first_dimension: str | None = None
+    second_dimension: str | None = None
+    third_dimension: str | None = None
+    first_dim_pts: npt.NDArray[np.float64] | None = None
+    second_dim_pts: npt.NDArray[np.float64] | None = None
+    third_dim_pts: npt.NDArray[np.float64] | None = None
 
     def __init__(
         self,
@@ -1271,6 +1286,11 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     """
+
+    # None until the variable is first interpolated
+    x_sol: npt.NDArray[np.float64] | None = None
+    y_sol: npt.NDArray[np.float64] | None = None
+    z_sol: npt.NDArray[np.float64] | None = None
 
     def __init__(
         self,
