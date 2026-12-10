@@ -158,3 +158,30 @@ class TestFunctionParameter:
         # Test without post_processor (default)
         func_no_pp = pybamm.FunctionParameter("func2", {"var": var})
         assert func_no_pp.post_processor is None
+
+    def test_function_parameter_post_processor_in_id(self):
+        x0 = pybamm.Parameter("x0")
+        values = {"f": lambda x: x + 1, "x0": 1.0}
+        plain = pybamm.FunctionParameter("f", {"x": x0})
+        doubled = pybamm.FunctionParameter(
+            "f", {"x": x0}, post_processor=lambda f, inputs: 2 * f
+        )
+        assert plain.id != doubled.id
+
+        # a shared ParameterValues must not reuse one result for the other
+        param = pybamm.ParameterValues(values)
+        assert param.process_symbol(plain).evaluate() == pytest.approx(2)
+        assert param.process_symbol(doubled).evaluate() == pytest.approx(4)
+
+        # equal regularisers give equal ids, so identical models still match
+        def regularised(reverse=False):
+            c = pybamm.Variable("c")
+            c_max = pybamm.Parameter("c_max")
+            inputs = {"c": c, "c_max": c_max}
+            scales = [(c, c_max), (c_max - c, c_max)]
+            scales = dict(reversed(scales) if reverse else scales)
+            regulariser = pybamm.RegulariseSqrtAndPower(scales, inputs=inputs)
+            return pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        assert regularised().id == regularised().id
+        assert regularised().id == regularised(reverse=True).id

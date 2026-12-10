@@ -39,6 +39,24 @@ class RegulariseSqrtAndPower:
         self.scales = scales
         self.symbol_to_name = {symbol: name for name, symbol in inputs.items()}
 
+    # Equal by value, so that a FunctionParameter's id (which includes its
+    # post_processor) is the same for equally regularised parameters
+    def __eq__(self, other):
+        return (
+            type(other) is type(self)
+            and self.scales == other.scales
+            and self.symbol_to_name == other.symbol_to_name
+        )
+
+    def __hash__(self):
+        return hash(
+            (
+                type(self),
+                frozenset(self.scales.items()),
+                frozenset(self.symbol_to_name.items()),
+            )
+        )
+
     # Both travel in children: the input symbols, then each (symbol, scale) pair.
     _serialise_derived_params = frozenset({"scales", "inputs"})
 

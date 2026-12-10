@@ -114,7 +114,6 @@ class FunctionParameter(pybamm.Symbol):
 
     __slots__ = ("_input_names", "diff_variable", "post_processor")
     _leaf_fields = ("diff_variable",)
-    _id_excluded_fields = ("post_processor",)
 
     def __init__(
         self,
