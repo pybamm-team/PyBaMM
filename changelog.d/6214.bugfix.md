@@ -1,0 +1,1 @@
+Models saved with `Serialise.save_custom_model` keep their exchange-current density regularisation on load, and a `FunctionParameter` whose `post_processor` cannot be saved is refused instead of silently dropped. Fixes [#6212](https://github.com/pybamm-team/PyBaMM/issues/6212).
