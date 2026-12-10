@@ -664,6 +664,26 @@ class TestInterpolant:
             restored.evaluate(y=np.array([0.3])), derivative.evaluate(y=np.array([0.3]))
         )
 
+    def test_piecewise_constant_derivative_in_a_solution(self):
+        # A piecewise-constant derivative still depends on its child structurally,
+        # so the solution's time interpolation updates the state it reads
+        x = np.linspace(0.0, 1.0, 11)
+        y = np.sin(3 * x) + x
+        model = pybamm.BaseModel()
+        state = pybamm.Variable("state")
+        interp = pybamm.Interpolant(x, y, state)
+        model.rhs = {state: pybamm.Scalar(0.1)}
+        model.initial_conditions = {state: pybamm.Scalar(0.05)}
+        model.variables = {"state": state, "slope": interp.diff(state)}
+        solution = pybamm.Simulation(model).solve([0, 8])
+        t = np.array([1.0, 4.0, 7.0])
+        child = pybamm.StateVector(slice(0, 1))
+        slope = pybamm.Interpolant(x, y, child).diff(child)
+        expected = [
+            slope.evaluate(y=np.array([v])).item() for v in solution["state"](t)
+        ]
+        np.testing.assert_allclose(solution["slope"](t), expected, rtol=1e-12)
+
     def test_ecm_example_open_circuit_voltage_time_derivative(self):
         # The OCV of ECM_Example is a 1D linear interpolant of the state of
         # charge, so its time derivative must process

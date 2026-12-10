@@ -363,6 +363,10 @@ class Interpolant(pybamm.Function):
         coefficients = polynomial.c.reshape(
             polynomial.c.shape[0], polynomial.c.shape[1], -1
         )
+        if len(coefficients) == 1:
+            # A zero slope keeps a structural dependence on the child, which the
+            # segment lookup alone lacks (the observer reads its Jacobian sparsity)
+            coefficients = np.concatenate([np.zeros_like(coefficients), coefficients])
         idx = casadi.low(casadi.MX(breakpoints), child, {"lookup_mode": "binary"})
         idx = casadi.fmin(casadi.fmax(idx, 0), len(breakpoints) - 2)
         dx = child - casadi.MX(breakpoints)[idx]
