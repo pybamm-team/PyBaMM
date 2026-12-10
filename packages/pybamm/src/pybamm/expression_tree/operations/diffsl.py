@@ -1302,6 +1302,15 @@ def _interp_tensor_block(name, values, float_precision):
     return "\n".join(lines) + "\n}"
 
 
+def _refuse_symbolic_values(equation):
+    """Raise for an Interpolant whose y is a symbol, which DiffSL cannot hold."""
+    if equation.y is None:
+        raise NotImplementedError(
+            f"DiffSL export does not support Interpolant '{equation.name}', "
+            "whose y is a symbol"
+        )
+
+
 def _interpolant_data_tensors(equation, float_precision=20):
     """Constant tensors an Interpolant needs for ``interp1d``, as (name, block).
 
@@ -1311,6 +1320,7 @@ def _interpolant_data_tensors(equation, float_precision=20):
     breakpoints). Higher dimensions have no ``interp2d`` yet, so none are
     declared and the emit path raises.
     """
+    _refuse_symbolic_values(equation)
     dim = equation.dimension
     if dim == 1:
         x = np.asarray(equation.x[0]).ravel()
@@ -1347,6 +1357,7 @@ def _interpolant_to_diffeq(
     inner axis at each outer breakpoint, then linearly blend those along the
     outer axis (until DiffSL gains an ``interp2d``).
     """
+    _refuse_symbolic_values(equation)
     args = [
         _equation_to_diffeq(
             child,
