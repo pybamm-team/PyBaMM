@@ -502,6 +502,44 @@ class TestBaseModel:
         }
         assert all(isinstance(x, pybamm.InputParameter) for x in model.input_parameters)
 
+    @pytest.mark.parametrize(
+        "attribute",
+        [
+            "rhs",
+            "algebraic",
+            "initial_conditions",
+            "boundary_conditions",
+            "variables",
+            "events",
+        ],
+    )
+    def test_input_parameters_follow_reassigned_equations(self, attribute):
+        u = pybamm.Variable("u")
+
+        def equations(a):
+            return {
+                "rhs": {u: a * u},
+                "algebraic": {u: a * u},
+                "initial_conditions": {u: a},
+                "boundary_conditions": {
+                    u: {"left": (a, "Neumann"), "right": (0, "Neumann")}
+                },
+                "variables": {"a": a},
+                "events": [pybamm.Event("a", a)],
+            }[attribute]
+
+        model = pybamm.BaseModel()
+        for name in ("a", "b"):
+            setattr(model, attribute, equations(pybamm.InputParameter(name)))
+            assert [x.name for x in model.input_parameters] == [name]
+            assert [x.name for x in model.required_input_parameters] == [name]
+
+    def test_input_parameters_follow_reassigned_fixed_input_parameters(self):
+        model = pybamm.BaseModel()
+        assert model.input_parameters == []
+        model.fixed_input_parameters = {pybamm.InputParameter("a")}
+        assert [x.name for x in model.input_parameters] == ["a"]
+
     def test_update(self):
         # model
         whole_cell = ["negative electrode", "separator", "positive electrode"]
