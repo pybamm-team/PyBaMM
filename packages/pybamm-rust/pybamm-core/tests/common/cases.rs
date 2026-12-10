@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use pybamm_core::{Arena, CompiledExpr, DagRef, Node, NodeId, TypedIr};
+use pybamm_core::{Arena, CompiledExpr, DagRef, Node, NodeId, Ordinate, TypedIr};
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -37,7 +37,8 @@ pub enum Extra {
     /// `0.0`, `-0.0` and `ZeroVector` leaves, never a `Div` denominator.
     Zeros,
     /// A sparse `MatMul` of random pattern, a `Conditional` on a literal, input or (away from
-    /// the smooth mode) state-dependent selector, a 2-knot linear interpolant, and
+    /// the smooth mode) state-dependent selector, a 2-knot linear interpolant, its ordinates
+    /// fixed, other entries' values, or (with [`Extra::Inputs`]) read from the inputs, and
     /// `MaxReduce`/`MinReduce`.
     Structural,
     /// `Log` of a positive argument and `Hypot` with a literal leg; away from the smooth mode,
@@ -61,6 +62,9 @@ pub const ALL_EXTRAS: &[Extra] = &[
 /// Widths of the [`Extra::Inputs`] leaves, packed in order.
 const INPUT_WIDTHS: [usize; 3] = [1, 2, 3];
 const N_INPUTS: usize = 6;
+/// Packed offsets of the width-2 input's two values, which an input interpolant reads as its
+/// ordinates, last first.
+const INPUT_TABLE_OFFSETS: [usize; 2] = [2, 1];
 /// Literal exponents for [`Extra::Pow`]: some `simplify` lowers, some it leaves as `pow`.
 const POW_EXPONENTS: [f64; 6] = [2.0, 3.0, 4.0, -1.0, -2.0, 0.5];
 
@@ -152,6 +156,16 @@ enum ExprSpec {
     Interpolant1DLinear {
         x_data: Vec<f64>,
         y_data: Vec<f64>,
+        child: Box<Self>,
+    },
+    InputInterpolant1DLinear {
+        knots: Vec<f64>,
+        offsets: Vec<usize>,
+        child: Box<Self>,
+    },
+    ExprInterpolant1DLinear {
+        knots: Vec<f64>,
+        values: Box<Self>,
         child: Box<Self>,
     },
     SparseMatMul {
@@ -269,6 +283,40 @@ fn lower_expr(arena: &mut Arena, spec: &ExprSpec) -> NodeId {
                     pybamm_core::InterpolantData::try_new(x_data.clone(), y_data.clone())
                         .expect("valid interpolant"),
                 ),
+                child,
+            })
+        },
+        // No case seeds parameters or builds a `ParamRegistry`, so this placeholder index is
+        // never read.
+        ExprSpec::InputInterpolant1DLinear {
+            knots,
+            offsets,
+            child,
+        } => {
+            let child = lower_expr(arena, child);
+            let ordinates = offsets
+                .iter()
+                .map(|&offset| Ordinate::Input { index: 0, offset })
+                .collect();
+            arena.alloc(Node::InputInterpolant1DLinear {
+                data: Box::new(
+                    pybamm_core::InputInterpolantData::try_new(knots.clone(), ordinates)
+                        .expect("valid interpolant"),
+                ),
+                child,
+            })
+        },
+        ExprSpec::ExprInterpolant1DLinear {
+            knots,
+            values,
+            child,
+        } => {
+            let values = lower_expr(arena, values);
+            let child = lower_expr(arena, child);
+            let data = pybamm_core::ExprInterpolantData::try_new(knots.clone());
+            arena.alloc(Node::ExprInterpolant1DLinear {
+                data: Box::new(data.expect("valid interpolant")),
+                values,
                 child,
             })
         },
@@ -780,13 +828,41 @@ fn structural_entry(
                 f64::from(next_byte() % 5) - 2.0,
                 f64::from(next_byte() % 5) - 2.0,
             );
-            Some(TypedEntry {
-                spec: ExprSpec::Interpolant1DLinear {
-                    x_data: vec![x0, x0 + 1.5],
+            let (knots, len) = (vec![x0, x0 + 1.5], child.len);
+            let child = Box::new(child.spec.clone());
+            let choice = next_byte() % 3;
+            let spec = if choice == 0 && extras.contains(&Extra::Inputs) {
+                ExprSpec::InputInterpolant1DLinear {
+                    knots,
+                    offsets: INPUT_TABLE_OFFSETS.to_vec(),
+                    child,
+                }
+            } else if choice == 1 {
+                // The first element of two more entries, so the values may be any expression.
+                let first_element = |entry: &TypedEntry| ExprSpec::Index {
+                    child: Box::new(entry.spec.clone()),
+                    start: 0,
+                    end: 1,
+                };
+                let (first, second) = (pick(pool, next_byte()), pick(pool, next_byte()));
+                ExprSpec::ExprInterpolant1DLinear {
+                    knots,
+                    values: Box::new(ExprSpec::Concat(vec![
+                        first_element(first),
+                        first_element(second),
+                    ])),
+                    child,
+                }
+            } else {
+                ExprSpec::Interpolant1DLinear {
+                    x_data: knots,
                     y_data: vec![y0, y1],
-                    child: Box::new(child.spec.clone()),
-                },
-                len: child.len,
+                    child,
+                }
+            };
+            Some(TypedEntry {
+                spec,
+                len,
                 class: ValueClass::AnyFinite,
             })
         },

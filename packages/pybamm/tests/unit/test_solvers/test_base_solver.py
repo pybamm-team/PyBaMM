@@ -869,6 +869,70 @@ class TestBaseSolver:
         np.testing.assert_array_equal(stacked.full(), expected.full())
         assert pybamm.solvers.base_solver.stack_inputs({}).shape == (0, 1)
 
+    @pytest.mark.parametrize("convert_to_format", ["rust", "casadi"])
+    def test_shared_time_switches_set_up_as_a_full_traversal_does(
+        self, monkeypatch, convert_to_format
+    ):
+        full_pre_order = pybamm.Symbol.pre_order
+
+        def solve(every_occurrence):
+            model = pybamm.BaseModel()
+            u = pybamm.Variable("u")
+            # Each switch recurs: an input-set step, a fixed step and a period
+            step = pybamm.t > pybamm.InputParameter("t_switch")
+            fixed = pybamm.t > 0.5
+            wave = pybamm.t % pybamm.InputParameter("period")
+            model.rhs = {u: -u * (1 + step + fixed + wave) + step * fixed + wave}
+            model.initial_conditions = {u: 1}
+            model.variables = {"u": u}
+            model.convert_to_format = convert_to_format
+            pybamm.Discretisation().process_model(model)
+            with monkeypatch.context() as patch:
+                if every_occurrence:
+                    patch.setattr(
+                        pybamm.Symbol,
+                        "pre_order",
+                        lambda self, unique=False: full_pre_order(self),
+                    )
+                solution = pybamm.IDAKLUSolver().solve(
+                    model, [0, 3], inputs={"t_switch": 1.0, "period": 0.7}
+                )
+            return model, solution
+
+        (model, solution), (full, full_solution) = solve(False), solve(True)
+        # The full traversal meets the period more than once, to the same effect
+        assert len(model.discontinuity_periods_eval) == 1
+        assert len(full.discontinuity_periods_eval) > 1
+        assert len(model.t_discon_constant_symbols) == 1
+        assert len(full.t_discon_constant_symbols) > 1
+        assert [(e.name, e.expression) for e in model.events] == [
+            (e.name, e.expression) for e in full.events
+        ]
+        assert len(solution.sub_solutions) == len(full_solution.sub_solutions)
+        np.testing.assert_array_equal(solution.t, full_solution.t)
+        np.testing.assert_array_equal(solution.y, full_solution.y)
+
+    @pytest.mark.parametrize(
+        ("inputs", "expected"),
+        [
+            ({"a": 2.0, "b": np.float64(-1.0), "c": 4}, [2.0, -1.0, 4.0]),
+            (
+                {"a": np.array([[1.0, 2.0], [3.0, 4.0]]), "b": np.eye(2)},
+                [1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 1.0],
+            ),
+            (
+                {"a": 2.0, "b": np.array([4.0, 5.0]), "c": casadi.DM([6.0, 7.0])},
+                [2.0, 4.0, 5.0, 6.0, 7.0],
+            ),
+            ({}, []),
+        ],
+        ids=["scalars", "one-shape", "mixed-shapes", "empty"],
+    )
+    def test_flatten_inputs_concatenates_in_key_order(self, inputs, expected):
+        flat = pybamm.solvers.base_solver.flatten_inputs(inputs)
+        assert flat.dtype == np.float64
+        np.testing.assert_array_equal(flat, expected)
+
     def test_rhs_jacobian_only_for_solvers_that_use_it(self):
         model = pybamm.lithium_ion.SPM()
         sim = pybamm.Simulation(model)

@@ -866,9 +866,11 @@ class BaseSolver:
         # with their evaluators
         discontinuity_periods = []
 
+        # Each node once: a repeat only re-adds events and stop times, which are
+        # deduplicated
         for symbol in itertools.chain(
-            model.concatenated_rhs.pre_order(),
-            model.concatenated_algebraic.pre_order(),
+            model.concatenated_rhs.pre_order(unique=True),
+            model.concatenated_algebraic.pre_order(unique=True),
         ):
             if isinstance(symbol, _Heaviside):
                 if symbol.right == pybamm.t:
@@ -2668,10 +2670,11 @@ def validate_rust_input_widths(model: pybamm.BaseModel, inputs: dict) -> None:
         expected = widths.get(name)
         if value is None or expected is None:
             continue
-        if np.size(value) != expected:
+        # `np.size` dominates a check over thousands of scalar inputs.
+        size = 1 if isinstance(value, float | int) else np.size(value)
+        if size != expected:
             raise pybamm.SolverError(
-                f"Input '{name}' has {np.size(value)} value(s), but the model "
-                f"expects {expected}."
+                f"Input '{name}' has {size} value(s), but the model expects {expected}."
             )
 
 
@@ -2713,12 +2716,16 @@ def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     """
     if not inputs_dict:
         return np.zeros(0, dtype=np.float64)
-    return np.concatenate(
-        [
-            np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
-            for v in inputs_dict.values()
-        ]
-    )
+    try:
+        # One conversion when every value has the same shape, as all-scalar inputs do.
+        return np.asarray(list(inputs_dict.values()), dtype=np.float64).reshape(-1)
+    except ValueError:
+        return np.concatenate(
+            [
+                np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
+                for v in inputs_dict.values()
+            ]
+        )
 
 
 def stack_inputs(
@@ -2743,10 +2750,7 @@ def stack_inputs(
         return flatten_inputs(inputs_dict)
     if not inputs_dict:
         return casadi.DM.zeros(0, 1)
-    stacked = np.concatenate(
-        [np.asarray(value, dtype=float).reshape(-1) for value in inputs_dict.values()]
-    )
-    return to_casadi_dm(stacked)
+    return to_casadi_dm(flatten_inputs(inputs_dict))
 
 
 def process(
