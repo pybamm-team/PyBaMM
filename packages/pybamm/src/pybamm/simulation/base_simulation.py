@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pickle
-import re
 import warnings
 from copy import copy
 from functools import lru_cache
@@ -48,41 +47,6 @@ def _warn_particle_points(model, var_pts, submesh_types, geometry):
             UserWarning,
             stacklevel=pybamm.util.user_stacklevel(),
         )
-
-
-def _set_lithium_ion_initial_state(
-    model, initial_soc, parameter_values, direction, inputs, differentiable
-):
-    """
-    Set the initial state of a model without its own ``set_initial_state`` through
-    the lithium-ion electrode state of health, returning new parameter values.
-
-    Raises
-    ------
-    :class:`pybamm.ModelError`
-        If a parameter of the lithium-ion electrode state of health is missing.
-    """
-    try:
-        return pybamm.lithium_ion.set_initial_state(
-            initial_soc,
-            parameter_values,
-            direction=direction,
-            param=getattr(model, "param", None),
-            inplace=False,
-            options=model.options,
-            inputs=inputs,
-            differentiable=differentiable,
-        )
-    except KeyError as error:
-        message = str(error.args[0]) if error.args else ""
-        match = re.match(r"Parameter '(.+?)' not found", message)
-        missing = repr(match.group(1)) if match else message
-        raise pybamm.ModelError(
-            f"'{model.name}' does not define `set_initial_state`, so initial_soc "
-            "sets its initial state through the lithium-ion electrode state of "
-            f"health, which needs the missing parameter {missing}. Set the initial "
-            "state in the parameter values instead."
-        ) from error
 
 
 def is_notebook():
@@ -378,11 +342,10 @@ class BaseSimulation:
         :class:`pybamm.SolverError`
             If ``inputs`` is a list of input sets that give different initial
             states.
+        NotImplementedError
+            If the model does not implement ``set_initial_state``.
         :class:`pybamm.ModelError`
-            If the model does not support setting its initial state from an
-            initial SOC, a model without its own ``set_initial_state`` lacks a
-            parameter of the lithium-ion electrode state of health, or
-            sensitivities are requested for an input that the initial state
+            If sensitivities are requested for an input that the initial state
             depends on and this model's initial state cannot carry derivatives, as
             for an equivalent circuit model, or cannot be differentiated.
         """
@@ -414,32 +377,22 @@ class BaseSimulation:
 
         self._needs_ic_rebuild = True
 
-        if hasattr(model, "set_initial_state"):
-            cache = None
-            if self._cache_esoh:
-                # The model may keep state, such as a solver, while the parameter
-                # values are unchanged
-                if self._initial_state_cache[0] != pv_fp:
-                    self._initial_state_cache = (pv_fp, {})
-                cache = self._initial_state_cache[1]
-            self._parameter_values = model.set_initial_state(
-                initial_soc,
-                self._unprocessed_parameter_values,
-                direction=direction,
-                inputs=inputs,
-                inplace=False,
-                differentiable=differentiable,
-                cache=cache,
-            )
-        else:
-            self._parameter_values = _set_lithium_ion_initial_state(
-                model,
-                initial_soc,
-                self._unprocessed_parameter_values,
-                direction=direction,
-                inputs=inputs,
-                differentiable=differentiable,
-            )
+        cache = None
+        if self._cache_esoh:
+            # The model may keep state, such as a solver, while the parameter
+            # values are unchanged
+            if self._initial_state_cache[0] != pv_fp:
+                self._initial_state_cache = (pv_fp, {})
+            cache = self._initial_state_cache[1]
+        self._parameter_values = model.set_initial_state(
+            initial_soc,
+            self._unprocessed_parameter_values,
+            direction=direction,
+            inputs=inputs,
+            inplace=False,
+            differentiable=differentiable,
+            cache=cache,
+        )
 
         # Save solved initial SOC in case we need to re-build the model
         self._built_initial_soc = initial_soc

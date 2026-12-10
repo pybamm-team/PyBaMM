@@ -1543,55 +1543,24 @@ class TestSimulation:
         sim = pybamm.Simulation(pybamm.lead_acid.LOQS(), experiment=experiment)
         t_eval = None if experiment else [0, 60]
         with pytest.raises(
-            pybamm.ModelError, match=r"initial_soc is not supported for 'LOQS model'"
+            NotImplementedError,
+            match=r"'LOQS model' does not implement `set_initial_state`",
         ):
             sim.solve(t_eval, initial_soc=0.5)
 
-    @staticmethod
-    def _custom_model():
-        # Defines no `set_initial_state`, so initial_soc uses the lithium-ion one
+    def test_initial_soc_model_without_set_initial_state(self):
         model = pybamm.BaseModel("custom")
+        model.param = pybamm.LithiumIonParameters()
         c = pybamm.Variable("c")
         model.rhs = {c: -c}
         model.initial_conditions = {
             c: pybamm.Parameter("Initial concentration in negative electrode [mol.m-3]")
         }
         model.variables = {"c": c}
-        return model
-
-    def test_initial_soc_model_without_set_initial_state(self):
-        parameter_values = pybamm.ParameterValues("Chen2020")
-        expected = pybamm.lithium_ion.set_initial_state(
-            0.4, parameter_values, inplace=False
-        )["Initial concentration in negative electrode [mol.m-3]"]
-        sim = pybamm.Simulation(self._custom_model(), parameter_values=parameter_values)
-        solution = sim.solve([0, 1], initial_soc=0.4)
-        assert solution["c"](0) == pytest.approx(expected)
-
-    def test_initial_soc_model_without_set_initial_state_missing_parameter(self):
-        parameter_values = pybamm.ParameterValues("Chen2020")
-        del parameter_values["Positive electrode OCP [V]"]
-        sim = pybamm.Simulation(self._custom_model(), parameter_values=parameter_values)
-        with pytest.raises(
-            pybamm.ModelError,
-            match=r"'custom' does not define `set_initial_state`.*lithium-ion "
-            r"electrode state of health.*'Positive electrode OCP \[V\]'",
-        ) as error:
-            sim.solve([0, 1], initial_soc=0.4)
-        assert isinstance(error.value.__cause__, KeyError)
-
-        # SplitOCVR defines no setter and never sets `param`
-        sim = pybamm.Simulation(pybamm.lithium_ion.SplitOCVR())
-        with pytest.raises(
-            pybamm.ModelError, match=r"'ECM with split OCV' does not define"
-        ):
-            sim.solve([0, 60], initial_soc=0.3)
-
-        # a lithium-ion model's own missing parameter is left as a KeyError
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.SPM(), parameter_values=parameter_values
+            model, parameter_values=pybamm.ParameterValues("Chen2020")
         )
-        with pytest.raises(KeyError, match=r"Positive electrode OCP \[V\]"):
+        with pytest.raises(NotImplementedError, match=r"'custom' does not implement"):
             sim.solve([0, 1], initial_soc=0.4)
 
     def test_initial_soc_regular_model(self):
