@@ -440,6 +440,8 @@ class TestUnaryOperators:
             pybamm.Integral(a, x)
         with pytest.raises(TypeError, match=r"integration_variable must be"):
             pybamm.Integral(a, y)
+        with pytest.raises(pybamm.DomainError, match=r"at least one spatial variable"):
+            pybamm.Integral(a, [])
         with pytest.raises(
             NotImplementedError,
             match=r"Indefinite integral only implemented w.r.t. one variable",

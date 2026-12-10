@@ -620,25 +620,15 @@ class EvaluatorJax:
             static_argnums=self._static_argnums,
         )
 
-    @property
-    def _constants(self):
-        return self.__constants
-
-    @_constants.setter
-    def _constants(self, value):
-        self.__constants = value
-
     def get_jacobian(self):
         n = len(self._arg_list)
 
         # forward mode autodiff  wrt y, which is argument 1 after arg_list
         jacobian_evaluate = jax.jacfwd(self._evaluate_jax, argnums=1 + n)
 
-        self._jac_evaluate = jax.jit(
-            jacobian_evaluate, static_argnums=self._static_argnums
-        )
+        jac_evaluate = jax.jit(jacobian_evaluate, static_argnums=self._static_argnums)
 
-        return EvaluatorJaxJacobian(self._jac_evaluate, self._constants)
+        return EvaluatorJaxJacobian(jac_evaluate, self._constants)
 
     def get_jacobian_action(self):
         return self.jvp
@@ -649,11 +639,9 @@ class EvaluatorJax:
         # forward mode autodiff wrt inputs, which is argument 2 after arg_list
         jacobian_evaluate = jax.jacfwd(self._evaluate_jax, argnums=2 + n)
 
-        self._sens_evaluate = jax.jit(
-            jacobian_evaluate, static_argnums=self._static_argnums
-        )
+        sens_evaluate = jax.jit(jacobian_evaluate, static_argnums=self._static_argnums)
 
-        return EvaluatorJaxSensitivities(self._sens_evaluate, self._constants)
+        return EvaluatorJaxSensitivities(sens_evaluate, self._constants)
 
     def debug(self, t=None, y=None, inputs=None):
         # generated code assumes y is a column vector

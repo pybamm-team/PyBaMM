@@ -622,21 +622,20 @@ class ConcatenationVariable(Concatenation):
             elif len(name) > 1:
                 name = name[0].capitalize() + name[1:]
 
-        if len(children) > 0:
-            if all(child.scale == children[0].scale for child in children):
-                self._scale = children[0].scale
-            else:
-                raise ValueError("Cannot concatenate symbols with different scales")
-            if all(child.reference == children[0].reference for child in children):
-                self._reference = children[0].reference
-            else:
-                raise ValueError("Cannot concatenate symbols with different references")
-            if all(
-                child.bounds[0] == children[0].bounds[0] for child in children
-            ) and all(child.bounds[1] == children[0].bounds[1] for child in children):
-                self._bounds = children[0].bounds
-            else:
-                raise ValueError("Cannot concatenate symbols with different bounds")
+        if all(child.scale == children[0].scale for child in children):
+            self._scale = children[0].scale
+        else:
+            raise ValueError("Cannot concatenate symbols with different scales")
+        if all(child.reference == children[0].reference for child in children):
+            self._reference = children[0].reference
+        else:
+            raise ValueError("Cannot concatenate symbols with different references")
+        if all(child.bounds[0] == children[0].bounds[0] for child in children) and all(
+            child.bounds[1] == children[0].bounds[1] for child in children
+        ):
+            self._bounds = children[0].bounds
+        else:
+            raise ValueError("Cannot concatenate symbols with different bounds")
         super().__init__(*children, name=name)
 
         print_name = intersect(children[0]._raw_print_name, children[1]._raw_print_name)

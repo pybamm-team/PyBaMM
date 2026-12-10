@@ -833,17 +833,18 @@ class Integral(SpatialOperator):
             integration_variable = [integration_variable]
 
         name = "integral"
+        integration_dimension = None
         for var in integration_variable:
             if isinstance(var, pybamm.SpatialVariable):
                 # Check that child and integration_variable domains agree
                 if var._domains["primary"] == child._domains["primary"]:
-                    self._integration_dimension = "primary"
+                    integration_dimension = "primary"
                 elif var._domains["primary"] == child._domains["secondary"]:
-                    self._integration_dimension = "secondary"
+                    integration_dimension = "secondary"
                 elif var._domains["primary"] == child._domains["tertiary"]:
-                    self._integration_dimension = "tertiary"
+                    integration_dimension = "tertiary"
                 elif var._domains["primary"] == child._domains["quaternary"]:
-                    self._integration_dimension = "quaternary"
+                    integration_dimension = "quaternary"
                 else:
                     raise pybamm.DomainError(
                         "integration_variable must be the same as child domain or "
@@ -855,6 +856,11 @@ class Integral(SpatialOperator):
                     f"not {type(var)}"
                 )
             name += f" d{var.name}"
+        if integration_dimension is None:
+            raise pybamm.DomainError(
+                "integration_variable must contain at least one spatial variable"
+            )
+        self._integration_dimension = integration_dimension
 
         if self._integration_dimension == "primary":
             # integral of a child takes the domain from auxiliary domain of the child
