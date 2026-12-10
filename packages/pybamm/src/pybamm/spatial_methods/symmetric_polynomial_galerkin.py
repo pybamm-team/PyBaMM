@@ -8,7 +8,6 @@ import numpy.typing as npt
 from numpy.polynomial import legendre
 
 import pybamm
-from pybamm.util import _is_flux_boundary_condition
 
 
 def _is_elementwise(symbol):
@@ -171,9 +170,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         bcs = boundary_conditions.get(symbol, {})
         left, right = bcs.get("left"), bcs.get("right")
         if left is not None and not (
-            (left[1] == "Neumann" or _is_flux_boundary_condition(left[1]))
-            and left[0].is_constant()
-            and left[0].evaluate() == 0
+            left[1] == "Neumann" and left[0].is_constant() and left[0].evaluate() == 0
         ):
             raise pybamm.ModelError(
                 "SymmetricPolynomialGalerkin needs zero flux at r = 0, "
@@ -185,7 +182,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         if right is None:
             return self._apply(gradient, domains, discretised_symbol, scale)
         value, kind = right
-        if kind == "Neumann" or _is_flux_boundary_condition(kind):
+        if kind == "Neumann":
             surface, surface_scale = np.eye(gradient.shape[0])[:, -1:], 1.0
             gradient = np.vstack([gradient[:-1], np.zeros(gradient.shape[1])])
         elif kind == "Dirichlet":
