@@ -1315,10 +1315,10 @@ def _check_exportable(equation):
         # interp1d is piecewise linear; refuse rather than export a different curve
         raise NotImplementedError(
             f"DiffSL export for {equation.interpolator} Interpolant "
-            f"'{equation.name}' "
-            "not implemented"
+            f"'{equation.name}' not implemented: DiffSL interpolates linearly. "
+            "Build it with interpolator='linear', or use another solver."
         )
-    if dim == 1 and np.asarray(equation.y).ndim > 1:
+    if dim == 1 and np.asarray(equation.y)[0].size > 1:
         raise NotImplementedError(
             f"DiffSL export for vector-valued Interpolant '{equation.name}' "
             "not implemented"
@@ -1346,10 +1346,16 @@ def _linear_tables(equation):
     for polynomial in polynomials:
         coefficients = polynomial.c.reshape(polynomial.c.shape[:2])  # scalar y
         x = polynomial.x
-        slopes = coefficients[-2] if len(coefficients) > 1 else 0 * coefficients[-1]
-        rises = slopes * np.diff(x)
-        values = coefficients[-1][0] + np.concatenate([[0.0], np.cumsum(rises)])
-        jumps = coefficients[-1][1:] - (coefficients[-1] + rises)[:-1]
+        starts = coefficients[-1]
+        slopes = coefficients[-2] if len(coefficients) > 1 else np.zeros_like(starts)
+        ends = starts + slopes * np.diff(x)
+        jumps = starts[1:] - ends[:-1]
+        # Round-off in the slopes leaves jumps of a few ulps at continuous knots
+        scale = np.max(np.abs(np.concatenate([starts, ends])))
+        jumps[np.abs(jumps) <= 64 * np.finfo(np.float64).eps * scale] = 0.0
+        # Continuous values: the data, less the jumps before each knot
+        shift = np.concatenate([[0.0], np.cumsum(jumps)])
+        values = np.append(starts - shift, ends[-1] - shift[-1])
         steps = [(x[i + 1], jump) for i, jump in enumerate(jumps) if jump != 0]
         tables.append((x, values, steps, (slopes[0], slopes[-1])))
     return tables

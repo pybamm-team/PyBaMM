@@ -177,7 +177,7 @@ class Interpolant(pybamm.Function):
 
         Unlike ``interp1d``, it can be differentiated. A repeated x is a step whose
         zero-width segment is dropped, so the later value is taken at it, as in
-        CasADi, and a step at an end leaves the end segment to extrapolate. Data
+        CasADi. A step at an end holds its outer value outside the data, and data
         at a single x is a constant.
         """
         from scipy import interpolate
@@ -192,10 +192,20 @@ class Interpolant(pybamm.Function):
         slopes = np.diff(y, axis=0)[keep] / dx[keep].reshape(
             (-1,) + (1,) * (y.ndim - 1)
         )
+        coefficients = np.stack([slopes, y[:-1][keep]])
         breakpoints = np.append(x[:-1][keep], x[-1])
-        return interpolate.PPoly(
-            np.stack([slopes, y[:-1][keep]]), breakpoints, extrapolate
-        )
+        # An end step is a constant segment one ulp wide: PPoly and the backends
+        # need strictly increasing breakpoints
+        zero = np.zeros_like(y[:1])
+        if not keep[0]:
+            start = np.stack([zero, y[:1]])
+            coefficients = np.concatenate([start, coefficients], axis=1)
+            breakpoints = np.insert(breakpoints, 0, np.nextafter(x[0], -np.inf))
+        if not keep[-1]:
+            end = np.stack([zero, y[-1:]])
+            coefficients = np.concatenate([coefficients, end], axis=1)
+            breakpoints = np.append(breakpoints, np.nextafter(x[-1], np.inf))
+        return interpolate.PPoly(coefficients, breakpoints, extrapolate)
 
     @classmethod
     def _from_json(cls, snippet: dict):

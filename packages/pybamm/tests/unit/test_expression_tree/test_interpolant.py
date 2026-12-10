@@ -506,7 +506,9 @@ class TestInterpolant:
         interp = pybamm.Interpolant(x, data, children, interpolator=interpolator)
         expected = interp.evaluate(y=y).ravel()
 
-        f = casadi.Function("f", [casadi_y], [interp.to_casadi(y=casadi_y)])
+        converted = interp.to_casadi(y=casadi_y)
+        assert converted.shape == (n, 1)
+        f = casadi.Function("f", [casadi_y], [converted])
         np.testing.assert_allclose(
             np.array(f(y)).ravel(), expected, rtol=1e-10, atol=1e-10
         )
@@ -544,9 +546,12 @@ class TestInterpolant:
             graph = ExprGraph()
             compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
             for point in points:
-                assert symbol.evaluate(y=np.array([point])).item() == expected
-                assert float(f(point)) == expected
-                assert compiled(0.0, np.array([point]), np.array([])).item() == expected
+                for result in (
+                    symbol.evaluate(y=np.array([point])),
+                    f(point),
+                    compiled(0.0, np.array([point]), np.array([])),
+                ):
+                    np.testing.assert_array_equal(np.ravel(result), [expected])
         # without extrapolation it is only defined at its x
         bounded = pybamm.Interpolant(
             np.array(x), np.array(data), child, extrapolate=False
@@ -627,20 +632,20 @@ class TestInterpolant:
         assert_casadi_matches_evaluate(first, casadi_child, points)
 
     def test_linear_step_at_an_end(self, assert_casadi_matches_evaluate):
-        # A step at either end of the data has no segment past it, so it is
-        # dropped and the end segment extrapolates along the data
+        # A step at an end takes the later value at its x, like any step, and
+        # holds its outer value outside the data
         child = pybamm.StateVector(slice(0, 5))
         casadi_child = casadi.MX.sym("y", 5)
         points = np.array([-1.0, 0.0, 1.0, 2.0, 3.0])
-        for x, y, expected in [
-            ([0.0, 0.0, 2.0], [1.0, 3.0, 5.0], [2.0, 3.0, 4.0, 5.0, 6.0]),
-            ([0.0, 2.0, 2.0], [1.0, 3.0, 5.0], [0.0, 1.0, 2.0, 3.0, 4.0]),
+        for x, y, expected, slopes in [
+            ([0.0, 0.0, 2.0], [1.0, 3.0, 5.0], [1, 3, 4, 5, 6], [0, 1, 1, 1, 1]),
+            ([0.0, 2.0, 2.0], [1.0, 3.0, 5.0], [0, 1, 2, 5, 5], [1, 1, 1, 0, 0]),
         ]:
             interp = pybamm.Interpolant(np.array(x), np.array(y), child)
             np.testing.assert_allclose(interp.evaluate(y=points)[:, 0], expected)
             assert_casadi_matches_evaluate(interp, casadi_child, points)
             first = interp.diff(child)
-            np.testing.assert_allclose(first.evaluate(y=points)[:, 0], 1.0)
+            np.testing.assert_allclose(first.evaluate(y=points)[:, 0], slopes)
             assert_casadi_matches_evaluate(first, casadi_child, points)
 
     def test_linear_diff_vector_valued(self, assert_casadi_matches_evaluate):

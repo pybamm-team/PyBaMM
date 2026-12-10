@@ -836,6 +836,29 @@ class TestDiffSLExport:
         with pytest.raises(NotImplementedError, match="vector-valued Interpolant"):
             pybamm.DiffSLExport(model).to_diffeq(outputs=["pair"])
 
+    def test_continuous_interpolant_exports_no_steps(self):
+        # Round-off in the slopes must not turn continuous knots into steps
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 200)
+        model.rhs = {y: pybamm.Interpolant(x, np.sin(7 * x), pybamm.t, name="sine")}
+        model.initial_conditions = {y: pybamm.Scalar(0.0)}
+        model.variables = {"y": y}
+        pybamm.Discretisation().process_model(model)
+        assert "heaviside" not in pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
+    def test_column_data_interpolant_exports(self):
+        # Scalar data stored as an (n, 1) column is not vector-valued
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 5)
+        interp = pybamm.Interpolant(x, x[:, np.newaxis], pybamm.t, name="column")
+        model.rhs = {y: interp}
+        model.initial_conditions = {y: pybamm.Scalar(0.0)}
+        model.variables = {"y": y}
+        pybamm.Discretisation().process_model(model)
+        assert "interp1d(" in pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
     def test_interpolant_2d_exports_interp1d(self):
         # 2D Interpolant exports via successive 1D interpolation (interp1d along
         # the inner axis, linear blend along the outer).
