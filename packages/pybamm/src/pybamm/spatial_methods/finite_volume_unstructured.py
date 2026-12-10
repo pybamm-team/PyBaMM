@@ -276,6 +276,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             for submesh in child_meshes
         ):
             return None
+        self._check_stacked_children_are_paired(
+            {
+                name: self.mesh[name]
+                for name in name_to_child
+                if isinstance(self.mesh[name], UnstructuredSubMesh)
+            }
+        )
 
         bcs_out = {}
         # Face tag carrying each child's interface with each neighboring child
@@ -349,6 +356,51 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 bcs[tag] = (grad, "Neumann")
             bcs_out[child] = bcs
         return bcs_out
+
+    @staticmethod
+    def _check_stacked_children_are_paired(meshes):
+        """Check that children sharing an x-face have interface data.
+
+        Parameters
+        ----------
+        meshes : dict
+            ``{domain name: UnstructuredSubMesh}`` of the children.
+
+        Raises
+        ------
+        pybamm.DiscretisationError
+            If the ``"right"`` faces of one child overlap the ``"left"``
+            faces of another and no interface data pairs the two.
+        """
+        from pybamm.meshes.unstructured_submesh import _geometric_tolerance
+
+        for left_name, left_mesh in meshes.items():
+            if "right" not in left_mesh.boundary_faces:
+                continue
+            left_faces = left_mesh.faces[left_mesh.boundary_faces["right"]]
+            left_points = left_mesh.vertices[np.unique(left_faces)]
+            for right_name, right_mesh in meshes.items():
+                if (
+                    right_name == left_name
+                    or right_name in left_mesh.interface_data
+                    or "left" not in right_mesh.boundary_faces
+                ):
+                    continue
+                right_faces = right_mesh.faces[right_mesh.boundary_faces["left"]]
+                right_points = right_mesh.vertices[np.unique(right_faces)]
+                tolerance = _geometric_tolerance([left_mesh, right_mesh])
+                overlap = np.minimum(
+                    left_points.max(axis=0), right_points.max(axis=0)
+                ) - np.maximum(left_points.min(axis=0), right_points.min(axis=0))
+                # coincident in x, and overlapping by more than an edge or corner
+                if abs(overlap[0]) <= tolerance and (overlap[1:] > tolerance).all():
+                    raise pybamm.DiscretisationError(
+                        f"Domains {left_name!r} and {right_name!r} share a face "
+                        "but no interface data pairs them, so the internal "
+                        "gradient between them cannot be formed and the domains "
+                        "would be silently decoupled. Check that both meshes "
+                        "have the same grid on the shared face."
+                    )
 
     @staticmethod
     def _interface_tag(submesh, neighbor_name):
