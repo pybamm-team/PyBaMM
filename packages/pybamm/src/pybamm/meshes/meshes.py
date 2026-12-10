@@ -669,16 +669,16 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
-    # Each subclass sets its own count
+    # Set by each subclass
     npts: int  # pyrefly: ignore[uninitialized-instance-variable]
-
-    def __init__(self):
-        pass
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
     _serialise_derived_params = frozenset({"lims", "npts", "position"})
+
+    def __init__(self):
+        pass
 
     @property
     def n_edges(self) -> int:
