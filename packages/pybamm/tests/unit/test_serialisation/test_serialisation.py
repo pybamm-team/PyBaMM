@@ -1260,12 +1260,15 @@ class TestSerialise:
         assert isinstance(loaded.post_processor, pybamm.RegulariseSqrtAndPower)
         assert loaded.post_processor.scales == regulariser.scales
         assert loaded.post_processor.symbol_to_name == regulariser.symbol_to_name
-        parameter_values = pybamm.ParameterValues(
-            {"j0": lambda c, c_max: c**0.5 * (c_max - c) ** 0.5, "c_max": 2.0}
-        )
-        expected = parameter_values.process_symbol(func_param)
-        processed = parameter_values.process_symbol(loaded)
-        assert processed == expected
+
+        def process(symbol):
+            # a fresh ParameterValues each time: its cache ignores post_processor
+            return pybamm.ParameterValues(
+                {"j0": lambda c, c_max: c**0.5 * (c_max - c) ** 0.5, "c_max": 2.0}
+            ).process_symbol(symbol)
+
+        processed = process(loaded)
+        assert processed == process(func_param)
         assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
 
     def test_function_parameter_unserialisable_post_processor_raises(self):
