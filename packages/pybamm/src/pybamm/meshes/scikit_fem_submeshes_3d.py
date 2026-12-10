@@ -261,12 +261,8 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
 
 class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
     """
-    A mesh generator that loads a 3D mesh from an external file (e.g., VTK).
-
-    This allows using high-quality meshes from any external tool. The mesh
-    file must contain integer tags identifying the different physical domains
-    and boundaries. This generator works directly with your existing
-    'ScikitFemSubMesh3D' and 'ScikitFiniteElement3D' classes.
+    A mesh generator that loads a 3D mesh from a file whose integer tags mark the
+    physical domains and boundaries, for use with :class:`ScikitFiniteElement3D`.
 
     .. deprecated:: 27.1
         Use :class:`pybamm.UnstructuredMeshGenerator` with
@@ -289,22 +285,9 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
 
     Notes
     -----
-    The external mesh file must meet the following criteria to be compatible:
-
-        1.  **Element Types**: The 3D volume must be meshed with 4-node
-            **tetrahedral** elements. The 2D boundaries must be meshed with
-            3-node **triangular** elements.
-
-        2.  **Physical Tags**: The file must contain integer tags to identify
-            physical groups.
-            - Each tetrahedron in the volume must be tagged with an integer
-            that corresponds to a PyBaMM domain.
-            - Each triangle on a boundary must be tagged with an integer that
-            corresponds to a PyBaMM boundary.
-
-        3.  **File Format**: Any format supported by the `meshio` library is
-            acceptable. For maximum reliability in preserving physical tags,
-            the **Gmsh `.msh` Version 2.2 (ASCII)** format is recommended.
+    The mesh file may be any format `meshio` reads (Gmsh ``.msh`` v2.2 ASCII keeps
+    tags most reliably). Its volume must be 4-node tetrahedra and its boundaries
+    3-node triangles, each tagged with the integer of its PyBaMM domain or boundary.
     """
 
     def __init__(
