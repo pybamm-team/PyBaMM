@@ -1400,18 +1400,22 @@ class TestSimulation:
 
         # A state written by a call with a direction is reset by a call without one,
         # including on a copy
-        param.set_initial_state(0.5, direction="charge", options=options)
+        pybamm.lithium_ion.set_initial_state(
+            0.5, param, direction="charge", options=options
+        )
         assert param[name] == -1
         param_copy = param.copy()
-        param_copy.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param_copy, options=options)
         assert param_copy[name] == 0
-        param.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param, options=options)
         assert param[name] == 0
 
         # A state the user sets after a call with a direction is kept
-        param.set_initial_state(0.5, direction="charge", options=options)
+        pybamm.lithium_ion.set_initial_state(
+            0.5, param, direction="charge", options=options
+        )
         param.update({name: -1})
-        param.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param, options=options)
         assert param[name] == -1
 
     def test_cache_esoh_fallback_path(self):
@@ -1533,6 +1537,62 @@ class TestSimulation:
             )["Initial SoC"]
             solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
             np.testing.assert_allclose(solution["SoC"](0), expected)
+
+    @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
+    def test_initial_soc_unsupported_model(self, experiment):
+        sim = pybamm.Simulation(pybamm.lead_acid.LOQS(), experiment=experiment)
+        t_eval = None if experiment else [0, 60]
+        with pytest.raises(
+            pybamm.ModelError, match=r"initial_soc is not supported for 'LOQS model'"
+        ):
+            sim.solve(t_eval, initial_soc=0.5)
+
+    @staticmethod
+    def _custom_model():
+        # Defines no `set_initial_state`, so initial_soc uses the lithium-ion one
+        model = pybamm.BaseModel("custom")
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {
+            c: pybamm.Parameter("Initial concentration in negative electrode [mol.m-3]")
+        }
+        model.variables = {"c": c}
+        return model
+
+    def test_initial_soc_model_without_set_initial_state(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        expected = pybamm.lithium_ion.set_initial_state(
+            0.4, parameter_values, inplace=False
+        )["Initial concentration in negative electrode [mol.m-3]"]
+        sim = pybamm.Simulation(self._custom_model(), parameter_values=parameter_values)
+        solution = sim.solve([0, 1], initial_soc=0.4)
+        assert solution["c"](0) == pytest.approx(expected)
+
+    def test_initial_soc_model_without_set_initial_state_missing_parameter(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        del parameter_values["Positive electrode OCP [V]"]
+        sim = pybamm.Simulation(self._custom_model(), parameter_values=parameter_values)
+        with pytest.raises(
+            pybamm.ModelError,
+            match=r"'custom' does not define `set_initial_state`.*lithium-ion "
+            r"electrode state of health.*'Positive electrode OCP \[V\]'",
+        ) as error:
+            sim.solve([0, 1], initial_soc=0.4)
+        assert isinstance(error.value.__cause__, KeyError)
+
+        # SplitOCVR defines no setter and never sets `param`
+        sim = pybamm.Simulation(pybamm.lithium_ion.SplitOCVR())
+        with pytest.raises(
+            pybamm.ModelError, match=r"'ECM with split OCV' does not define"
+        ):
+            sim.solve([0, 60], initial_soc=0.3)
+
+        # a lithium-ion model's own missing parameter is left as a KeyError
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), parameter_values=parameter_values
+        )
+        with pytest.raises(KeyError, match=r"Positive electrode OCP \[V\]"):
+            sim.solve([0, 1], initial_soc=0.4)
 
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
@@ -2011,14 +2071,6 @@ class TestSimulationInitialSocSensitivities:
             rtol=1e-5,
             atol=1e-6 * np.max(np.abs(finite_difference)),
         )
-
-    def test_unknown_dependencies_are_not_rejected(self):
-        # Lead-acid initial states have no known dependence on the inputs
-        sim = pybamm.Simulation(pybamm.lead_acid.LOQS())
-        names = sim._get_initial_state_input_names(0.6, None)
-        assert names is None
-        inputs = {"Current function [A]": 1.0}
-        assert sim._initial_state_sensitivity_inputs(names, inputs, True) == ()
 
     def test_set_initial_state_input_sets_must_share_state(self):
         sim = _initial_soc_simulation([EPS_P, D_N])

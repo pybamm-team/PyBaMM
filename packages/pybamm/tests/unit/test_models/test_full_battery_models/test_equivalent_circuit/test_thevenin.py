@@ -133,3 +133,36 @@ class TestThevenin:
         model = pybamm.equivalent_circuit.Thevenin()
         variables = model.default_quick_plot_variables
         assert "Current [A]" in variables
+
+    @pytest.mark.parametrize("initial_value", [0.4, "3.6 V"])
+    def test_set_initial_state(self, initial_value):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        expected = pybamm.equivalent_circuit.set_initial_state(
+            initial_value, parameter_values, inplace=False
+        )
+        result = model.set_initial_state(initial_value, parameter_values, inplace=False)
+        assert result["Initial SoC"] == pytest.approx(expected["Initial SoC"])
+
+    def test_set_initial_state_differentiable(self):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        with pytest.raises(pybamm.ModelError, match=r"inputs \['a'\]"):
+            model.set_initial_state(0.4, parameter_values, differentiable=["a"])
+        with pytest.raises(pybamm.ModelError, match=r"inputs \['b'\]"):
+            model.set_initial_state(
+                0.4, parameter_values, inputs={"b": 1}, differentiable=True
+            )
+
+    def test_get_initial_state_input_names(self):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        ocv = parameter_values["Open-circuit voltage [V]"]
+        parameter_values["Open-circuit voltage [V]"] = lambda soc: (
+            ocv(soc) + pybamm.InputParameter("OCV shift [V]")
+        )
+        # only a voltage sets the SoC through the open-circuit voltage
+        assert model.get_initial_state_input_names(0.4, parameter_values) == set()
+        assert model.get_initial_state_input_names("3.6 V", parameter_values) == {
+            "OCV shift [V]"
+        }

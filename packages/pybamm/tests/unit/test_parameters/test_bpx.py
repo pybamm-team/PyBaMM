@@ -765,7 +765,7 @@ class TestBPX:
         param = pybamm.ParameterValues.create_from_bpx_obj(bpx_obj)
 
         reference = pybamm.ParameterValues.create_from_bpx_obj(copy.deepcopy(self.base))
-        reference.set_initial_state(0.25)
+        pybamm.lithium_ion.set_initial_state(0.25, reference)
 
         for key in (
             "Initial concentration in negative electrode [mol.m-3]",

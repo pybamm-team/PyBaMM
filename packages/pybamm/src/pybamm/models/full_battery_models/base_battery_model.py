@@ -417,6 +417,30 @@ class BaseBatteryModel(pybamm.BaseModel):
     def set_summary_variables(self):
         self._summary_variables = []
 
+    def set_initial_state(
+        self,
+        initial_value,
+        parameter_values,
+        direction=None,
+        inputs=None,
+        inplace=True,
+        differentiable: bool | list[str] = False,
+        cache=None,
+    ):
+        """
+        Set the initial state from an initial SOC or voltage, which this model does
+        not support.
+
+        Raises
+        ------
+        :class:`pybamm.ModelError`
+            Always.
+        """
+        raise pybamm.ModelError(
+            "Setting the initial state from initial_soc is not supported for "
+            f"'{self.name}'; set it in the parameter values instead."
+        )
+
     def get_intercalation_kinetics(self, domain):
         options = getattr(self.options, domain)
         if options["intercalation kinetics"] == "symmetric Butler-Volmer":

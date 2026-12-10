@@ -73,6 +73,85 @@ class Thevenin(pybamm.BaseModel):
         self.set_standard_output_variables()
         self.set_submodels(build)
 
+    def set_initial_state(
+        self,
+        initial_value,
+        parameter_values,
+        direction=None,
+        inputs=None,
+        inplace=True,
+        differentiable: bool | list[str] = False,
+        cache=None,
+    ):
+        """
+        Set the initial SoC parameter from an initial SoC or voltage, see
+        :func:`pybamm.equivalent_circuit.set_initial_state`.
+
+        Parameters
+        ----------
+        initial_value : float or str
+            Initial SoC, or voltage as a string ending in "V".
+        parameter_values : :class:`pybamm.ParameterValues`
+            The parameter values.
+        direction : str, optional
+            The OCV branch to use. Can be "charge" or "discharge".
+        inputs : dict, optional
+            Input parameters.
+        inplace : bool, optional
+            If True, update ``parameter_values`` in place. Otherwise, return a new
+            set of parameter values. Default is True.
+        differentiable : bool or list of str, optional
+            Must be empty: the initial state cannot carry derivatives with respect
+            to inputs. Default is False.
+        cache : dict, optional
+            Not used, as nothing is kept between calls.
+
+        Returns
+        -------
+        :class:`pybamm.ParameterValues`
+            The parameter values with the initial state set.
+
+        Raises
+        ------
+        :class:`pybamm.ModelError`
+            If ``differentiable`` names any inputs, or is True.
+        """
+        if differentiable:
+            names = sorted(inputs or {}) if differentiable is True else differentiable
+            raise pybamm.ModelError(
+                "Sensitivities cannot include the dependence of the initial state "
+                f"set by initial_soc on the inputs {list(names)} for "
+                f"'{self.name}'. Set the initial state in the parameter values "
+                "instead."
+            )
+        return pybamm.equivalent_circuit.set_initial_state(
+            initial_value,
+            parameter_values,
+            direction=direction,
+            param=self.param,
+            inplace=inplace,
+            options=self.options,
+            inputs=inputs,
+        )
+
+    def get_initial_state_input_names(
+        self, initial_value, parameter_values, direction=None
+    ):
+        """
+        Names of the input parameters that the initial state set by
+        :meth:`set_initial_state` depends on.
+        """
+        if not isinstance(initial_value, str):
+            return set()
+        # A voltage sets the SoC through the open-circuit voltage
+        soc = pybamm.InputParameter("Initial SoC")
+        ocv = parameter_values.process_symbol(self.param.ocv(soc))
+        return {
+            node.name
+            for node in ocv.pre_order()
+            if isinstance(node, pybamm.InputParameter)
+        } - {soc.name}
+
     def set_options(self, extra_options=None):
         possible_options = {
             "calculate discharge energy": ["false", "true"],

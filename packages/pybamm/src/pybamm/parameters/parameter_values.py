@@ -180,6 +180,7 @@ class ParameterValues:
                     f"Parameter set must be one of:\n{valid_sets}"
                 )
 
+        # Only the deprecated `set_initial_state` reads the tag; remove both in 27.3
         if chemistry == "ecm":
             self._set_initial_state = pybamm.equivalent_circuit.set_initial_state
         else:
@@ -245,7 +246,7 @@ class ParameterValues:
         Examples
         --------
         >>> param = pybamm.ParameterValues.create_from_bpx("battery_params.json")  # doctest: +SKIP
-        >>> param.set_initial_state(0.5)  # doctest: +SKIP
+        >>> pybamm.lithium_ion.DFN().set_initial_state(0.5, param)  # doctest: +SKIP
 
         Notes
         -----
@@ -282,7 +283,7 @@ class ParameterValues:
         --------
         >>> bpx_dict = {"Header": {...}, "Cell": {...}, "Parameterisation": {...}}  # doctest: +SKIP
         >>> param = pybamm.ParameterValues.create_from_bpx_obj(bpx_dict)  # doctest: +SKIP
-        >>> param.set_initial_state(0.5)  # doctest: +SKIP
+        >>> pybamm.lithium_ion.DFN().set_initial_state(0.5, param)  # doctest: +SKIP
 
         Notes
         -----
@@ -365,7 +366,9 @@ class ParameterValues:
             options = pybamm.BatteryModelOptions(
                 {"particle phases": _get_particle_phases_option(bpx)}
             )
-            param.set_initial_state(float(initial_soc), options=options)
+            pybamm.lithium_ion.set_initial_state(
+                float(initial_soc), param, options=options
+            )
         return param
 
     @staticmethod
@@ -829,7 +832,10 @@ class ParameterValues:
         """
         Set the initial state of the battery.
 
-        Delegates to chemistry-specific implementation.
+        .. deprecated:: 27.1
+            Use the model's ``set_initial_state``, which takes the parameter values,
+            e.g. ``pybamm.lithium_ion.DFN().set_initial_state(0.5, parameter_values)``.
+            This method will be removed in 27.3.
 
         Parameters
         ----------
@@ -854,14 +860,15 @@ class ParameterValues:
         -------
         ParameterValues or None
             Updated parameter values if inplace=False, otherwise None.
-
-        Examples
-        --------
-        >>> param = pybamm.ParameterValues("Chen2020")
-        >>> result = param.set_initial_state(0.5)  # Sets initial SOC to 50%
-        >>> isinstance(result, pybamm.ParameterValues)
-        True
         """
+        warn(
+            "`ParameterValues.set_initial_state` is deprecated and will be removed "
+            "in 27.3. Use the model's `set_initial_state`, which takes the "
+            "parameter values, e.g. `pybamm.lithium_ion.DFN().set_initial_state("
+            "0.5, parameter_values)`.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
         # Only chemistries that support it accept the keyword
         kwargs = {"differentiable": differentiable} if differentiable else {}
         return self._set_initial_state(
