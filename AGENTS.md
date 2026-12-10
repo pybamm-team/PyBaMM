@@ -141,9 +141,12 @@ gets wrong:
   use Python 3.11+ syntax and stdlib (`X | Y`, `dict[...]`, `typing.Self`, `tomllib`). No bare `assert` in `packages/pybamm/src/`; validate and raise.
 - Type-hint public functions; start new modules with `from __future__ import annotations`, type
   arrays as `npt.NDArray[np.float64]`, and reuse the aliases in `type_definitions.py`.
-- **Assign every instance attribute a value in `__init__`, on every path**; state filled in later
-  starts as `None` (`self.fig: Figure | None = None`). A bare `self.x: T` annotation only hides
-  Pyrefly's error. `packages/pybamm/pyrefly-baseline.json` is a ratchet over legacy violations:
+- **Give every instance attribute a value in `__init__`, on every path.** State filled in later
+  starts as `None` (`self.fig: Figure | None = None`), set at class level instead when objects may
+  be unpickled from an older version; when renaming a pickled attribute or turning it into a
+  property, map the old key in `__setstate__`. Where a validating setter or shared helper assigns
+  it, declare `self.x: T` in `__init__` just before that call; anywhere else a bare annotation only
+  hides Pyrefly's error. `packages/pybamm/pyrefly-baseline.json` is a ratchet over legacy violations:
   fix new errors in code, and after fixing a listed one run `nox -s type-check -- --prune-baseline`.
 - **Raise PyBaMM's own exceptions for framework errors** — `OptionError`, `ModelError`,
   `DomainError`, `SolverError`, `GeometryError`, `DiscretisationError`, `ShapeError`
