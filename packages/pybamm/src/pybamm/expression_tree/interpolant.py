@@ -31,11 +31,7 @@ class Interpolant(pybamm.Function):
         The values of the function to interpolate at the data points. In 2D and 3D, this
         should be a matrix of two and three dimensions respectively. For 1D linear
         interpolation, ``y`` may instead be a symbol with one value per data point,
-        such as ``pybamm.numpy_concatenation(*values)`` of input parameters to fit. On
-        the Rust backend, a concatenation of scalar input parameters and constants
-        evaluates fastest. Like a linear table of fixed values, it cannot be
-        differentiated symbolically; the CasADi and Rust backends differentiate it
-        themselves.
+        such as ``pybamm.numpy_concatenation(*values)`` of input parameters to fit.
     children : iterable of :class:`pybamm.Symbol`
         Node(s) to use when evaluating the interpolant. Each child corresponds to an
         entry of x
