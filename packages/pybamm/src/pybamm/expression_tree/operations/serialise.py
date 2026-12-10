@@ -2273,10 +2273,14 @@ class Serialise:
         if solver_type is None:
             raise ValueError("Solver config must include a 'type' key.")
         solver_class = getattr(pybamm, solver_type, None)
-        if solver_class is None:
+        # The type comes from the config and is called, so only allow solvers
+        if not (
+            isinstance(solver_class, type)
+            and issubclass(solver_class, pybamm.BaseSolver)
+        ):
             raise ValueError(
                 f"Unknown solver type '{solver_type}'. "
-                "Must be a class available on the pybamm module."
+                "Must be a solver class available on the pybamm module."
             )
 
         if solver_type == "CompositeSolver":
