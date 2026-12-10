@@ -22,7 +22,8 @@ def interpolate(nodes, values, points):
 
 def annular_cylinder_mesh(r_inner, r_outer, height, n_r, n_theta, n_z):
     """Hexahedral mesh of a hollow cylinder, with tagged boundary faces."""
-    r = np.linspace(r_inner, r_outer, n_r + 1)
+    # Radial cells grow geometrically, refining where the profile is steepest
+    r = np.geomspace(r_inner, r_outer, n_r + 1)
     theta = np.linspace(0, 2 * np.pi, n_theta, endpoint=False)
     z = np.linspace(0, height, n_z + 1)
     R, Theta, Z = np.meshgrid(r, theta, z, indexing="ij")
@@ -98,7 +99,7 @@ model.boundary_conditions = {
 # and pass the prebuilt submesh in place of a generator (and its geometry)
 submesh_types = {
     "current collector": annular_cylinder_mesh(
-        R_inner, R_outer, H, n_r=20, n_theta=64, n_z=20
+        R_inner, R_outer, H, n_r=8, n_theta=48, n_z=10
     )
 }
 mesh = pybamm.Mesh({}, submesh_types, {})
@@ -117,9 +118,11 @@ print(f"Number of cells: {nodes.shape[0]}")
 print(f"Temperature range: [{T_solution.min():.2f}, {T_solution.max():.2f}]°C")
 
 Nr_vis, Ntheta_vis, Nz_vis = 30, 40, 25
-r_grid = np.linspace(R_inner, R_outer, Nr_vis)
+# Plot over the span of the cell centres, where the solution is defined
+r_nodes = np.hypot(nodes[:, 0], nodes[:, 1])
+r_grid = np.linspace(r_nodes.min(), r_nodes.max(), Nr_vis)
 theta_grid = np.linspace(0, 2 * np.pi, Ntheta_vis)
-z_grid = np.linspace(0, H, Nz_vis)
+z_grid = np.linspace(nodes[:, 2].min(), nodes[:, 2].max(), Nz_vis)
 R_grid, Theta_grid, Z_grid = np.meshgrid(r_grid, theta_grid, z_grid, indexing="ij")
 
 X_grid = R_grid * np.cos(Theta_grid)
@@ -205,15 +208,17 @@ ax4.set_title("Axial Temperature Profile\n(shows Neumann BC effects)")
 ax4.legend()
 ax4.grid(True, alpha=0.3)
 
+# The profile stops half a cell from each end, so label its last values
+T_axial_ends = T_axial_profile[np.isfinite(T_axial_profile)]
 ax4.text(
     0.05,
-    T_axial_profile[5],
+    T_axial_ends[0],
     f"q = {heat_flux_bottom} W/m²\n(cooling)",
     bbox={"boxstyle": "round,pad=0.3", "facecolor": "lightblue"},
 )
 ax4.text(
     0.85,
-    T_axial_profile[-5],
+    T_axial_ends[-1],
     f"q = {heat_flux_top} W/m²\n(heating)",
     bbox={"boxstyle": "round,pad=0.3", "facecolor": "lightcoral"},
 )
@@ -235,7 +240,8 @@ top_point = np.array([(R_inner + R_outer) / 2, 0, H])
 
 inner_idx = find_closest_node(inner_point, nodes)
 outer_idx = find_closest_node(outer_point, nodes)
-mid_idx = find_closest_node(mid_point, nodes)
+# Cell centres are not on the probe points, so interpolate between them
+T_mid_radius = interpolate(nodes, T_solution, mid_point[np.newaxis])[0]
 bottom_idx = find_closest_node(bottom_point, nodes)
 top_idx = find_closest_node(top_point, nodes)
 
@@ -249,11 +255,11 @@ print(f"  Bottom surface (z=0): q = {heat_flux_bottom} W/m² (Neumann - cooling)
 print(f"  Top surface (z={H}m): q = {heat_flux_top} W/m² (Neumann - heating)")
 print(f"  Volumetric heat source: Q = {heat_generation} W/m³")
 print("\nTemperature Results:")
-print(f"  Inner surface: {T_solution[inner_idx]:.1f}°C")
-print(f"  Outer surface: {T_solution[outer_idx]:.1f}°C")
-print(f"  Mid-radius center: {T_solution[mid_idx]:.1f}°C")
-print(f"  Bottom center: {T_solution[bottom_idx]:.1f}°C")
-print(f"  Top center: {T_solution[top_idx]:.1f}°C")
+print(f"  Inner wall cell: {T_solution[inner_idx]:.1f}°C")
+print(f"  Outer wall cell: {T_solution[outer_idx]:.1f}°C")
+print(f"  Mid-radius center: {T_mid_radius:.1f}°C")
+print(f"  Bottom cell (mid-radius): {T_solution[bottom_idx]:.1f}°C")
+print(f"  Top cell (mid-radius): {T_solution[top_idx]:.1f}°C")
 print(f"  Overall range: [{T_solution.min():.1f}, {T_solution.max():.1f}]°C")
 
 temp_rise_axial = T_solution[top_idx] - T_solution[bottom_idx]

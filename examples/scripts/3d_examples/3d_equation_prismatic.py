@@ -19,6 +19,7 @@ def interpolate(nodes, values, points):
     result[missing] = griddata(nodes, values, points[missing], method="nearest")
     return result
 
+
 Lx, Ly, Lz = 1.0, 0.8, 0.6
 alpha = 0.1
 t_max = 0.2
@@ -57,7 +58,7 @@ geometry = {
 
 # A box is meshed with hexahedra by the built-in unstructured generator
 submesh_types = {"current collector": pybamm.UnstructuredMeshGenerator()}
-var_pts = {x: 20, y: 16, z: 12}
+var_pts = {x: 10, y: 8, z: 6}
 mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
 
 spatial_methods = {"current collector": FiniteVolumeUnstructured()}
@@ -75,9 +76,11 @@ print(f"Number of cells: {nodes.shape[0]}")
 print(f"Temperature range: [{T_solution.min():.2f}, {T_solution.max():.2f}]°C")
 
 Nx_vis, Ny_vis, Nz_vis = 25, 20, 15
-x_grid = np.linspace(0, Lx, Nx_vis)
-y_grid = np.linspace(0, Ly, Ny_vis)
-z_grid = np.linspace(0, Lz, Nz_vis)
+# Plot over the span of the cell centres, where the solution is defined
+x_grid, y_grid, z_grid = (
+    np.linspace(nodes[:, i].min(), nodes[:, i].max(), n)
+    for i, n in enumerate((Nx_vis, Ny_vis, Nz_vis))
+)
 X, Y, Z = np.meshgrid(x_grid, y_grid, z_grid, indexing="ij")
 grid_points = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
 T_interp_3d = interpolate(nodes, T_solution, grid_points).reshape(
@@ -85,12 +88,18 @@ T_interp_3d = interpolate(nodes, T_solution, grid_points).reshape(
 )
 
 fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+# Shared levels, so the uniform x = Lx/2 slice does not contour round-off
+levels = np.linspace(0, 100, 26)
 mid_y = Ny_vis // 2
 mid_z = Nz_vis // 2
 mid_x = Nx_vis // 2
 
 im0 = axes[0].contourf(
-    X[:, mid_y, :], Z[:, mid_y, :], T_interp_3d[:, mid_y, :], levels=20, cmap="inferno"
+    X[:, mid_y, :],
+    Z[:, mid_y, :],
+    T_interp_3d[:, mid_y, :],
+    levels=levels,
+    cmap="inferno",
 )
 axes[0].set_xlabel("x [m]")
 axes[0].set_ylabel("z [m]")
@@ -98,7 +107,11 @@ axes[0].set_title(f"T(x,z) at y={y_grid[mid_y]:.2f}")
 plt.colorbar(im0, ax=axes[0])
 
 im1 = axes[1].contourf(
-    X[:, :, mid_z], Y[:, :, mid_z], T_interp_3d[:, :, mid_z], levels=20, cmap="inferno"
+    X[:, :, mid_z],
+    Y[:, :, mid_z],
+    T_interp_3d[:, :, mid_z],
+    levels=levels,
+    cmap="inferno",
 )
 axes[1].set_xlabel("x [m]")
 axes[1].set_ylabel("y [m]")
@@ -106,7 +119,11 @@ axes[1].set_title(f"T(x,y) at z={z_grid[mid_z]:.2f}")
 plt.colorbar(im1, ax=axes[1])
 
 im2 = axes[2].contourf(
-    Y[mid_x, :, :], Z[mid_x, :, :], T_interp_3d[mid_x, :, :], levels=20, cmap="inferno"
+    Y[mid_x, :, :],
+    Z[mid_x, :, :],
+    T_interp_3d[mid_x, :, :],
+    levels=levels,
+    cmap="inferno",
 )
 axes[2].set_xlabel("y [m]")
 axes[2].set_ylabel("z [m]")
@@ -148,18 +165,13 @@ plt.tight_layout()
 plt.show()
 
 
-def find_closest_node(target_point, nodes):
-    distances = np.linalg.norm(nodes - target_point, axis=1)
-    return np.argmin(distances)
-
-
 center_point = np.array([Lx / 2, Ly / 2, Lz / 2])
 left_edge = np.array([0.1, Ly / 2, Lz / 2])
 right_edge = np.array([Lx - 0.1, Ly / 2, Lz / 2])
 
-center_idx = find_closest_node(center_point, nodes)
-left_idx = find_closest_node(left_edge, nodes)
-right_idx = find_closest_node(right_edge, nodes)
+T_center, T_left, T_right = interpolate(
+    nodes, T_solution, np.array([center_point, left_edge, right_edge])
+)
 
 x_line_points = np.column_stack(
     [np.linspace(0, Lx, 50), np.full(50, Ly / 2), np.full(50, Lz / 2)]
@@ -178,7 +190,7 @@ plt.grid(True, alpha=0.3)
 plt.show()
 
 print("\nSTEADY-STATE HEAT DISTRIBUTION")
-print(f"Center temperature: {T_solution[center_idx]:.1f}°C")
-print(f"Near left (hot): {T_solution[left_idx]:.1f}°C")
-print(f"Near right (cold): {T_solution[right_idx]:.1f}°C")
+print(f"Center temperature: {T_center:.1f}°C")
+print(f"Near left (hot): {T_left:.1f}°C")
+print(f"Near right (cold): {T_right:.1f}°C")
 print("Heat flows from left (100°C) to right (0°C)")

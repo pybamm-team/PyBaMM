@@ -23,7 +23,8 @@ def interpolate(nodes, values, points):
 
 def annular_cylinder_mesh(r_inner, r_outer, height, n_r, n_theta, n_z):
     """Hexahedral mesh of a hollow cylinder, with tagged boundary faces."""
-    r = np.linspace(r_inner, r_outer, n_r + 1)
+    # Radial cells grow geometrically, refining where the profile is steepest
+    r = np.geomspace(r_inner, r_outer, n_r + 1)
     theta = np.linspace(0, 2 * np.pi, n_theta, endpoint=False)
     z = np.linspace(0, height, n_z + 1)
     R, Theta, Z = np.meshgrid(r, theta, z, indexing="ij")
@@ -92,7 +93,7 @@ model.boundary_conditions = {
 # and pass the prebuilt submesh in place of a generator (and its geometry)
 submesh_types = {
     "current collector": annular_cylinder_mesh(
-        R_inner, R_outer, H, n_r=20, n_theta=64, n_z=20
+        R_inner, R_outer, H, n_r=8, n_theta=64, n_z=6
     )
 }
 mesh = pybamm.Mesh({}, submesh_types, {})
@@ -112,9 +113,11 @@ print(f"Temperature range: [{T_solution.min():.2f}, {T_solution.max():.2f}]°C")
 
 # Create a regular grid for visualization purposes.
 Nr_vis, Ntheta_vis, Nz_vis = 30, 40, 25
-r_grid = np.linspace(R_inner, R_outer, Nr_vis)
+# Plot over the span of the cell centres, where the solution is defined
+r_nodes = np.hypot(nodes[:, 0], nodes[:, 1])
+r_grid = np.linspace(r_nodes.min(), r_nodes.max(), Nr_vis)
 theta_grid = np.linspace(0, 2 * np.pi, Ntheta_vis)
-z_grid = np.linspace(0, H, Nz_vis)
+z_grid = np.linspace(nodes[:, 2].min(), nodes[:, 2].max(), Nz_vis)
 R_grid, Theta_grid, Z_grid = np.meshgrid(r_grid, theta_grid, z_grid, indexing="ij")
 
 X_grid = R_grid * np.cos(Theta_grid)
@@ -241,15 +244,16 @@ outer_point = np.array([R_outer, 0, H / 2])
 mid_point = np.array([(R_inner + R_outer) / 2, 0, H / 2])
 inner_idx = find_closest_node(inner_point, nodes)
 outer_idx = find_closest_node(outer_point, nodes)
-mid_idx = find_closest_node(mid_point, nodes)
+# Cell centres are not on the probe points, so interpolate between them
+T_mid_radius = interpolate(nodes, T_solution, mid_point[np.newaxis])[0]
 
 print("\n" + "=" * 50)
 print("STEADY-STATE HEAT DISTRIBUTION ANALYSIS")
 print("=" * 50)
-print(f"Inner surface temperature: {T_solution[inner_idx]:.2f}°C")
-print(f"Outer surface temperature: {T_solution[outer_idx]:.2f}°C")
-print(f"Mid-radius temperature: {T_solution[mid_idx]:.2f}°C")
+print(f"Inner wall cell temperature: {T_solution[inner_idx]:.2f}°C")
+print(f"Outer wall cell temperature: {T_solution[outer_idx]:.2f}°C")
+print(f"Mid-radius temperature: {T_mid_radius:.2f}°C")
 T_mid_analytical = A * np.log((R_inner + R_outer) / 2) + B
 print(f"Analytical mid-radius temperature: {T_mid_analytical:.2f}°C")
-error = abs(T_solution[mid_idx] - T_mid_analytical)
+error = abs(T_mid_radius - T_mid_analytical)
 print(f"Error at mid-radius: {error:.3f}°C")
