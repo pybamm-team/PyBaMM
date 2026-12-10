@@ -98,14 +98,18 @@ class TestSpatialMethod:
             * mesh["current collector"].npts
         )
 
-    @pytest.mark.parametrize("block_format", ["dense", "csr", "coo"])
-    @pytest.mark.parametrize("repeats", [1, 3])
+    @pytest.mark.parametrize("block_format", ["dense", "csr", "coo", "csc", "dia"])
+    @pytest.mark.parametrize("repeats", [0, 1, 3])
     def test_block_diagonal(self, block_format, repeats):
+        from scipy.sparse import csc_matrix, dia_matrix
+
         dense_block = np.array([[1.0, -2.0, 0.0], [0.0, 3.0, 4.0]])
         block = {
             "dense": dense_block,
             "csr": csr_matrix(dense_block),
             "coo": coo_matrix(dense_block),
+            "csc": csc_matrix(dense_block),
+            "dia": dia_matrix(dense_block),
         }[block_format]
 
         matrix = pybamm.SpatialMethod._block_diagonal(block, repeats)
@@ -113,9 +117,41 @@ class TestSpatialMethod:
         assert issparse(matrix)
         assert matrix.format == "csr"
         assert matrix.dtype == np.float64
-        np.testing.assert_array_equal(
-            matrix.toarray(), block_diag(*[dense_block] * repeats)
-        )
+        assert matrix.has_sorted_indices
+        assert matrix.has_canonical_format
+        if repeats == 0:
+            assert matrix.shape == (0, 0)
+        else:
+            np.testing.assert_array_equal(
+                matrix.toarray(), block_diag(*[dense_block] * repeats)
+            )
+
+    def test_block_diagonal_edge_cases(self):
+        int_block = np.array([[1, 0], [2, 3]], dtype=np.int32)
+        mat = pybamm.SpatialMethod._block_diagonal(int_block, 1)
+        assert mat.dtype == np.float64
+        np.testing.assert_array_equal(mat.toarray(), int_block.astype(np.float64))
+
+        complex_block = np.array([[1.0 + 2.0j, 0.0], [0.0, 3.0j]])
+        mat_complex = pybamm.SpatialMethod._block_diagonal(complex_block, 1)
+        assert mat_complex.dtype == np.complex128
+        np.testing.assert_array_equal(mat_complex.toarray(), complex_block)
+
+        dup_coo = coo_matrix(([1.0, 2.0, 3.0], ([0, 0, 1], [1, 1, 2])), shape=(2, 3))
+        mat_dup = pybamm.SpatialMethod._block_diagonal(dup_coo, 1)
+        assert mat_dup.has_canonical_format
+        expected_dup = np.array([[0.0, 3.0, 0.0], [0.0, 0.0, 3.0]])
+        np.testing.assert_array_equal(mat_dup.toarray(), expected_dup)
+
+        zero_block = np.zeros((2, 3))
+        mat_zero = pybamm.SpatialMethod._block_diagonal(zero_block, 1)
+        assert mat_zero.shape == (2, 3)
+        assert mat_zero.nnz == 0
+
+        src = csr_matrix(np.array([[1.0, 2.0], [0.0, 3.0]]))
+        mat_single = pybamm.SpatialMethod._block_diagonal(src, 1)
+        mat_single[0, 0] = 99.0
+        assert src[0, 0] == 1.0
 
     def test_discretise_spatial_variable(self):
         # create discretisation
