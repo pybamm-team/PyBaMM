@@ -7,7 +7,7 @@ import numbers
 import platform
 import re
 import warnings
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -22,6 +22,8 @@ from pybamm.models.base_model import ModelSolutionObservability
 from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
@@ -846,10 +848,7 @@ class BaseSolver:
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
-        # Check for heaviside and modulo functions in rhs and algebraic and add
-        # discontinuity events if these exist.
-        # Note: only checks for the case of t < X, t <= X, X < t, or X <= t,
-        # but also accounts for the fact that t might be dimensional
+        # Only switches of the form t < X, t <= X, X < t or X <= t restart the solver
 
         def supports_t_eval_discontinuities(expr):
             # Only IDAKLUSolver supports discontinuities represented by t_eval
@@ -859,21 +858,10 @@ class BaseSolver:
             # Evaluated as the residual is, since numpy can round it differently
             return process(expression, name, vars_for_processing, use_jacobian=False)[0]
 
-        def add_discontinuity_event(name, expression):
-            # Set-up reruns on the same model, which may already have this event
-            for event in model.events:
-                if (
-                    event.event_type == pybamm.EventType.DISCONTINUITY
-                    and event.name == name
-                    and event.expression == expression
-                ):
-                    return
-            model.events.append(
-                pybamm.Event(name, expression, pybamm.EventType.DISCONTINUITY)
-            )
-
         # Find all the constant time-based discontinuities
         t_discon_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] = []
+        # Switches at times that change with the inputs, each with its time
+        switches: dict[_Heaviside, pybamm.Symbol] = {}
         # Periods of `t mod period` that restart the solver, expanded at each solve,
         # with their evaluators
         discontinuity_periods = []
@@ -896,7 +884,7 @@ class BaseSolver:
                     # save the symbol and expression ready for evaluation later
                     t_discon_symbols.append((symbol, expr))
                 else:
-                    add_discontinuity_event(str(symbol), expr)
+                    switches[symbol] = expr
 
             elif isinstance(symbol, pybamm.Modulo) and symbol.left == pybamm.t:
                 expr = symbol.right
@@ -912,13 +900,16 @@ class BaseSolver:
         casadi_switch_events = []
         terminate_events = []
         interpolant_extrapolation_events = []
-        discontinuity_events = []
+        # Evaluated before the solver is called, for each input set
+        discontinuity_events: list[tuple[_Heaviside | None, Callable[..., Any]]] = [
+            (symbol, process_time(expr, f"switch_event_{n}"))
+            for n, (symbol, expr) in enumerate(switches.items())
+        ]
         skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
-                # Evaluated before the solver is called, for each input set
                 discontinuity_events.append(
-                    process_time(event.expression, f"event_{n}")
+                    (None, process_time(event.expression, f"event_{n}"))
                 )
             elif event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
@@ -1703,13 +1694,28 @@ class BaseSolver:
                 return np.array(value.elements())
             return np.ravel(value)
 
-        # The last float before and the first float after each discontinuity
+        # Only a solver that restarts at each time in t_eval restarts inside a segment
+        restarts_in_segment = self.supports_t_eval_discontinuities
+        # An integrator fails on a jump in an algebraic state inside a segment
+        jump_in_segment = (
+            restarts_in_segment or self._algebraic_solver or model.len_alg == 0
+        )
+
+        # Adjacent floats either side of each discontinuity, the switch time on the
+        # side whose value the switch takes there
         stops, restarts = [], []
-        for event in model.discontinuity_events_eval:
+        for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            # Either side of a switch time may be continuous, so skip it
-            stops.append(np.nextafter(t_discon, -np.inf))
-            restarts.append(np.nextafter(t_discon, np.inf))
+            if switch is not None:
+                t_next = switch._t_discon_next(t_discon)
+            else:
+                # An event's side is unknown, so its time restarts on its own if it can
+                t_next = np.nextafter(t_discon, np.inf)
+                if restarts_in_segment:
+                    stops.append(np.nextafter(t_discon, -np.inf))
+                    restarts.append(t_discon)
+            stops.append(np.minimum(t_discon, t_next))
+            restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
             period = evaluate(period_eval)[0]
             if not period > 0:
@@ -1750,11 +1756,10 @@ class BaseSolver:
                 )
                 end_indices.append(lower + 1)
                 start_indices.append(lower + 1)
-            else:
-                # No time to stop in since the segment started, so start it after
-                t_eval = np.concatenate(
-                    [t_eval[:segment_start], [after], t_eval[upper:]]
-                )
+            elif before == t_eval[segment_start]:
+                # The segment starts at the stop, and keeps it if it can hold the jump
+                keep = segment_start + 1 if jump_in_segment else segment_start
+                t_eval = np.concatenate([t_eval[:keep], [after], t_eval[upper:]])
         end_indices.append(len(t_eval))
 
         return start_indices, end_indices, t_eval

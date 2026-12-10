@@ -15,6 +15,7 @@ import numpy as np
 import scipy
 
 import pybamm
+from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
@@ -148,7 +149,7 @@ class BaseModel:
     jacp_rhs_algebraic_eval: Callable[..., Any] | None
     terminate_events_eval: list[Callable[..., Any]]
     interpolant_extrapolation_events_eval: list[Callable[..., Any]]
-    discontinuity_events_eval: list[Callable[..., Any]]
+    discontinuity_events_eval: list[tuple[_Heaviside | None, Callable[..., Any]]]
     discontinuity_periods_eval: list[tuple[pybamm.Symbol, Callable[..., Any]]]
     t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]]
     casadi_rhs: casadi.Function
