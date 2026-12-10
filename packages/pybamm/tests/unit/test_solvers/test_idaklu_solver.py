@@ -3364,6 +3364,26 @@ class TestIDAKLUSolver:
         with pytest.raises(pybamm.SolverError, match="Solver not set up"):
             solver.get_jacobian_sparsity()
 
+    def test_unpickled_solver_reads_as_not_set_up(self):
+        # The pickle drops the set-up state, which __setstate__ restores empty
+        import pickle
+
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1}
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(model)
+
+        restored = pickle.loads(pickle.dumps(solver))
+        assert restored._setup is None
+        assert restored.computed_dvar_dy_fcns == {}
+        assert restored.computed_dvar_dp_fcns == {}
+        assert restored._time_integral_vars == {}
+        with pytest.raises(pybamm.SolverError, match=r"Solver not set up"):
+            restored.get_jacobian_sparsity()
+
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     def test_spy(self, convert_to_format):
         model = pybamm.BaseModel()
@@ -4268,7 +4288,7 @@ class TestIDAKLUAtol:
         model.convert_to_format = convert_to_format
         with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
             pybamm.IDAKLUSolver(atol=np.full(3, 1e-6)).set_up(model)
-        assert getattr(model, "rhs_eval", None) is None
+        assert model.rhs_eval is None
 
     @pytest.mark.parametrize(
         "atol",

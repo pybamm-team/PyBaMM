@@ -124,42 +124,45 @@ class BaseModel:
             if isinstance(override, property):
                 setattr(cls, name, _prefer_restored(override, f"_{name}"))
 
-    # Set by discretisation, deserialisation and BaseSolver.set_up. Evaluators are CasADi
-    # functions, pybamm.EvaluatorPython/EvaluatorJax or RustEvaluators, by convert_to_format.
-    len_rhs: int
-    len_alg: int
-    schema_version: str
-    calculate_sensitivities: list[str]
-    y0_list: list[Any]
-    y0S_list: list[Any] | None
-    initial_conditions_eval: Callable[..., Any]
-    jacp_initial_conditions_eval: Callable[..., Any] | None
-    rhs_eval: Callable[..., Any] | None
-    algebraic_eval: Callable[..., Any] | None
-    rhs_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_eval: Callable[..., Any] | None
-    jac_rhs_action_eval: Callable[..., Any] | None
-    jacp_rhs_eval: Callable[..., Any] | None
-    jac_algebraic_eval: Callable[..., Any] | None
-    jac_algebraic_action_eval: Callable[..., Any] | None
-    jacp_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_algebraic_action_eval: Callable[..., Any] | None
-    jacp_rhs_algebraic_eval: Callable[..., Any] | None
-    terminate_events_eval: list[Callable[..., Any]]
-    interpolant_extrapolation_events_eval: list[Callable[..., Any]]
-    discontinuity_events_eval: list[Callable[..., Any]]
-    discontinuity_periods_eval: list[tuple[pybamm.Symbol, Callable[..., Any]]]
-    t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]]
-    casadi_rhs: casadi.Function
-    casadi_switch_events: list[casadi.Function]
-    casadi_algebraic: casadi.Function
-    casadi_sensitivities: casadi.Function | None
-    casadi_sensitivities_rhs: casadi.Function | None
-    casadi_sensitivities_algebraic: casadi.Function | None
+    # None until discretisation, deserialisation or BaseSolver.set_up sets them; class-level
+    # so models unpickled from older versions get them too. Evaluators follow convert_to_format.
+    len_rhs: int | None = None
+    len_alg: int | None = None
+    schema_version: str | None = None
+    calculate_sensitivities: list[str] | None = None
+    y0_list: list[Any] | None = None
+    y0S_list: list[Any] | None = None
+    initial_conditions_eval: Callable[..., Any] | None = None
+    jacp_initial_conditions_eval: Callable[..., Any] | None = None
+    rhs_eval: Callable[..., Any] | None = None
+    algebraic_eval: Callable[..., Any] | None = None
+    rhs_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_eval: Callable[..., Any] | None = None
+    jac_rhs_action_eval: Callable[..., Any] | None = None
+    jacp_rhs_eval: Callable[..., Any] | None = None
+    jac_algebraic_eval: Callable[..., Any] | None = None
+    jac_algebraic_action_eval: Callable[..., Any] | None = None
+    jacp_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_algebraic_action_eval: Callable[..., Any] | None = None
+    jacp_rhs_algebraic_eval: Callable[..., Any] | None = None
+    terminate_events_eval: list[Callable[..., Any]] | None = None
+    interpolant_extrapolation_events_eval: list[Callable[..., Any]] | None = None
+    discontinuity_events_eval: list[Callable[..., Any]] | None = None
+    discontinuity_periods_eval: (
+        list[tuple[pybamm.Symbol, Callable[..., Any]]] | None
+    ) = None
+    t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] | None = None
+    casadi_rhs: casadi.Function | None = None
+    casadi_switch_events: list[casadi.Function] | None = None
+    casadi_algebraic: casadi.Function | None = None
+    casadi_sensitivities: casadi.Function | None = None
+    casadi_sensitivities_rhs: casadi.Function | None = None
+    casadi_sensitivities_algebraic: casadi.Function | None = None
+    _variables_and_events: dict[str, Any] | None = None
 
     def __init__(self, name="Unnamed model"):
-        self.name = name
+        self._name = name
         self._options = {}
         self._built = False
         self._built_fundamental = False
@@ -183,8 +186,10 @@ class BaseModel:
         self._mass_matrix = None
         self._mass_matrix_inv = None
         self._jacobian = None
+        self._jacobian_rhs = None
         self._jacobian_algebraic = None
         self._parameters = None
+        self._param = None
         self._input_parameters = None
         self._required_input_parameters = None
         self._fixed_input_parameters = {}
@@ -199,7 +204,7 @@ class BaseModel:
 
         # Default behaviour is to use the jacobian
         self.use_jacobian = True
-        self.convert_to_format = self._DEFAULT_CONVERT_TO_FORMAT
+        self._convert_to_format = self._DEFAULT_CONVERT_TO_FORMAT
 
         # Model is not initially discretised or parameterised
         self.is_discretised = False
@@ -608,12 +613,10 @@ class BaseModel:
     @property
     def variables_and_events(self):
         """Returns a dictionary containing both models variables and events."""
-        try:
-            return self._variables_and_events
-        except AttributeError:
+        if self._variables_and_events is None:
             self._variables_and_events = self.variables.copy()
             self._variables_and_events.update(self.events_dict)
-            return self._variables_and_events
+        return self._variables_and_events
 
     @property
     def symbol_processor(self) -> SymbolProcessor:
@@ -988,7 +991,7 @@ class BaseModel:
 
     @property
     def y0(self):
-        if not hasattr(self, "y0_list") or self.y0_list is None:
+        if self.y0_list is None:
             return None
         elif len(self.y0_list) == 1:
             return self.y0_list[0]

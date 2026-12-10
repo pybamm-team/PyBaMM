@@ -169,3 +169,22 @@ class TestCoupledIonElectronTransfer:
         )
         matched = submodel._broadcast_to_eta_r_domain(x_averaged, eta_r)
         assert matched.secondary_domain == ["negative electrode"]
+
+    def test_kinetics_before_coupled_variables(self):
+        submodel = pybamm.kinetics.CoupledIonElectronTransfer(
+            pybamm.LithiumIonParameters(),
+            "negative",
+            "lithium-ion main",
+            pybamm.BatteryModelOptions(
+                {"intercalation kinetics": "coupled ion-electron transfer"}
+            ),
+            "primary",
+        )
+        with pytest.raises(pybamm.ModelError, match=r"get_coupled_variables must run"):
+            submodel._get_kinetics(
+                pybamm.Scalar(1),
+                pybamm.Scalar(1),
+                pybamm.Scalar(0.1),
+                pybamm.Scalar(298.15),
+                1,
+            )

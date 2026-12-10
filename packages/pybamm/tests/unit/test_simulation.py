@@ -156,6 +156,7 @@ class TestSimulation:
             pybamm.lithium_ion.SPM(),
             experiment=pybamm.Experiment(["Discharge at 1C for 10 seconds"]),
         )
+        assert sim.experiment_unique_steps_to_model is None
         state = sim.__dict__.copy()
         for key in [
             "model_state_mappers",

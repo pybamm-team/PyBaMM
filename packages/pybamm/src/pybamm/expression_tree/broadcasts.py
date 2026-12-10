@@ -36,6 +36,12 @@ class Broadcast(pybamm.SpatialOperator):
         Domain(s) of the symbol after broadcasting
     name : str
         name of the node
+    broadcast_domain : list of str, optional
+        The domain the child is broadcast to; if None, the subclass must have set
+        it already
+    broadcast_type : str, optional
+        How the child is broadcast, e.g. ``"primary to nodes"``; if None, the
+        subclass must have set it already
     """
 
     __slots__ = ("broadcast_domain", "broadcast_type")
@@ -47,9 +53,19 @@ class Broadcast(pybamm.SpatialOperator):
         child: pybamm.Symbol,
         domains: dict[str, list[str] | str],
         name: str | None = None,
+        *,
+        broadcast_domain: list[str] | None = None,
+        broadcast_type: str | None = None,
     ):
         if name is None:
             name = "broadcast"
+        # Subclasses written before these arguments existed set the slots themselves
+        self.broadcast_domain = (
+            self.broadcast_domain if broadcast_domain is None else broadcast_domain
+        )
+        self.broadcast_type = (
+            self.broadcast_type if broadcast_type is None else broadcast_type
+        )
         super().__init__(name, child, domains=domains)
 
     @property
@@ -125,9 +141,13 @@ class PrimaryBroadcast(Broadcast):
         broadcast_domain = _domain_list(broadcast_domain)
         # perform some basic checks and set attributes
         domains = self.check_and_set_domains(child, broadcast_domain)
-        self.broadcast_domain = broadcast_domain
-        self.broadcast_type = "primary to nodes"
-        super().__init__(child, domains, name=name)
+        super().__init__(
+            child,
+            domains,
+            name=name,
+            broadcast_domain=broadcast_domain,
+            broadcast_type="primary to nodes",
+        )
 
     def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domain: list[str]):
         """See :meth:`Broadcast.check_and_set_domains`"""
@@ -267,9 +287,13 @@ class SecondaryBroadcast(Broadcast):
         broadcast_domain = _domain_list(broadcast_domain)
         # perform some basic checks and set attributes
         domains = self.check_and_set_domains(child, broadcast_domain)
-        self.broadcast_domain = broadcast_domain
-        self.broadcast_type = "secondary to nodes"
-        super().__init__(child, domains, name=name)
+        super().__init__(
+            child,
+            domains,
+            name=name,
+            broadcast_domain=broadcast_domain,
+            broadcast_type="secondary to nodes",
+        )
 
     def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domain: list[str]):
         """See :meth:`Broadcast.check_and_set_domains`"""
@@ -416,9 +440,13 @@ class TertiaryBroadcast(Broadcast):
         broadcast_domain = _domain_list(broadcast_domain)
         # perform some basic checks and set attributes
         domains = self.check_and_set_domains(child, broadcast_domain)
-        self.broadcast_domain = broadcast_domain
-        self.broadcast_type = "tertiary to nodes"
-        super().__init__(child, domains, name=name)
+        super().__init__(
+            child,
+            domains,
+            name=name,
+            broadcast_domain=broadcast_domain,
+            broadcast_type="tertiary to nodes",
+        )
 
     def check_and_set_domains(
         self, child: pybamm.Symbol, broadcast_domain: list[str] | str
@@ -551,9 +579,13 @@ class FullBroadcast(Broadcast):
         }
         # perform some basic checks and set attributes
         domains = self.check_and_set_domains(child, domain_lists)
-        self.broadcast_domain = domain_lists["primary"]
-        self.broadcast_type = "full to nodes"
-        super().__init__(child, domains, name=name)
+        super().__init__(
+            child,
+            domains,
+            name=name,
+            broadcast_domain=domain_lists["primary"],
+            broadcast_type="full to nodes",
+        )
 
     def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domains: dict):
         """See :meth:`Broadcast.check_and_set_domains`"""

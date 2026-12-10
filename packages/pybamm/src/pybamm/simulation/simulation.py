@@ -109,6 +109,7 @@ class Simulation(BaseSimulation):
         self._built_experiment_solver = None
         self.steps_to_built_models = None
         self.steps_to_built_solvers = None
+        self.experiment_unique_steps_to_model = None
         self.model_state_mappers = {}
         self._compiled_model_state_mappers = {}
         self._experiment_model_mode = self._normalise_experiment_model_mode(
@@ -945,7 +946,7 @@ class Simulation(BaseSimulation):
             vars_for_processing = pybamm.BaseSolver._get_vars_for_processing(
                 previous_model, ordered_compile_inputs
             )
-            if not hasattr(previous_model, "calculate_sensitivities"):
+            if previous_model.calculate_sensitivities is None:
                 previous_model.calculate_sensitivities = []
             # step() maps sensitivities by forward-mode AD of f, not with jacobians
             f, jac, jacp, _jac_action = process(
@@ -1180,7 +1181,7 @@ class Simulation(BaseSimulation):
             starting_solution_cycles = []
             starting_solution_summary_variables = []
             starting_solution_first_states = []
-        elif not hasattr(starting_solution, "all_summary_variables"):
+        elif starting_solution.all_summary_variables is None:
             (
                 cycle_solution,
                 cycle_sum_vars,

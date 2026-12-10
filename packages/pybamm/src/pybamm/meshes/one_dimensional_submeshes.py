@@ -42,6 +42,8 @@ class SubMesh1D(SubMesh):
         self.coord_sys = coord_sys
         self.internal_boundaries = []
         self.dimension = 1
+        self._length: pybamm.Symbol | float | None = None
+        self._min: pybamm.Symbol | float | None = None
 
         # Add tab locations in terms of "left" and "right"
         if tabs and "negative tab" not in tabs:
@@ -65,6 +67,42 @@ class SubMesh1D(SubMesh):
         elif tabs:
             # tabs have already been calculated by a serialised model
             self.tabs = tabs
+
+    def __setstate__(self, state: dict) -> None:
+        # Pickles from before length and min were properties store them unprefixed
+        state = dict(state)
+        state.setdefault("_length", state.pop("length", None))
+        state.setdefault("_min", state.pop("min", None))
+        self.__dict__.update(state)
+
+    @property
+    def length(self) -> pybamm.Symbol | float:
+        """
+        The domain length, set only when the points do not span it: while it depends
+        on input parameters, the points sit on the unit interval. Raises
+        ``AttributeError`` while it is unset.
+        """
+        if self._length is None:
+            raise AttributeError("length")
+        return self._length
+
+    @length.setter
+    def length(self, length):
+        self._length = length
+
+    @property
+    def min(self) -> pybamm.Symbol | float:
+        """
+        The lower end of the domain, set only alongside `length`. Raises
+        ``AttributeError`` while it is unset.
+        """
+        if self._min is None:
+            raise AttributeError("min")
+        return self._min
+
+    @min.setter
+    def min(self, minimum):
+        self._min = minimum
 
     @property
     def n_edges(self) -> int:
@@ -101,7 +139,7 @@ class SubMesh1D(SubMesh):
 
         scale, offset = evaluate(length), evaluate(getattr(self, "min", 0))
         submesh = copy.copy(self)
-        vars(submesh).pop("length")
+        submesh._length = None
         submesh.edges = offset + scale * self.edges
         submesh.nodes = offset + scale * self.nodes
         submesh.d_edges = scale * self.d_edges
@@ -541,12 +579,15 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
                 "SymmetricPolynomialGalerkin1DSubMesh needs at least 2 points"
             )
         radius = spatial_lims["max"]
-        if isinstance(radius, pybamm.Symbol):
-            self.length, self.min, radius = radius, 0, 1.0
+        symbolic_radius = radius if isinstance(radius, pybamm.Symbol) else None
         flux_points = self.gauss_rule(2 * n_interior)[0]
-        edges = radius * np.append(flux_points, 1.0)
+        edges = (1.0 if symbolic_radius is not None else radius) * np.append(
+            flux_points, 1.0
+        )
         super().__init__(edges, coord_sys=spatial_var.coord_sys, tabs=tabs)
         self._set_nodes()
+        if symbolic_radius is not None:
+            self.length, self.min = symbolic_radius, 0
 
     def _set_nodes(self):
         n_interior = (self.edges.size - 1) // 2

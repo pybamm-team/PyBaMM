@@ -86,6 +86,8 @@ class BatchStudy:
         self.C_rates = C_rates
         self.repeats = repeats
         self.permutations = permutations
+        # Filled in by solve
+        self.sims: list[pybamm.Simulation] = []
         self.quick_plot = None
 
         if not self.permutations:
@@ -198,7 +200,7 @@ class BatchStudy:
             Name of the generated GIF file.
 
         """
-        if not hasattr(self, "sims"):
+        if not self.sims:
             raise ValueError("The simulations have not been solved yet.")
         if self.quick_plot is None:
             self.quick_plot = pybamm.QuickPlot(self.sims)

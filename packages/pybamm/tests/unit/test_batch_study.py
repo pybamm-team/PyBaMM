@@ -114,6 +114,7 @@ class TestBatchStudy:
 
     def test_create_gif(self, tmp_path):
         bs = pybamm.BatchStudy({"spm": pybamm.lithium_ion.SPM()})
+        assert bs.sims == []
         with pytest.raises(
             ValueError, match=r"The simulations have not been solved yet."
         ):

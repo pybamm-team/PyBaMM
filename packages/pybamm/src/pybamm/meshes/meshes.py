@@ -91,7 +91,7 @@ class Mesh(dict):
         # Save geometry; prebuilt domains get an empty entry because processed
         # variables read each domain's coordinate names from it
         if prebuilt_submeshes:
-            self.geometry = pybamm.Geometry(
+            self._geometry = pybamm.Geometry(
                 {**geometry, **{domain: {} for domain in prebuilt_submeshes}}
             )
             geometry = {
@@ -100,7 +100,7 @@ class Mesh(dict):
                 if domain not in prebuilt_submeshes
             }
         else:
-            self.geometry = geometry
+            self._geometry = geometry
 
         # A string key that is not a standard spatial variable names a custom one
         var_name_pts = {}
@@ -670,7 +670,7 @@ class SubMesh:
     supports_symbolic_limits = False
 
     # Set by each subclass
-    npts: int
+    npts: int  # pyrefly: ignore[uninitialized-instance-variable]
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it

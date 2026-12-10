@@ -54,9 +54,15 @@ class DiffSLExport:
             raise ValueError("float_precision must be a positive integer")
         self.float_precision = float_precision
         self._schedule_to_model_branch_order = None
+        self._schedule_states: list[_ExperimentScheduleState] | None = None
         # pybamm input name -> (control, diffsl tensor holding its targets), e.g.
         # "Experiment step value" -> (_CURRENT_CONTROL, "constantStepTargetValue")
         self._step_value_tensors: dict[str, tuple[str, str]] = {}
+        # Set by _preprocess_model below
+        self.model: pybamm.BaseModel
+        self._has_experiment: bool
+        self._all_vars: dict[str, pybamm.Symbol]
+        self._base_input_names: list[tuple[str, str]]
         self._preprocess_model()
 
     def _preprocess_model(self) -> None:
@@ -898,8 +904,8 @@ class DiffSLExport:
             symbol_to_tensor_name[symbol] = tensor_name
             diffeq[tensor_name] = tensor_def
 
-        if self._has_experiment and getattr(self, "_schedule_states", None):
-            schedule_states = self._schedule_states
+        schedule_states = self._schedule_states
+        if self._has_experiment and schedule_states:
             sorted_by_index = sorted(schedule_states, key=lambda s: s.schedule_index)
             for _, tensor_name in self._step_value_tensors.values():
                 target_values = [

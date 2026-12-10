@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 import threading
 import warnings
+from collections.abc import Callable
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -69,6 +71,15 @@ class IDAKLUJax:
         self.idaklu_jax_obj = None  # Low-level IDAKLU-JAX primitives object
         self.solver = solver  # Originating IDAKLU Solver object
         self.jax_inputs = {k: [] for k, v in model.get_parameter_info().items()}
+
+        # Set by jaxify below
+        self.jax_model: pybamm.BaseModel
+        self.jax_input_names: list[str]
+        self.jax_t_eval: npt.ArrayLike
+        self.jax_t_interp: npt.ArrayLike
+        self.jax_output_variables: list[str]
+        self.jax_calculate_sensitivities: bool
+        self.jaxify_f: Callable[..., Any]
 
         # JAXify the solver ready for use
         self.jaxify(
@@ -337,7 +348,8 @@ class IDAKLUJax:
         def __hash__(self):
             return hash(tuple(sorted(self.items())))
 
-    @lru_cache(maxsize=1)  # noqa: B019
+    @staticmethod
+    @lru_cache(maxsize=1)
     def _cached_solve(solver, model, t_hashable, *args, **kwargs):
         """Cache the last solve for reuse
 

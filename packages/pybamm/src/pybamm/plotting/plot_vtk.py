@@ -10,11 +10,14 @@ Also supports 0D (time-series) variables rendered as VTK line charts.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 import pybamm
+
+if TYPE_CHECKING:  # pragma: no cover
+    import vtk
 
 _VTK_CELL_TYPE = {
     "triangle": 5,  # VTK_TRIANGLE
@@ -314,6 +317,13 @@ class VTKQuickPlot:
         self.t_pts = self.solution.t
         self.interpolate_time = interpolate_time
 
+        # The render state, None until dynamic_plot builds it
+        self._window: vtk.vtkRenderWindow | None = None
+        self._interactor: vtk.vtkRenderWindowInteractor | None = None
+        self._slider: vtk.vtkSliderWidget | None = None
+        self._time_text: vtk.vtkTextActor | None = None
+        self._time_markers: list[vtk.vtkFloatArray] = []
+
         _defaults = {"plot_type": "3d", "scale": "auto"}
         raw_opts = options or {}
         unknown = sorted(set(raw_opts) - set(self.spatial_names))
@@ -375,6 +385,12 @@ class VTKQuickPlot:
 
     def dynamic_plot(self, show_plot: bool = True) -> None:
         """Launch an interactive VTK window with a time slider."""
+        self._build_window(show_plot)
+
+    def _build_window(
+        self, show_plot: bool
+    ) -> tuple[vtk.vtkRenderWindow, vtk.vtkSliderWidget]:
+        """Build the render window and its time slider, and show them if asked."""
         vtk = pybamm.import_optional_dependency("vtk")
         numpy_support = pybamm.import_optional_dependency("vtk.util.numpy_support")
 
@@ -894,6 +910,7 @@ class VTKQuickPlot:
         self._slider = slider
         self._time_text = time_text
         self._time_markers = [mt_arr for mt_arr, _ in time_markers]
+        return window, slider
 
     def save_gif(
         self,
@@ -919,10 +936,10 @@ class VTKQuickPlot:
         vtk = pybamm.import_optional_dependency("vtk")
         Image = pybamm.import_optional_dependency("PIL.Image")
 
-        if not hasattr(self, "_window") or not self._window.GetOffScreenRendering():
-            self.dynamic_plot(show_plot=False)
+        win, slider = self._window, self._slider
+        if win is None or slider is None or not win.GetOffScreenRendering():
+            win, slider = self._build_window(show_plot=False)
 
-        win = self._window
         win.SetOffScreenRendering(1)
         win.SetSize(width, height)
 
@@ -932,8 +949,8 @@ class VTKQuickPlot:
 
         frames = []
         for t in frame_times:
-            self._slider.GetRepresentation().SetValue(t)
-            self._slider.InvokeEvent("InteractionEvent")
+            slider.GetRepresentation().SetValue(t)
+            slider.InvokeEvent("InteractionEvent")
             win.Render()
 
             w2i = vtk.vtkWindowToImageFilter()

@@ -324,6 +324,7 @@ class TestEISSimulationSolve:
             options={"surface form": "differential"}, name="SPM"
         )
         eis_sim = pybamm.EISSimulation(model)
+        assert eis_sim.solve_time is None
         frequencies = np.logspace(-2, 2, 10)
         result = eis_sim.solve(frequencies)
 

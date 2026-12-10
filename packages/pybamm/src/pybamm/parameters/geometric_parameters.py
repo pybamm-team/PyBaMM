@@ -12,7 +12,7 @@ class GeometricParameters(BaseParameters):
     """
 
     def __init__(self, options=None):
-        self.options = options
+        self.options = self._as_options(options)
         self.n = DomainGeometricParameters("negative", self)
         self.s = DomainGeometricParameters("separator", self)
         self.p = DomainGeometricParameters("positive", self)
@@ -21,14 +21,6 @@ class GeometricParameters(BaseParameters):
             "separator": self.s,
             "positive": self.p,
         }
-
-        # Set parameters and scales
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-        for domain in self.domain_params.values():
-            domain._set_parameters()
 
         # Macroscale geometry
         self.L_x = (
@@ -65,64 +57,60 @@ class GeometricParameters(BaseParameters):
 
 class DomainGeometricParameters(BaseParameters):
     def __init__(self, domain, main_param):
-        self.domain = domain
+        self._domain = domain
         self.main_param = main_param
 
-        if self.domain != "separator":
+        if domain != "separator":
             self.prim = ParticleGeometricParameters(domain, "primary", main_param)
             self.sec = ParticleGeometricParameters(domain, "secondary", main_param)
             self.phase_params = {"primary": self.prim, "secondary": self.sec}
+
+            Domain = domain.capitalize()
+
+            # Macroscale geometry
+            self.L_cc = pybamm.Parameter(f"{Domain} current collector thickness [m]")
+            self.L = pybamm.Parameter(f"{Domain} electrode thickness [m]")
+
+            # Tab geometry (for pouch cells)
+            self.L_tab = pybamm.Parameter(f"{Domain} tab width [m]")
+            self.centre_y_tab = pybamm.Parameter(
+                f"{Domain} tab centre y-coordinate [m]"
+            )
+            self.centre_z_tab = pybamm.Parameter(
+                f"{Domain} tab centre z-coordinate [m]"
+            )
+            self.A_tab = self.L_tab * self.L_cc  # Area of tab
+
+            # Microscale geometry
+            self.b_e = pybamm.Parameter(
+                f"{Domain} electrode Bruggeman coefficient (electrolyte)"
+            )
+            self.b_s = pybamm.Parameter(
+                f"{Domain} electrode Bruggeman coefficient (electrode)"
+            )
+            self.tau_e = pybamm.Parameter(
+                f"{Domain} electrode tortuosity factor (electrolyte)"
+            )
+            self.tau_s = pybamm.Parameter(
+                f"{Domain} electrode tortuosity factor (electrode)"
+            )
         else:
             self.phase_params = {}
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-        for phase in self.phase_params.values():
-            phase._set_parameters()
-
-        if self.domain == "separator":
             self.L = pybamm.Parameter("Separator thickness [m]")
             self.b_e = pybamm.Parameter("Separator Bruggeman coefficient (electrolyte)")
             self.tau_e = pybamm.Parameter("Separator tortuosity factor (electrolyte)")
-            return
-
-        Domain = self.domain.capitalize()
-
-        # Macroscale geometry
-        self.L_cc = pybamm.Parameter(f"{Domain} current collector thickness [m]")
-        self.L = pybamm.Parameter(f"{Domain} electrode thickness [m]")
-
-        # Tab geometry (for pouch cells)
-        self.L_tab = pybamm.Parameter(f"{Domain} tab width [m]")
-        self.centre_y_tab = pybamm.Parameter(f"{Domain} tab centre y-coordinate [m]")
-        self.centre_z_tab = pybamm.Parameter(f"{Domain} tab centre z-coordinate [m]")
-        self.A_tab = self.L_tab * self.L_cc  # Area of tab
-
-        # Microscale geometry
-        self.b_e = pybamm.Parameter(
-            f"{Domain} electrode Bruggeman coefficient (electrolyte)"
-        )
-        self.b_s = pybamm.Parameter(
-            f"{Domain} electrode Bruggeman coefficient (electrode)"
-        )
-        self.tau_e = pybamm.Parameter(
-            f"{Domain} electrode tortuosity factor (electrolyte)"
-        )
-        self.tau_s = pybamm.Parameter(
-            f"{Domain} electrode tortuosity factor (electrode)"
-        )
 
 
 class ParticleGeometricParameters(BaseParameters):
     def __init__(self, domain, phase, main_param):
-        self.domain = domain
+        self._domain = domain
         self.phase = phase
         self.main_param = main_param
-        self.set_phase_name()
+        self.phase_name, self.phase_prefactor = self._phase_names(
+            phase, main_param.options
+        )
 
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-        Domain = self.domain.capitalize()
+        Domain = domain.capitalize()
         pref = self.phase_prefactor
 
         # Microscale geometry

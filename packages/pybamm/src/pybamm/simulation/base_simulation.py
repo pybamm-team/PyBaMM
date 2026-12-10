@@ -200,7 +200,7 @@ class BaseSimulation:
         """
         Unpickle, restoring unpicklable relationships
         """
-        self.__dict__ = state
+        self.__dict__.update(state)
         self.get_esoh_solver = lru_cache()(self._get_esoh_solver)
 
     def _set_parameters(self):

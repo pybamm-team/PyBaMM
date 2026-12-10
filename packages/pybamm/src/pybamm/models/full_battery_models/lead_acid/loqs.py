@@ -16,6 +16,7 @@ class LOQS(BaseModel):
 
     def __init__(self, options=None, name="LOQS model", build=True):
         super().__init__(options, name)
+        self.reaction_submodels = {}
 
         self.set_external_circuit_submodel()
         self.set_open_circuit_potential_submodel()

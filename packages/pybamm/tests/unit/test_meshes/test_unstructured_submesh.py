@@ -1,4 +1,5 @@
 import json
+import pickle
 
 import numpy as np
 import pytest
@@ -1756,6 +1757,26 @@ class TestContainsPoints:
         # loops are cached on the mesh after the first query
         assert mesh._cached_boundary_loops is not None
 
+    def test_mesh_pickled_without_boundary_loop_cache(self):
+        nodes, elements = _unit_square_two_triangles()
+        mesh = UnstructuredSubMesh(nodes, elements)
+        # Earlier versions created the cache only on the first query
+        state = {
+            key: value
+            for key, value in vars(mesh).items()
+            if key != "_cached_boundary_loops"
+        }
+
+        class EarlierPickle:
+            def __reduce__(self):
+                return object.__new__, (UnstructuredSubMesh,), state
+
+        loaded = pickle.loads(pickle.dumps(EarlierPickle()))
+        points = np.array([[0.5, 0.5], [2.0, 2.0]])
+        np.testing.assert_array_equal(
+            loaded.contains_points(points), mesh.contains_points(points)
+        )
+
     def test_3d_delegates_to_winding_number(self):
         nodes, elements = _unit_cube_five_tets()
         mesh = UnstructuredSubMesh(nodes, elements)
@@ -1765,10 +1786,10 @@ class TestContainsPoints:
             mesh.contains_points(points), mesh.contains_points_3d(points)
         )
 
-    def test_2d_without_boundary_loops_returns_none(self):
+    def test_2d_without_boundary_loops_returns_none(self, monkeypatch):
         nodes, elements = _unit_square_two_triangles()
         mesh = UnstructuredSubMesh(nodes, elements)
-        mesh._cached_boundary_loops = None
+        monkeypatch.setattr(mesh, "boundary_loops", lambda: None)
         assert mesh.contains_points(np.array([[0.5, 0.5]])) is None
 
     def test_3d_surface_points_are_inside(self):

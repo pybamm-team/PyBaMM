@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 
@@ -173,6 +175,25 @@ class TestSymbolicUniform1DSubMesh:
             2
         ) - pybamm.InputParameter("min")
         assert mesh["negative electrode"].min == pybamm.InputParameter("min")
+
+    def test_unpickles_length_stored_before_it_was_a_property(self, x):
+        length = pybamm.InputParameter("L")
+        submesh = pybamm.SymbolicUniform1DSubMesh(
+            {x: {"min": pybamm.Scalar(0), "max": length}}, {x.name: 5}
+        )
+        # Earlier versions stored length and min as plain instance attributes
+        state = dict(vars(submesh))
+        state["length"], state["min"] = state.pop("_length"), state.pop("_min")
+
+        class EarlierPickle:
+            def __reduce__(self):
+                return object.__new__, (pybamm.SymbolicUniform1DSubMesh,), state
+
+        loaded = pickle.loads(pickle.dumps(EarlierPickle()))
+        assert loaded.length == length
+        assert loaded.min == pybamm.Scalar(0)
+        np.testing.assert_allclose(loaded.at_inputs({"L": 2.0}).edges[-1], 2.0)
+        assert "length" in loaded.to_json()
 
 
 class TestExponential1DSubMesh:

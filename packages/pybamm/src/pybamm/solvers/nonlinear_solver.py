@@ -127,6 +127,10 @@ class NonlinearSolver(pybamm.BaseSolver):
         options=None,
     ):
         super().__init__()
+        # Set by the validating setters below
+        self._atol: float
+        self._rtol: float
+        self._step_tol: float
         self.atol = atol
         self.rtol = rtol
         self.step_tol = step_tol
@@ -250,7 +254,7 @@ class NonlinearSolver(pybamm.BaseSolver):
             )
         len_rhs = 0 if model.rhs == {} else model.len_rhs
         # An oversized y0 means sensitivity-extended states, unsupported here
-        y0_list = getattr(model, "y0_list", None)
+        y0_list = model.y0_list
         if y0_list and model.len_rhs_and_alg != np.asarray(y0_list[0]).shape[0]:
             raise pybamm.SolverError(
                 "The Rust Newton root solver does not support "

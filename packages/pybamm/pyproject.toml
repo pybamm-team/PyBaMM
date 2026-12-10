@@ -260,8 +260,11 @@ python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
 
-# Carried over from the mypy config this replaces
 [tool.pyrefly.errors]
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+# Carried over from the mypy config this replaces
 no-matching-overload = "ignore"
 unsupported-operation = "ignore"
 redefinition = "ignore"

@@ -24,14 +24,6 @@ class ThermalParameters(BaseParameters):
             "positive": self.p,
         }
 
-        # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters"""
-        for domain in self.domain_params.values():
-            domain._set_parameters()
-
         # Reference temperature
         self.T_ref = pybamm.Parameter("Reference temperature [K]")
 
@@ -128,11 +120,10 @@ class ThermalParameters(BaseParameters):
 
 class DomainThermalParameters(BaseParameters):
     def __init__(self, domain, main_param):
-        self.domain = domain
+        self._domain = domain
         self.main_param = main_param
 
-    def _set_parameters(self):
-        Domain = self.domain.capitalize()
+        Domain = domain.capitalize()
 
         self.h_tab = pybamm.Parameter(
             f"{Domain} tab heat transfer coefficient [W.m-2.K-1]"

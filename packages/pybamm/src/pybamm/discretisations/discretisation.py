@@ -5,6 +5,7 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable
+from typing import ClassVar
 
 import numpy as np
 from scipy.sparse import block_diag, csr_matrix
@@ -106,7 +107,10 @@ class Discretisation:
                     )
 
         self._bcs = {}
-        self.y_slices = {}
+        self._y_slices = {}
+        # Both are filled in by set_variable_slices
+        self.y_slices_explicit = {}
+        self.bounds = None
         self._discretised_symbols = {}
         self._check_model_flag = check_model
         self._remove_independent_variables_from_rhs_flag = (
@@ -1012,7 +1016,7 @@ class Discretisation:
     # classes whose handler discretises what it needs itself (see is_leaf)
     _self_discretising: tuple[type, ...] = ()
     # assigned after the class body, once the handler methods exist
-    _handlers: dict[type, Callable]
+    _handlers: ClassVar[dict[type, Callable]]
 
     @classmethod
     @functools.cache

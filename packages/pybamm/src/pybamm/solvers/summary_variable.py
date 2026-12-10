@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 import numpy as np
@@ -81,26 +82,21 @@ class SummaryVariables:
         self.esoh_solver = first_cycle.esoh_solver
         self.user_inputs = first_cycle.user_inputs
 
-    @property
+    @functools.cached_property
     def all_variables(self) -> list[str]:
         """
         Return names of all possible summary variables, including eSOH variables
          if appropriate.
         """
-        try:
-            return self._all_variables
-        except AttributeError:
-            base_vars = self._possible_variables.copy()
-            base_vars.extend(
-                f"Change in {var[0].lower() + var[1:]}"
-                for var in self._possible_variables
-            )
+        base_vars = self._possible_variables.copy()
+        base_vars.extend(
+            f"Change in {var[0].lower() + var[1:]}" for var in self._possible_variables
+        )
 
-            if self.calc_esoh:
-                base_vars.extend(self.esoh_variables)
+        if self.calc_esoh:
+            base_vars.extend(self.esoh_variables)
 
-            self._all_variables = base_vars
-            return self._all_variables
+        return base_vars
 
     @property
     def esoh_variables(self) -> list[str] | None:

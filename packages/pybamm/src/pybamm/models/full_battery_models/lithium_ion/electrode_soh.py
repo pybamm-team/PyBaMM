@@ -370,6 +370,8 @@ class ElectrodeSOHSolver:
 
         self.lims_ocp = self._get_lims_ocp(direction)
         self.OCV_function = None
+        self.V_max = None
+        self.V_min = None
         self._get_electrode_soh_sims_full = lru_cache()(
             self.__get_electrode_soh_sims_full
         )
@@ -392,7 +394,7 @@ class ElectrodeSOHSolver:
         """
         Unpickle, restoring unpicklable relationships
         """
-        self.__dict__ = state
+        self.__dict__.update(state)
         self._get_electrode_soh_sims_full = lru_cache()(
             self.__get_electrode_soh_sims_full
         )

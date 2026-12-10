@@ -2,12 +2,19 @@
 # Class for quick plotting of variables from models
 #
 from collections import defaultdict
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
-from pybamm.plotting.unstructured_plot_grid import plot_grid, quiver_data
+from pybamm.plotting.unstructured_plot_grid import Grid, plot_grid, quiver_data
 from pybamm.util import import_optional_dependency
+
+if TYPE_CHECKING:  # pragma: no cover
+    from matplotlib.figure import Figure
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.widgets import Slider
 
 
 class LoopList(list):
@@ -275,8 +282,29 @@ class QuickPlot:
                         "variable_limits must be 'fixed', 'tight', or a dict"
                     ) from error
 
+        # Set by set_output_variables and reset_axis below
+        self.variables: dict[tuple[str, ...], list[list[Any]]]
+        self.spatial_variable_dict: dict[tuple[str, ...], dict[str, Any]]
+        self.first_spatial_variable: dict[tuple[str, ...], npt.NDArray[np.float64]]
+        self.second_spatial_variable: dict[tuple[str, ...], npt.NDArray[np.float64]]
+        self.x_first_and_y_second: dict[tuple[str, ...], bool]
+        self.is_y_z: dict[tuple[str, ...], bool]
+        self.is_vector_field: dict[tuple[str, ...], bool]
+        self._unstructured_grids: dict[tuple[str, ...], Grid]
+        self._wireframes: dict[tuple[str, ...], Any]
+        self.subplot_positions: dict[tuple[str, ...], tuple[int, int, int]]
+        self.axis_limits: dict[tuple[str, ...], list[float | None]]
         self.set_output_variables(output_variable_tuples, solutions)
         self.reset_axis()
+
+        # The figure, None until plot or dynamic_plot draws it
+        self.fig: Figure | None = None
+        self.gridspec: GridSpec | None = None
+        self.axes: QuickPlotAxes | None = None
+        self.plots: dict[tuple[str, ...], Any] = {}
+        self.time_lines: dict[tuple[str, ...], Any] = {}
+        self.colorbars: dict[tuple[str, ...], Any] = {}
+        self.slider: Slider | None = None
 
     @staticmethod
     def preprocess_solutions(solutions):

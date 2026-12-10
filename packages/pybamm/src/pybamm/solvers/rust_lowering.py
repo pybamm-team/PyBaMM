@@ -283,6 +283,10 @@ class RustModelLowering:
     def _lower_algebraic_block(self) -> tuple[Expr | None, list[int]]:
         """Lower the algebraic sub-block a Newton initialisation solves."""
         model = self.model
+        if model.len_rhs is None or model.len_alg is None:
+            raise pybamm.ModelError(
+                "The model must be discretised before it is lowered"
+            )
         if model.len_alg == 0:
             return None, []
         expr = self.lower(model.concatenated_algebraic)

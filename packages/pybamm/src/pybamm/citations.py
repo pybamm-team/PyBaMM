@@ -32,12 +32,6 @@ class Citations:
     """
 
     _module_import_error = False
-    # Set of citation keys that have been registered
-    _papers_to_cite: set
-    # Set of unknown citations to parse with pybtex
-    _unknown_citations: set
-    # Dict mapping citation tags for use when registering citations
-    _citation_tags: dict[str, set[str]]
 
     def __init__(self):
         self._check_for_bibtex()
@@ -47,6 +41,11 @@ class Citations:
         if not self._module_import_error:
             with open(self._citations_file, encoding="utf-8") as file:
                 self._citation_keys.update(_BIBTEX_KEY.findall(file.read()))
+        # Set by _reset below: the registered citation keys, the unknown citations
+        # to parse with pybtex, and each citation's tags
+        self._papers_to_cite: set[str]
+        self._unknown_citations: set[str]
+        self._citation_tags: dict[str, set[str]]
         self._reset()
 
     def _check_for_bibtex(self):
