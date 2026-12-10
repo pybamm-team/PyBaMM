@@ -259,9 +259,6 @@ project-includes = ["src/pybamm"]
 python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
-# The default matching mode keys on column, so it would hide new `self.x = ...` errors
-baseline = "pyrefly-baseline.json"
-baseline-matching-mode = "concise-description"
 
 [tool.pyrefly.errors]
 implicitly-defined-attribute = "error"

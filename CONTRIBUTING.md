@@ -10,7 +10,6 @@ Before you commit any code, please perform the following checks:
 
 - [All tests pass](#testing): `$ nox -s unit`
 - [The documentation builds](#building-the-documentation): `$ nox -s docs`
-- The type check passes: `$ nox -s type-check`. Legacy errors are listed in `packages/pybamm/pyrefly-baseline.json`; if you fix one, remove it with `$ nox -s type-check -- --prune-baseline`
 
 ### Installing and using pre-commit
 

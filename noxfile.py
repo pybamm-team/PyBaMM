@@ -159,14 +159,11 @@ def run_unit(session):
 def run_type_check(session):
     """Type check pybamm with Pyrefly."""
     install_locked(session, extras=["all", "jax"], groups=["typecheck"])
-    # Pyrefly rejects the stale check alongside a flag that rewrites the baseline
-    rewrites_baseline = {"--prune-baseline", "--update-baseline"} & set(session.posargs)
     session.run(
         "pyrefly",
         "check",
         "--config",
         "packages/pybamm/pyproject.toml",
-        *([] if rewrites_baseline else ["--error-stale-baseline"]),
         *session.posargs,
     )
 

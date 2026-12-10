@@ -31,7 +31,6 @@ repos:
         - id: check-yaml
         - id: debug-statements
         - id: end-of-file-fixer
-          exclude: "pyrefly-baseline\\.json"
         - id: mixed-line-ending
         - id: trailing-whitespace
 
@@ -89,15 +88,6 @@ repos:
         language: python
         additional_dependencies: [pyyaml]
         files: ^\.github/(workflows/test_on_push\.yml|scripts/check_ci_gate\.py)$
-        pass_filenames: false
-
-      - id: pyrefly
-        name: Type check pybamm with Pyrefly
-        entry: pyrefly check --config packages/pybamm/pyproject.toml --error-stale-baseline
-        language: python
-        # Keep in step with the pyrefly version in uv.lock, which CI's type check uses
-        additional_dependencies: ["pyrefly==1.5.1"]
-        files: ^packages/pybamm/(src/.*\.pyi?|pyproject\.toml|pyrefly-baseline\.json)$
         pass_filenames: false
       # Skipped, saying so, where cargo is not installed.
       - id: cargo-fmt
