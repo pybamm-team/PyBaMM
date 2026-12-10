@@ -1246,6 +1246,51 @@ class TestSerialise:
         assert expr2.name == "my_func"
         assert list(expr2.input_names) == ["x"]
 
+    def test_function_parameter_post_processor_serialisation(self):
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"Concentration [mol.m-3]": c, "Maximum concentration": c_max}
+        regulariser = pybamm.RegulariseSqrtAndPower(
+            {c: c_max, c_max - c: c_max}, inputs=inputs
+        )
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        loaded = convert_symbol_from_json(convert_symbol_to_json(func_param))
+
+        assert isinstance(loaded.post_processor, pybamm.RegulariseSqrtAndPower)
+        assert loaded.post_processor.scales == regulariser.scales
+        assert loaded.post_processor.symbol_to_name == regulariser.symbol_to_name
+        parameter_values = pybamm.ParameterValues(
+            {"j0": lambda c, c_max: c**0.5 * (c_max - c) ** 0.5, "c_max": 2.0}
+        )
+        expected = parameter_values.process_symbol(func_param)
+        processed = parameter_values.process_symbol(loaded)
+        assert processed == expected
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
+
+    def test_function_parameter_unserialisable_post_processor_raises(self):
+        func_param = pybamm.FunctionParameter(
+            "f", {"x": pybamm.Variable("x")}, post_processor=lambda symbol: symbol
+        )
+        with pytest.raises(sk.SerialisationError, match="function"):
+            convert_symbol_to_json(func_param)
+
+    def test_custom_model_keeps_exchange_current_regularisation(self, tmp_path):
+        model = pybamm.lithium_ion.SPM()
+        path = tmp_path / "spm.json"
+        Serialise.save_custom_model(model, str(path))
+        loaded = Serialise.load_custom_model(str(path))
+
+        name = "X-averaged negative electrode exchange current density [A.m-2]"
+        expected = pybamm.ParameterValues("Chen2020").process_symbol(
+            model.variables[name]
+        )
+        processed = pybamm.ParameterValues("Chen2020").process_symbol(
+            loaded.variables[name]
+        )
+        assert processed == expected
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
+
     def test_indefinite_integral_serialisation(self):
         x = pybamm.SpatialVariable("x", domain="negative electrode")
         ind_int = pybamm.IndefiniteIntegral(x, x)
