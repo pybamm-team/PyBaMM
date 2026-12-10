@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import warnings
-from typing import Any
 
 import pybamm
 
@@ -877,7 +876,6 @@ def get_initial_stoichiometries_composite(
     known_value: str = "cyclable lithium capacity",
     try_split_solve: bool = True,
     esoh_sim: pybamm.Simulation | None = None,
-    **kwargs: Any,
 ) -> dict[str, float]:
     """
     Get the stoichiometries for composite electrodes from parameter values.

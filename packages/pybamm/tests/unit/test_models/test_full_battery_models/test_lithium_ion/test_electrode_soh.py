@@ -4,6 +4,7 @@
 
 import contextlib
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -1062,28 +1063,23 @@ class TestGetInitialSOC:
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
         T = parameter_values.evaluate(param.T_ref)
-
-        x100, y100 = pybamm.lithium_ion.get_initial_stoichiometries(
-            1, parameter_values, param=param, direction=None
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
         )
+
+        x100, y100 = esoh_solver.get_initial_stoichiometries(1)
         V = parameter_values.evaluate(param.p.prim.U(y100, T) - param.n.prim.U(x100, T))
         assert V == pytest.approx(4.2)
 
-        x0, y0 = pybamm.lithium_ion.get_initial_stoichiometries(
-            0, parameter_values, param=param, direction=None
-        )
+        x0, y0 = esoh_solver.get_initial_stoichiometries(0)
         V = parameter_values.evaluate(param.p.prim.U(y0, T) - param.n.prim.U(x0, T))
         assert V == pytest.approx(2.8)
 
-        x, y = pybamm.lithium_ion.get_initial_stoichiometries(
-            0.4, parameter_values, param=param, direction=None
-        )
+        x, y = esoh_solver.get_initial_stoichiometries(0.4)
         assert x == x0 + 0.4 * (x100 - x0)
         assert y == y0 - 0.4 * (y0 - y100)
 
-        x, y = pybamm.lithium_ion.get_initial_stoichiometries(
-            "4 V", parameter_values, param=param, direction=None
-        )
+        x, y = esoh_solver.get_initial_stoichiometries("4 V")
         T = parameter_values.evaluate(param.T_ref)
         V = parameter_values.evaluate(param.p.prim.U(y, T) - param.n.prim.U(x, T))
         assert V == pytest.approx(4)
@@ -1093,20 +1089,17 @@ class TestGetInitialSOC:
         parameter_values = pybamm.ParameterValues("Mohtat2020")
         T = parameter_values.evaluate(param.T_ref)
 
-        x0, x100, y100, y0 = pybamm.lithium_ion.get_min_max_stoichiometries(
-            parameter_values, param=param, direction=None
-        )
+        x0, x100, y100, y0 = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
+        ).get_min_max_stoichiometries()
         V = parameter_values.evaluate(param.p.prim.U(y100, T) - param.n.prim.U(x100, T))
         assert V == pytest.approx(4.2)
         V = parameter_values.evaluate(param.p.prim.U(y0, T) - param.n.prim.U(x0, T))
         assert V == pytest.approx(2.8)
 
-        x0, x100, y100, y0 = pybamm.lithium_ion.get_min_max_stoichiometries(
-            parameter_values,
-            param=param,
-            known_value="cell capacity",
-            direction=None,
-        )
+        x0, x100, y100, y0 = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, known_value="cell capacity"
+        ).get_min_max_stoichiometries()
         V = parameter_values.evaluate(param.p.prim.U(y100, T) - param.n.prim.U(x100, T))
         assert V == pytest.approx(4.2)
         V = parameter_values.evaluate(param.p.prim.U(y0, T) - param.n.prim.U(x0, T))
@@ -1117,13 +1110,9 @@ class TestGetInitialSOC:
         parameter_values = pybamm.ParameterValues("Mohtat2020")
         T = parameter_values.evaluate(param.T_ref)
 
-        x100, y100 = pybamm.lithium_ion.get_initial_stoichiometries(
-            1,
-            parameter_values,
-            param=param,
-            known_value="cell capacity",
-            direction=None,
-        )
+        x100, y100 = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, known_value="cell capacity"
+        ).get_initial_stoichiometries(1)
         V = parameter_values.evaluate(param.p.prim.U(y100, T) - param.n.prim.U(x100, T))
         assert V == pytest.approx(4.2)
 
@@ -1134,26 +1123,19 @@ class TestGetInitialSOC:
         ).default_parameter_values
         parameter_values_composite = pybamm.ParameterValues("Chen2020_composite")
         options_composite = {"particle phases": ("2", "1")}
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
 
         with pytest.warns(UserWarning, match=r"is greater than 1"):
-            pybamm.lithium_ion.get_initial_stoichiometries(
-                1.5, parameter_values, direction=None
-            )
+            esoh_solver.get_initial_stoichiometries(1.5)
 
         with pytest.warns(UserWarning, match=r"is less than 0"):
-            pybamm.lithium_ion.get_initial_stoichiometries(
-                -0.1, parameter_values, direction=None
-            )
+            esoh_solver.get_initial_stoichiometries(-0.1)
 
         with pytest.warns(UserWarning, match=r"outside the voltage limits"):
-            pybamm.lithium_ion.get_initial_stoichiometries(
-                "1 V", parameter_values, direction=None
-            )
+            esoh_solver.get_initial_stoichiometries("1 V")
 
         with pytest.raises(ValueError, match=r"Invalid initial value."):
-            pybamm.lithium_ion.get_initial_stoichiometries(
-                "5 A", parameter_values, direction=None
-            )
+            esoh_solver.get_initial_stoichiometries("5 A")
 
         with pytest.warns(UserWarning, match=r"outside the voltage limits"):
             pybamm.lithium_ion.get_initial_stoichiometry_half_cell(
@@ -1231,17 +1213,14 @@ class TestGetInitialOCP:
     def test_get_initial_ocp(self):
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            1, parameter_values, param=param, direction=None
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
         )
+        Un, Up = esoh_solver.get_initial_ocps(1)
         assert Up - Un == pytest.approx(4.2)
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            0, parameter_values, param=param, direction=None
-        )
+        Un, Up = esoh_solver.get_initial_ocps(0)
         assert Up - Un == pytest.approx(2.8)
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            "4 V", parameter_values, param=param, direction=None
-        )
+        Un, Up = esoh_solver.get_initial_ocps("4 V")
         assert Up - Un == pytest.approx(4)
 
     @pytest.mark.parametrize("h0", [-1, 0.5])
@@ -1257,12 +1236,11 @@ class TestGetInitialOCP:
             }
         )
 
-        x, _ = pybamm.lithium_ion.get_initial_stoichiometries(
-            "3.9 V", parameter_values, options=options
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, options=options
         )
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            "3.9 V", parameter_values, options=options
-        )
+        x, _ = esoh_solver.get_initial_stoichiometries("3.9 V")
+        Un, Up = esoh_solver.get_initial_ocps("3.9 V")
 
         # The OCP at h0 is U + 0.05 * h0
         U_init = parameter_values.evaluate(U(pybamm.Scalar(x)))
@@ -1273,9 +1251,9 @@ class TestGetInitialOCP:
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
 
-        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.get_min_max_ocps(
-            parameter_values, param=param, direction=None
-        )
+        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
+        ).get_min_max_ocps()
         assert Up_100 - Un_100 == pytest.approx(4.2)
         assert Up_0 - Un_0 == pytest.approx(2.8)
 
@@ -1284,31 +1262,81 @@ class TestGetInitialOCPMSMR:
     def test_get_initial_ocp(self, options):
         param = pybamm.LithiumIonParameters(options)
         parameter_values = pybamm.ParameterValues("MSMR_Example")
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            1, parameter_values, param=param, options=options
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, options=options
         )
+        Un, Up = esoh_solver.get_initial_ocps(1)
         assert Up - Un == pytest.approx(4.2, abs=1e-05)
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            0, parameter_values, param=param, options=options, direction=None
-        )
+        Un, Up = esoh_solver.get_initial_ocps(0)
         assert Up - Un == pytest.approx(2.8, abs=1e-05)
-        Un, Up = pybamm.lithium_ion.get_initial_ocps(
-            "4 V", parameter_values, param=param, options=options
-        )
+        Un, Up = esoh_solver.get_initial_ocps("4 V")
         assert Up - Un == pytest.approx(4)
 
     def test_min_max_ocp(self, options):
         param = pybamm.LithiumIonParameters(options)
         parameter_values = pybamm.ParameterValues("MSMR_Example")
 
-        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.get_min_max_ocps(
-            parameter_values, param=param, direction=None, options=options
-        )
+        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, options=options
+        ).get_min_max_ocps()
         assert Up_100 - Un_100 == pytest.approx(4.2)
         assert Up_0 - Un_0 == pytest.approx(2.8)
 
-        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.get_min_max_ocps(
+        Un_0, Un_100, Up_100, Up_0 = pybamm.lithium_ion.ElectrodeSOHSolver(
             parameter_values, param=param, known_value="cell capacity", options=options
-        )
+        ).get_min_max_ocps()
         assert Up_100 - Un_100 == pytest.approx(4.2)
         assert Up_0 - Un_0 == pytest.approx(2.8)
+
+
+class TestDeprecatedFunctions:
+    @pytest.mark.parametrize(
+        ("name", "args"),
+        [
+            ("get_initial_stoichiometries", (0.4,)),
+            ("get_min_max_stoichiometries", ()),
+            ("get_initial_ocps", (0.4,)),
+            ("get_min_max_ocps", ()),
+        ],
+    )
+    def test_free_function_is_deprecated(self, name, args):
+        parameter_values = pybamm.ParameterValues("Mohtat2020")
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
+        expected = getattr(esoh_solver, name)(*args)
+        with pytest.warns(DeprecationWarning, match=rf"{name} is deprecated"):
+            result = getattr(pybamm.lithium_ion, name)(*args, parameter_values)
+        np.testing.assert_allclose(result, expected)
+
+    def test_theoretical_energy_integral_is_deprecated(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        param = pybamm.LithiumIonParameters()
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
+        x_0, x_100, y_100, y_0 = esoh_solver.get_min_max_stoichiometries()
+        inputs = {
+            "x_0": x_0,
+            "x_100": x_100,
+            "y_100": y_100,
+            "y_0": y_0,
+            "Q_p": parameter_values.evaluate(param.p.prim.Q_init),
+        }
+        expected = esoh_solver.theoretical_energy_integral(inputs, points=100)
+        with pytest.warns(
+            DeprecationWarning, match=r"theoretical_energy_integral is deprecated"
+        ):
+            result = pybamm.lithium_ion.electrode_soh.theoretical_energy_integral(
+                parameter_values, param, inputs
+            )
+        np.testing.assert_allclose(result, expected)
+
+
+class TestUnknownKeywords:
+    @pytest.mark.parametrize(
+        "function",
+        [
+            pybamm.lithium_ion.get_initial_stoichiometry_half_cell,
+            pybamm.lithium_ion.get_initial_stoichiometries_composite,
+        ],
+    )
+    def test_unknown_keyword_raises(self, function):
+        with pytest.raises(TypeError, match=r"unexpected keyword argument 'typo'"):
+            function(0.5, None, typo=1)

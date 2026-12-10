@@ -1066,6 +1066,26 @@ class ElectrodeSOHSolver:
         )
 
     def theoretical_energy_integral(self, inputs, points=1000, direction="discharge"):
+        """
+        Integrate the open-circuit voltage over the capacity between two pairs of
+        stoichiometries.
+
+        Parameters
+        ----------
+        inputs : dict
+            The stoichiometries at the start ("x_100", "y_100") and end ("x_0",
+            "y_0") of the integral, the positive electrode capacity ("Q_p") and any
+            other input parameters.
+        points : int, optional
+            The number of points at which to evaluate the voltage. Default is 1000.
+        direction : str, optional
+            The OCV branch to use. Default is "discharge".
+
+        Returns
+        -------
+        E
+            The energy in Wh
+        """
         x_0 = inputs["x_0"]
         y_0 = inputs["y_0"]
         x_100 = inputs["x_100"]
@@ -1087,6 +1107,16 @@ class ElectrodeSOHSolver:
         return E
 
 
+def _warn_deprecated_esoh_function(name):
+    warnings.warn(
+        f"{name} is deprecated and will be removed in 27.3. Use "
+        f"pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values, ...).{name}(...) "
+        "instead.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
 def get_initial_stoichiometries(
     initial_value,
     parameter_values,
@@ -1102,6 +1132,10 @@ def get_initial_stoichiometries(
     Calculate initial stoichiometries to start off the simulation at a particular
     state of charge, given voltage limits, open-circuit potentials, etc defined by
     parameter_values
+
+    .. deprecated:: 27.1
+        Use :meth:`ElectrodeSOHSolver.get_initial_stoichiometries` instead.
+        This function will be removed in 27.3.
 
     Parameters
     ----------
@@ -1137,6 +1171,7 @@ def get_initial_stoichiometries(
     x, y
         The initial stoichiometries that give the desired initial state of charge
     """
+    _warn_deprecated_esoh_function("get_initial_stoichiometries")
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
@@ -1161,6 +1196,10 @@ def get_min_max_stoichiometries(
     """
     Calculate min/max stoichiometries
     given voltage limits, open-circuit potentials, etc defined by parameter_values
+
+    .. deprecated:: 27.1
+        Use :meth:`ElectrodeSOHSolver.get_min_max_stoichiometries` instead.
+        This function will be removed in 27.3.
 
     Parameters
     ----------
@@ -1187,6 +1226,7 @@ def get_min_max_stoichiometries(
     x_0, x_100, y_100, y_0
         The min/max stoichiometries
     """
+    _warn_deprecated_esoh_function("get_min_max_stoichiometries")
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
         direction=direction,
@@ -1212,6 +1252,10 @@ def get_initial_ocps(
     Calculate initial open-circuit potentials to start off the simulation at a
     particular state of charge, given voltage limits, open-circuit potentials, etc
     defined by parameter_values
+
+    .. deprecated:: 27.1
+        Use :meth:`ElectrodeSOHSolver.get_initial_ocps` instead.
+        This function will be removed in 27.3.
 
     Parameters
     ----------
@@ -1246,6 +1290,7 @@ def get_initial_ocps(
     Un, Up
         The initial electrode OCPs that give the desired initial state of charge
     """
+    _warn_deprecated_esoh_function("get_initial_ocps")
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
@@ -1271,6 +1316,10 @@ def get_min_max_ocps(
     Calculate min/max open-circuit potentials
     given voltage limits, open-circuit potentials, etc defined by parameter_values
 
+    .. deprecated:: 27.1
+        Use :meth:`ElectrodeSOHSolver.get_min_max_ocps` instead.
+        This function will be removed in 27.3.
+
     Parameters
     ----------
     parameter_values : :class:`pybamm.ParameterValues`
@@ -1294,6 +1343,7 @@ def get_min_max_ocps(
     Un_0, Un_100, Up_100, Up_0
         The min/max OCPs
     """
+    _warn_deprecated_esoh_function("get_min_max_ocps")
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
         direction=direction,
@@ -1308,6 +1358,10 @@ def theoretical_energy_integral(parameter_values, param, inputs, points=100):
     """
     Calculate maximum energy possible from a cell given OCV, initial soc, and final soc
     given voltage limits, open-circuit potentials, etc defined by parameter_values
+
+    .. deprecated:: 27.1
+        Use :meth:`ElectrodeSOHSolver.theoretical_energy_integral` instead.
+        This function will be removed in 27.3.
 
     Parameters
     ----------
@@ -1325,6 +1379,7 @@ def theoretical_energy_integral(parameter_values, param, inputs, points=100):
     E
         The total energy of the cell in Wh
     """
+    _warn_deprecated_esoh_function("theoretical_energy_integral")
     esoh_solver = ElectrodeSOHSolver(
         parameter_values, direction="discharge", param=param
     )
@@ -1355,24 +1410,18 @@ def calculate_theoretical_energy(
     E
         The total energy of the cell in Wh
     """
-    direction = "discharge"
-    # Get initial and final stoichiometric values.
-    x_100, y_100 = get_initial_stoichiometries(
-        initial_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    esoh_solver = ElectrodeSOHSolver(parameter_values)
+    x_100, y_100 = esoh_solver.get_initial_stoichiometries(
+        initial_soc, direction="discharge", tol=tol
     )
-    x_0, y_0 = get_initial_stoichiometries(
-        final_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    x_0, y_0 = esoh_solver.get_initial_stoichiometries(
+        final_soc, direction="discharge", tol=tol
     )
-    Q_p = parameter_values.evaluate(
-        pybamm.LithiumIonParameters().p.prim.Q_init, inputs=inputs
-    )
-    E = theoretical_energy_integral(
-        parameter_values,
-        pybamm.LithiumIonParameters(),
+    Q_p = parameter_values.evaluate(esoh_solver.param.p.prim.Q_init, inputs=inputs)
+    return esoh_solver.theoretical_energy_integral(
         {"x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p},
         points=points,
     )
-    return E
 
 
 def _soc_stoichiometries(soc, x_0, x_100, y_100, y_0):

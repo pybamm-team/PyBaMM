@@ -113,7 +113,6 @@ def get_initial_stoichiometry_half_cell(
     inputs=None,
     direction=None,
     esoh_sim=None,
-    **kwargs,
 ):
     """
     Calculate initial stoichiometry to start off the simulation at a particular
@@ -195,7 +194,7 @@ def _solve_initial_stoichiometry_half_cell(
         stoichiometries ("x", and "x_2" for a composite electrode).
     """
     param = pybamm.LithiumIonParameters(options)
-    x_dict = get_min_max_stoichiometries(
+    x_dict = _get_min_max_stoichiometries_half_cell(
         parameter_values,
         inputs=inputs,
         direction=direction,
@@ -373,7 +372,7 @@ def _composite_soc_equations(x, x_2, soc, limits, param, options, direction):
     }
 
 
-def get_min_max_stoichiometries(
+def _get_min_max_stoichiometries_half_cell(
     parameter_values, options=None, inputs=None, direction=None, esoh_sim=None
 ):
     """
