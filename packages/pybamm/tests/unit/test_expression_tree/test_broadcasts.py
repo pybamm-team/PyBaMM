@@ -373,3 +373,29 @@ class TestBroadcasts:
         assert node["broadcast_domain"] == ["separator"]
         assert node["name"] == "broadcast"
         assert "id" not in node  # identity is not part of the round-trip contract
+
+    def test_base_broadcast_slots(self):
+        b = pybamm.Broadcast(
+            pybamm.Scalar(1),
+            {"primary": ["negative electrode"]},
+            broadcast_domain=["negative electrode"],
+            broadcast_type="primary to edges",
+        )
+        assert b.broadcast_domain == ["negative electrode"]
+        assert b.broadcast_type == "primary to edges"
+        assert not b.broadcasts_to_nodes
+
+        # Subclasses written before the keyword arguments set the slots themselves
+        class LegacyBroadcast(pybamm.Broadcast):
+            def __init__(self, child, broadcast_domain, name=None):
+                self.broadcast_domain = broadcast_domain
+                self.broadcast_type = "primary to nodes"
+                super().__init__(child, {"primary": broadcast_domain}, name=name)
+
+        legacy = LegacyBroadcast(pybamm.Scalar(1), ["negative electrode"])
+        copied = legacy.create_copy()
+        assert copied.broadcast_domain == ["negative electrode"]
+        assert copied.broadcasts_to_nodes
+
+        with pytest.raises(AttributeError, match=r"broadcast_domain"):
+            pybamm.Broadcast(pybamm.Scalar(1), {"primary": ["negative electrode"]})

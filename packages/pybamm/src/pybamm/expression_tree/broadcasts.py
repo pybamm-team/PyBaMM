@@ -36,10 +36,12 @@ class Broadcast(pybamm.SpatialOperator):
         Domain(s) of the symbol after broadcasting
     name : str
         name of the node
-    broadcast_domain : list of str
-        The domain the child is broadcast to
-    broadcast_type : str
-        How the child is broadcast, e.g. ``"primary to nodes"``
+    broadcast_domain : list of str, optional
+        The domain the child is broadcast to; if None, the subclass must have set
+        it already
+    broadcast_type : str, optional
+        How the child is broadcast, e.g. ``"primary to nodes"``; if None, the
+        subclass must have set it already
     """
 
     __slots__ = ("broadcast_domain", "broadcast_type")
@@ -52,13 +54,18 @@ class Broadcast(pybamm.SpatialOperator):
         domains: dict[str, list[str] | str],
         name: str | None = None,
         *,
-        broadcast_domain: list[str],
-        broadcast_type: str,
+        broadcast_domain: list[str] | None = None,
+        broadcast_type: str | None = None,
     ):
         if name is None:
             name = "broadcast"
-        self.broadcast_domain = broadcast_domain
-        self.broadcast_type = broadcast_type
+        # Subclasses written before these arguments existed set the slots themselves
+        self.broadcast_domain = (
+            self.broadcast_domain if broadcast_domain is None else broadcast_domain
+        )
+        self.broadcast_type = (
+            self.broadcast_type if broadcast_type is None else broadcast_type
+        )
         super().__init__(name, child, domains=domains)
 
     @property
@@ -92,7 +99,7 @@ class Broadcast(pybamm.SpatialOperator):
     def _unary_new_copy(self, child: pybamm.Symbol, perform_simplifications=True):
         """See :meth:`pybamm.UnaryOperator._unary_new_copy()`."""
         # Concrete subclasses take (child, broadcast_domain), not the base's domains
-        # pyrefly: ignore[bad-argument-type, missing-argument]
+        # pyrefly: ignore[bad-argument-type]
         return self.__class__(child, self.broadcast_domain)
 
 
