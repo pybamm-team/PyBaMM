@@ -724,31 +724,17 @@ impl CompiledFunction {
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
         let n_query = t_query.len();
-        // Reconstructed state columns for one tile, (n_states, k) F-contiguous.
-        let mut states = Vec::with_capacity(n_rows * lane_tile(expr.scratch_len()).min(n_query));
+        // One tile's (n_states, k) F-contiguous columns; rows the tape never reads stay zero
+        let reads = pybamm_core::adjoint::merged_state_reads(expr.ir());
+        let mut states = vec![0.0; n_rows * lane_tile(expr.scratch_len()).min(n_query)];
         let out = py
             .detach(|| {
                 eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
-                    states.clear();
-                    for &t in &t_query[lanes.clone()] {
-                        let i = locate_interval(&ts, t);
-                        let h = ts[i + 1] - ts[i];
-                        let s = (t - ts[i]) / h;
-                        let (s2, s3) = (s * s, s * s * s);
-                        // cubic-Hermite basis; derivative terms scaled by the step h
-                        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
-                        let h10 = s3 - 2.0 * s2 + s;
-                        let h01 = -2.0 * s3 + 3.0 * s2;
-                        let h11 = s3 - s2;
-                        let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
-                        let (yp0, yp1) =
-                            (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
-                        states.extend((0..n_rows).map(|m| {
-                            h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m]
-                        }));
-                    }
+                    let query = &t_query[lanes.clone()];
+                    hermite_states(&mut states, query, &ts, &y_cols, &yp_cols, n_rows, &reads);
                     let k = lanes.len();
-                    expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
+                    let states = &states[..k * n_rows];
+                    expr.eval_batch(scratch, k, &t_query[lanes], states, n_rows, &packed)
                 })
             })
             .map_err(|err| PyValueError::new_err(err.to_string()))?;
@@ -901,6 +887,36 @@ fn column(columns: &[f64], n_rows: usize, j: usize) -> &[f64] {
     &columns[j * n_rows..(j + 1) * n_rows]
 }
 
+/// Cubic-Hermite reconstruct rows `reads` of the state at each `t_query` into the
+/// `(n_rows, t_query.len())` F-contiguous `states`, leaving the other rows untouched.
+fn hermite_states(
+    states: &mut [f64],
+    t_query: &[f64],
+    ts: &[f64],
+    y_cols: &[f64],
+    yp_cols: &[f64],
+    n_rows: usize,
+    reads: &[Range<usize>],
+) {
+    for (q, &t) in t_query.iter().enumerate() {
+        let i = locate_interval(ts, t);
+        let h = ts[i + 1] - ts[i];
+        let s = (t - ts[i]) / h;
+        let (s2, s3) = (s * s, s * s * s);
+        // cubic-Hermite basis; derivative terms scaled by the step h
+        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+        let h10 = s3 - 2.0 * s2 + s;
+        let h01 = -2.0 * s3 + 3.0 * s2;
+        let h11 = s3 - s2;
+        let (y0, y1) = (column(y_cols, n_rows, i), column(y_cols, n_rows, i + 1));
+        let (yp0, yp1) = (column(yp_cols, n_rows, i), column(yp_cols, n_rows, i + 1));
+        let col = &mut states[q * n_rows..(q + 1) * n_rows];
+        for m in reads.iter().flat_map(Clone::clone) {
+            col[m] = h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m];
+        }
+    }
+}
+
 /// Bracketing interval of `x` in strictly increasing `ts` (len >= 2), clamped to `[0, n-2]`.
 fn locate_interval(ts: &[f64], x: f64) -> usize {
     if x <= ts[0] {
@@ -952,5 +968,24 @@ mod tests {
                 .collect();
             assert_eq!(out.ok(), Some(expected), "n_points = {n_points}");
         }
+    }
+
+    #[test]
+    fn hermite_states_fill_only_the_read_rows() {
+        // Row 1 holds y = t^3 (Hermite-exact); rows 0 and 2 are unread and must stay -1.
+        let (ts, n_rows) = ([0.0, 2.0], 3);
+        let y_cols = [99.0, 0.0, 99.0, 99.0, 8.0, 99.0];
+        let yp_cols = [99.0, 0.0, 99.0, 99.0, 12.0, 99.0];
+        let mut states = vec![-1.0; 2 * n_rows];
+        hermite_states(
+            &mut states,
+            &[1.0, 2.0],
+            &ts,
+            &y_cols,
+            &yp_cols,
+            n_rows,
+            std::slice::from_ref(&(1..2)),
+        );
+        assert_eq!(Some(states), Some(vec![-1.0, 1.0, -1.0, -1.0, 8.0, -1.0]));
     }
 }
