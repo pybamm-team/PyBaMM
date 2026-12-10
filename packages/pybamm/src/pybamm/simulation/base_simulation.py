@@ -263,12 +263,22 @@ class BaseSimulation:
         if pv_fp is None:
             pv_fp = self._pv_fingerprint(pv)
 
-        try:
-            evals = pybamm.lithium_ion.compute_esoh_fingerprint(
-                pv, self._model.param, self._model.options, inputs
-            )
-        except (KeyError, AttributeError, TypeError, ValueError, pybamm.ModelError):
-            evals = self._normalize_inputs(inputs) if inputs else ()
+        if isinstance(self._model.param, pybamm.EcmParameters):
+            # No eSOH: the inputs the initial SoC depends on are added below
+            evals = ()
+        else:
+            try:
+                evals = pybamm.lithium_ion.compute_esoh_fingerprint(
+                    pv, self._model.param, self._model.options, inputs
+                )
+            except (
+                KeyError,
+                AttributeError,
+                TypeError,
+                ValueError,
+                pybamm.ModelError,
+            ):
+                evals = self._normalize_inputs(inputs) if inputs else ()
 
         names = self._get_initial_state_input_names(initial_soc, direction, pv_fp)
         dependencies = (
@@ -475,7 +485,19 @@ class BaseSimulation:
         param = self._model.param
         options = self._model.options
 
-        if self._cache_esoh:
+        if isinstance(param, pybamm.EcmParameters):
+            # Dispatch on the model, not the parameter values, which lose their
+            # ECM tag when rebuilt from a dict
+            self._parameter_values = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc,
+                self._unprocessed_parameter_values,
+                direction=direction,
+                param=param,
+                inplace=False,
+                options=options,
+                inputs=inputs,
+            )
+        elif self._cache_esoh:
             # The solver holds a copy of the parameter values, so rebuild it when
             # they or the initial hysteresis states change
             from pybamm.models.full_battery_models.lithium_ion.initial_state import (
