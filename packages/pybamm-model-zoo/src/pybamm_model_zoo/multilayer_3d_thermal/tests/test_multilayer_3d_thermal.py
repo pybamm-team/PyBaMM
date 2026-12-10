@@ -18,7 +18,7 @@ from pybamm_model_zoo.multilayer_3d_thermal import (
     MultiLayer3DThermalSPM,
     MultiLayer3DThermalSPMe,
 )
-from pybamm_model_zoo.multilayer_3d_thermal.model import FACES
+from pybamm_model_zoo.multilayer_3d_thermal.model import FACES, ZoneMeshGenerator
 
 MODELS = [MultiLayer3DThermalSPM, MultiLayer3DThermalSPMe, MultiLayer3DThermalDFN]
 BOX_FACES = {"x_min", "x_max", "y_min", "y_max", "z_min", "z_max"}
@@ -165,12 +165,26 @@ class TestConstruction:
         model = MultiLayer3DThermalSPM(num_physical_layers=2, mesh_h=0.05)
         for i in range(2):
             generator = model.default_submesh_types[f"cell layer {i}"]
-            assert isinstance(generator, pybamm.ScikitFemGenerator3D)
-            assert generator.gen_params["h"] == 0.05
+            assert isinstance(generator, ZoneMeshGenerator)
+            assert generator.h == 0.05
             assert isinstance(
                 model.default_spatial_methods[f"cell layer {i}"],
-                pybamm.ScikitFiniteElement3D,
+                pybamm.FiniteVolumeUnstructured,
             )
+
+    def test_mesh_h_sets_the_cells_along_each_axis(self):
+        """``ceil(length / h)`` hexahedra along each axis, and at least one."""
+        x, y, z = (
+            pybamm.SpatialVariable(axis, domain="cell layer 0") for axis in "xyz"
+        )
+        lims = {
+            x: {"min": 0.0, "max": 1e-4},
+            y: {"min": 0.0, "max": 0.207},
+            z: {"min": 0.0, "max": 0.137},
+        }
+        submesh = ZoneMeshGenerator(0.05)(lims, {})
+        assert submesh.npts == 1 * 5 * 3
+        np.testing.assert_allclose(submesh.cell_volumes.sum(), 1e-4 * 0.207 * 0.137)
 
     def test_every_face_carries_a_heat_flux(self):
         model = MultiLayer3DThermalSPM(num_physical_layers=3)

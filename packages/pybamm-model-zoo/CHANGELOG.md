@@ -5,6 +5,10 @@ PyBaMM's.
 
 ## [Unreleased]
 
+### Changed
+
+- `multilayer_3d_thermal`: zone temperature fields use `pybamm.FiniteVolumeUnstructured` on hexahedra instead of scikit-fem; `mesh_h` sets the in-plane cell size ([#6224](https://github.com/pybamm-team/PyBaMM/pull/6224))
+
 ## [0.2.0] - 2026-11-25
 
 ### Added
