@@ -214,7 +214,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             if self.time_integral is not None:
                 self.time_integral.warn_times_after_end(self._name, self.t_pts[-1])
             if self._terms is not None:
-                self.time_integral.check_no_gaps(self._name, self._terms)
+                self.time_integral.check_no_gaps(self._name, self._terms, self.t_pts)
                 self.base_variables_data = [
                     self.time_integral.value_from_terms(self._terms, self.all_inputs[0])
                 ]
@@ -789,9 +789,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def __call__(self, t=None, x=None, r=None, y=None, z=None, R=None):
         """
         Evaluate the variable at arbitrary *dimensional* t (and x, r, y, z and/or R),
-        using interpolation. A time in a round-off gap between sub-solutions, as
-        left around a discontinuity, takes the value at the end of the earlier
-        one (the left limit); a time in a longer gap, as left by
+        using interpolation. A time in a gap between sub-solutions, as left by
         ``save_at_cycles``, gives NaN.
         """
         if self.time_indep:
@@ -801,9 +799,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             return self._interpolate(None, x, r, y, z, R)
         in_gap = None
         if t is not None and np.ndim(t) <= 1:
-            t, in_gap = self._segment_selector.resolve_gaps(t)
-            if np.ndim(t) == 0:
-                t = float(t)
+            in_gap = self._segment_selector.in_gaps(t)
         if self._unstructured_grid is not None:
             values = self._call_unstructured(t, x=x, r=r, y=y, z=z, R=R)
         else:
@@ -860,11 +856,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         return self._sensitivities
 
     def _time_integral_sensitivities(self):
-        """A time integral's sensitivities from its terms, or {} if they have none."""
+        """A time integral's sensitivities from its terms, or {} if none were asked for."""
         terms = self._terms
-        if terms.sensitivities is None:
+        if terms.sensitivities is None and terms.sensitivity_error is None:
             return {}
-        self.time_integral.check_no_gaps(self._name, terms)
+        self.time_integral.check_no_gaps(self._name, terms, self.t_pts)
         return pack_sensitivity_dict(
             self.time_integral.sensitivities_from_terms(
                 self._name, terms, self.all_inputs[0]
@@ -958,7 +954,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             return None, (NotImplementedError, _UNJOINABLE_MESSAGE)
         if self._terms is None or other._terms is None:
             return None, (NotImplementedError, _NO_TERMS_MESSAGE)
-        return self_integral.join_terms(self._terms, other._terms), None
+        return self_integral.join_terms(self._name, self._terms, other._terms), None
 
     def _raise_if_unreadable(self):
         if self._read_error is not None:

@@ -547,24 +547,20 @@ class TestSegmentSelector:
             selector.select(np.array([4.0]), full_range=False), [1]
         )
 
-    def test_a_time_in_a_roundoff_gap_moves_to_the_earlier_segment_end(self):
-        eps = np.finfo(float).eps
-        end, start = 1 - eps, 1 + eps
-        selector = SegmentSelector([np.array([0.0, end]), np.array([start, 2.0])])
+    def test_segments_that_meet_on_adjacent_floats_leave_no_gap(self):
+        # As a split solve's segments meet: at t and the float after it
+        after = np.nextafter(1.0, np.inf)
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([after, 2.0])])
 
-        t, in_gap = selector.resolve_gaps(np.array([0.5, 1.0, start, 1.5]))
+        assert selector.in_gaps(np.array([0.5, 1.0, after, 1.5])) is None
 
-        np.testing.assert_array_equal(t, [0.5, end, start, 1.5])
-        assert in_gap is None
-
-    def test_a_time_in_a_longer_gap_is_flagged(self):
+    def test_a_time_in_a_gap_is_flagged(self):
         selector = SegmentSelector([np.array([0.0, 1.0]), np.array([2.0, 3.0])])
 
-        t, in_gap = selector.resolve_gaps(np.array([2.5, 1.5, 0.5, 4.0]))
+        in_gap = selector.in_gaps(np.array([2.5, 1.5, 0.5, 4.0, 1.0, 2.0]))
 
-        np.testing.assert_array_equal(t, [2.5, 1.5, 0.5, 4.0])
-        np.testing.assert_array_equal(in_gap, [False, True, False, False])
-        assert selector.resolve_gaps(1.5)[1].ndim == 0
+        np.testing.assert_array_equal(in_gap, [False, True, False, False] + [False] * 2)
+        assert selector.in_gaps(1.5).ndim == 0
 
 
 class TestObserverSegments:

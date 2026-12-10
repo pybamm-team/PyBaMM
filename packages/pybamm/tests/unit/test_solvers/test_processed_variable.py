@@ -2786,21 +2786,28 @@ class TestTimesBetweenSubSolutions:
         return solver.solve(model, [t0, t1], t_interp=t_interp, inputs={"u0": u0})
 
     @pytest.mark.parametrize("route", _ROUTES)
-    def test_a_time_in_a_roundoff_gap_takes_the_left_limit(self, route):
-        # PyBaMM ends and restarts a solve at t_d (1 -/+ eps) at a discontinuity
-        eps = np.finfo(float).eps
-        solution = self._solve(0, 1 - eps, 1.0, route) + self._solve(
-            1 + eps, 2, 2.0, route
+    def test_a_read_at_a_split_takes_the_segment_holding_it(self, route):
+        # The switch t > p splits the solve at p = 1, where v jumps by 1
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        switch = pybamm.t > pybamm.InputParameter("p")
+        model.rhs = {u: -0.5 * u + switch}
+        model.initial_conditions = {u: 1}
+        model.variables = {"v": u + switch}
+        output_variables = ["v"] if route == "output_variables" else None
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
         )
-        u = solution["u"]
+        t_interp = None if route == "hermite" else np.linspace(0, 2, 101)
+        solution = solver.solve(model, [0, 2], t_interp=t_interp, inputs={"p": 1.0})
+        v = solution["v"]
+        after = np.nextafter(1.0, np.inf)
 
-        left_limit = np.exp(-0.5)
-        np.testing.assert_allclose(u(1.0), left_limit, rtol=1e-8)
+        tests.assert_sub_solutions_meet(solution)
+        np.testing.assert_allclose(v(1.0), np.exp(-0.5), rtol=1e-8)
+        np.testing.assert_allclose(v(after), np.exp(-0.5) + 1, rtol=1e-8)
         later = np.array([1.25, 1.5])
-        with_gap = u(np.array([1.0, *later]))
-        np.testing.assert_allclose(with_gap[0], left_limit, rtol=1e-8)
-        np.testing.assert_array_equal(with_gap[1:], u(later))
-        np.testing.assert_allclose(u(later), 2 * np.exp(-0.5 * (later - 1)), rtol=1e-4)
+        np.testing.assert_array_equal(v(np.array([1.0, *later]))[1:], v(later))
 
     @pytest.mark.parametrize("route", _ROUTES)
     def test_a_time_in_a_longer_gap_has_no_value(self, route):
@@ -2815,8 +2822,13 @@ class TestTimesBetweenSubSolutions:
         assert np.isnan(u(2.0))
 
     @pytest.mark.parametrize("route", _ROUTES)
-    def test_a_discrete_time_in_a_longer_gap_raises(self, route):
-        times = np.array([0.5, 2.0, 3.5])
+    @pytest.mark.parametrize(
+        "times",
+        [[0.5, 2.0, 3.5], [2.0, 3.5], [0.5, 2.0]],
+        ids=["between terms", "before the only terms", "after the only terms"],
+    )
+    def test_a_discrete_time_in_a_longer_gap_raises(self, route, times):
+        times = np.array(times)
         solution = self._solve(0, 1, 1.0, route, times) + self._solve(
             3, 4, 1.0, route, times
         )
@@ -2825,9 +2837,9 @@ class TestTimesBetweenSubSolutions:
             solution["sum"].entries
 
     @pytest.mark.parametrize("route", ["hermite", "linear"])
-    def test_a_discrete_sum_takes_the_left_limit_in_a_roundoff_gap(self, route):
-        # The solve stops and restarts just either side of the switch at t = 3, a
-        # discrete time where the summand jumps from 0 to 1
+    def test_a_discrete_sum_at_a_split_takes_the_segment_holding_it(self, route):
+        # The switch t > p splits the solve at t = 3, a discrete time; the segment
+        # ending there holds it, where the summand is still 0 before jumping to 1
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")
         z = pybamm.Variable("z")
@@ -2844,7 +2856,8 @@ class TestTimesBetweenSubSolutions:
             model, [0, 5], t_interp=t_interp, inputs={"p": 3.0}
         )
 
-        # z at t = 1, the left limit at t = 3, and t = 4
+        tests.assert_sub_solutions_meet(solution)
+        # z at t = 1, t = 3 and t = 4
         np.testing.assert_allclose(solution["sum"](), [0 + 0 + 1], atol=1e-8)
 
     @pytest.mark.parametrize("route", ["hermite", "linear"])

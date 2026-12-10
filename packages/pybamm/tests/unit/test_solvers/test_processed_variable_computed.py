@@ -909,6 +909,50 @@ class TestProcessedVariableComputed:
         with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
             computed.entries
 
+    def test_as_computed_keeps_a_value_whose_sensitivities_miss_a_time(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("k") * y}
+        model.initial_conditions = {y: 1}
+        times = np.linspace(0, 5, 11)
+        data = pybamm.DiscreteTimeData(times, np.zeros_like(times), "data")
+        model.variables = {"Sum": pybamm.DiscreteTimeSum(y + data)}
+        # Without t_interp the solve keeps Hermite data but misses most data times
+        variable = pybamm.IDAKLUSolver().solve(
+            model, [0, 5], inputs={"k": 0.3}, calculate_sensitivities=True
+        )["Sum"]
+
+        computed = variable.as_computed()
+
+        np.testing.assert_allclose(computed.entries, variable.entries, rtol=1e-12)
+        for read in (variable, computed):
+            with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+                read.sensitivities
+
+    def test_a_join_that_drops_sensitivities_raises_when_they_are_read(self):
+        def solve(t_eval, calculate_sensitivities):
+            model = pybamm.BaseModel()
+            y = pybamm.Variable("y")
+            a = pybamm.InputParameter("a")
+            model.rhs = {y: 0 * y}
+            model.initial_conditions = {y: 1}
+            model.variables = {
+                "Integral": pybamm.ExplicitTimeIntegral(a * y, pybamm.Scalar(0))
+            }
+            solver = pybamm.IDAKLUSolver(output_variables=["Integral"])
+            return solver.solve(
+                model,
+                t_eval,
+                inputs={"a": 2.0},
+                calculate_sensitivities=calculate_sensitivities,
+            )
+
+        joined = (solve([0, 1], True) + solve([1, 2], False))["Integral"]
+
+        np.testing.assert_allclose(joined.entries, [4.0])
+        with pytest.raises(pybamm.SolverError, match=r"solved without them"):
+            joined.sensitivities
+
     def test_expression_of_discrete_time_sum_update_counts_a_shared_time_once(self):
         data_times = np.array([0.0, 1.0, 2.0])
 

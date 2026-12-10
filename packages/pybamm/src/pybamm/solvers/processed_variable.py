@@ -1,3 +1,4 @@
+import dataclasses
 import functools
 
 import numpy as np
@@ -128,10 +129,10 @@ class ProcessedVariable(BaseProcessedVariable):
     def observe_and_interp(self, t, fill_value):
         """
         Interpolate the variable at the given time points and y values.
-        t must be a sorted array of time points. Times between sub-solutions
-        are placed as :meth:`_resolve_gaps` describes.
+        t must be a sorted array of time points. A time in a gap between
+        sub-solutions gives ``fill_value``.
         """
-        t, in_gap = self._resolve_gaps(t)
+        in_gap = self._in_gaps(t)
         if in_gap is None:
             processed_entries = self._observe_postfix(self._observe_hermite(t), t)
         else:
@@ -151,12 +152,8 @@ class ProcessedVariable(BaseProcessedVariable):
 
         return fill_gaps(processed_entries, in_gap, fill_value)
 
-    def _resolve_gaps(self, t):
-        """Place times that fall between the variable's sub-solutions.
-
-        A time in a round-off gap, as left around a discontinuity, takes the
-        value at the end of the earlier sub-solution (the left limit); one in a
-        longer gap, as left by ``save_at_cycles``, has no value.
+    def _in_gaps(self, t):
+        """Which of ``t`` lie in a gap between the variable's sub-solutions.
 
         Parameters
         ----------
@@ -165,12 +162,11 @@ class ProcessedVariable(BaseProcessedVariable):
 
         Returns
         -------
-        t : numpy.ndarray
-            The times, with those in round-off gaps moved.
-        in_gap : numpy.ndarray of bool or None
-            Which times lie in a longer gap, or None if none do.
+        numpy.ndarray of bool or None
+            Which times lie in a gap, as one left by ``save_at_cycles``, or None if
+            none do.
         """
-        return self._observer.resolve_gaps(self, t)
+        return self._observer.in_gaps(self, t)
 
     def observe_raw(self):
         """
@@ -210,10 +206,9 @@ class ProcessedVariable(BaseProcessedVariable):
             raise pybamm.SolverError(
                 time_integral.missing_times_message(self._name, self.t_pts)
             )
-        # Interpolate the summand to the discrete times the solver did not stop
-        # at, taking the left limit at one in a round-off gap as other reads do
+        # Interpolate the summand to the discrete times the solver did not stop at
         t = time_integral.sample_times(self.t_pts)
-        return t, self._observe_hermite(self._resolve_gaps(t)[0])
+        return t, self._observe_hermite(t)
 
     def _check_time_integral_gaps(self):
         """Raise if a discrete time falls in a gap between sub-solutions."""
@@ -221,7 +216,7 @@ class ProcessedVariable(BaseProcessedVariable):
         if time_integral.method == "continuous":
             return
         t = time_integral.sample_times(self.t_pts)
-        in_gap = self._resolve_gaps(t)[1]
+        in_gap = self._in_gaps(t)
         if in_gap is not None:
             raise pybamm.SolverError(
                 time_integral.gap_times_message(self._name, t[in_gap])
@@ -265,7 +260,13 @@ class ProcessedVariable(BaseProcessedVariable):
         if not (self.all_solution_sensitivities and len(self.all_inputs[0])):
             return self._time_integral_terms()
         if self._terms_with_sensitivities is None:
-            self.initialise_sensitivity_explicit_forward()
+            try:
+                self.initialise_sensitivity_explicit_forward()
+            except pybamm.SolverError as error:
+                # The value may still read, by Hermite interpolation, as it does here
+                return dataclasses.replace(
+                    self._time_integral_terms(), sensitivity_error=str(error)
+                )
         return self._terms_with_sensitivities
 
     @property
@@ -394,9 +395,7 @@ class ProcessedVariable(BaseProcessedVariable):
                 entries_for_interp, grid = self._entries_for_interp_raw, self._grid_raw
                 if not observe_raw and t is not None and np.ndim(t) <= 1:
                     # Linear interpolation would bridge gaps between sub-solutions
-                    t, in_gap = self._resolve_gaps(t)
-                    if np.ndim(t) == 0:
-                        t = float(t)
+                    in_gap = self._in_gaps(t)
 
             processed_entries = self._interpolate(
                 entries_for_interp,

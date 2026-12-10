@@ -10,17 +10,10 @@ import numpy.typing as npt
 
 import pybamm
 
-# Tolerances for matching a discrete time to a solution time
-_TIME_RTOL = 1e-9
-_TIME_ATOL = 1e-10
-
 
 @dataclass
 class TimeIntegralTerms:
     """The terms a time integral or discrete sum adds up over a solution.
-
-    Each joined segment contributes its own terms, so a join concatenates them,
-    and the sum and any expression of it apply when the variable is read.
 
     Parameters
     ----------
@@ -35,6 +28,9 @@ class TimeIntegralTerms:
     positions : numpy.ndarray
         A discrete sum's position of each term's time in its discrete times,
         ascending; empty for a continuous integral.
+    sensitivity_error : str or None
+        Why the terms have no sensitivities although their solve computed them,
+        or None.
     """
 
     values: npt.NDArray[np.float64]
@@ -43,6 +39,7 @@ class TimeIntegralTerms:
     positions: npt.NDArray[np.intp] = field(
         default_factory=lambda: np.zeros(0, dtype=np.intp)
     )
+    sensitivity_error: str | None = None
 
 
 @dataclass
@@ -157,7 +154,7 @@ class ProcessedVariableTimeIntegral:
             The discrete times within ``[t_pts[0], t_pts[-1]]``.
         """
         times = np.asarray(self.discrete_times, dtype=float)
-        return np.clip(times[self._in_span(t_pts)], t_pts[0], t_pts[-1])
+        return times[self._in_span(t_pts)]
 
     def sample_positions(self, t_pts: npt.NDArray[np.float64]) -> npt.NDArray[np.intp]:
         """
@@ -175,14 +172,9 @@ class ProcessedVariableTimeIntegral:
         return np.flatnonzero(self._in_span(t_pts))
 
     def _in_span(self, t_pts):
-        """Which discrete times lie within ``[t_pts[0], t_pts[-1]]``, to tolerance."""
+        """Which discrete times lie within ``[t_pts[0], t_pts[-1]]``."""
         times = np.asarray(self.discrete_times, dtype=float)
-        start, end = t_pts[0], t_pts[-1]
-        return (
-            ((times >= start) & (times <= end))
-            | np.isclose(times, start, rtol=_TIME_RTOL, atol=_TIME_ATOL)
-            | np.isclose(times, end, rtol=_TIME_RTOL, atol=_TIME_ATOL)
-        )
+        return (times >= t_pts[0]) & (times <= t_pts[-1])
 
     def sample_indices(
         self, t_pts: npt.NDArray[np.float64]
@@ -204,8 +196,8 @@ class ProcessedVariableTimeIntegral:
         """
         if self.method == "continuous":
             return slice(None)
-        nearest, matched = _nearest_times(t_pts, self.sample_times(t_pts))
-        return nearest if np.all(matched) else None
+        indices, matched = _matching_times(t_pts, self.sample_times(t_pts))
+        return indices if np.all(matched) else None
 
     def missing_times_message(
         self, var_name: str, t_pts: npt.NDArray[np.float64]
@@ -225,10 +217,11 @@ class ProcessedVariableTimeIntegral:
         str
         """
         times = self.sample_times(t_pts)
-        missing = times[~_nearest_times(t_pts, times)[1]]
+        missing = times[~_matching_times(t_pts, times)[1]]
         return (
             f'Discrete-time-sum variable "{var_name}": {len(missing)} of its '
-            f"discrete times (first: {missing[:3]}) are not solution times. Its "
+            f"discrete times (first: {_first_times(missing)}) are not solution "
+            "times. Its "
             "sensitivities, and its value without Hermite interpolation data (as "
             "with `t_interp` or `output_variables`), need them to be. Include the "
             "discrete times in `t_interp` (or `t_eval`)."
@@ -278,15 +271,20 @@ class ProcessedVariableTimeIntegral:
         """
         return (
             f'Discrete-time-sum variable "{var_name}": {len(times)} of its discrete '
-            f"times (first: {times[:3]}) fall in a gap between the solution's "
+            f"times (first: {_first_times(times)}) fall in a gap between the solution's "
             "segments, where it has no value. Solve over the gap, or leave those "
             "times out of the data."
         )
 
-    def check_no_gaps(self, var_name: str, terms: TimeIntegralTerms) -> None:
+    def check_no_gaps(
+        self,
+        var_name: str,
+        terms: TimeIntegralTerms,
+        t_pts: npt.NDArray[np.float64],
+    ) -> None:
         """
-        Raise if a discrete sum's terms skip a discrete time between their first and
-        last, as a join of segments with a gap between them does.
+        Raise if a discrete sum has no term at one of its discrete times in the span
+        of ``t_pts``.
 
         Parameters
         ----------
@@ -294,20 +292,20 @@ class ProcessedVariableTimeIntegral:
             The name of the variable.
         terms : :class:`TimeIntegralTerms`
             The terms to check.
+        t_pts : numpy.ndarray
+            The solution times, ascending.
 
         Raises
         ------
         :class:`pybamm.SolverError`
-            If a discrete time between the first and last term's has no term.
+            If a discrete time within the span of ``t_pts`` has no term.
         """
-        positions = terms.positions
-        if self.method == "continuous" or len(positions) < 2:
+        if self.method == "continuous":
             return
-        if positions[-1] - positions[0] + 1 == len(positions):
-            return
-        skipped = np.setdiff1d(np.arange(positions[0], positions[-1] + 1), positions)
-        times = np.asarray(self.discrete_times, dtype=float)[skipped]
-        raise pybamm.SolverError(self.gap_times_message(var_name, times))
+        skipped = np.setdiff1d(self.sample_positions(t_pts), terms.positions)
+        if skipped.size:
+            times = np.asarray(self.discrete_times, dtype=float)[skipped]
+            raise pybamm.SolverError(self.gap_times_message(var_name, times))
 
     def warn_times_after_end(self, var_name: str, t_end: float) -> None:
         """
@@ -326,10 +324,7 @@ class ProcessedVariableTimeIntegral:
         if self.method == "continuous":
             return
         times = np.asarray(self.discrete_times, dtype=float)
-        after_end = (times > t_end) & ~np.isclose(
-            times, t_end, rtol=_TIME_RTOL, atol=_TIME_ATOL
-        )
-        n_after_end = np.count_nonzero(after_end)
+        n_after_end = np.count_nonzero(times > t_end)
         if n_after_end:
             pybamm.logger.warning(
                 f'Discrete-time-sum variable "{var_name}": {n_after_end} of its '
@@ -495,13 +490,15 @@ class ProcessedVariableTimeIntegral:
         )
 
     def join_terms(
-        self, first: TimeIntegralTerms, later: TimeIntegralTerms
+        self, var_name: str, first: TimeIntegralTerms, later: TimeIntegralTerms
     ) -> TimeIntegralTerms:
         """
         The terms of two joined segments, counting a discrete time both hold once.
 
         Parameters
         ----------
+        var_name : str
+            The name of the variable, for error messages.
         first, later : :class:`TimeIntegralTerms`
             The terms of the earlier and later segments.
 
@@ -510,7 +507,7 @@ class ProcessedVariableTimeIntegral:
         :class:`TimeIntegralTerms`
             Their terms, the earlier's kept where a discrete sum's overlap, as on a
             shared boundary. Sensitivities are kept only if both have them for the
-            same inputs.
+            same inputs; if only one does, ``sensitivity_error`` says why.
         """
         keep = slice(None)
         positions = first.positions
@@ -519,6 +516,7 @@ class ProcessedVariableTimeIntegral:
                 keep = later.positions > first.positions[-1]
             positions = np.concatenate((first.positions, later.positions[keep]))
         sensitivities = None
+        sensitivity_error = first.sensitivity_error or later.sensitivity_error
         if (
             first.sensitivities is not None
             and later.sensitivities is not None
@@ -527,11 +525,19 @@ class ProcessedVariableTimeIntegral:
             sensitivities = np.concatenate(
                 (first.sensitivities, later.sensitivities[keep])
             )
+        elif sensitivity_error is None and (
+            first.sensitivities is not None or later.sensitivities is not None
+        ):
+            sensitivity_error = (
+                f'Time-integral variable "{var_name}" has no sensitivities, as a '
+                "segment it joins was solved without them or for other inputs."
+            )
         return TimeIntegralTerms(
             np.concatenate((first.values, later.values[keep])),
             sensitivities,
             first.sensitivity_names if sensitivities is not None else (),
             positions,
+            sensitivity_error,
         )
 
     def integral_from_terms(self, terms: TimeIntegralTerms, inputs: dict):
@@ -605,8 +611,9 @@ class ProcessedVariableTimeIntegral:
         """
         if terms.sensitivities is None:
             raise pybamm.SolverError(
-                f'Time-integral variable "{var_name}" has no sensitivities, as a '
-                "segment it joins was solved without them or for other inputs."
+                terms.sensitivity_error
+                or f'Time-integral variable "{var_name}" has no sensitivities, as '
+                "its solve did not compute them."
             )
         names = list(terms.sensitivity_names)
         n_params = terms.sensitivities.shape[-1]
@@ -644,6 +651,9 @@ class ProcessedVariableTimeIntegral:
         """
         The integral or sum of the integrand, plus the initial condition.
 
+        Deprecated, and will be removed in 27.2: use :meth:`terms` and
+        :meth:`integral_from_terms`.
+
         Parameters
         ----------
         entries : array-like
@@ -658,6 +668,7 @@ class ProcessedVariableTimeIntegral:
         numpy.ndarray
             One value per integrand entry.
         """
+        _warn_deprecated("postfix_sum")
         return self.integral_from_terms(self.terms(entries, t_pts), inputs or {})
 
     def postfix(self, entries, t_pts, inputs) -> np.ndarray:
@@ -692,6 +703,9 @@ class ProcessedVariableTimeIntegral:
         """
         Compute the sensitivities of the postfix sum or integral.
 
+        Deprecated, and will be removed in 27.2: use :meth:`terms` and
+        :meth:`sensitivities_from_terms`.
+
         Parameters
         ----------
         var_name : str
@@ -714,6 +728,7 @@ class ProcessedVariableTimeIntegral:
         np.ndarray
             The sensitivities of the postfix value, of shape ``(n_values, n_p)``.
         """
+        _warn_deprecated("postfix_sensitivities")
         terms = self.terms(entries, t_pts, sensitivities, sensitivity_names)
         return self.sensitivities_from_terms(var_name, terms, inputs)
 
@@ -839,17 +854,15 @@ def _warn_deprecated(method_name):
     )
 
 
-def _nearest_times(t_pts, times):
-    """The index of the nearest of ``t_pts`` to each of ``times``, and if it matches."""
-    upper = np.clip(np.searchsorted(t_pts, times), 0, len(t_pts) - 1)
-    lower = np.clip(upper - 1, 0, len(t_pts) - 1)
-    # A tie, as at a discontinuity stopped and restarted one ulp either side,
-    # takes the earlier time, the side `t > t_switch` gives at t_switch
-    nearest = np.where(
-        np.abs(t_pts[lower] - times) <= np.abs(t_pts[upper] - times), lower, upper
-    )
-    matched = np.isclose(t_pts[nearest], times, rtol=_TIME_RTOL, atol=_TIME_ATOL)
-    return nearest, matched
+def _matching_times(t_pts, times):
+    """The index of each of ``times`` in ``t_pts``, and whether it is one of them."""
+    indices = np.clip(np.searchsorted(t_pts, times), 0, len(t_pts) - 1)
+    return indices, t_pts[indices] == times
+
+
+def _first_times(times):
+    """The first three of ``times`` at full precision, so near-equal times differ."""
+    return "[" + ", ".join(repr(float(time)) for time in times[:3]) + "]"
 
 
 def _symbolic_inputs(inputs, sensitivity_names):
