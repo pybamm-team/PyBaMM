@@ -42,7 +42,7 @@ class EISSimulation(BaseSimulation):
 
     # None until solve sets them; class-level so simulations unpickled from older
     # versions get them too. The cached matrices belong to _matrix_model.
-    solve_time: float | None = None
+    solve_time: pybamm.TimerTime | None = None
     _matrix_model: pybamm.BaseModel | None = None
     _input_names: list[str] | None = None
     _cached_M: csc_matrix | None = None

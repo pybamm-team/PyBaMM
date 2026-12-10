@@ -80,8 +80,9 @@ class BaseSubModel(pybamm.BaseModel):
                 self.phase_param = self.domain_param.phase_params[phase]
 
         # Error checks for phase and domain
-        self.phase_name = self._phase_name(phase)
-        self.phase = phase
+        self.phase_name: str | None
+        self.phase: str | None
+        self.set_phase(phase)
 
     def set_phase(self, phase):
         self.phase_name = self._phase_name(phase)

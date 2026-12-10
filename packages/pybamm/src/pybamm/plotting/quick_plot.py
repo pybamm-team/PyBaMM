@@ -293,7 +293,7 @@ class QuickPlot:
         self._unstructured_grids: dict[tuple[str, ...], Grid]
         self._wireframes: dict[tuple[str, ...], Any]
         self.subplot_positions: dict[tuple[str, ...], tuple[int, int, int]]
-        self.axis_limits: dict[tuple[str, ...], list[float]]
+        self.axis_limits: dict[tuple[str, ...], list[float | None]]
         self.set_output_variables(output_variable_tuples, solutions)
         self.reset_axis()
 
