@@ -19,7 +19,7 @@ use crate::products::{CsrLanesProduct, DenseLanesProduct};
 /// Error returned when a tape cannot be evaluated by the primal batch path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BatchEvalError {
-    #[error("eval_batch is primal-only but the tape contains a tangent load")]
+    #[error("eval_batch is primal-only but the tape reads tangent seeds")]
     NonPrimalInstruction,
     #[error("eval_batch does not supply y_dot but the tape references state derivatives")]
     StateDotUnsupported,
@@ -98,7 +98,7 @@ const BRANCH_WINDOW: usize = 1024;
 
 /// Which of the branches `first..first + BRANCH_WINDOW` (of `n`) some lane of `selectors` takes.
 ///
-/// One pass over the lanes, so a `Dispatch` costs its lanes plus the blocks they select.
+/// One pass over the lanes.
 fn branches_taken(selectors: &[f64], n: usize, first: usize) -> [u64; BRANCH_WINDOW / 64] {
     let mut taken = [0_u64; BRANCH_WINDOW / 64];
     for &selector in selectors {
@@ -113,8 +113,9 @@ fn branches_taken(selectors: &[f64], n: usize, first: usize) -> [u64; BRANCH_WIN
 
 /// Run each of a `Dispatch`'s `blocks` that some lane's `selector` takes, in tape order.
 ///
-/// `dispatched` starts at the `Dispatch`. Out of line, so the interpreter's loop is compiled
-/// as it is without one.
+/// `dispatched` starts at the `Dispatch`. Costs one pass over the lanes per [`BRANCH_WINDOW`]
+/// branches, plus the blocks they select. Out of line, so the interpreter's loop compiles as it
+/// would without this arm.
 #[inline(never)]
 fn run_taken_blocks(
     buf: &mut [f64],
@@ -143,7 +144,7 @@ fn run_taken_blocks(
 /// Interpolate (or, with `slope`, differentiate) each lane over its own ordinates.
 ///
 /// `slots` are the lane-scaled `[values, src, dst]` offsets. Out of line, so the interpreter's
-/// loop is compiled as it is without one.
+/// loop compiles as it would without this arm.
 #[inline(never)]
 fn expr_interp_lanes(
     buf: &mut [f64],

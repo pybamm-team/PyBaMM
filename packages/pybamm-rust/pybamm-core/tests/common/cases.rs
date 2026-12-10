@@ -286,7 +286,8 @@ fn lower_expr(arena: &mut Arena, spec: &ExprSpec) -> NodeId {
                 child,
             })
         },
-        // No case seeds parameters, so the ordinates' registration index is never read.
+        // No case seeds parameters or builds a `ParamRegistry`, so this placeholder index is
+        // never read.
         ExprSpec::InputInterpolant1DLinear {
             knots,
             offsets,

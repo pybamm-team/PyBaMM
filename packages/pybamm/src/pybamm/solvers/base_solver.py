@@ -873,7 +873,8 @@ class BaseSolver:
         # with their evaluators
         discontinuity_periods = []
 
-        # Each node once: what a repeat adds, events and stops, is already deduplicated
+        # Each node once: a repeat only re-adds events and stop times, which are
+        # deduplicated
         for symbol in itertools.chain(
             model.concatenated_rhs.pre_order(unique=True),
             model.concatenated_algebraic.pre_order(unique=True),
@@ -2706,7 +2707,7 @@ def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     if not inputs_dict:
         return np.zeros(0, dtype=np.float64)
     try:
-        # One conversion when every value has one shape, as all-scalar inputs do.
+        # One conversion when every value has the same shape, as all-scalar inputs do.
         return np.asarray(list(inputs_dict.values()), dtype=np.float64).reshape(-1)
     except ValueError:
         return np.concatenate(

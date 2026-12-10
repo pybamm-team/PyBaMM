@@ -200,7 +200,7 @@ class Interpolant(pybamm.Function):
         if name is None:
             name = "interpolating_function"
         self.x = x
-        # A symbolic y is the last child, after the interpolated children
+        # None for a symbolic y, which is the last child, after the interpolated ones
         self.y = data
         self._entries_string = self._make_entries_string(entries_string)
 
@@ -700,10 +700,10 @@ class _LinearOverValues:
         self.fill_value: float | str = "extrapolate" if extrapolate else np.nan
 
     def knots_read(self, x) -> npt.NDArray[np.intp]:
-        """The knots whose values interpolating at ``x`` reads, by either linear path."""
+        """Indices of the knots read to interpolate at ``x``, extrapolating or not."""
         x = np.ravel(x)
         last = len(self.knots) - 1
-        # With extrapolation, interp1d reads the segment a left `searchsorted` ends
+        # With extrapolation, interp1d reads the segment ending at a left `searchsorted`
         hi = np.clip(np.searchsorted(self.knots, x), 1, last)
         # Without, np.interp reads from the last knot at or below x
         lo = np.clip(np.searchsorted(self.knots, x, side="right") - 1, 0, last - 1)

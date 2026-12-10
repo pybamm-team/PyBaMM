@@ -218,8 +218,9 @@ const fn operand<const K: usize>(offset: usize, primal_len: usize) -> Operand {
 
 /// Whether every instruction in the tangent section has a batched form.
 ///
-/// Only a `Concat` or a `Conditional` may read nothing but primal slots; any other reader of
-/// only primal slots would be seed-independent, so a tape holding one sweeps scalar instead.
+/// Only a `Concat`, a `Conditional` or an `InputInterp1DLinearTangent`, which reads parameter
+/// seeds itself, may read nothing but primal slots; any other reader of only primal slots would
+/// be seed-independent, so a tape holding one sweeps scalar instead.
 /// Branch selectors must be primal, so every lane takes the same branch. A tape seeds either
 /// states or parameters, never both, so one seed array serves every load.
 pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
@@ -241,7 +242,7 @@ pub(crate) fn section_is_batchable(ir: &TypedIr, split: SplitEvalInfo) -> bool {
         Instruction::LoadTangentState { .. }
         | Instruction::LoadTangentParameter { .. }
         | Instruction::Concat { .. } => true,
-        // Its argument is primal, so every lane reads the same segment's seeds.
+        // Only over a primal argument, so every lane reads its own seeds at one segment.
         Instruction::InputInterp1DLinearTangent { src, .. } => !tangent(src),
         // Likewise, over each lane's own ordinates.
         Instruction::ExprInterp1DLinear { values, src, .. } => tangent(values) && !tangent(src),
@@ -538,7 +539,7 @@ fn exec<const K: usize>(
 
 /// Interpolate each element of `xs` over every lane's tangent ordinates at `values` into `dst`.
 ///
-/// Out of line, so the batched walk is compiled as it is without one.
+/// Out of line, so the batched walk compiles as it would without this arm.
 #[inline(never)]
 fn expr_interp_tangent_lanes<const K: usize>(
     tan: &mut [f64],
@@ -713,8 +714,8 @@ pub(crate) fn unit_param_columns(
     stride: usize,
     out: &mut [f64],
 ) {
-    // Each seed buffer is zeroed once, and a walk clears the seeds it set: zeroing per walk
-    // would cost the square of the column count.
+    // `dp` is zeroed once and `seed_lanes` once per lane width, and a walk clears the seeds it
+    // set: zeroing per walk would cost the square of the column count.
     dp.fill(0.0);
     let mut zeroed_lanes = 0;
     let mut k = 0;

@@ -236,7 +236,7 @@ impl ExprGraph {
         let width = infer_sizes(&self.arena, &order)[values.index()];
         if width != n_knots {
             return Err(PyValueError::new_err(format!(
-                "interpolant_1d_linear: values have width {width}; expected {n_knots}, one per knot"
+                "interpolant_1d_linear: y_data has width {width}; expected {n_knots}, one per knot"
             )));
         }
         Ok(())
@@ -462,7 +462,8 @@ impl ExprGraph {
     ///
     /// `y_data` holds its ordinates: numbers, or one expression with an element per knot. A
     /// concatenation of scalar input parameters and constants is read in place, the parameters
-    /// in any registration order; any other expression is evaluated as the table's values.
+    /// in any registration order, and constants alone make the fixed table; any other expression
+    /// is evaluated as the table's values.
     fn interpolant_1d_linear(
         slf: Py<Self>,
         py: Python<'_>,
@@ -493,7 +494,7 @@ impl ExprGraph {
                 })
                 .collect();
             if let Some(y_data) = constants {
-                // Nothing to fit: the fixed table of the same values.
+                // No inputs to read: the fixed table of the same values.
                 let data = InterpolantData::try_new(x_data, y_data).map_err(core_err_to_py)?;
                 Node::Interpolant1DLinear {
                     data: Box::new(data),

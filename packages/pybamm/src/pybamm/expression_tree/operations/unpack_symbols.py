@@ -36,7 +36,7 @@ class SymbolUnpacker:
         list_of_symbols: Iterable[pybamm.Symbol],
     ) -> set[pybamm.Symbol]:
         """
-        Unpack a list of symbols. See :meth:`SymbolUnpacker.unpack()`
+        Unpack a list of symbols. See :meth:`SymbolUnpacker.unpack_symbol()`
 
         Parameters
         ----------
@@ -48,8 +48,8 @@ class SymbolUnpacker:
         set of :class:`pybamm.Symbol`
             Set of unpacked symbols with class in `self.classes_to_find`
         """
-        # One walk, stepping into each equal subtree once: a set per node, as
-        # unpack_symbol keeps, grows with the square of a running sum's length
+        # Walk once, stepping into each equal subtree once: unpack_symbol's set per
+        # node would total the square of a running sum's length
         all_instances: set[pybamm.Symbol] = set()
         visited: set[pybamm.Symbol] = set()
         stack = list(list_of_symbols)

@@ -710,9 +710,9 @@ mod tests {
     }
 
     #[test]
-    fn an_input_interpolant_differentiates_to_its_slope_and_its_ordinates_weights() {
+    fn an_input_interpolant_differentiates_by_its_slope_and_its_ordinates_weights() {
         // f = q * table(y0), the table's ordinates `[2, 5, 4]`: two parameters registered after
-        // `q`, last first, then a constant, so the slot it would have read holds a NaN.
+        // `q`, last first, then a constant; slot 2, which nothing reads, holds a NaN.
         let mut arena = Arena::new();
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let q = arena.alloc(Node::InputParameter {

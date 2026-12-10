@@ -142,7 +142,7 @@ pub(crate) fn locate_fraction(knots: &[f64], x: f64) -> (usize, f64) {
 
 /// Unfused `y0 + t * (y1 - y0)`, bit for bit what `CasADi`'s `interpn_linear` computes.
 ///
-/// The one blend behind every linear interpolant, whatever holds its ordinates.
+/// The one blend behind every 1-D linear interpolant, whatever holds its ordinates.
 #[inline(always)]
 pub(crate) fn lerp(y0: f64, y1: f64, t: f64) -> f64 {
     y0 + t * (y1 - y0)
@@ -169,8 +169,7 @@ pub(crate) fn interp_linear_1d_slope_by(
 
 /// Interpolate (or, with `slope`, differentiate) each element over the ordinates at `values`.
 ///
-/// `slots` are `[values, src, dst]`. Out of line, so the interpreter's loop is compiled as it is
-/// without one.
+/// Out of line, so the interpreter's loop compiles as it would without this arm.
 #[inline(never)]
 pub(crate) fn expr_interp_apply(
     buf: &mut [f64],

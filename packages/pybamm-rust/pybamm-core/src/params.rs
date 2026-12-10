@@ -120,9 +120,9 @@ impl ParamRegistry {
     /// Recover the registry an arena's nodes describe.
     ///
     /// Whole-arena, so a parameter only an output or event reads stays registered.
-    /// Conflicting or overlapping slots are refused; holes in the index space, such as a
-    /// rewrite leaves, are not. An input interpolant's ordinates widen both spaces to hold
-    /// them, naming no parameter.
+    /// Conflicting or overlapping parameter slots are refused; holes in the index space, such
+    /// as a rewrite leaves, are not. An input interpolant's ordinates widen both spaces to hold
+    /// them, naming no parameter, and each must agree with its index's slot.
     pub fn from_arena(arena: &Arena) -> Result<Self, CoreError> {
         let mut registry = Self::new();
         let mut ordinate_extent = 0;
@@ -155,7 +155,7 @@ impl ParamRegistry {
 
     /// Refuse an input interpolant's ordinate that reads a slot other than its parameter's.
     ///
-    /// A registered parameter fixes the slot; an index none is registered at, its first reader.
+    /// A registered parameter fixes the slot; at an unregistered index, its first ordinate does.
     fn check_ordinates(&self, arena: &Arena) -> Result<(), CoreError> {
         const ORDINATE: &str = "input interpolant ordinate";
         let mut unnamed = HashMap::new();

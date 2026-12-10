@@ -32,7 +32,8 @@ pub struct InterpolantData {
     pub(crate) slopes: Vec<f64>,
 }
 
-/// Knots of a 1-D linear interpolant whose ordinates are scalar input parameters or constants.
+/// Knots of a 1-D linear interpolant, and where each reads its ordinate: a scalar input
+/// parameter or a constant.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serialize",
@@ -359,7 +360,8 @@ pub(crate) fn input_ordinates(indices: &[usize], offsets: &[usize]) -> Vec<Ordin
         .collect()
 }
 
-/// Require at least two knots, as [`check_linear_knots`] does them, for `table`.
+/// Require at least two knots that pass [`check_linear_knots`]; `table` names the table in
+/// the error.
 fn check_two_or_more_knots(knots: &[f64], table: &str) -> Result<(), CoreError> {
     if knots.len() < 2 {
         return Err(CoreError::Interpolant(format!(
@@ -392,7 +394,8 @@ fn check_linear_knots(x_data: &[f64]) -> Result<(), CoreError> {
 impl InputInterpolantData {
     /// Build the table whose knot `i` reads `ordinates[i]`, its inputs in any order.
     ///
-    /// Knots follow [`InterpolantData::try_new`], and there are at least two of them.
+    /// Knots follow [`InterpolantData::try_new`], and there are at least two of them; each
+    /// input slot, plus one, fits a `u32`.
     pub fn try_new(knots: Vec<f64>, ordinates: Vec<Ordinate>) -> Result<Self, CoreError> {
         check_two_or_more_knots(&knots, "an input interpolant")?;
         if ordinates.len() != knots.len() {
@@ -402,7 +405,8 @@ impl InputInterpolantData {
                 knots.len()
             )));
         }
-        // The tape addresses inputs and parameters by `u32`, and sizes each space past its last.
+        // The tape addresses inputs and parameters by `u32`, and sizes each space one past its
+        // last slot.
         let past_tape = |slot: &usize| {
             slot.checked_add(1)
                 .is_none_or(|end| u32::try_from(end).is_err())
@@ -413,7 +417,7 @@ impl InputInterpolantData {
         });
         if let Some(slot) = slot_past_tape {
             return Err(CoreError::Interpolant(format!(
-                "an input interpolant's ordinate slot {slot} passes the tape's u32 index range"
+                "an input interpolant's ordinate slot {slot} exceeds the tape's u32 index range"
             )));
         }
         Ok(Self { knots, ordinates })
@@ -717,7 +721,8 @@ pub enum Node {
     /// `mask * value`, but zero wherever `mask` is, even against an infinite or NaN `value`.
     MaskedMul(NodeId, NodeId),
 
-    /// 1-D linear interpolation over fixed knots, its ordinates read from the packed inputs.
+    /// 1-D linear interpolation over fixed knots, each ordinate a packed input read in place or
+    /// a constant.
     InputInterpolant1DLinear {
         data: Box<InputInterpolantData>,
         child: NodeId,

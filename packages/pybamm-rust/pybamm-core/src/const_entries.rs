@@ -749,7 +749,8 @@ fn classify_node(
         Node::ReduceArgSelect { basis, picker, .. } => {
             reduce_all(&[*basis, *picker], info, scratch)
         },
-        // Not element-wise: any element may read any value, so each carries all their seeds.
+        // Not element-wise: an element may read any value, so each carries every seed of
+        // `values` and `child`.
         Node::ExprInterpolant1DLinear { values, child, .. }
         | Node::ExprInterpolant1DLinearDeriv { values, child, .. } => {
             reduce_all(&[*values, *child], info, scratch)

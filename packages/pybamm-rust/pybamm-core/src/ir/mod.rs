@@ -284,7 +284,7 @@ pub enum Instruction {
         dst: BufSlot,
         len: Width,
     },
-    /// 1-D linear interpolation with ordinates read from the packed inputs.
+    /// 1-D linear interpolation, each ordinate read from the packed inputs or a constant.
     InputInterp1DLinear {
         interp_idx: InputInterpolantIdx,
         src: BufSlot,

@@ -562,10 +562,10 @@ fn backward(
     walked
 }
 
-/// The argument takes the slope, and the two ordinates beside it their blend weights.
+/// Accumulate an expression interpolant's adjoint: its argument takes the slope, and the two
+/// ordinates beside it their blend weights.
 ///
-/// `slots` are `[values, src, dst]`. Out of line, so the backward sweep is compiled as it is
-/// without one.
+/// Out of line, so the backward sweep compiles as it would without this arm.
 #[inline(never)]
 fn backward_expr_interp(
     knots: &[f64],
@@ -601,7 +601,7 @@ fn backward_instruction(
     grad: &mut [f64],
 ) {
     match instr {
-        // Interpolant derivatives are treated as constant w.r.t. their input.
+        // Interpolant derivatives are treated as constant w.r.t. their inputs.
         Instruction::LoadScalar { .. }
         | Instruction::LoadTime { .. }
         | Instruction::LoadArray { .. }

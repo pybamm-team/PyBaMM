@@ -959,9 +959,9 @@ class Symbol:
         Parameters
         ----------
         unique : bool, optional
-            Whether to yield each node object once, skipping its later occurrences
-            under other parents, and so their subtrees (default False). The nodes
-            come in the order of their first occurrence.
+            Whether to yield each node object once, skipping its repeat occurrences
+            and their subtrees (default False). Nodes come in the order of their
+            first occurrence.
 
         Examples
         --------
