@@ -752,7 +752,8 @@ class TestPlotVTKEntryPoints:
         # positional output_variables, as with the matplotlib backend
         plot = pybamm.dynamic_plot(solution, ["field"], backend="vtk", show_plot=False)
         assert isinstance(plot, pybamm.VTKQuickPlot)
-        assert hasattr(plot, "_window")
+        assert plot._window is not None
+        assert plot._slider is not None
         plot = pybamm.dynamic_plot(
             solution, output_variables=["field"], backend="vtk", show_plot=False
         )

@@ -2695,7 +2695,12 @@ class TestSolutionSolverStatistics:
             for name in getattr(cls, "__slots__", ())
             if not name.startswith("__") and hasattr(solution, name)
         }
-        del state["solver_statistics"], state["_first_state"], state["_last_state"]
+        del (
+            state["solver_statistics"],
+            state["_first_state"],
+            state["_last_state"],
+            state["all_summary_variables"],
+        )
         state["first_state"] = first_state
         # and perhaps with an attribute a caller attached
         state["label"] = "extra"
@@ -2709,6 +2714,7 @@ class TestSolutionSolverStatistics:
         assert "Dropped attributes ['label']" in caplog.text
         assert not hasattr(loaded, "label")
         assert loaded.solver_statistics is None
+        assert loaded.all_summary_variables is None
         np.testing.assert_array_equal(loaded.t, solution.t)
         np.testing.assert_array_equal(
             loaded.first_state.all_ys[0], first_state.all_ys[0]

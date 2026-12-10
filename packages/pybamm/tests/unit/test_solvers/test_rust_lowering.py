@@ -286,6 +286,10 @@ class TestSetUpFailures:
         ):
             pybamm.IDAKLUSolver().set_up(model, inputs={})
 
+    def test_an_undiscretised_model_is_not_lowered(self):
+        with pytest.raises(pybamm.ModelError, match=r"must be discretised"):
+            RustModelLowering(pybamm.BaseModel(), [])._lower_algebraic_block()
+
 
 class TestOneGraphPerModel:
     @pytest.mark.parametrize(

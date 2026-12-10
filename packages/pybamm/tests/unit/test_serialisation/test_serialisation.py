@@ -1378,7 +1378,6 @@ class TestSerialise:
 
         loaded_model = Serialise.load_custom_model(str(file_path))
 
-        assert loaded_model.schema_version is not None
         assert loaded_model.schema_version == "2.0"
 
     def test_load_invalid_json(self):
