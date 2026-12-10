@@ -54,11 +54,13 @@ def plot_3d_heatmap(
 
     var_obj = solution[variable]
     mesh = var_obj.mesh
-    # scikit-fem meshes call their points nodes; unstructured meshes, vertices
-    nodes = getattr(mesh, "nodes", None)
-    if nodes is None:
-        nodes = mesh.vertices
-    color_data = var_obj(t=t, x=nodes[:, 0], y=nodes[:, 1], z=nodes[:, 2])
+    if isinstance(mesh, pybamm.UnstructuredSubMesh):
+        # cell-centred values: plot them at the cell centroids, uninterpolated
+        nodes = mesh.cell_centroids
+        color_data = var_obj(t=t)
+    else:
+        nodes = mesh.nodes
+        color_data = var_obj(t=t, x=nodes[:, 0], y=nodes[:, 1], z=nodes[:, 2])
 
     if ax is None:
         fig = plt.figure(figsize=(10, 8))
