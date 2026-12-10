@@ -91,7 +91,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.base_variables_data = base_variables_data
 
         self.all_ts = solution.all_ts
-        self._gaps = solution._gaps
+        # None for a stand-in solution that does not record its gaps
+        self._gaps = getattr(solution, "_gaps", None)
         self.all_ys = solution.all_ys
         self.all_inputs = solution.all_inputs
         self.all_inputs_stacked = solution.all_inputs_stacked

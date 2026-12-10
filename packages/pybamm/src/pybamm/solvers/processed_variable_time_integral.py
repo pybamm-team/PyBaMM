@@ -29,8 +29,8 @@ class TimeIntegralTerms:
         A discrete sum's position of each term's time in its discrete times,
         ascending; empty for a continuous integral.
     sensitivity_error : str or None
-        Why the terms have no sensitivities although their solve computed them,
-        or None.
+        Why the terms have no sensitivities, if some were computed for them, or
+        None.
     """
 
     values: npt.NDArray[np.float64]
@@ -221,10 +221,9 @@ class ProcessedVariableTimeIntegral:
         return (
             f'Discrete-time-sum variable "{var_name}": {len(missing)} of its '
             f"discrete times (first: {_first_times(missing)}) are not solution "
-            "times. Its "
-            "sensitivities, and its value without Hermite interpolation data (as "
-            "with `t_interp` or `output_variables`), need them to be. Include the "
-            "discrete times in `t_interp` (or `t_eval`)."
+            "times. Its sensitivities, and its value without Hermite interpolation "
+            "data (as with `t_interp` or `output_variables`), need them to be. "
+            "Include the discrete times in `t_interp` (or `t_eval`)."
         )
 
     def checked_sample_indices(

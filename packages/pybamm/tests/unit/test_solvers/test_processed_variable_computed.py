@@ -9,6 +9,7 @@
 import pickle
 import typing
 from functools import cache
+from types import SimpleNamespace
 from unittest import mock
 
 import casadi
@@ -310,6 +311,30 @@ def _solve_full_and_computed(model_key):
 
 
 class TestProcessedVariableComputed:
+    def test_a_stand_in_solution_without_recorded_gaps_infers_them(self):
+        y = pybamm.StateVector(slice(0, 1))
+        all_ts = [np.array([0.0, 1.0]), np.array([1.5, 2.0])]
+        all_ys = [t[np.newaxis] for t in all_ts]
+        stand_in = SimpleNamespace(
+            all_ts=all_ts,
+            all_ys=all_ys,
+            all_inputs=[{}, {}],
+            all_inputs_stacked=[casadi.DM(), casadi.DM()],
+            sensitivities={},
+            t=np.concatenate(all_ts),
+        )
+
+        variable = pybamm.ProcessedVariableComputed(
+            [y, y],
+            [to_casadi(y, all_ys[0]), to_casadi(y, all_ys[1])],
+            [ys.T for ys in all_ys],
+            stand_in,
+        )
+
+        values = variable(np.array([0.5, 1.25, 1.75]))
+        np.testing.assert_allclose(values[[0, 2]], [0.5, 1.75])
+        assert np.isnan(values[1])
+
     def test_processed_variable_0D(self):
         # without space
         y = pybamm.StateVector(slice(0, 1))
