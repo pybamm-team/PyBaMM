@@ -146,7 +146,7 @@ NEGATIVE_INITIAL_CONCENTRATION = "Initial concentration in negative electrode [m
 WEAK_STEP = 1e-3
 # The heat of mixing varies faster than the other heat sources, so interpolated
 # temperatures carry more error between solver steps and need a larger step still
-MIXING_STEP = 2.5e-3
+MIXING_STEP = 3e-3
 
 CASES = {
     # An integer current; c_max enters many places, the cut-off only an event and
