@@ -871,7 +871,7 @@ class TestSerialise:
         assert type(loaded) is pybamm.lithium_ion.Basic3DThermalSPM
         assert loaded.options["cell geometry"] == "pouch"
         assert type(loaded.default_submesh_types["cell"]) is (
-            pybamm.ScikitFemGenerator3D
+            pybamm.UnstructuredMeshGenerator
         )
 
     def test_load_reraises_when_base_class_needs_arguments(self):
