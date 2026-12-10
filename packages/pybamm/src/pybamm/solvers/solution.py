@@ -747,11 +747,12 @@ class Solution(SolutionBase):
         self._yp = None
         self._sensitivities = None
 
-        # Initialize empty summary variables
+        # Initialize empty summary variables; an experiment's solve sets them
         self._summary_variables = None
+        self.all_summary_variables = None
 
         # Initialise initial start time
-        self.initial_start_time = None
+        self._initial_start_time = None
 
         self._first_state = None
         self._last_state = None
@@ -767,6 +768,7 @@ class Solution(SolutionBase):
         # An older pickle may lack attributes added since, and caches the
         # first and last states under their property names
         self.solver_statistics = None
+        self.all_summary_variables = None
         self._first_state = None
         self._last_state = None
         self._t_additive = None

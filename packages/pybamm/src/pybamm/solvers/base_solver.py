@@ -100,6 +100,11 @@ class BaseSolver:
         self.rtol = rtol
         self.atol = atol
         self.root_tol = root_tol
+        # Set by the on_failure, root_method and on_extrapolation setters below
+        self._on_failure: str
+        self._root_method: BaseSolver | None
+        self._rust_root_method: BaseSolver | None
+        self._on_extrapolation: str
         # Set ``on_failure`` before ``root_method`` so the setter can propagate
         # the parent's failure policy down to the constructed root solver.
         self.on_failure = on_failure or "error"
@@ -119,7 +124,11 @@ class BaseSolver:
         self._algebraic_solver = False
         self._supports_interp = False
         self._supports_t_eval_discontinuities = False
+        # Filled in by set_up
         self.computed_var_fcns = {}
+        self.computed_dvar_dy_fcns = {}
+        self.computed_dvar_dp_fcns = {}
+        self._time_integral_vars = {}
         self._mp_context = self.get_platform_context(platform.system())
 
     def to_config(self) -> dict:

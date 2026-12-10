@@ -1180,7 +1180,7 @@ class Simulation(BaseSimulation):
             starting_solution_cycles = []
             starting_solution_summary_variables = []
             starting_solution_first_states = []
-        elif not hasattr(starting_solution, "all_summary_variables"):
+        elif starting_solution.all_summary_variables is None:
             (
                 cycle_solution,
                 cycle_sum_vars,

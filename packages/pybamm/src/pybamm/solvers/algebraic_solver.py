@@ -43,7 +43,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
 
     def __init__(self, method="lm", tol=1e-6, extra_options=None):
         super().__init__(method=method)
-        self.tol = tol
+        self._tol = tol
 
         default_extra_options = {
             "xtol": 1e-12,

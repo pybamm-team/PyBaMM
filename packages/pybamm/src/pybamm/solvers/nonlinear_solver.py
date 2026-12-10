@@ -127,6 +127,10 @@ class NonlinearSolver(pybamm.BaseSolver):
         options=None,
     ):
         super().__init__()
+        # Set by the validating setters below
+        self._atol: float
+        self._rtol: float
+        self._step_tol: float
         self.atol = atol
         self.rtol = rtol
         self.step_tol = step_tol

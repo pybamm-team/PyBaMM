@@ -276,6 +276,7 @@ class DiffsolSolver(pybamm.BaseSolver):
         self.__dict__.update(state)
         # Read as "not yet set up", so the next solve() rebuilds the prepared solver
         self._model_set_up = {}
+        self._time_integral_vars = {}
 
     def set_up(self, model, inputs=None, t_eval=None, ics_only=False):
         """Set up the solver, building the Rust compiled model."""

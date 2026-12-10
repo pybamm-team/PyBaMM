@@ -387,6 +387,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
         self.name = "IDA KLU solver"
         self._supports_interp = True
         self._supports_t_eval_discontinuities = True
+        # The integrator and functions that set_up builds
+        self._setup: dict | None = None
 
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
@@ -923,10 +925,14 @@ class IDAKLUSolver(pybamm.BaseSolver):
         self.__dict__.update(d)
         # Pickles from older versions lack newer options
         self._options = self._combine_options(self._options)
-        # Restore the empty defaults BaseSolver.__init__ would set, so the
+        # Restore the empty defaults __init__ would set, so the
         # solver reads as "not yet set up" until the next solve().
+        self._setup = None
         self._model_set_up = {}
         self.computed_var_fcns = {}
+        self.computed_dvar_dy_fcns = {}
+        self.computed_dvar_dp_fcns = {}
+        self._time_integral_vars = {}
 
     @property
     def options(self):
@@ -1485,7 +1491,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         :class:`scipy.sparse.csc_matrix`
             The sparsity pattern of ``J - cj * M``, with every stored entry set to 1.
         """
-        setup = getattr(self, "_setup", None)
+        setup = self._setup
         if setup is None:
             raise pybamm.SolverError("Solver not set up. Call set_up() first.")
         if "rust_model" in setup:

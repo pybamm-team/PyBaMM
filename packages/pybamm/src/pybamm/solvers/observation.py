@@ -424,6 +424,11 @@ class OutputAssembly:
             lens.append(sparsity.nnz())
             if sparsity.nnz() != sparsity.numel():
                 self._sparse[name] = sparsity
+        # Set by _set_layout, which dense also calls
+        self._names: tuple[str, ...]
+        self._time_integrals: dict[str, pybamm.ProcessedVariableTimeIntegral]
+        self._n_rows: int
+        self._rows: tuple[slice, ...]
         self._set_layout(names, lens, time_integrals)
 
     @classmethod

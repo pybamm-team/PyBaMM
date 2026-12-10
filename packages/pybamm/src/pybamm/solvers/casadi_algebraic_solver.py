@@ -57,8 +57,8 @@ class CasadiAlgebraicSolver(pybamm.BaseSolver):
         }
         extra_options = extra_options or {}
         self.extra_options = extra_options | default_extra_options
-        self.step_tol = step_tol
-        self.tol = tol
+        self._step_tol = step_tol
+        self._tol = tol
         self.name = "CasADi algebraic solver"
         self._algebraic_solver = True
         pybamm.citations.register("Andersson2019")
