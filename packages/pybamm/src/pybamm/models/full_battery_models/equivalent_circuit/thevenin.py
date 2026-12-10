@@ -145,10 +145,15 @@ class Thevenin(pybamm.BaseModel):
             return set()
         # A voltage sets the SoC through the open-circuit voltage
         soc = pybamm.InputParameter("Initial SoC")
-        ocv = parameter_values.process_symbol(self.param.ocv(soc))
+        symbols = [
+            self.param.ocv(soc),
+            self.param.voltage_low_cut,
+            self.param.voltage_high_cut,
+        ]
         return {
             node.name
-            for node in ocv.pre_order()
+            for symbol in symbols
+            for node in parameter_values.process_symbol(symbol).pre_order()
             if isinstance(node, pybamm.InputParameter)
         } - {soc.name}
 

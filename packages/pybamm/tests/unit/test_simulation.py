@@ -1538,6 +1538,28 @@ class TestSimulation:
             solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
             np.testing.assert_allclose(solution["SoC"](0), expected)
 
+    @pytest.mark.parametrize(
+        ("limit", "valid", "invalid"),
+        [
+            ("Lower voltage cut-off [V]", 2.5, 3.7),
+            ("Upper voltage cut-off [V]", 4.2, 3.5),
+        ],
+    )
+    def test_initial_soc_equivalent_circuit_changed_voltage_limit(
+        self, limit, valid, invalid
+    ):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        parameter_values[limit] = "[input]"
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        sim.set_initial_state("3.6 V", inputs={limit: valid})
+
+        with pytest.raises(ValueError, match="outside the voltage limits"):
+            sim.set_initial_state("3.6 V", inputs={limit: invalid})
+
+        with pytest.raises(pybamm.SolverError, match="different initial states"):
+            sim.set_initial_state("3.6 V", inputs=[{limit: valid}, {limit: invalid}])
+
     @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
     def test_initial_soc_unsupported_model(self, experiment):
         sim = pybamm.Simulation(pybamm.lead_acid.LOQS(), experiment=experiment)
