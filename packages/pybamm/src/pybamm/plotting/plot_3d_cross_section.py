@@ -72,7 +72,10 @@ def plot_3d_cross_section(
 
     var_obj = solution[variable]
     mesh = var_obj.mesh
-    nodes = mesh.nodes
+    # scikit-fem meshes call their points nodes; unstructured meshes, vertices
+    nodes = getattr(mesh, "nodes", None)
+    if nodes is None:
+        nodes = mesh.vertices
     elements = mesh.elements
 
     x_min, x_max = np.min(nodes[:, 0]), np.max(nodes[:, 0])
@@ -114,16 +117,20 @@ def plot_3d_cross_section(
 
         mesh_segments = []
 
+        if elements.shape[1] == 8:
+            # hexahedron: bottom ring, top ring, then verticals
+            local_edges = [
+                (0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ]  # fmt: skip
+        else:
+            # tetrahedron: every vertex pair
+            local_edges = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+
         for element in elements:
             intersection_points = []
-            edges = [
-                (element[0], element[1]),
-                (element[0], element[2]),
-                (element[0], element[3]),
-                (element[1], element[2]),
-                (element[1], element[3]),
-                (element[2], element[3]),
-            ]
+            edges = [(element[a], element[b]) for a, b in local_edges]
 
             for p1_idx, p2_idx in edges:
                 p1, p2 = nodes[p1_idx], nodes[p2_idx]

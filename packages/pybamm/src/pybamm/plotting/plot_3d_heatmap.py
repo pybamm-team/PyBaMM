@@ -54,7 +54,10 @@ def plot_3d_heatmap(
 
     var_obj = solution[variable]
     mesh = var_obj.mesh
-    nodes = mesh.nodes
+    # scikit-fem meshes call their points nodes; unstructured meshes, vertices
+    nodes = getattr(mesh, "nodes", None)
+    if nodes is None:
+        nodes = mesh.vertices
     color_data = var_obj(t=t, x=nodes[:, 0], y=nodes[:, 1], z=nodes[:, 2])
 
     if ax is None:
