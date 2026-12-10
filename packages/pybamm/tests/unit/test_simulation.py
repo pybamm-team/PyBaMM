@@ -904,6 +904,23 @@ class TestSimulation:
                 i += 1
                 assert i < len(sim.solution.t)
 
+    def test_esoh_model_ignores_drive_cycle_whatever_its_name(self):
+        options = {"working electrode": "positive"}
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = model.default_parameter_values
+        parameter_values["Current function [A]"] = pybamm.Interpolant(
+            np.array([0.0, 10.0, 20.0]), np.array([0.0, 1.0, 0.0]), pybamm.t
+        )
+        inputs = {"Q_w": parameter_values.evaluate(model.param.p.prim.Q_init)}
+        x_100 = []
+        for name in ["ElectrodeSOH model", "Half-cell balance"]:
+            esoh_model = pybamm.lithium_ion.ElectrodeSOHHalfCell(name, options=options)
+            sim = pybamm.Simulation(esoh_model, parameter_values=parameter_values)
+            assert sim.operating_mode == sim.MODE_DRIVE_CYCLE
+            # A drive-cycle t_eval check would raise a SolverWarning here
+            x_100.append(sim.solve([0], inputs=inputs)["x_100"].data[0])
+        np.testing.assert_allclose(x_100[0], x_100[1])
+
     def test_drive_cycle_t_eval_warnings_for_missing_points_and_resolution(self):
         model = pybamm.lithium_ion.SPM()
         param = model.default_parameter_values

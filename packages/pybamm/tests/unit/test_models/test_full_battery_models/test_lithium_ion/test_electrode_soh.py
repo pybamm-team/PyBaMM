@@ -27,7 +27,7 @@ class TestElectrodeSOH:
         parameter_values = pybamm.ParameterValues("Mohtat2020")
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
 
         Vmin = 2.8
@@ -60,12 +60,30 @@ class TestElectrodeSOH:
                 energy = esoh_solver.theoretical_energy_integral(inputs)
                 assert sol[key] == pytest.approx(energy, abs=1e-05)
 
+    def test_variable_names_match_solve(self):
+        param = pybamm.LithiumIonParameters()
+        parameter_values = pybamm.ParameterValues("Mohtat2020")
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
+        )
+        inputs = {
+            "Q_Li": parameter_values.evaluate(param.Q_Li_particles_init),
+            "Q_n": parameter_values.evaluate(param.n.Q_init),
+            "Q_p": parameter_values.evaluate(param.p.Q_init),
+        }
+        assert set(esoh_solver.variable_names) == set(esoh_solver.solve(inputs))
+
+    def test_direction_argument_deprecated(self):
+        parameter_values = pybamm.ParameterValues("Mohtat2020")
+        with pytest.warns(DeprecationWarning, match=r"'direction' argument"):
+            pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values, "charge")
+
     def test_known_solution_cell_capacity(self):
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param, known_value="cell capacity"
+            parameter_values, param=param, known_value="cell capacity"
         )
 
         Vmin = 2.8
@@ -90,7 +108,7 @@ class TestElectrodeSOH:
         parameter_values = pybamm.ParameterValues("Ai2020")
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
 
         Q_n = parameter_values.evaluate(param.n.Q_init)
@@ -104,7 +122,7 @@ class TestElectrodeSOH:
             # need to update both the target voltages at 0 and 100% SOC
         )
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         # large voltage limits. difficult but not impossible to satisfy
@@ -121,7 +139,7 @@ class TestElectrodeSOH:
             }
         )
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol1 = esoh_solver.solve(inputs)
@@ -138,7 +156,7 @@ class TestElectrodeSOH:
             }
         )
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol2 = esoh_solver.solve(inputs)
@@ -155,7 +173,7 @@ class TestElectrodeSOH:
             }
         )
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol3 = esoh_solver.solve(inputs)
@@ -167,7 +185,7 @@ class TestElectrodeSOH:
         parameter_values = pybamm.ParameterValues("Ai2020")
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param
+            parameter_values, param=param
         )
 
         Q_n = parameter_values.evaluate(param.n.Q_init)
@@ -190,7 +208,7 @@ class TestElectrodeSOH:
             }
         )
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=None, param=param, known_value="cell capacity"
+            parameter_values, param=param, known_value="cell capacity"
         )
         with pytest.raises(ValueError, match=r"solve_for must be "):
             esoh_solver._get_electrode_soh_sims_split(None)
@@ -631,7 +649,7 @@ class TestElectrodeSOHMSMR:
         parameter_values = pybamm.ParameterValues("MSMR_Example")
         direction = None
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
-            parameter_values, direction=direction, param=param, options=options
+            parameter_values, param=param, options=options
         )
 
         Vmin = 2.8
@@ -648,6 +666,7 @@ class TestElectrodeSOHMSMR:
         assert sol["Up(y_100) - Un(x_100)"] == pytest.approx(Vmax, abs=1e-05)
         assert sol["Up(y_0) - Un(x_0)"] == pytest.approx(Vmin, abs=1e-05)
         assert sol["Q_Li"] == pytest.approx(Q_Li, abs=1e-05)
+        assert set(esoh_solver.variable_names) == set(sol)
 
         # Solve with split esoh and check outputs
         ics = esoh_solver._set_up_solve(inputs, direction)
@@ -665,7 +684,6 @@ class TestElectrodeSOHMSMR:
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
             parameter_values,
-            direction=None,
             param=param,
             known_value="cell capacity",
             options=options,
@@ -692,7 +710,6 @@ class TestElectrodeSOHMSMR:
 
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
             parameter_values,
-            direction=None,
             param=param,
             known_value="cell capacity",
             options=options,
@@ -1204,7 +1221,7 @@ class TestGetInitialSOC:
             match=r"Known value must be cell capacity or cyclable lithium capacity",
         ):
             pybamm.lithium_ion.ElectrodeSOHSolver(
-                parameter_values, direction=None, known_value="something else"
+                parameter_values, known_value="something else"
             )
 
         with pytest.raises(

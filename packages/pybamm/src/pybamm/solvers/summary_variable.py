@@ -57,7 +57,7 @@ class SummaryVariables:
         self.calc_esoh = (
             self.esoh_solver is not None
             and isinstance(model, pybamm.lithium_ion.BaseModel)
-            and model.options.electrode_types["negative"] == "porous"
+            and model.calc_esoh
             and "Negative electrode capacity [A.h]" in model.variables
             and "Positive electrode capacity [A.h]" in model.variables
         )
@@ -110,12 +110,7 @@ class SummaryVariables:
             and self.esoh_solver is not None
             and self._esoh_variables is None
         ):
-            # assume direction is None
-            esoh_model = self.esoh_solver._get_electrode_soh_sims_full(
-                direction=None
-            ).model
-            esoh_vars = list(esoh_model.variables.keys())
-            self._esoh_variables = esoh_vars
+            self._esoh_variables = self.esoh_solver.variable_names
         return self._esoh_variables
 
     def __getitem__(self, key: str) -> float | list[float] | np.ndarray:

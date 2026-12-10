@@ -338,8 +338,10 @@ class ElectrodeSOHSolver:
     parameter_values : :class:`pybamm.ParameterValues.Parameters`
         The parameters of the simulation
     direction : str, optional
-        The OCV branch to use in the electrode SOH model. Can be "charge" or
-        "discharge".
+        Ignored; pass the OCV branch to the solving methods instead.
+
+        .. deprecated:: 27.1
+            Passing ``direction`` is deprecated and will be removed in 27.3.
     param : :class:`pybamm.LithiumIonParameters`, optional
         Specific instance of the symbolic lithium-ion parameter class. If not provided,
         the default set of symbolic lithium-ion parameters will be used.
@@ -359,6 +361,14 @@ class ElectrodeSOHSolver:
         known_value="cyclable lithium capacity",
         options=None,
     ):
+        if direction is not None:
+            warnings.warn(
+                "The 'direction' argument of ElectrodeSOHSolver is deprecated, "
+                "ignored, and will be removed in 27.3. Pass 'direction' to the "
+                "solving methods instead.",
+                DeprecationWarning,
+                stacklevel=pybamm.util.user_stacklevel(),
+            )
         self.parameter_values = parameter_values
         self.param = param or pybamm.LithiumIonParameters(options)
         if known_value not in ["cell capacity", "cyclable lithium capacity"]:
@@ -368,7 +378,7 @@ class ElectrodeSOHSolver:
         self.known_value = known_value
         self.options = options or pybamm.BatteryModelOptions({})
 
-        self.lims_ocp = self._get_lims_ocp(direction)
+        self.lims_ocp = self._get_lims_ocp()
         self.OCV_function = None
         self._get_electrode_soh_sims_full = lru_cache()(
             self.__get_electrode_soh_sims_full
@@ -377,6 +387,14 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+
+    @property
+    def variable_names(self) -> list[str]:
+        """Names of the variables returned by :meth:`solve`."""
+        names = list(self._get_electrode_soh_sims_full(None).model.variables)
+        if self.options["open-circuit potential"] != "MSMR":
+            names.append("Maximum theoretical energy [W.h]")
+        return names
 
     def __getstate__(self):
         """
@@ -401,7 +419,7 @@ class ElectrodeSOHSolver:
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
 
-    def _get_lims_ocp(self, direction):
+    def _get_lims_ocp(self):
         parameter_values = self.parameter_values
 
         # Check whether each electrode OCP is a function (False) or data (True)
@@ -1140,7 +1158,6 @@ def get_initial_stoichiometries(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,
@@ -1189,7 +1206,6 @@ def get_min_max_stoichiometries(
     """
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
-        direction=direction,
         param=param,
         known_value=known_value,
         options=options,
@@ -1249,7 +1265,6 @@ def get_initial_ocps(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,
@@ -1296,7 +1311,6 @@ def get_min_max_ocps(
     """
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
-        direction=direction,
         param=param,
         known_value=known_value,
         options=options,
@@ -1325,9 +1339,7 @@ def theoretical_energy_integral(parameter_values, param, inputs, points=100):
     E
         The total energy of the cell in Wh
     """
-    esoh_solver = ElectrodeSOHSolver(
-        parameter_values, direction="discharge", param=param
-    )
+    esoh_solver = ElectrodeSOHSolver(parameter_values, param=param)
     return esoh_solver.theoretical_energy_integral(inputs, points=points)
 
 
