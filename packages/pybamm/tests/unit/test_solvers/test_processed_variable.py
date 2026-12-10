@@ -2822,6 +2822,26 @@ class TestTimesBetweenSubSolutions:
         assert np.isnan(u(2.0))
 
     @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_time_between_touching_solves_reads_between_their_stored_times(
+        self, route
+    ):
+        # The join drops the later solve's first time, 1, for repeating the earlier's
+        solution = self._solve(0, 1, 1.0, route) + self._solve(
+            1, 2, np.exp(-0.5), route
+        )
+        u = solution["u"]
+        t_after = solution.t[np.searchsorted(solution.t, 1.0, side="right")]
+        between = (1.0 + t_after) / 2
+
+        assert solution._gaps == ()
+        assert 1.0 < between < t_after
+        np.testing.assert_allclose(u(between), (u(1.0) + u(t_after)) / 2, rtol=1e-12)
+        np.testing.assert_allclose(u(between), np.exp(-0.5 * between), rtol=1e-5)
+        np.testing.assert_allclose(
+            u(np.array([0.5, between, 1.5]))[1], u(between), rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("route", _ROUTES)
     @pytest.mark.parametrize(
         "times",
         [[0.5, 2.0, 3.5], [2.0, 3.5], [0.5, 2.0]],

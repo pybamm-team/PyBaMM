@@ -3,12 +3,14 @@
 #
 import bz2
 import copyreg
+import functools
 import gc
 import gzip
 import io
 import json
 import logging
 import lzma
+import operator
 import os
 import pickle
 import subprocess
@@ -2810,9 +2812,6 @@ class TestSolution:
 
     def test_from_sub_solutions_matches_repeated_add(self):
         # from_sub_solutions must equal a left-fold of __add__.
-        import functools
-        import operator
-
         sols = []
         for i in range(4):
             t = np.linspace(i, i + 1, 10)
@@ -2829,6 +2828,45 @@ class TestSolution:
         assert [len(s) for s in batch.all_ts] == [len(s) for s in folded.all_ts]
         assert len(batch.sub_solutions) == len(folded.sub_solutions)
         assert batch.all_inputs == folded.all_inputs
+
+    @staticmethod
+    def _solution(t0, t1):
+        t = np.linspace(t0, t1, 5)
+        return pybamm.Solution(t, np.tile(t, (2, 1)), pybamm.BaseModel(), {})
+
+    @pytest.mark.parametrize(
+        ("start", "gaps"),
+        [(1.0, ()), (np.nextafter(1.0, np.inf), ()), (3.0, ((1.0, 3.0),))],
+        ids=["repeated", "float after", "gap"],
+    )
+    def test_a_join_records_a_gap_unless_the_solutions_touch(self, start, gaps):
+        first, later = self._solution(0, 1), self._solution(start, 4)
+
+        assert (first + later)._gaps == gaps
+        assert pybamm.Solution.from_sub_solutions([first, later])._gaps == gaps
+
+    def test_joins_keep_every_gap(self):
+        solutions = [self._solution(*span) for span in ((0, 1), (2, 3), (3, 4), (5, 6))]
+        gaps = ((1.0, 2.0), (4.0, 5.0))
+
+        folded = functools.reduce(operator.add, solutions)
+
+        assert folded._gaps == gaps
+        assert pybamm.Solution.from_sub_solutions(solutions)._gaps == gaps
+        assert folded.copy()._gaps == gaps
+        assert pickle.loads(pickle.dumps(folded))._gaps == gaps
+
+    def test_a_solution_pickled_before_joins_recorded_gaps_has_none_known(self):
+        first = self._solution(0, 1)
+        constructor, arguments, (instance_state, slot_state) = first.__reduce_ex__(
+            pickle.HIGHEST_PROTOCOL
+        )[:3]
+        del slot_state["_gaps"]
+        loaded = constructor(*arguments)
+        loaded.__setstate__((instance_state, slot_state))
+
+        assert loaded._gaps is None
+        assert (loaded + self._solution(3, 4))._gaps is None
 
     def test_from_sub_solutions_filters_empty_and_none(self):
         t = np.linspace(0, 1, 5)

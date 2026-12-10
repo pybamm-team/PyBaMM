@@ -44,6 +44,8 @@ class ProcessedVariable(BaseProcessedVariable):
 
     # Default for a variable pickled before its time integral kept its terms
     _terms_with_sensitivities = None
+    # Default for a variable pickled before joins recorded their gaps
+    _gaps = None
 
     def __init__(
         self,
@@ -58,6 +60,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self._observer = as_observer(observer)
 
         self.all_ts = solution.all_ts
+        self._gaps = solution._gaps
         self.all_ys = solution.all_ys
         self.all_yps = solution.all_yps
         self.all_inputs = solution.all_inputs
@@ -296,7 +299,26 @@ class ProcessedVariable(BaseProcessedVariable):
         return self._observer.observe_raw(self)
 
     def _observe_hermite(self, t):
-        return self._observer.observe_hermite(self, t)
+        between = self._observer.between_touching(self, t)
+        if between is None:
+            return self._observer.observe_hermite(self, t)
+        # No Hermite data spans such a time, so read linearly between the stored
+        # times either side, as without Hermite data
+        stored = np.concatenate(self.all_ts)
+        t_between = t[between]
+        after = np.searchsorted(stored, t_between)
+        t_before, t_after = stored[after - 1], stored[after]
+        t_read = np.unique(np.concatenate((t[~between], t_before, t_after)))
+        read = self._observer.observe_hermite(self, t_read)
+
+        def at(times):
+            return read[..., np.searchsorted(t_read, times)]
+
+        weight = (t_between - t_before) / (t_after - t_before)
+        entries = np.empty((*read.shape[:-1], len(t)))
+        entries[..., ~between] = at(t[~between])
+        entries[..., between] = at(t_before) + weight * (at(t_after) - at(t_before))
+        return entries
 
     def _observe_postfix(self, entries, t):
         return entries
@@ -569,9 +591,10 @@ class ProcessedVariable(BaseProcessedVariable):
 
             class StubSolution:
                 def __init__(
-                    self, ts, ys, inputs, inputs_stacked, sensitivities, t_pts
+                    self, ts, gaps, ys, inputs, inputs_stacked, sensitivities, t_pts
                 ):
                     self.all_ts = ts
+                    self._gaps = gaps
                     self.all_ys = ys
                     self.all_inputs = inputs
                     self.all_inputs_stacked = inputs_stacked
@@ -580,6 +603,7 @@ class ProcessedVariable(BaseProcessedVariable):
 
             return StubSolution(
                 self.all_ts,
+                self._gaps,
                 self.all_ys,
                 self.all_inputs,
                 self.all_inputs_stacked,

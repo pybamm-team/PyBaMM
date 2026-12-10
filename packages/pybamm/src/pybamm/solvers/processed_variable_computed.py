@@ -70,6 +70,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     _terms = None
     _interp_args = None
     _unstructured_grid = None
+    _gaps = None
 
     def __init__(
         self,
@@ -90,6 +91,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.base_variables_data = base_variables_data
 
         self.all_ts = solution.all_ts
+        self._gaps = solution._gaps
         self.all_ys = solution.all_ys
         self.all_inputs = solution.all_inputs
         self.all_inputs_stacked = solution.all_inputs_stacked
@@ -808,7 +810,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
     @cached_property
     def _segment_selector(self) -> SegmentSelector:
-        return SegmentSelector(self.all_ts)
+        return SegmentSelector(self.all_ts, self._gaps)
 
     def _interpolate(self, t, x, r, y, z, R):
         """Interpolate the variable at the given coordinates."""

@@ -2210,6 +2210,22 @@ class TestSimulationExperiment:
         # Summary variables are not None
         assert sol.summary_variables["Capacity [A.h]"] is not None
 
+    def test_a_read_between_saved_cycles_has_no_value(self):
+        experiment = pybamm.Experiment(
+            [("Discharge at 1C for 10 minutes", "Rest for 10 minutes")] * 3
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve(save_at_cycles=[1])
+
+        assert solution.cycles[1] is None
+        end, start = solution.cycles[0].t[-1], solution.cycles[2].t[0]
+        # The steps within each saved cycle touch
+        assert solution._gaps == ((end, start),)
+        voltage = solution["Voltage [V]"](np.array([end, (end + start) / 2, start]))
+        assert np.isnan(voltage[1])
+        assert np.isfinite(voltage[[0, 2]]).all()
+
     def test_cycle_summary_variables(self):
         # Test cycle_summary_variables works for different combinations of data and
         # function OCPs

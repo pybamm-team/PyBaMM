@@ -38,15 +38,24 @@ class SegmentSelector:
     ----------
     all_ts : list of numpy.ndarray
         Per-sub-solution time arrays, successively increasing.
+    gaps : sequence of (float, float), optional
+        The ``(end, start)`` of each gap between sub-solutions, where the solution
+        has no value. If None, the default, any time between two sub-solutions is
+        in a gap.
     """
 
-    def __init__(self, all_ts: Sequence[npt.NDArray[np.float64]]):
+    def __init__(
+        self,
+        all_ts: Sequence[npt.NDArray[np.float64]],
+        gaps: Sequence[tuple[float, float]] | None = None,
+    ):
         self.indices = np.where([np.size(ti) > 0 for ti in all_ts])[0]
         self._starts = [all_ts[int(idx)][0] for idx in self.indices]
         self._ends = [all_ts[int(idx)][-1] for idx in self.indices]
+        self._gaps = None if gaps is None else np.reshape(gaps, (-1, 2)).astype(float)
 
     def in_gaps(self, t: npt.ArrayLike) -> npt.NDArray[np.bool_] | None:
-        """Which of ``t`` lie after one segment ends and before the next starts.
+        """Which of ``t`` lie in a gap between sub-solutions.
 
         Parameters
         ----------
@@ -62,13 +71,50 @@ class SegmentSelector:
         if len(self._starts) < 2:
             return None
         t = np.asarray(t, dtype=float)
+        in_gap = self._between(t) if self._gaps is None else self._in_given_gaps(t)
+        return in_gap if in_gap.any() else None
+
+    def between_touching(self, t: npt.ArrayLike) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie between two sub-solutions that touch.
+
+        Such a time is after the earlier's last time and before the later's first,
+        as when a join drops the later's first time for repeating the earlier's
+        last.
+
+        Parameters
+        ----------
+        t : array-like
+            Query times, of any shape.
+
+        Returns
+        -------
+        numpy.ndarray of bool or None
+            Which times lie between touching sub-solutions, or None if none do.
+        """
+        if len(self._starts) < 2 or self._gaps is None:
+            return None
+        t = np.asarray(t, dtype=float)
+        between = self._between(t) & ~self._in_given_gaps(t)
+        return between if between.any() else None
+
+    def _between(self, t):
+        """Which of ``t`` lie after one sub-solution's last time and before the
+        next's first."""
         starts = np.asarray(self._starts, dtype=float)
         ends = np.asarray(self._ends, dtype=float)
         # The segment that starts last at or before each time
         segment = np.searchsorted(starts, t, side="right") - 1
-        in_gap = (segment >= 0) & (segment < len(starts) - 1)
-        in_gap &= t > ends[np.where(in_gap, segment, 0)]
-        return in_gap if in_gap.any() else None
+        between = (segment >= 0) & (segment < len(starts) - 1)
+        return between & (t > ends[np.where(between, segment, 0)])
+
+    def _in_given_gaps(self, t):
+        """Which of ``t`` lie in one of the given gaps."""
+        if not len(self._gaps):
+            return np.zeros(np.shape(t), dtype=bool)
+        gap_ends, gap_starts = self._gaps.T
+        # The gap that opens last before each time
+        gap = np.searchsorted(gap_ends, t) - 1
+        return (gap >= 0) & (t < gap_starts[np.maximum(gap, 0)])
 
     def select(
         self, t: npt.NDArray[np.float64], full_range: bool
@@ -131,7 +177,7 @@ class VariableObserver(ABC):
     """How one variable's leaves are evaluated over a solution's segments.
 
     Implementations read only these attributes of the ``variable`` handed to
-    them: ``all_ts``, ``all_ys``, ``all_yps``, ``all_inputs``,
+    them: ``all_ts``, ``_gaps``, ``all_ys``, ``all_yps``, ``all_inputs``,
     ``all_inputs_stacked``, ``t_pts``, ``hermite_interpolation``,
     ``sensitivity_names``, ``all_solution_sensitivities``, ``_leaf_expressions``
     and ``_leaf_shape``.
@@ -140,12 +186,13 @@ class VariableObserver(ABC):
     #: Derived caches: built on demand, never pickled (see __getstate__).
     _selector: SegmentSelector | None = None
     _selector_ts = None
+    _selector_gaps = None
     _serialised = None
 
     def __getstate__(self):
         """The observer's state without its derived caches, rebuilt on demand."""
         state = self.__dict__.copy()
-        for key in ("_selector", "_selector_ts", "_serialised"):
+        for key in ("_selector", "_selector_ts", "_selector_gaps", "_serialised"):
             state.pop(key, None)
         return state
 
@@ -179,13 +226,27 @@ class VariableObserver(ABC):
         """
         return self._segment_selector(variable).in_gaps(t)
 
+    def between_touching(
+        self, variable: pybamm.ProcessedVariable, t: npt.ArrayLike
+    ) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie between two of ``variable``'s sub-solutions that touch.
+
+        See :meth:`SegmentSelector.between_touching`.
+        """
+        return self._segment_selector(variable).between_touching(t)
+
     def _segment_selector(self, variable) -> SegmentSelector:
         # An observer can be shared across solutions, so key on their time arrays
         selector = self._selector
-        if selector is None or self._selector_ts is not variable.all_ts:
-            selector = SegmentSelector(variable.all_ts)
+        if (
+            selector is None
+            or self._selector_ts is not variable.all_ts
+            or self._selector_gaps is not variable._gaps
+        ):
+            selector = SegmentSelector(variable.all_ts, variable._gaps)
             self._selector = selector
             self._selector_ts = variable.all_ts
+            self._selector_gaps = variable._gaps
         return selector
 
     @abstractmethod
