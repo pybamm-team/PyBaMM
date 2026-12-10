@@ -1224,25 +1224,35 @@ class Serialise:
                 result["submesh_params"] = dict(submesh_item.submesh_params)
             generator_class = type(submesh_item)
             if generator_class is not pybamm.MeshGenerator:
-                # generator_params inherited past a newer __init__ would not rebuild it
+                # generator_params resolved past a newer __init__ would not rebuild it
+                mro = generator_class.__mro__
                 init_owner, params_owner = (
-                    next(c for c in generator_class.__mro__ if name in vars(c))
+                    next(c for c in mro if name in vars(c))
                     for name in ("__init__", "generator_params")
                 )
-                if not issubclass(params_owner, init_owner):
+                if mro.index(params_owner) > mro.index(init_owner):
                     raise SerialisationError(
-                        f"{_class_path(generator_class)} defines __init__ but "
-                        "inherits generator_params, so its settings cannot be "
-                        "serialised. Define generator_params on it."
+                        f"{_class_path(generator_class)} takes __init__ from "
+                        f"{_class_path(init_owner)} but generator_params from "
+                        f"{_class_path(params_owner)}, so its settings cannot be "
+                        "serialised. Define generator_params alongside __init__."
                     )
                 if "<locals>" in generator_class.__qualname__:
                     raise SerialisationError(
                         f"{_class_path(generator_class)} is defined inside a "
                         "function, so it cannot be loaded. Define it at module level."
                     )
+                generator_params = submesh_item.generator_params()
+                if generator_params and init_owner is pybamm.MeshGenerator:
+                    # loading rebuilds via MeshGenerator.__init__, which takes none
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} returns generator_params "
+                        "but uses MeshGenerator.__init__, which cannot take them. "
+                        "Define __init__ to accept them."
+                    )
                 result["generator"] = {
                     **encode(generator_class),
-                    "params": encode(submesh_item.generator_params()),
+                    "params": encode(generator_params),
                 }
             return result
         return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
