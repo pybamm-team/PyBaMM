@@ -263,8 +263,8 @@ class BaseSimulation:
         if pv_fp is None:
             pv_fp = self._pv_fingerprint(pv)
 
-        if isinstance(self._model.param, pybamm.EcmParameters):
-            # No eSOH: the inputs the initial SoC depends on are added below
+        if not isinstance(self._model.param, pybamm.LithiumIonParameters):
+            # No eSOH: the inputs the initial state depends on are added below
             evals = ()
         else:
             try:
@@ -497,7 +497,7 @@ class BaseSimulation:
                 options=options,
                 inputs=inputs,
             )
-        elif self._cache_esoh:
+        elif self._cache_esoh and isinstance(param, pybamm.LithiumIonParameters):
             # The solver holds a copy of the parameter values, so rebuild it when
             # they or the initial hysteresis states change
             from pybamm.models.full_battery_models.lithium_ion.initial_state import (
