@@ -576,18 +576,7 @@ class FluxConcatenation(DomainConcatenation):
     __slots__ = ()
 
     def __init__(self, children: Sequence[pybamm.Symbol], full_mesh: pybamm.Mesh):
-        # Check if we are concatenating fluxes
-        unpacker = pybamm.SymbolUnpacker(pybamm.Gradient)
-        left_child = children[0]
-        left_child_is_gradient = any(unpacker.unpack_symbol(left_child))
-        for right_child in children:
-            right_child_is_gradient = any(unpacker.unpack_symbol(right_child))
-            if left_child_is_gradient and right_child_is_gradient:
-                raise TypeError(
-                    """Concatenating a sequence of gradient-based expressions is
-                    disabled, try concatenating before applying the gradient operator."""
-                )
-            left_child_is_gradient = right_child_is_gradient
+        # Check if we are concatenating fluxes?
 
         super().__init__(children, full_mesh=full_mesh, copy_this=None)
 
