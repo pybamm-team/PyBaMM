@@ -397,6 +397,26 @@ class TestExperimentSteps:
         assert termination_lt_4_1_oo == termination_lt_4_1
         assert termination_gt_4_1_oo == termination_gt_4_1
 
+    @pytest.mark.parametrize(
+        "termination, typ",
+        [("10 W", "power"), ("500 mW", "power"), ("2 Ohm", "resistance")],
+    )
+    def test_termination_must_be_voltage_current_or_c_rate(self, termination, typ):
+        # used to fail with a bare KeyError naming the type
+        with pytest.raises(ValueError, match=rf"voltage, current or C-rate.* {typ}"):
+            pybamm.step.current(1, termination=termination)
+        with pytest.raises(ValueError, match=rf"voltage, current or C-rate.* {typ}"):
+            pybamm.step.string(f"Discharge at 1 A until {termination}")
+
+    def test_termination_without_units(self):
+        # used to fail with "could not convert string to float: ''"
+        with pytest.raises(ValueError, match=r"units must be"):
+            pybamm.step.current(1, termination="4.2")
+        with pytest.raises(ValueError, match=r"units must be"):
+            pybamm.step.string("Charge at 1 C until 4.2")
+        with pytest.raises(ValueError, match=r"units must be"):
+            pybamm.step.string("Charge at 1 for 1 hour")
+
     def test_voltage_termination_without_direction_warns(self):
         variables = {"Battery voltage [V]": 4.0}
 
