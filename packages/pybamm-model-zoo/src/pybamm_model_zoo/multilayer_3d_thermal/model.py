@@ -140,7 +140,7 @@ class ZoneMeshGenerator(pybamm.UnstructuredMeshGenerator):
     h : float
         Target in-plane cell edge length [m].
     through_thickness : int, optional
-        Cells through the zone's thickness.
+        Cells through the zone's thickness. Default is 1.
     """
 
     def __init__(self, h: float, through_thickness: int = 1) -> None:
@@ -540,7 +540,8 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
             faces = {}
             for face, coefficient in heat_transfer.items():
                 surface = self._face_average(T, face)
-                ambient = self._face_average(T_amb, face)
+                # Per boundary face, so an ambient varying in y and z cools unevenly.
+                ambient = pybamm.boundary_value(T_amb, face)
                 facing, step = neighbours.get(face, (None, 0))
                 if step and 0 <= i + step < self.num_subdivisions:
                     j = i + step

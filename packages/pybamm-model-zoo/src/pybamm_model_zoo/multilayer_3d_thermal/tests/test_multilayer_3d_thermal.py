@@ -626,6 +626,25 @@ class TestPhysics:
             solution["Surface temperature [K]"](600), (left + right) / 2, rtol=1e-12
         )
 
+    def test_an_ambient_varying_along_a_face_cools_it_unevenly(self):
+        """Cooled on one edge face only, under an ambient that rises with z, each
+        zone is warmer near the top of that face than near its bottom."""
+        model = MultiLayer3DThermalSPM(2)
+        parameter_values = cooled(model, h=0.0, Front=200.0)
+        height = parameter_values["Electrode height [m]"]
+        parameter_values["Ambient temperature [K]"] = lambda y, z, t: (
+            298.15 + 20.0 * (z / height - 0.5)
+        )
+        parameter_values["Initial temperature [K]"] = 298.15
+        solution = solve(model, parameter_values, 600)
+        temperature = solution["Layer 0 temperature [K]"]
+        x = np.unique(temperature.mesh.cell_centroids[:, 0].round(12))[0]
+        y = np.unique(temperature.mesh.cell_centroids[:, 1].round(12))[0]
+        z = np.unique(temperature.mesh.cell_centroids[:, 2].round(12))
+        bottom = temperature(t=600, x=x, y=y, z=z[0])
+        top = temperature(t=600, x=x, y=y, z=z[-1])
+        assert top - bottom > 0.1, (bottom, top)
+
     @pytest.mark.parametrize(
         "model_class", [MultiLayer3DThermalSPMe, MultiLayer3DThermalDFN]
     )
