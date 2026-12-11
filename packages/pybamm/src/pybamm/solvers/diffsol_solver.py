@@ -290,11 +290,16 @@ class DiffsolSolver(pybamm.BaseSolver):
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
         except NotImplementedError as error:
+            from pybamm.rust import UnsupportedExpressionError
+
             # Restored, so the model can go to the solver the error points at
             model.convert_to_format = original_format
-            # The lowering's advice to use a CasADi model needs a solver that takes one.
-            # The class is kept, so a Rust core refusal can still be caught as one.
-            raise type(error)(
+            error_type = (
+                UnsupportedExpressionError
+                if isinstance(error, UnsupportedExpressionError)
+                else NotImplementedError
+            )
+            raise error_type(
                 f"{error} DiffsolSolver solves Rust models only, so use "
                 "pybamm.IDAKLUSolver for this model."
             ) from error

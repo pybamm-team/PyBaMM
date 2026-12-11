@@ -242,9 +242,9 @@ impl CompiledFunction {
                 },
             }
         }
-        let slots = self.expr.scratch_len();
-        release::detach_if_long(py, slots, || {
-            let mut scratch = self.pool.acquire_buffer(slots);
+        let scratch_len = self.expr.scratch_len();
+        release::detach_if_long(py, self.expr.ir().estimated_element_count(), || {
+            let mut scratch = self.pool.acquire_buffer(scratch_len);
             self.expr
                 .eval_into(&mut scratch, t, y, y_dot.unwrap_or(&[]), p, out);
             self.pool.release(scratch);
@@ -494,8 +494,12 @@ impl CompiledFunction {
         let tp = vp
             .map(|_| self.tangent_entry(py, DiffTarget::Params))
             .transpose()?;
-        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
-        let out = release::detach_if_long(py, slots, || {
+        let estimated_element_count = ty
+            .expr
+            .ir()
+            .estimated_element_count()
+            .saturating_add(tp.map_or(0, |tp| tp.expr.ir().estimated_element_count()));
+        let out = release::detach_if_long(py, estimated_element_count, || {
             let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
             let tangent = TangentInputs {
                 dy: Some(&*vy),
@@ -580,7 +584,8 @@ impl CompiledFunction {
 
         let expr = &*self.expr;
         let out_len = self.metadata.output_len;
-        let out = release::detach_if_long(py, expr.scratch_len().saturating_mul(n_t), || {
+        let estimated_element_count = expr.ir().estimated_element_count().saturating_mul(n_t);
+        let out = release::detach_if_long(py, estimated_element_count, || {
             eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
                 let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
                 expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
@@ -634,8 +639,12 @@ impl CompiledFunction {
         let mut out = vec![0.0_f64; out_len * n_t];
         let mut scratch_y = ty.pool.acquire_buffer(ty.expr.scratch_len());
         let mut scratch_p = tp.map(|t| t.pool.acquire_buffer(t.expr.scratch_len()));
-        let slots = ty.expr.scratch_len() + tp.map_or(0, |tp| tp.expr.scratch_len());
-        release::detach_if_long(py, slots.saturating_mul(n_t), || {
+        let elements_per_point = ty
+            .expr
+            .ir()
+            .estimated_element_count()
+            .saturating_add(tp.map_or(0, |tp| tp.expr.ir().estimated_element_count()));
+        release::detach_if_long(py, elements_per_point.saturating_mul(n_t), || {
             for (j, &t) in ts.iter().enumerate() {
                 let y = column(&y_cols, n_rows, j);
                 let dst = &mut out[j * out_len..(j + 1) * out_len];
@@ -706,9 +715,9 @@ impl CompiledFunction {
         let n_query = t_query.len();
         // Reconstructed state columns for one tile, (n_states, k) F-contiguous.
         let mut states = Vec::with_capacity(n_rows * lane_tile(expr.scratch_len()).min(n_query));
-        // Each query also rebuilds a state column, work the tape's slots do not count.
-        let slots = expr.scratch_len().saturating_add(n_rows);
-        let out = release::detach_if_long(py, slots.saturating_mul(n_query), || {
+        // Each query also reconstructs a state column.
+        let elements_per_query = expr.ir().estimated_element_count().saturating_add(n_rows);
+        let out = release::detach_if_long(py, elements_per_query.saturating_mul(n_query), || {
             eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
                 states.clear();
                 for &t in &t_query[lanes.clone()] {

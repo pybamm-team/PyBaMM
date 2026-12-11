@@ -30,7 +30,8 @@ integer array-like.
 
 An array a method writes into, such as ``out`` of
 :meth:`~pybamm.rust.CompiledFunction.eval_into`, is the exception: it must be a
-contiguous, writeable ``float64`` array.
+contiguous, writeable ``float64`` array with memory disjoint from the other
+arguments, including views of the same buffer.
 
 Threads
 -------
@@ -50,18 +51,26 @@ another thread may write to.
 
 Short evaluations keep the GIL, which costs less than releasing and re-acquiring it.
 Evaluations large enough to repay that release it, whether of one point or of a
-trajectory, as do solves and compilation.
+trajectory, as do solves and compilation. The estimate counts the scalar elements
+processed by the tape's instructions, including repeated use of the same scratch
+space.
+
+Solver results
+--------------
+
+A :class:`~pybamm.rust.SolveOutcome` returns the same NumPy array on every read of
+an array property. Copy an array before editing it if the original values are
+still needed. The sensitivity properties ``yS``, ``yS_start`` and ``yS_event``
+return tuples of arrays when available.
 
 Exceptions
 ----------
 
-Each exception subclasses the built-in exception the Rust core raised for the same
-failure before it existed, so code catching that built-in still catches it. The one
-change is an array argument refused for its type, which raised ``TypeError`` and now
-raises :class:`~pybamm.rust.InvalidInputError`, a ``ValueError``. An error raised
-while NumPy converts an argument, such as by an object's own ``__array__``, passes
-through unchanged, except a ``ValueError`` or ``TypeError``: NumPy raises those when
-it finds no array, so they become an ``InvalidInputError`` caused by the original.
+The bindings raise :class:`~pybamm.rust.InvalidInputError` (a ``ValueError``) for
+invalid array arguments. If ``numpy.asarray`` raises ``ValueError`` or
+``TypeError``, the bindings raise ``InvalidInputError``. For a directly passed
+array argument, the original exception is attached as the cause. Other exceptions
+from ``numpy.asarray`` propagate.
 
 .. autoexception:: pybamm.rust.InvalidInputError
 

@@ -9,13 +9,15 @@
 //! array meanwhile is a data race, as with any `NumPy` function.
 
 use std::borrow::Cow;
+use std::ops::Deref;
+use std::sync::{Mutex, PoisonError};
 
-use numpy::ndarray::{Array2, ArrayView1, Dimension, Ix1, ShapeBuilder};
+use numpy::ndarray::{Array2, ArrayView1, Dimension, Ix1, Ix2, ShapeBuilder};
 use numpy::{
     Element, PyArray, PyArray1, PyArray2, PyArrayDescrMethods, PyArrayMethods, PyReadonlyArray,
-    PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
+    PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::{Borrowed, intern};
@@ -24,7 +26,7 @@ use crate::errors::InvalidInputError;
 
 /// A 1-D argument of real values, read as float64.
 #[derive(Debug)]
-pub struct RealVector<'py>(PyReadonlyArray1<'py, f64>);
+pub struct RealVector<'py>(ReadArray<'py, f64, Ix1>);
 
 impl<'py> RealVector<'py> {
     /// The values in order: borrowed when contiguous, else copied once.
@@ -55,7 +57,7 @@ impl<'py> FromPyObject<'_, 'py> for RealVector<'py> {
 
 /// A 2-D argument of real values, read as float64.
 #[derive(Debug)]
-pub struct RealMatrix<'py>(PyReadonlyArray2<'py, f64>);
+pub struct RealMatrix<'py>(ReadArray<'py, f64, Ix2>);
 
 impl RealMatrix<'_> {
     /// `(rows, columns)`.
@@ -114,6 +116,19 @@ impl FromPyObject<'_, '_> for IndexVector {
         let kind = array.dtype().kind();
         // `numpy.asarray([])` is float64, so an empty array of any dtype is an empty index list.
         if array.ndim() != 1 || !(array.is_empty() || matches!(kind, b'i' | b'u')) {
+            if array.ndim() == 1 && !obj.is_instance_of::<PyUntypedArray>() {
+                // NumPy can promote mixed signed and unsigned indices to float64.
+                match obj.extract::<Vec<usize>>() {
+                    Ok(indices) => return Ok(Self(indices)),
+                    Err(err)
+                        if !is_unreadable(&err, obj.py())
+                            && !err.is_instance_of::<PyOverflowError>(obj.py()) =>
+                    {
+                        return Err(err);
+                    },
+                    Err(_) => {},
+                }
+            }
             return Err(refusal(EXPECTED, &obj, &array));
         }
         // Unsigned values go through uint64, as int64 would wrap the largest to negatives.
@@ -128,13 +143,16 @@ impl FromPyObject<'_, '_> for IndexVector {
 
 /// A 1-D float64 argument a call writes its result into.
 #[derive(Debug)]
-pub struct RealOutput<'py>(PyReadwriteArray1<'py, f64>);
+pub struct RealOutput<'py> {
+    array: PyReadwriteArray1<'py, f64>,
+    _memory: BufferBorrow,
+}
 
 impl RealOutput<'_> {
     /// The buffer to fill.
     pub fn values(&mut self) -> PyResult<&mut [f64]> {
         // Extraction checked the layout, so this refusal is not the caller's doing.
-        self.0
+        self.array
             .as_slice_mut()
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
@@ -155,11 +173,15 @@ impl<'py> FromPyObject<'_, 'py> for RealOutput<'py> {
                 "an array to write into must be contiguous and aligned",
             ));
         }
-        array.try_readwrite().map(Self).map_err(|err| {
+        let output = array.try_readwrite().map_err(|err| {
             InvalidInputError::new_err(format!(
                 "an array to write into must be writeable and share no memory with another \
                  argument or call ({err})"
             ))
+        })?;
+        Ok(Self {
+            array: output,
+            _memory: BufferBorrow::acquire(&*array, size_of::<f64>(), true)?,
         })
     }
 }
@@ -168,7 +190,7 @@ impl<'py> FromPyObject<'_, 'py> for RealOutput<'py> {
 /// first unless it already is.
 fn real_array<'py, D: Dimension>(
     obj: Borrowed<'_, 'py, PyAny>,
-) -> PyResult<PyReadonlyArray<'py, f64, D>> {
+) -> PyResult<ReadArray<'py, f64, D>> {
     if let Ok(array) = obj.cast::<PyArray<f64, D>>()
         && viewable(&array)
     {
@@ -199,14 +221,33 @@ fn viewable<T: Element, D: Dimension>(array: &Bound<'_, PyArray<T, D>>) -> bool 
     array.is_aligned() && array.strides().iter().all(|stride| stride % size == 0)
 }
 
+/// Read access tracked by `NumPy` array identity and by address range.
+#[derive(Debug)]
+pub struct ReadArray<'py, T: Element, D: Dimension> {
+    array: PyReadonlyArray<'py, T, D>,
+    _memory: BufferBorrow,
+}
+
+impl<'py, T: Element, D: Dimension> Deref for ReadArray<'py, T, D> {
+    type Target = PyReadonlyArray<'py, T, D>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.array
+    }
+}
+
 /// `array` borrowed for reading, refused while another argument or call writes to it.
 pub fn readonly<'py, T: Element, D: Dimension>(
     array: &Bound<'py, PyArray<T, D>>,
-) -> PyResult<PyReadonlyArray<'py, T, D>> {
-    array.try_readonly().map_err(|err| {
+) -> PyResult<ReadArray<'py, T, D>> {
+    let input = array.try_readonly().map_err(|err| {
         InvalidInputError::new_err(format!(
             "the array is being written to by another argument or call ({err})"
         ))
+    })?;
+    Ok(ReadArray {
+        array: input,
+        _memory: BufferBorrow::acquire(array, size_of::<T>(), false)?,
     })
 }
 
@@ -244,9 +285,110 @@ pub fn converted<'py, T: Element, D: Dimension>(
     {
         return Ok(typed.clone());
     }
+    let _memory = BufferBorrow::acquire(array, array.dtype().itemsize(), false)?;
     let py = array.py();
     let copy = array.call_method1(intern!(py, "astype"), (numpy::dtype::<T>(py),))?;
     Ok(copy.cast_into()?)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BufferRange {
+    start: usize,
+    end: usize,
+    itemsize: usize,
+    stride: usize,
+    writable: bool,
+}
+
+impl BufferRange {
+    const fn conflicts_with(self, other: Self) -> bool {
+        let (writer, reader) = if self.writable {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        if !writer.writable || writer.start >= reader.end || reader.start >= writer.end {
+            return false;
+        }
+        if reader.stride <= reader.itemsize || writer.start <= reader.start {
+            return true;
+        }
+        // A contiguous writer can fit between elements of a one-dimensional reader.
+        let offset = (writer.start - reader.start) % reader.stride;
+        offset < reader.itemsize || writer.end - writer.start > reader.stride - offset
+    }
+}
+
+// Independent buffer exports can have different NumPy bases but share the same addresses.
+static BORROWED_BUFFERS: Mutex<Vec<BufferRange>> = Mutex::new(Vec::new());
+
+#[derive(Debug)]
+struct BufferBorrow(Option<BufferRange>);
+
+impl BufferBorrow {
+    fn acquire<'py>(
+        array: &impl PyUntypedArrayMethods<'py>,
+        itemsize: usize,
+        writable: bool,
+    ) -> PyResult<Self> {
+        let shape = array.shape();
+        if shape.contains(&0) || itemsize == 0 {
+            return Ok(Self(None));
+        }
+
+        let strides = array.strides();
+        let mut before = 0_usize;
+        let mut after = 0_usize;
+        for (&length, &stride) in shape.iter().zip(strides) {
+            let span = (length - 1).saturating_mul(stride.unsigned_abs());
+            if stride < 0 {
+                before = before.saturating_add(span);
+            } else {
+                after = after.saturating_add(span);
+            }
+        }
+        // SAFETY: The bound NumPy array owns a live PyArrayObject. Only its data address is read.
+        #[allow(unsafe_code)]
+        let address = unsafe { (*array.as_array_ptr()).fields.data.addr() };
+        let range = BufferRange {
+            start: address.saturating_sub(before),
+            end: address.saturating_add(after).saturating_add(itemsize),
+            itemsize,
+            stride: match strides {
+                [stride] if !writable => stride.unsigned_abs(),
+                _ => itemsize,
+            },
+            writable,
+        };
+        let mut borrowed = BORROWED_BUFFERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if borrowed.iter().any(|&other| range.conflicts_with(other)) {
+            drop(borrowed);
+            return Err(InvalidInputError::new_err(if writable {
+                "an array to write into must share no memory with another argument or call \
+                 (already borrowed)"
+            } else {
+                "the array is being written to by another argument or call (already borrowed)"
+            }));
+        }
+        borrowed.push(range);
+        drop(borrowed);
+        Ok(Self(Some(range)))
+    }
+}
+
+impl Drop for BufferBorrow {
+    fn drop(&mut self) {
+        if let Some(range) = self.0 {
+            let mut borrowed = BORROWED_BUFFERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(index) = borrowed.iter().position(|entry| *entry == range) {
+                borrowed.swap_remove(index);
+            }
+        }
+    }
 }
 
 /// `values` as indices, refusing a negative one or one past `usize`.

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from os import PathLike
-from typing import Literal, TypeAlias, TypedDict, final
+from typing import Literal, Protocol, SupportsIndex, TypeAlias, TypedDict, final
 
 import numpy as np
 import numpy.typing as npt
@@ -26,19 +26,26 @@ __all__ = [
 ]
 
 _FloatArray: TypeAlias = npt.NDArray[np.float64]
+_RealArray: TypeAlias = npt.NDArray[np.bool_ | np.integer | np.floating]
+_IntegerArray: TypeAlias = npt.NDArray[np.integer]
+
+class _SupportsRealArray(Protocol):
+    def __array__(self) -> _RealArray: ...
+
+class _SupportsIntegerArray(Protocol):
+    def __array__(self) -> _IntegerArray: ...
+
 # One input's value: a real number, or a real array or sequence of any shape.
 _RealScalar: TypeAlias = float | np.bool_ | np.integer | np.floating
-_InputValue: TypeAlias = (
-    _RealScalar
-    | Sequence[_RealScalar]
-    | Sequence[Sequence[_RealScalar]]
-    | npt.NDArray[np.bool_ | np.integer | np.floating]
-)
-_RealArray: TypeAlias = npt.NDArray[np.bool_ | np.integer | np.floating]
+_ArrayBuffer: TypeAlias = _RealArray | _SupportsRealArray | memoryview
+_InputSequence: TypeAlias = Sequence[_RealScalar | _ArrayBuffer | _InputSequence]
+_InputValue: TypeAlias = _RealScalar | _InputSequence | _ArrayBuffer
 # Array arguments take any real array-like, read in place when it is contiguous float64.
-_RealVector: TypeAlias = Sequence[_RealScalar] | _RealArray
-_RealMatrix: TypeAlias = Sequence[Sequence[_RealScalar]] | _RealArray
-_IndexVector: TypeAlias = Sequence[int] | npt.NDArray[np.integer]
+_RealVector: TypeAlias = Sequence[_RealScalar] | _ArrayBuffer
+_RealMatrix: TypeAlias = Sequence[_RealVector] | _ArrayBuffer
+_IndexVector: TypeAlias = (
+    Sequence[SupportsIndex] | _IntegerArray | _SupportsIntegerArray | memoryview
+)
 _IndexArray: TypeAlias = npt.NDArray[np.int64]
 # The packed parameter vector, or a {name: value} mapping packed on entry.
 _Params: TypeAlias = Mapping[str, _InputValue] | _RealVector
@@ -183,7 +190,7 @@ class ExprGraph:
 
     def interpolant_nd(
         self,
-        breakpoints: Sequence[_RealVector],
+        breakpoints: Sequence[_RealVector] | _RealArray,
         coeffs: _RealVector,
         order: int,
         children: Sequence[Expr],
@@ -408,8 +415,8 @@ class CompiledJacobian:
     def __call__(self, t: float, y: _RealVector, p: _Params) -> csc_matrix:
         """Assemble a ``scipy.sparse.csc_matrix`` that owns all of its arrays."""
 
-    def sparsity(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
-        """CSC pattern as ``(indptr, indices)``, in new int32 arrays."""
+    def sparsity(self) -> tuple[_IndexArray, _IndexArray]:
+        """CSC pattern as ``(indptr, indices)``, in new int64 arrays."""
 
     @property
     def nnz(self) -> int: ...
@@ -672,7 +679,7 @@ class PreparedSolver:
         cls,
         model: CompiledModel,
         rtol: float = 1e-4,
-        atol: float | _RealVector = ...,
+        atol: _RealScalar | _RealVector = ...,
         sens_atol_factor: float = 1.0,
         options: _SolverOptions | None = None,
         store_yp: bool = False,

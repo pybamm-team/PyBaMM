@@ -1005,6 +1005,24 @@ class TestDiffsolModelFormat:
 
 
 class TestDiffsolUnsupportedModels:
+    def test_a_custom_lowering_error_is_kept_as_the_cause(self, mocker):
+        class LoweringError(NotImplementedError):
+            def __init__(self, message, *, operator):
+                super().__init__(message)
+                self.operator = operator
+
+        refused = LoweringError("unsupported operator", operator="custom")
+        mocker.patch.object(pybamm.BaseSolver, "set_up", side_effect=refused)
+        model = pybamm.BaseModel()
+        model.convert_to_format = "casadi"
+
+        with pytest.raises(
+            NotImplementedError, match=r"use pybamm\.IDAKLUSolver"
+        ) as info:
+            pybamm.DiffsolSolver().set_up(model)
+        assert info.value.__cause__ is refused
+        assert model.convert_to_format == "casadi"
+
     def test_an_expression_rust_cannot_lower_points_at_idaklu(self):
         model = pybamm.BaseModel()
         v = pybamm.Variable("v")

@@ -137,6 +137,17 @@ class TestRustGilRelease:
         no_inputs = np.array([], dtype=np.float64)
         _assert_releases_gil(lambda: f(0.0, y, no_inputs))
 
+    def test_a_long_tape_with_small_scratch_releases_the_gil(self):
+        graph = ExprGraph()
+        node = graph.state_vector(0, 1)
+        for _ in range(1500):
+            node = graph.sin(node)
+        function = graph.compile(node)
+        times = np.arange(1024, dtype=np.float64)
+        states = np.ones((1, times.size))
+        inputs = np.empty(0)
+        _assert_releases_gil(lambda: function.eval_trajectory(times, states, inputs))
+
     @pytest.mark.skipif(
         not getattr(sys, "_is_gil_enabled", lambda: True)(),
         reason="there is no GIL to keep",

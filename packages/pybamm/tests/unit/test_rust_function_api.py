@@ -293,6 +293,23 @@ class TestValidation:
         with pytest.raises(ValueError, match=r"already borrowed"):
             f.eval_into(0.0, arr, np.array([3.0, 4.0]), arr)
 
+    @pytest.mark.parametrize("wrap", [memoryview, lambda a: np.frombuffer(a)])
+    @pytest.mark.parametrize("argument", ["y", "p"])
+    def test_eval_into_rejects_overlap_through_a_buffer(self, argument, wrap):
+        _, f = _make_fn()
+        out = np.array([0.5, 2.0])
+        arguments = {"y": [0.5, 2.0], "p": [3.0, 4.0], argument: wrap(out)}
+        with pytest.raises(pybamm.rust.InvalidInputError) as info:
+            f.eval_into(0.0, arguments["y"], arguments["p"], out)
+        assert "already borrowed" in str(info.value.__cause__ or info.value)
+
+    def test_eval_into_accepts_disjoint_views_of_a_buffer(self):
+        graph = ExprGraph()
+        function = graph.compile(graph.max_reduce(graph.state_vector(0, 2)))
+        buffer = np.array([1.0, 0.0, 2.0])
+        function.eval_into(0.0, memoryview(buffer[::2]), [], buffer[1:2])
+        np.testing.assert_array_equal(buffer, [1.0, 2.0, 2.0])
+
     def test_eval_into_rejects_the_wrong_out_length(self):
         _, f = _make_fn(name="RHS")
         with pytest.raises(ValueError, match=r"RHS: expected out of length 2, got 3"):
@@ -1441,6 +1458,7 @@ class TestArrayArguments:
             lambda a: a.astype(np.uint16),
             lambda a: a.tolist(),
             lambda a: _packed(a, "<i8"),
+            lambda a: [int(a[0]), *map(np.uint64, a[1:])],
         ],
     )
     def test_index_vectors_take_any_integer_array_like(self, convert):
@@ -1489,7 +1507,11 @@ class TestArrayArguments:
             np.arange(3, dtype=np.int32),
             np.arange(2, dtype=np.int32),
         )
-        for pattern in (model.sparsity_pattern(), model.csc_sparsity_pattern()):
+        for pattern in (
+            model.sparsity_pattern(),
+            model.csc_sparsity_pattern(),
+            g.compile(y).jacobian().sparsity(),
+        ):
             assert all(array.dtype == np.int64 for array in pattern)
 
 

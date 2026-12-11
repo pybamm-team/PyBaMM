@@ -29,8 +29,8 @@ pub struct CompiledJacobian {
     /// CSC pattern as int32, the index type scipy adopts without converting.
     indptr: Box<[i32]>,
     indices: Box<[i32]>,
-    /// Tape slots one assembly writes, which decides whether it releases the GIL.
-    slots: usize,
+    /// Estimated element count used to decide whether assembly releases the GIL.
+    assembly_element_count: usize,
 }
 
 impl std::fmt::Debug for CompiledJacobian {
@@ -44,10 +44,13 @@ impl std::fmt::Debug for CompiledJacobian {
     }
 }
 
-/// Tape slots one assembly of `data` writes: its widest tape, swept once per colour.
-pub fn assembly_slots(data: &JacobianData) -> usize {
-    data.max_scratch_len()
+/// Estimate work across the colour sweeps and the dense-row adjoints.
+pub fn assembly_element_count(data: &JacobianData) -> usize {
+    data.assembly_tape()
+        .ir()
+        .estimated_element_count()
         .saturating_mul(data.n_colors().max(1))
+        .saturating_add(data.max_scratch_len().saturating_mul(data.n_dense_rows()))
 }
 
 fn to_i32(values: &[usize]) -> PyResult<Box<[i32]>> {
@@ -67,7 +70,7 @@ impl CompiledJacobian {
             scratch_pool: ScratchPool::default(),
             indptr: to_i32(data.csc().colptr())?,
             indices: to_i32(data.csc().rowind())?,
-            slots: assembly_slots(&data),
+            assembly_element_count: assembly_element_count(&data),
             data,
             metadata,
         })
@@ -95,7 +98,7 @@ impl CompiledJacobian {
             .scratch_pool
             .acquire(|| JacobianScratch::new(&self.data));
         let data = &self.data;
-        release::detach_if_long(py, self.slots, || {
+        release::detach_if_long(py, self.assembly_element_count, || {
             data.assemble_into(
                 &mut scratch,
                 data.layout(),
@@ -108,21 +111,22 @@ impl CompiledJacobian {
         });
         self.scratch_pool.release(scratch);
 
-        let (indptr, indices) = self.sparsity(py);
+        let indptr = PyArray1::from_slice(py, &self.indptr);
+        let indices = PyArray1::from_slice(py, &self.indices);
         CSC_MATRIX.import(py, "scipy.sparse", "csc_matrix")?.call1((
             (PyArray1::from_vec(py, values), indices, indptr),
             self.shape(),
         ))
     }
 
-    /// CSC pattern as `(indptr, indices)`, in new int32 arrays.
+    /// CSC pattern as `(indptr, indices)`, in new int64 arrays.
     fn sparsity<'py>(
         &self,
         py: Python<'py>,
-    ) -> (Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>) {
+    ) -> (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>) {
         (
-            PyArray1::from_slice(py, &self.indptr),
-            PyArray1::from_slice(py, &self.indices),
+            PyArray1::from_iter(py, self.indptr.iter().copied().map(i64::from)),
+            PyArray1::from_iter(py, self.indices.iter().copied().map(i64::from)),
         )
     }
 

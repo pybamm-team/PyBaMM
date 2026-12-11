@@ -21,7 +21,7 @@ use crate::errors::{BindingResult, InvalidInputError};
 use crate::evaluator_capsule::evaluator_capsule;
 use crate::expr::{Expr, ExprGraph};
 use crate::function_metadata::FunctionMetadata;
-use crate::jacobian::{CompiledJacobian, assembly_slots};
+use crate::jacobian::{CompiledJacobian, assembly_element_count};
 use crate::release;
 use crate::scratch_pool::ScratchPool;
 
@@ -68,10 +68,9 @@ pub struct CompiledModel {
     pub(crate) compiled: Arc<core_model::CompiledModel>,
     /// Workspaces for the direct `eval_*`/`assemble_*` helpers.
     scratch_pool: ScratchPool<core_model::Workspace>,
-    /// Tape slots one residual and one Jacobian assembly write, which decide whether each
-    /// releases the GIL.
-    residual_slots: usize,
-    jacobian_slots: usize,
+    /// Element counts used to decide whether a residual or Jacobian evaluation releases the GIL.
+    residual_element_count: usize,
+    jacobian_element_count: usize,
     /// Retained derivation source for the bundle views.
     graph: Py<ExprGraph>,
     /// How many nodes the graph held when compiled; nodes are only appended, so the graph as
@@ -283,8 +282,8 @@ impl CompiledModel {
         drop(g);
 
         Ok(Self {
-            residual_slots: compiled.primal_expr_arc().scratch_len(),
-            jacobian_slots: assembly_slots(&compiled.jacobian_data()),
+            residual_element_count: compiled.primal_expr_arc().ir().estimated_element_count(),
+            jacobian_element_count: assembly_element_count(&compiled.jacobian_data()),
             compiled: Arc::new(compiled),
             scratch_pool: ScratchPool::default(),
             graph,
@@ -573,7 +572,7 @@ impl CompiledModel {
         self.check_eval_args("eval_residual", y.len(), Some(yp.len()), inputs.len())?;
         let mut output = vec![0.0; self.compiled.output_len()];
 
-        release::detach_if_long(py, self.residual_slots, || {
+        release::detach_if_long(py, self.residual_element_count, || {
             self.with_scratch(|compiled, ws| {
                 compiled.eval_residual(ws, t, &y, &yp, &inputs, &mut output);
             });
@@ -607,7 +606,7 @@ impl CompiledModel {
 
         // A longer buffer is allowed; the model writes its first n_states entries.
         let output = &mut output[..self.compiled.n_states()];
-        release::detach_if_long(py, self.residual_slots, || {
+        release::detach_if_long(py, self.residual_element_count, || {
             self.with_scratch(|compiled, ws| {
                 compiled.eval_residual(ws, t, &y, &yp, &inputs, output);
             });
@@ -718,7 +717,7 @@ impl CompiledModel {
         }
 
         let jac_data = &mut jac_data[..nnz];
-        release::detach_if_long(py, self.jacobian_slots, || {
+        release::detach_if_long(py, self.jacobian_element_count, || {
             self.with_scratch(|compiled, ws| {
                 compiled.assemble_jacobian_csc_into(ws, t, &y, &inputs, cj, jac_data);
             });

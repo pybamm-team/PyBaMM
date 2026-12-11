@@ -6,16 +6,16 @@
 use pyo3::Python;
 use pyo3::marker::Ungil;
 
-/// Tape slots a call writes before it releases the GIL, the work proxy that tracks run time.
-pub const DETACH_MIN_SLOTS: usize = 4096;
+/// Minimum estimated number of scalar elements a call processes to release the GIL.
+pub const DETACH_MIN_ELEMENTS: usize = 4096;
 
-/// Run `work`, detached from Python when its `slots` reach [`DETACH_MIN_SLOTS`].
+/// Run `work`, detached from Python when its estimate reaches [`DETACH_MIN_ELEMENTS`].
 pub fn detach_if_long<T: Ungil>(
     py: Python<'_>,
-    slots: usize,
+    estimated_element_count: usize,
     work: impl Ungil + FnOnce() -> T,
 ) -> T {
-    if slots >= DETACH_MIN_SLOTS {
+    if estimated_element_count >= DETACH_MIN_ELEMENTS {
         py.detach(work)
     } else {
         work()
