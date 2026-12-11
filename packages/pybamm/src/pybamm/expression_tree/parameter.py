@@ -80,6 +80,19 @@ class Parameter(pybamm.Symbol):
         return cls(snippet["name"])
 
 
+def _post_processor_key(post_processor):
+    """
+    The post-processor's part of a FunctionParameter's id. One that cannot be
+    hashed (e.g. a callable object that defines ``__eq__`` but not ``__hash__``)
+    is identified by the object itself, which the parameter keeps alive.
+    """
+    try:
+        hash(post_processor)
+    except TypeError:
+        return (type(post_processor), id(post_processor))
+    return post_processor
+
+
 class FunctionParameter(pybamm.Symbol):
     """
     A node in the expression tree representing a function parameter.
@@ -109,11 +122,22 @@ class FunctionParameter(pybamm.Symbol):
         A callable that takes a pybamm.Symbol and returns a pybamm.Symbol. If provided,
         it will be applied to the function output after the function is evaluated during
         parameter processing. This can be used to apply regularisation or other
-        transformations. Default is None.
+        transformations. The post-processor is part of the parameter's identity, so
+        parameters that differ only in their post-processor have different ids. To
+        give equal parameters equal ids, it should define value equality
+        (``__eq__`` and ``__hash__``); an unhashable post-processor is identified
+        by the object itself. Default is None.
     """
 
-    __slots__ = ("_input_names", "diff_variable", "post_processor")
+    __slots__ = (
+        "_input_names",
+        "_post_processor_key",
+        "diff_variable",
+        "post_processor",
+    )
     _leaf_fields = ("diff_variable",)
+    # the post-processor takes part in the id through _post_processor_key
+    _id_excluded_fields = ("post_processor",)
 
     def __init__(
         self,
@@ -126,6 +150,7 @@ class FunctionParameter(pybamm.Symbol):
         # assign diff variable
         self.diff_variable = diff_variable
         self.post_processor = post_processor
+        self._post_processor_key = _post_processor_key(post_processor)
         children_list = list(inputs.values())
 
         # Turn numbers into scalars
@@ -179,6 +204,12 @@ class FunctionParameter(pybamm.Symbol):
         if names is not None and type(names) is not InputNames:
             # pickled when input names were stored as plain lists
             object.__setattr__(self, "_input_names", InputNames(names))
+        # an unpickled post-processor is a new object, and older pickles have no
+        # key, so it is rebuilt
+        post_processor = getattr(self, "post_processor", None)
+        object.__setattr__(
+            self, "_post_processor_key", _post_processor_key(post_processor)
+        )
 
     @staticmethod
     def _check_input_names(inp):

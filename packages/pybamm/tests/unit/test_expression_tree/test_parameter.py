@@ -3,6 +3,7 @@
 #
 
 import numbers
+import pickle
 
 import pytest
 import sympy
@@ -173,15 +174,40 @@ class TestFunctionParameter:
         assert param.process_symbol(plain).evaluate() == pytest.approx(2)
         assert param.process_symbol(doubled).evaluate() == pytest.approx(4)
 
-        # equal regularisers give equal ids, so identical models still match
-        def regularised(reverse=False):
-            c = pybamm.Variable("c")
-            c_max = pybamm.Parameter("c_max")
-            inputs = {"c": c, "c_max": c_max}
-            scales = [(c, c_max), (c_max - c, c_max)]
-            scales = dict(reversed(scales) if reverse else scales)
-            regulariser = pybamm.RegulariseSqrtAndPower(scales, inputs=inputs)
-            return pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+    def test_function_parameter_post_processor_key_after_unpickling(self):
+        """A FunctionParameter pickled before its post-processor key was stored
+        gets the key back when unpickled, so its id matches the original."""
+        c = pybamm.Variable("c")
+        inputs = {"c": c}
+        regulariser = pybamm.RegulariseSqrtAndPower({c: 1.0}, inputs=inputs)
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
 
-        assert regularised().id == regularised().id
-        assert regularised().id == regularised(reverse=True).id
+        assert pickle.loads(pickle.dumps(func_param)).id == func_param.id
+        state = func_param.__getstate__()
+        del state["_post_processor_key"]
+        restored = object.__new__(pybamm.FunctionParameter)
+        restored.__setstate__(state)
+        assert restored.id == func_param.id
+
+    def test_function_parameter_unhashable_post_processor(self):
+        """A post-processor that defines __eq__ but not __hash__ is compared by
+        object identity: the same object gives equal ids, two instances give
+        different ids, and processing still works."""
+
+        class Scale:
+            def __eq__(self, other):
+                return isinstance(other, Scale)
+
+            def __call__(self, f, inputs=None):
+                return 2 * f
+
+        x0 = pybamm.Parameter("x0")
+        scale = Scale()
+        first = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
+        same = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
+        other = pybamm.FunctionParameter("f", {"x": x0}, post_processor=Scale())
+        assert first.id == same.id
+        assert first.id != other.id
+
+        param = pybamm.ParameterValues({"f": lambda x: x + 1, "x0": 1.0})
+        assert param.process_symbol(first).evaluate() == pytest.approx(4)

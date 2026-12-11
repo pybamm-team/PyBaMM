@@ -4,6 +4,8 @@ Class to regularise sqrt and power operations in a PyBaMM expression tree.
 
 from __future__ import annotations
 
+import numpy as np
+
 import pybamm
 
 
@@ -36,7 +38,13 @@ class RegulariseSqrtAndPower:
         scales: dict[pybamm.Symbol, pybamm.Symbol],
         inputs: dict[str, pybamm.Symbol],
     ):
-        self.scales = scales
+        # Numbers become Scalars, so that equal scales also hash equally
+        self.scales = {
+            symbol: pybamm.Scalar(scale)
+            if isinstance(scale, float | int | np.number)
+            else scale
+            for symbol, scale in scales.items()
+        }
         self.symbol_to_name = {symbol: name for name, symbol in inputs.items()}
 
     # Equal by value, so that a FunctionParameter's id (which includes its
