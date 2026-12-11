@@ -338,10 +338,7 @@ class ElectrodeSOHSolver:
     parameter_values : :class:`pybamm.ParameterValues.Parameters`
         The parameters of the simulation
     direction : str, optional
-        Ignored; pass the OCV branch to the solving methods instead.
-
-        .. deprecated:: 27.1
-            Passing ``direction`` is deprecated and will be removed in 27.3.
+        Not used; the solving methods take their own ``direction``.
     param : :class:`pybamm.LithiumIonParameters`, optional
         Specific instance of the symbolic lithium-ion parameter class. If not provided,
         the default set of symbolic lithium-ion parameters will be used.
@@ -361,14 +358,6 @@ class ElectrodeSOHSolver:
         known_value="cyclable lithium capacity",
         options=None,
     ):
-        if direction is not None:
-            warnings.warn(
-                "The 'direction' argument of ElectrodeSOHSolver is deprecated, "
-                "ignored, and will be removed in 27.3. Pass 'direction' to the "
-                "solving methods instead.",
-                DeprecationWarning,
-                stacklevel=pybamm.util.user_stacklevel(),
-            )
         self.parameter_values = parameter_values
         self.param = param or pybamm.LithiumIonParameters(options)
         if known_value not in ["cell capacity", "cyclable lithium capacity"]:

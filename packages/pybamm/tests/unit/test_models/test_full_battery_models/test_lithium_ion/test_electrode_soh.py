@@ -73,11 +73,6 @@ class TestElectrodeSOH:
         }
         assert set(esoh_solver.variable_names) == set(esoh_solver.solve(inputs))
 
-    def test_direction_argument_deprecated(self):
-        parameter_values = pybamm.ParameterValues("Mohtat2020")
-        with pytest.warns(DeprecationWarning, match=r"'direction' argument"):
-            pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values, "charge")
-
     def test_known_solution_cell_capacity(self):
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")

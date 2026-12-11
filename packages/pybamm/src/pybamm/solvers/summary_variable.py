@@ -57,7 +57,7 @@ class SummaryVariables:
         self.calc_esoh = (
             self.esoh_solver is not None
             and isinstance(model, pybamm.lithium_ion.BaseModel)
-            and model.calc_esoh
+            and model.options.electrode_types["negative"] == "porous"
             and "Negative electrode capacity [A.h]" in model.variables
             and "Positive electrode capacity [A.h]" in model.variables
         )

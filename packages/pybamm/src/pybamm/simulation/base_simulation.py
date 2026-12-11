@@ -738,8 +738,9 @@ class BaseSimulation:
             calculate_sensitivities=kwargs.get("calculate_sensitivities", False),
         )
 
-        # eSOH models ignore the applied current, so a drive cycle sets no t_eval
-        is_esoh_model = isinstance(
+        # eSOH models ignore the applied current, so a drive cycle sets no t_eval.
+        # The name check keeps custom models named "ElectrodeSOH ..." working.
+        is_esoh_model = "ElectrodeSOH" in self._model.name or isinstance(
             self._model,
             (
                 pybamm.lithium_ion.electrode_soh._BaseElectrodeSOH,
