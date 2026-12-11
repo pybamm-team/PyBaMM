@@ -65,6 +65,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     def __init__(self, options=None):
         super().__init__(options)
         self.options.setdefault("non-orthogonal correction", "over-relaxed")
+        self._column_cache = {}
         correction = self.options["non-orthogonal correction"]
         if correction not in self._CORRECTIONS:
             raise pybamm.OptionError(
@@ -81,6 +82,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
         super().build(mesh)
+        self._column_cache = {}
         for dom in mesh:
             mesh[dom].npts_for_broadcast_to_nodes = mesh[dom].npts
             sm = mesh[dom]
@@ -1635,6 +1637,159 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             np.arange(submesh._boundary_face_start, len(submesh.face_owner)),
             np.concatenate(iface) if iface else np.array([], dtype=int),
         )
+
+    def column_integral(self, symbol, discretised_child):
+        """See :class:`pybamm.ColumnIntegral`."""
+        matrix = self.column_integral_matrix(
+            symbol.child.domain, symbol.domain, symbol.axis, symbol.coverage
+        )
+        return pybamm.Matrix(matrix) @ discretised_child
+
+    def column_integral_matrix(self, source, target, axis="x", coverage="source"):
+        """
+        Matrix of :class:`pybamm.ColumnIntegral` from ``source`` to ``target``.
+
+        Parameters
+        ----------
+        source, target : list of str
+            The source and target domains; each must be an axis-aligned quad
+            or hexahedral mesh, extruded along ``axis``.
+        axis : str, optional
+            The axis to integrate along, default ``"x"``.
+        coverage : str, optional
+            ``"source"`` or ``"target"``: the side whose footprint must lie
+            within the other's.
+
+        Returns
+        -------
+        scipy.sparse.csr_matrix
+            Of shape ``(n_target, n_source)``.
+
+        Raises
+        ------
+        pybamm.GeometryError
+            If a mesh is not made of axis-aligned boxes extruded along
+            ``axis``, or the ``coverage`` side is not covered.
+        """
+        key = (tuple(source), tuple(target), axis, coverage)
+        if key in self._column_cache:
+            return self._column_cache[key]
+        src = self._columns(source, axis)
+        tgt = self._columns(target, axis)
+        tol = 1e-9 * max(src["extent"], tgt["extent"])
+        overlap = self._box_overlaps(src["lo"], src["hi"], tgt["lo"], tgt["hi"], tol)
+
+        covered, side = (src, 1) if coverage == "source" else (tgt, 0)
+        missing = covered["area"] - np.asarray(overlap.sum(axis=side)).ravel()
+        if np.any(missing > 1e-6 * covered["area"]):
+            raise pybamm.GeometryError(
+                f"ColumnIntegral: {missing.sum():.3g} of the footprint of "
+                f"{list(covered['domain'])} lies outside the footprint of "
+                f"{list(tgt['domain'] if covered is src else src['domain'])}"
+            )
+
+        # source cell -> its footprint, weighted by its extent along the axis
+        n_s, n_t = len(src["h"]), len(tgt["h"])
+        to_footprint = csr_matrix(
+            (src["h"], (src["footprint"], np.arange(n_s))),
+            shape=(len(src["area"]), n_s),
+        )
+        from_footprint = csr_matrix(
+            (1 / tgt["area"][tgt["footprint"]], (np.arange(n_t), tgt["footprint"])),
+            shape=(n_t, len(tgt["area"])),
+        )
+        matrix = (from_footprint @ overlap.T @ to_footprint).tocsr()
+        self._column_cache[key] = matrix
+        return matrix
+
+    def _columns(self, domain, axis):
+        """Footprints of a mesh's cells across ``axis`` and extents along it."""
+        lo, hi, volumes, cols = [], [], [], set()
+        for name in domain:
+            submesh = self.mesh[name]
+            if not isinstance(submesh, pybamm.UnstructuredSubMesh) or (
+                submesh.element_type not in ("quad", "hexahedron")
+            ):
+                raise pybamm.GeometryError(
+                    f"ColumnIntegral needs quad or hexahedral unstructured "
+                    f"meshes, but {name!r} is not one"
+                )
+            if axis not in submesh.axis_names:
+                raise pybamm.DomainError(
+                    f"axis {axis!r} is not one of {submesh.axis_names} for {name!r}"
+                )
+            cols.add(submesh.axis_names.index(axis))
+            corners = submesh.vertices[submesh.elements]
+            lo.append(corners.min(axis=1))
+            hi.append(corners.max(axis=1))
+            volumes.append(submesh.cell_volumes)
+        # domains are stacked in order, as their concatenated variables are
+        lo, hi, volumes = np.vstack(lo), np.vstack(hi), np.concatenate(volumes)
+        extent = float(np.max(hi.max(axis=0) - lo.min(axis=0)))
+        if not np.allclose(volumes, np.prod(hi - lo, axis=1), rtol=1e-9, atol=0):
+            raise pybamm.GeometryError(
+                f"ColumnIntegral needs axis-aligned box cells, but {domain} has "
+                "cells that are not"
+            )
+        if len(cols) > 1:
+            raise pybamm.DomainError(
+                f"axis {axis!r} is a different coordinate in each of {domain}"
+            )
+        (col,) = cols
+        across = [k for k in range(lo.shape[1]) if k != col]
+        bounds = np.hstack([lo[:, across], hi[:, across]])
+        _, first, footprint = np.unique(
+            np.round(bounds / (1e-9 * extent)).astype(np.int64),
+            axis=0,
+            return_index=True,
+            return_inverse=True,
+        )
+        fp_lo, fp_hi = lo[first][:, across], hi[first][:, across]
+        # Footprints of different columns must not overlap: each column is one
+        # stack of cells, so its footprint is shared by every cell in it.
+        tol = 1e-9 * extent
+        self_overlap = self._box_overlaps(fp_lo, fp_hi, fp_lo, fp_hi, tol)
+        if self_overlap.nnz > len(first):
+            raise pybamm.GeometryError(
+                f"ColumnIntegral needs {domain} to be extruded along {axis!r}: "
+                "its cells must stack in columns with shared footprints"
+            )
+        return {
+            "domain": domain,
+            "lo": fp_lo,
+            "hi": fp_hi,
+            "area": np.prod(fp_hi - fp_lo, axis=1),
+            "footprint": footprint.ravel(),
+            "h": hi[:, col] - lo[:, col],
+            "extent": extent,
+        }
+
+    @staticmethod
+    def _box_overlaps(a_lo, a_hi, b_lo, b_hi, tol):
+        """Sparse matrix of overlap areas between two lists of axis-aligned
+        boxes, pruned by a sweep along the first coordinate."""
+        order = np.argsort(b_lo[:, 0], kind="stable")
+        b_start = b_lo[order, 0]
+        width = float(np.max(b_hi[:, 0] - b_lo[:, 0]))
+        rows, cols, vals = [], [], []
+        a_order = np.argsort(a_lo[:, 0], kind="stable")
+        for chunk in np.array_split(a_order, max(1, len(a_order) // 256)):
+            start = np.searchsorted(b_start, a_lo[chunk, 0].min() - width, "left")
+            stop = np.searchsorted(b_start, a_hi[chunk, 0].max(), "right")
+            candidates = order[start:stop]
+            length = np.minimum(
+                a_hi[chunk, None, :], b_hi[None, candidates, :]
+            ) - np.maximum(a_lo[chunk, None, :], b_lo[None, candidates, :])
+            # touching boxes overlap by round-off, not area
+            area = np.where(length > tol, length, 0.0).prod(axis=2)
+            r, c = np.nonzero(area)
+            rows.append(chunk[r])
+            cols.append(candidates[c])
+            vals.append(area[r, c])
+        return coo_matrix(
+            (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+            shape=(len(a_lo), len(b_lo)),
+        ).tocsr()
 
     def boundary_mass_matrix(self, symbol, boundary_conditions):
         """Diagonal matrix of exterior face area over cell volume, so that

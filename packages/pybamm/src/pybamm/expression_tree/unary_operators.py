@@ -1174,6 +1174,84 @@ class OneDimensionalIntegral(BoundaryIntegral):
         )
 
 
+class ColumnIntegral(SpatialOperator):
+    """
+    Column integral along ``axis``, mapped onto another domain's cells.
+
+    .. math::
+        (K u)_j = \\sum_i \\frac{A_{ij} h_i}{A_j} u_i,
+
+    with :math:`A_{ij}` the footprint overlap of source cell :math:`i` and
+    target cell :math:`j`, :math:`A_j` the target footprint and :math:`h_i`
+    the source cell's extent along ``axis``.
+
+    Parameters
+    ----------
+    child : :class:`pybamm.Symbol`
+        The field to integrate, with no auxiliary domains.
+    domain : str or list of str
+        The target domain.
+    axis : str, optional
+        The axis to integrate along, default ``"x"``.
+    coverage : str, optional
+        ``"source"`` (default): every source cell lies within the target
+        footprint, so nothing is dropped. ``"target"``: every target cell
+        lies within the source footprint.
+    """
+
+    __slots__ = ("axis", "coverage")
+
+    _COVERAGES = ("source", "target")
+
+    def __init__(self, child, domain, axis="x", coverage="source"):
+        if isinstance(domain, str):
+            domain = [domain]
+        if not child.domain:
+            raise pybamm.DomainError("ColumnIntegral needs a child with a domain")
+        if any(child.domains[level] for level in ("secondary", "tertiary")):
+            raise pybamm.DomainError(
+                "ColumnIntegral does not support children with auxiliary domains, "
+                f"but {child.name!r} has {child.domains}"
+            )
+        if coverage not in self._COVERAGES:
+            raise pybamm.OptionError(
+                f"coverage must be one of {self._COVERAGES}, not {coverage!r}"
+            )
+        self.axis = axis
+        self.coverage = coverage
+        super().__init__(
+            f"column integral d{axis} ({coverage} covered)",
+            child,
+            {"primary": list(domain)},
+        )
+
+    def to_json(self):
+        json_dict = super().to_json()
+        json_dict.update({"axis": self.axis, "coverage": self.coverage})
+        return json_dict
+
+    @classmethod
+    def _from_json(cls, snippet):
+        return cls(
+            snippet["children"][0],
+            snippet["domains"]["primary"],
+            axis=snippet["axis"],
+            coverage=snippet["coverage"],
+        )
+
+    def _unary_new_copy(self, child, perform_simplifications=True):
+        """See :meth:`UnaryOperator._unary_new_copy()`."""
+        return self.__class__(child, self.domain, self.axis, self.coverage)
+
+    def _evaluate_for_shape(self):
+        """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
+        return pybamm.evaluate_for_shape_using_domain(self._domains)
+
+    def _evaluates_on_edges(self, dimension: str) -> bool:
+        """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
+        return False
+
+
 class DeltaFunction(SpatialOperator):
     """
     Delta function. Currently can only be implemented at the edge of a domain.
@@ -1949,3 +2027,30 @@ def smooth_absolute_value(symbol, k):
     exp = pybamm.exp
     kx = k * symbol
     return x * (exp(kx) - exp(-kx)) / (exp(kx) + exp(-kx))
+
+
+def column_average(child, domain, axis="x"):
+    """
+    Column mean along ``axis``, mapped onto another domain's cells.
+
+    The :class:`ColumnIntegral` of ``child`` over that of ones. Every target
+    cell must lie within the source footprint.
+
+    Parameters
+    ----------
+    child : :class:`pybamm.Symbol`
+        The field to average, with a primary domain and no auxiliary domains.
+    domain : str or list of str
+        The target domain.
+    axis : str, optional
+        The axis to average along, default ``"x"``.
+
+    Returns
+    -------
+    :class:`pybamm.Symbol`
+        The column mean of ``child`` on ``domain``.
+    """
+    ones = pybamm.PrimaryBroadcast(1, child.domain)
+    return ColumnIntegral(child, domain, axis, coverage="target") / ColumnIntegral(
+        ones, domain, axis, coverage="target"
+    )
