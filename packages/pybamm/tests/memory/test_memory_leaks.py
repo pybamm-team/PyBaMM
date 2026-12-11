@@ -117,9 +117,12 @@ class TestMemoryAccumulation:
 
         gc.collect()
         after_second_batch, _ = tracemalloc.get_traced_memory()
-        top = tracemalloc.take_snapshot().compare_to(snap_first, "traceback")[:8]  # DEBUG
+        top = tracemalloc.take_snapshot().compare_to(snap_first, "traceback")[
+            :8
+        ]  # DEBUG
         debug = "\n".join(  # DEBUG
-            f"{t.size_diff / 1024:.0f} KB {t.count_diff}x\n  " + "\n  ".join(t.traceback.format()[-12:])
+            f"{t.size_diff / 1024:.0f} KB {t.count_diff}x\n  "
+            + "\n  ".join(t.traceback.format()[-12:])
             for t in top
         )
         tracemalloc.stop()
@@ -132,7 +135,8 @@ class TestMemoryAccumulation:
         assert second_batch_growth_kb < 200, (
             f"Memory grew {second_batch_growth_kb:.1f} KB in second batch of 20 "
             f"simulations. First batch used {first_batch_kb:.1f} KB for cache "
-            f"population. Second batch growth should be minimal if caches bounded.\n" + debug
+            f"population. Second batch growth should be minimal if caches bounded.\n"
+            + debug
         )
 
 
