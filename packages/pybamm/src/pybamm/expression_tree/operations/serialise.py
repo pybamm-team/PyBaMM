@@ -1901,7 +1901,7 @@ class Serialise:
         return value
 
     @staticmethod
-    def serialise_experiment(experiment) -> dict:
+    def serialise_experiment(experiment, compact: bool = False) -> dict:
         """Convert a :class:`pybamm.Experiment` to a JSON-serialisable dict.
 
         Returns ``{"cycles": [[step_config, ...], ...]}``, grouping steps
@@ -1911,6 +1911,10 @@ class Serialise:
         ----------
         experiment : :class:`pybamm.Experiment`
             The experiment to serialise.
+        compact : bool, optional
+            If True, write each run of two or more identical consecutive cycles
+            as one ``{"cycle": [step_config, ...], "repeat": n}`` entry of
+            ``"cycles"``. Default is False.
 
         Returns
         -------
@@ -2039,11 +2043,20 @@ class Serialise:
 
         steps_config = [_serialise_step(step) for step in experiment.steps]
 
-        cycles_config = []
+        cycles_config: list = []
         step_idx = 0
         for cycle_length in experiment.cycle_lengths:
-            cycles_config.append(steps_config[step_idx : step_idx + cycle_length])
+            cycle_config = steps_config[step_idx : step_idx + cycle_length]
             step_idx += cycle_length
+            if compact and cycles_config:
+                previous = cycles_config[-1]
+                if isinstance(previous, dict) and previous["cycle"] == cycle_config:
+                    previous["repeat"] += 1
+                    continue
+                if previous == cycle_config:
+                    cycles_config[-1] = {"cycle": previous, "repeat": 2}
+                    continue
+            cycles_config.append(cycle_config)
 
         config: dict = {"cycles": cycles_config}
         for field in ("period", "temperature"):
@@ -2061,7 +2074,9 @@ class Serialise:
         """Convert a config dict to a :class:`pybamm.Experiment`.
 
         Accepts ``{"cycles": [[step_config, ...], ...]}`` (new format) or
-        ``{"steps": [step_config, ...]}`` (legacy flat format).
+        ``{"steps": [step_config, ...]}`` (legacy flat format). An entry of
+        ``"cycles"`` may also be ``{"cycle": [step_config, ...], "repeat": n}``,
+        which stands for ``n`` identical consecutive cycles.
 
         Parameters
         ----------
@@ -2071,6 +2086,11 @@ class Serialise:
         Returns
         -------
         :class:`pybamm.Experiment`
+
+        Raises
+        ------
+        ValueError
+            If a repeated-cycle entry is malformed.
         """
         step_func_map = _experiment_step_factories()
         term_class_map = {
@@ -2169,9 +2189,25 @@ class Serialise:
 
         if "cycles" in data and data["cycles"] is not None:
             processed_cycles = []
-            for cycle_steps in data["cycles"]:
+            for cycle_entry in data["cycles"]:
+                cycle_steps, repeat = cycle_entry, 1
+                if isinstance(cycle_entry, dict):
+                    cycle_steps = cycle_entry.get("cycle")
+                    repeat = cycle_entry.get("repeat")
+                    if (
+                        not isinstance(cycle_steps, list)
+                        or set(cycle_entry) != {"cycle", "repeat"}
+                        or not isinstance(repeat, int)
+                        or isinstance(repeat, bool)
+                        or repeat < 1
+                    ):
+                        raise ValueError(
+                            "A repeated cycle must be {'cycle': [step_config, "
+                            f"...], 'repeat': <int >= 1>}}, got {cycle_entry!r}."
+                        )
+                # One parse per run: the Experiment copies each step it is given
                 processed_cycle = tuple(_parse_step(s) for s in cycle_steps)
-                processed_cycles.append(processed_cycle)
+                processed_cycles.extend([processed_cycle] * repeat)
             return pybamm.Experiment(processed_cycles, **experiment_kwargs)
         elif "steps" in data and data["steps"] is not None:
             processed_steps = [_parse_step(s) for s in data["steps"]]
