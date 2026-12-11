@@ -84,7 +84,10 @@ electrochemistries.
   the zone's width and height gets `ceil(length / mesh_h)` cells. A zone is far
   thinner than `mesh_h`, so it always gets `MESH_CELLS_THROUGH_ZONE` (4) cells
   through its thickness: a boundary value is its cell's, and fewer cells
-  understate the drop across the zone's own half-thickness.
+  understate the drop across the zone's own half-thickness. In-plane, each edge
+  face (Front, Back, Bottom, Top) carries half its cells' width of conduction in
+  series with its cooling instead; with only Front cooled at 200 W/m²K, the
+  default mesh is within 2.1% of a converged stack temperature rise.
 * `options` — model options, given to every zone. `"thermal"` must be
   `"lumped"`, `"dimensionality"` 0, and `"cell geometry"` `"pouch"`: the stack's
   fields are the thermal model, and each zone keeps a lumped temperature for

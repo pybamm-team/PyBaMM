@@ -543,9 +543,22 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
                 "z_min": (y, 0),
                 "z_max": (y, param.L_z),
             }
+            # Half the width of the cells beside an edge face, as ZoneMeshGenerator
+            # sizes them; its boundary value sits that far inside the face.
+            half_y = param.L_y / (2 * pybamm.Ceiling(param.L_y / self.mesh_h))
+            half_z = param.L_z / (2 * pybamm.Ceiling(param.L_z / self.mesh_h))
+            half_cell = {
+                "y_min": half_y,
+                "y_max": half_y,
+                "z_min": half_z,
+                "z_max": half_z,
+            }
             faces = {}
             for face, coefficient in heat_transfer.items():
                 surface = self._face_average(T, face)
+                conductivity = self._face_average(
+                    self.per_unit_cell(param.lambda_eff(T)), face
+                )
                 T_amb = param.T_amb(*on_face.get(face, (y, z)), pybamm.t)
                 ambient = pybamm.boundary_value(T_amb, face)
                 facing, step = neighbours.get(face, (None, 0))
@@ -572,10 +585,12 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
                         surface + coefficient * half_zone * T_amb_centre
                     ) / (1 + coefficient * half_zone)
                 else:
-                    inflow = coefficient * (ambient - surface)
-                conductivity = self._face_average(
-                    self.per_unit_cell(param.lambda_eff(T)), face
-                )
+                    # An edge face: half a cell of conduction, then the air.
+                    inflow = (
+                        coefficient
+                        * (ambient - surface)
+                        / (1 + coefficient * half_cell[face] / conductivity)
+                    )
                 faces[face] = (inflow / conductivity, "Neumann")
             self.boundary_conditions[T] = faces
 

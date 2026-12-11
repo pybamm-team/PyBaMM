@@ -645,6 +645,24 @@ class TestPhysics:
         top = temperature(t=600, x=x, y=y, z=z[-1])
         assert top - bottom > 0.1, (bottom, top)
 
+    def test_edge_cooling_holds_on_the_default_mesh(self):
+        """Strongly cooled through one edge face, the default in-plane mesh
+        exchanges the heat a finer one does, to within a few percent."""
+        rises = []
+        for mesh_h in (0.1, 0.025):
+            model = MultiLayer3DThermalSPM(2, mesh_h=mesh_h)
+            parameter_values = cooled(model, h=0.0, Front=200.0)
+            parameter_values.update(
+                {
+                    "Current function [A]": 0.0,
+                    "Ambient temperature [K]": 313.15,
+                    "Initial temperature [K]": 298.15,
+                }
+            )
+            solution = solve(model, parameter_values, 600)
+            rises.append(solution["Stack-averaged temperature [K]"](600) - 298.15)
+        np.testing.assert_allclose(rises[0], rises[1], rtol=0.025)
+
     def test_the_ambient_is_taken_on_the_cooled_face(self):
         """An ambient varying normal to the one cooled face acts as its value
         on that face, not at the centres of the cells beside it."""
