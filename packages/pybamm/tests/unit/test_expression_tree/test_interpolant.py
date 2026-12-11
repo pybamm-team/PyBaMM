@@ -631,6 +631,78 @@ class TestInterpolant:
         np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [1.0, 0, 0, 0])
         assert_casadi_matches_evaluate(first, casadi_child, points)
 
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    def test_to_casadi_matches_evaluate_beside_the_knots(self, interpolator):
+        # Points within ulps of a knot pick the same segment as evaluate, which
+        # matters where a derivative or a step jumps there
+        x = np.linspace(-3.0, 3.0, 41) ** 3
+        knots = x if interpolator != "linear" else np.repeat(x, 2)
+        data = np.cos(np.arange(len(knots), dtype=float))
+        points = np.concatenate(
+            [x, np.nextafter(x, -np.inf), np.nextafter(x, np.inf), [-40.0, 40.0]]
+        )
+        child = pybamm.StateVector(slice(0, len(points)))
+        casadi_child = casadi.MX.sym("y", len(points))
+        interp = pybamm.Interpolant(knots, data, child, interpolator=interpolator)
+        for symbol in (interp, interp.diff(child), interp.diff(child).diff(child)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            np.testing.assert_allclose(
+                np.ravel(f(points)),
+                np.ravel(symbol.evaluate(y=points)),
+                rtol=1e-12,
+                atol=1e-12,
+            )
+
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
+    def test_to_casadi_holds_a_large_table_as_function_data(self, interpolator):
+        # An MX constant is copied into the work vector on every call
+        x = np.linspace(0.0, 1.0, 100_000)
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        interp = pybamm.Interpolant(x, np.sin(x), child, interpolator=interpolator)
+        for symbol in (interp, interp.diff(child)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            assert f.sz_w() < 100
+
+    @pytest.mark.parametrize("extrapolate", [True, False])
+    @pytest.mark.parametrize(
+        ("x", "data"),
+        [
+            ([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 5.0, 6.0]),
+            ([0.0, 1.0, 1.0], [0.0, 1.0, 5.0]),
+            ([0.0, 0.0, 1.0, 2.0, 2.0], [2.0, 0.0, 1.0, 4.0, 9.0]),
+        ],
+    )
+    def test_linear_symbolic_y_steps_match_fixed_data(self, x, data, extrapolate):
+        points = np.array([-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0])
+        child = pybamm.StateVector(slice(0, len(points)))
+        inputs = {f"v{i}": value for i, value in enumerate(data)}
+        values = pybamm.numpy_concatenation(
+            *[pybamm.InputParameter(name) for name in inputs]
+        )
+        symbolic = pybamm.Interpolant(
+            np.array(x), values, child, extrapolate=extrapolate
+        )
+        fixed = pybamm.Interpolant(
+            np.array(x), np.array(data), child, extrapolate=extrapolate
+        )
+        expected = fixed.evaluate(y=points)
+        np.testing.assert_array_equal(
+            symbolic.evaluate(y=points, inputs=inputs), expected
+        )
+        # CasADi ignores extrapolate
+        casadi_y = casadi.MX.sym("y", len(points))
+        casadi_inputs = {name: casadi.MX.sym(name) for name in inputs}
+        f = casadi.Function(
+            "f",
+            [casadi_y, *casadi_inputs.values()],
+            [symbolic.to_casadi(y=casadi_y, inputs=casadi_inputs)],
+        )
+        unbounded = pybamm.Interpolant(np.array(x), np.array(data), child)
+        np.testing.assert_allclose(
+            np.array(f(points, *inputs.values())), unbounded.evaluate(y=points)
+        )
+
     def test_linear_step_at_an_end(self, assert_casadi_matches_evaluate):
         # A step at an end takes the later value at its x, like any step, and
         # holds its outer value outside the data

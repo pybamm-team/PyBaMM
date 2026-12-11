@@ -229,7 +229,8 @@ class Interpolant(pybamm.Function):
         keep = dx > 0
         if not keep.any():
             constant = np.stack([np.zeros_like(y[-1:]), y[-1:]])
-            return interpolate.PPoly(constant, x[-1:].repeat(2), extrapolate)
+            breakpoints = np.append(x[-1], np.nextafter(x[-1], np.inf))
+            return interpolate.PPoly(constant, breakpoints, extrapolate)
         slopes = np.diff(y, axis=0)[keep] / dx[keep].reshape(
             (-1,) + (1,) * (y.ndim - 1)
         )
@@ -402,11 +403,31 @@ class Interpolant(pybamm.Function):
 
     def _linear_to_casadi(self, converted_children):
         n_x = len(self.x)
+        x = self.x
         v = converted_children[n_x] if self.y is None else self.y.ravel(order="F")
+        if n_x == 1:
+            # Steps at the ends hold their outer value, as in _linear_polynomial
+            knots = x[0]
+            child = converted_children[0]
+            if knots[0] == knots[-1]:
+                return v[-1] * casadi.MX.ones(child.shape)
+            start = np.searchsorted(knots, knots[0], side="right") - 1
+            stop = np.searchsorted(knots, knots[-1])
+            result = casadi.MX.interpn_linear(
+                [knots[start : stop + 1]],
+                v[start : stop + 1],
+                [child],
+                {"lookup_mode": ["binary"]},
+            )
+            if start > 0:
+                result = casadi.if_else(child < knots[0], v[0], result)
+            if stop < len(knots) - 1:
+                result = casadi.if_else(child >= knots[-1], v[-1], result)
+            return result
         # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
         lookup_modes = ["binary"] * n_x
         return casadi.MX.interpn_linear(
-            self.x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
+            x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
         )
 
     def _nd_cubic_to_casadi(self, converted_children):
@@ -419,19 +440,17 @@ class Interpolant(pybamm.Function):
         order, flat_coefficients = self._nd_cubic_coeffs()
         n_segments = [len(xi) - 1 for xi in self.x]
         # One row per cell (axis 0 slowest), one column per power combination
-        coefficients = casadi.MX(
-            flat_coefficients.reshape(math.prod(n_segments), order**self.dimension)
+        coefficients = flat_coefficients.reshape(
+            math.prod(n_segments), order**self.dimension
         )
         row = casadi.MX(0)
         monomials = casadi.MX(1)
         for xi, segments, child in zip(
             self.x, n_segments, converted_children, strict=True
         ):
-            breakpoints = np.asarray(xi, dtype=np.float64)
-            idx = casadi.low(casadi.MX(breakpoints), child, {"lookup_mode": "binary"})
-            idx = casadi.fmin(casadi.fmax(idx, 0), segments - 1)
+            idx, start = _segment_lookup(np.asarray(xi, dtype=np.float64), child)
             row = row * segments + idx
-            dx = child - casadi.MX(breakpoints)[idx]
+            dx = child - start
             powers = [casadi.MX.ones(dx.shape)]
             for _ in range(order - 1):
                 powers.append(powers[-1] * dx)
@@ -443,7 +462,7 @@ class Interpolant(pybamm.Function):
                     for power in powers
                 ]
             )
-        return casadi.sum2(coefficients[row, :] * monomials)
+        return casadi.sum2(_table_rows(coefficients, row) * monomials)
 
     def _piecewise_polynomial_to_casadi(self, child):
         """The (differentiated) 1D piecewise polynomial that :meth:`evaluate` uses.
@@ -464,12 +483,14 @@ class Interpolant(pybamm.Function):
             # A zero slope keeps a structural dependence on the child, which the
             # segment lookup alone lacks (the observer reads its Jacobian sparsity)
             coefficients = np.concatenate([np.zeros_like(coefficients), coefficients])
-        idx = casadi.low(casadi.MX(breakpoints), child, {"lookup_mode": "binary"})
-        idx = casadi.fmin(casadi.fmax(idx, 0), len(breakpoints) - 2)
-        dx = child - casadi.MX(breakpoints)[idx]
-        result = casadi.MX(coefficients[0])[idx, :]
-        for power_coefficients in coefficients[1:]:
-            result = result * dx + casadi.MX(power_coefficients)[idx, :]
+        idx, start = _segment_lookup(breakpoints, child)
+        dx = child - start
+        # One row per segment: each power's coefficients, highest power first
+        degree, segments, columns = coefficients.shape
+        rows = _table_rows(coefficients.transpose(1, 0, 2).reshape(segments, -1), idx)
+        result = rows[:, :columns]
+        for power in range(1, degree):
+            result = result * dx + rows[:, power * columns : (power + 1) * columns]
         if self.y.ndim > 1:
             result = result.T
         return result
@@ -521,9 +542,6 @@ class Interpolant(pybamm.Function):
                 f"{self._RUST_FALLBACK_HINT}"
             )
         breakpoints = polynomial.x
-        if breakpoints[0] == breakpoints[-1]:
-            # A constant: any segment width gives the same values
-            breakpoints = breakpoints[0] + np.array([0.0, 1.0])
         tables = []
         for column in range(coefficients.shape[2]):
             # Ascending powers [c0, c1, c2, c3] per segment, zero-padded to a cubic
@@ -674,7 +692,7 @@ class _LinearOverValues:
 
     def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool):
         self.knots = knots
-        self.fill_value: float | str = "extrapolate" if extrapolate else np.nan
+        self.extrapolate = extrapolate
 
     def knots_read(self, x) -> npt.NDArray[np.intp]:
         """Indices of the knots read to interpolate at ``x``, extrapolating or not."""
@@ -687,12 +705,48 @@ class _LinearOverValues:
         return np.unique(np.concatenate([hi - 1, hi, lo, lo + 1]))
 
     def __call__(self, x, values):
-        from scipy import interpolate
+        # The same polynomial as fixed data, so steps behave alike
+        values = np.asarray(values, dtype=np.float64).ravel()
+        return Interpolant._linear_polynomial(self.knots, values, self.extrapolate)(x)
 
-        interpolating_function = interpolate.interp1d(
-            self.knots,
-            np.asarray(values, dtype=float).ravel(),
-            bounds_error=False,
-            fill_value=self.fill_value,
-        )
-        return interpolating_function(x)
+
+def _table_rows(table: npt.NDArray[np.float64], index: casadi.MX) -> casadi.MX:
+    """The rows of ``table`` at the integer entries of the column ``index``.
+
+    The table is held as function data: CasADi copies an ``MX`` constant in full
+    on every call, so indexing one costs time in proportion to its size.
+    """
+    table = np.asarray(table, dtype=np.float64).reshape(len(table), -1)
+    if len(table) == 1:
+        table = np.vstack([table, table])  # an interpolant needs two grid points
+    rows = casadi.interpolant(
+        "rows",
+        "linear",
+        [np.arange(len(table), dtype=np.float64)],
+        table.ravel(),
+        {"lookup_mode": ["binary"]},
+    )
+    return rows.map(index.shape[0])(index.T).T
+
+
+def _segment_lookup(
+    breakpoints: npt.NDArray[np.float64], child: casadi.MX
+) -> tuple[casadi.MX, casadi.MX]:
+    """The segment of strictly increasing ``breakpoints`` holding each entry of the
+    column ``child`` (the later one at a knot, the end ones outside), and its start.
+    """
+    position = casadi.interpolant(
+        "position",
+        "linear",
+        [breakpoints],
+        np.arange(len(breakpoints), dtype=np.float64),
+        {"lookup_mode": ["binary"]},
+    )
+    last = len(breakpoints) - 2
+    idx = casadi.floor(position.map(child.shape[0])(child.T).T)
+    idx = casadi.fmin(casadi.fmax(idx, 0), last)
+    # Rounding in the position can land an x within ulps of a knot one segment off
+    bounds = _table_rows(np.column_stack([breakpoints[:-1], breakpoints[1:]]), idx)
+    idx = idx - (child < bounds[:, 0]) * (idx > 0)
+    idx = idx + (child >= bounds[:, 1]) * (idx < last)
+    return idx, _table_rows(breakpoints[:-1], idx)
