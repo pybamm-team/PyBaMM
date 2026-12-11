@@ -27,7 +27,7 @@ def source(left: Any, right: Any) -> Any:
 
     ``pybamm.source`` refuses every domain but ``"cell"`` and ``"current
     collector"``, although the mass matrix it assembles does not depend on the
-    domain, so a model with 3D finite-element domains of its own cannot use it.
+    domain, so a model with 3D domains of its own cannot use it.
     Retire this once ``pybamm.source`` accepts any domain whose spatial method
     provides a mass matrix.
     """

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable
 
 import pybamm
@@ -127,6 +128,45 @@ def _state_renames(model: pybamm.BaseModel, prefix: str, names: dict) -> dict:
     return mapping
 
 
+class ZoneMeshGenerator(pybamm.UnstructuredMeshGenerator):
+    """Hexahedral mesh of a zone's box: a fixed number of cells through its
+    thickness (``x``), and cells of a target edge length across its face.
+
+    Each in-plane axis gets ``max(1, ceil(length / h))`` equal cells, so the mesh
+    follows the box's dimensions, which are only known once parameters are set.
+
+    Parameters
+    ----------
+    h : float
+        Target in-plane cell edge length [m].
+    through_thickness : int, optional
+        Cells through the zone's thickness. Default is 1.
+    """
+
+    def __init__(self, h: float, through_thickness: int = 1) -> None:
+        super().__init__(element_type="hexahedron")
+        self.h = h
+        self.through_thickness = through_thickness
+
+    def __call__(self, lims: dict, npts: dict) -> pybamm.UnstructuredSubMesh:
+        spatial_vars, spatial_lims = self._parse_lims(lims)
+        npts = {
+            var.name: max(1, math.ceil((lim["max"] - lim["min"]) / self.h))
+            for var, lim in zip(spatial_vars, spatial_lims, strict=True)
+        }
+        npts[spatial_vars[0].name] = self.through_thickness
+        return super().__call__(lims, npts)
+
+    def __repr__(self) -> str:
+        return (
+            f"ZoneMeshGenerator(h={self.h}, through_thickness={self.through_thickness})"
+        )
+
+    def generator_params(self) -> dict:
+        """The constructor arguments that rebuild this generator."""
+        return {"h": self.h, "through_thickness": self.through_thickness}
+
+
 class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
     """SPM zones through a pouch cell stack, each with its own 3D temperature.
 
@@ -148,8 +188,9 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
     connection : str, optional
         How the zones are connected, ``"parallel"`` or ``"series"``.
     mesh_h : float, optional
-        Target element size of each zone's mesh, as for
-        :class:`pybamm.ScikitFemGenerator3D`.
+        Target in-plane cell edge length of each zone's hexahedral mesh, in
+        metres: the zone's width and height each get ``ceil(length / mesh_h)``
+        cells. Its thickness gets :attr:`MESH_CELLS_THROUGH_ZONE`.
     options : dict, optional
         Model options, passed to every zone. ``"cell geometry"`` defaults to,
         and must be, ``"pouch"``; ``"thermal"`` must be ``"lumped"`` and
@@ -193,6 +234,9 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
     DEFAULT_CONTACT_RESISTANCE = 0.0
     #: Supplied for any face heat transfer coefficient a parameter set lacks.
     DEFAULT_FACE_HEAT_TRANSFER_COEFFICIENT = 10.0
+    #: Cells through each zone's thickness. A boundary value is its cell's, so
+    #: with one cell a zone's faces miss the drop across its own half-thickness.
+    MESH_CELLS_THROUGH_ZONE = 4
     #: The reference for each zone's electrochemistry.
     ELECTROCHEMISTRY_CITATION = "Marquis2019"
 
@@ -492,10 +536,31 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
         self._outer_face_temperatures = {}
         for i, T in enumerate(self.thermal_variables):
             _, y, z = self._layer_spatial_vars[i]
-            T_amb = param.T_amb(y, z, pybamm.t)
+            # Ambient on each face's plane; boundary_value reads it at cell centroids.
+            on_face = {
+                "y_min": (0, z),
+                "y_max": (param.L_y, z),
+                "z_min": (y, 0),
+                "z_max": (y, param.L_z),
+            }
+            # Half the width of the cells beside an edge face, as ZoneMeshGenerator
+            # sizes them; its boundary value sits that far inside the face.
+            half_y = param.L_y / (2 * pybamm.Ceiling(param.L_y / self.mesh_h))
+            half_z = param.L_z / (2 * pybamm.Ceiling(param.L_z / self.mesh_h))
+            half_cell = {
+                "y_min": half_y,
+                "y_max": half_y,
+                "z_min": half_z,
+                "z_max": half_z,
+            }
             faces = {}
             for face, coefficient in heat_transfer.items():
-                surface = pybamm.boundary_value(T, face)
+                surface = self._face_average(T, face)
+                conductivity = self._face_average(
+                    self.per_unit_cell(param.lambda_eff(T)), face
+                )
+                T_amb = param.T_amb(*on_face.get(face, (y, z)), pybamm.t)
+                ambient = pybamm.boundary_value(T_amb, face)
                 facing, step = neighbours.get(face, (None, 0))
                 if step and 0 <= i + step < self.num_subdivisions:
                     j = i + step
@@ -505,25 +570,37 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
                         self.zone_series_resistance(T_mean) + contact_resistance
                     )
                     inflow = (
-                        pybamm.boundary_value(neighbour, facing) - surface
+                        self._face_average(neighbour, facing) - surface
                     ) / resistance
                 elif step:
                     # An outer big face: half a zone of conduction, then the air.
                     half_zone = self.zone_series_resistance(self.layers[i]["T_av"]) / 2
                     inflow = (
-                        coefficient * (T_amb - surface) / (1 + coefficient * half_zone)
+                        coefficient
+                        * (ambient - surface)
+                        / (1 + coefficient * half_zone)
                     )
                     T_amb_centre = param.T_amb(param.L_y / 2, param.L_z / 2, pybamm.t)
                     self._outer_face_temperatures[face] = (
                         surface + coefficient * half_zone * T_amb_centre
                     ) / (1 + coefficient * half_zone)
                 else:
-                    inflow = coefficient * (T_amb - surface)
-                conductivity = pybamm.boundary_value(
-                    self.per_unit_cell(param.lambda_eff(T)), face
-                )
+                    # An edge face: half a cell of conduction, then the air.
+                    inflow = (
+                        coefficient
+                        * (ambient - surface)
+                        / (1 + coefficient * half_cell[face] / conductivity)
+                    )
                 faces[face] = (inflow / conductivity, "Neumann")
             self.boundary_conditions[T] = faces
+
+    @staticmethod
+    def _face_average(symbol: pybamm.Symbol, face: str) -> pybamm.Symbol:
+        """The area-weighted mean of ``symbol`` over one face of its domain."""
+        area = pybamm.BoundaryIntegral(
+            pybamm.PrimaryBroadcast(1.0, symbol.domain), face
+        )
+        return pybamm.BoundaryIntegral(symbol, face) / area
 
     def _set_variables(self) -> None:
         current = self.param.current_with_time
@@ -625,8 +702,8 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
         if self.num_subdivisions % 2:
             return self.layers[middle]["T_av"]
         return (
-            pybamm.boundary_value(self.thermal_variables[middle - 1], "x_max")
-            + pybamm.boundary_value(self.thermal_variables[middle], "x_min")
+            self._face_average(self.thermal_variables[middle - 1], "x_max")
+            + self._face_average(self.thermal_variables[middle], "x_min")
         ) / 2
 
     def _set_voltage_events(self) -> None:
@@ -714,8 +791,8 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
     def default_submesh_types(self) -> dict:
         submeshes = super().default_submesh_types
         for i in range(self.num_subdivisions):
-            submeshes[self._layer_domain(i)] = pybamm.ScikitFemGenerator3D(
-                geom_type="pouch", h=self.mesh_h
+            submeshes[self._layer_domain(i)] = ZoneMeshGenerator(
+                self.mesh_h, self.MESH_CELLS_THROUGH_ZONE
             )
         return submeshes
 
@@ -723,10 +800,10 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
     def default_spatial_methods(self) -> dict:
         methods = super().default_spatial_methods
         for i in range(self.num_subdivisions):
-            methods[self._layer_domain(i)] = pybamm.ScikitFiniteElement3D()
+            methods[self._layer_domain(i)] = pybamm.FiniteVolumeUnstructured()
         return methods
 
     @property
     def default_var_pts(self) -> dict:
-        # The 3D generator meshes from the geometry and `mesh_h`, not from var_pts.
+        # Each zone's mesh is sized from its geometry and `mesh_h`, not var_pts.
         return {**super().default_var_pts, "x": None, "y": None, "z": None}

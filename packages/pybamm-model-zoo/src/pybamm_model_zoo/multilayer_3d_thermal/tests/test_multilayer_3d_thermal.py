@@ -18,7 +18,7 @@ from pybamm_model_zoo.multilayer_3d_thermal import (
     MultiLayer3DThermalSPM,
     MultiLayer3DThermalSPMe,
 )
-from pybamm_model_zoo.multilayer_3d_thermal.model import FACES
+from pybamm_model_zoo.multilayer_3d_thermal.model import FACES, ZoneMeshGenerator
 
 MODELS = [MultiLayer3DThermalSPM, MultiLayer3DThermalSPMe, MultiLayer3DThermalDFN]
 BOX_FACES = {"x_min", "x_max", "y_min", "y_max", "z_min", "z_max"}
@@ -165,12 +165,26 @@ class TestConstruction:
         model = MultiLayer3DThermalSPM(num_physical_layers=2, mesh_h=0.05)
         for i in range(2):
             generator = model.default_submesh_types[f"cell layer {i}"]
-            assert isinstance(generator, pybamm.ScikitFemGenerator3D)
-            assert generator.gen_params["h"] == 0.05
+            assert isinstance(generator, ZoneMeshGenerator)
+            assert generator.h == 0.05
             assert isinstance(
                 model.default_spatial_methods[f"cell layer {i}"],
-                pybamm.ScikitFiniteElement3D,
+                pybamm.FiniteVolumeUnstructured,
             )
+
+    def test_mesh_h_sets_the_cells_along_each_axis(self):
+        """``ceil(length / h)`` hexahedra along each axis, and at least one."""
+        x, y, z = (
+            pybamm.SpatialVariable(axis, domain="cell layer 0") for axis in "xyz"
+        )
+        lims = {
+            x: {"min": 0.0, "max": 1e-4},
+            y: {"min": 0.0, "max": 0.207},
+            z: {"min": 0.0, "max": 0.137},
+        }
+        submesh = ZoneMeshGenerator(0.05)(lims, {})
+        assert submesh.npts == 1 * 5 * 3
+        np.testing.assert_allclose(submesh.cell_volumes.sum(), 1e-4 * 0.207 * 0.137)
 
     def test_every_face_carries_a_heat_flux(self):
         model = MultiLayer3DThermalSPM(num_physical_layers=3)
@@ -611,6 +625,62 @@ class TestPhysics:
         np.testing.assert_allclose(
             solution["Surface temperature [K]"](600), (left + right) / 2, rtol=1e-12
         )
+
+    def test_an_ambient_varying_along_a_face_cools_it_unevenly(self):
+        """Cooled on one edge face only, under an ambient that rises with z, each
+        zone is warmer near the top of that face than near its bottom."""
+        model = MultiLayer3DThermalSPM(2)
+        parameter_values = cooled(model, h=0.0, Front=200.0)
+        height = parameter_values["Electrode height [m]"]
+        parameter_values["Ambient temperature [K]"] = lambda y, z, t: (
+            298.15 + 20.0 * (z / height - 0.5)
+        )
+        parameter_values["Initial temperature [K]"] = 298.15
+        solution = solve(model, parameter_values, 600)
+        temperature = solution["Layer 0 temperature [K]"]
+        x = np.unique(temperature.mesh.cell_centroids[:, 0].round(12))[0]
+        y = np.unique(temperature.mesh.cell_centroids[:, 1].round(12))[0]
+        z = np.unique(temperature.mesh.cell_centroids[:, 2].round(12))
+        bottom = temperature(t=600, x=x, y=y, z=z[0])
+        top = temperature(t=600, x=x, y=y, z=z[-1])
+        assert top - bottom > 0.1, (bottom, top)
+
+    def test_edge_cooling_holds_on_the_default_mesh(self):
+        """Strongly cooled through one edge face, the default in-plane mesh
+        exchanges the heat a finer one does, to within a few percent."""
+        rises = []
+        for mesh_h in (0.1, 0.025):
+            model = MultiLayer3DThermalSPM(2, mesh_h=mesh_h)
+            parameter_values = cooled(model, h=0.0, Front=200.0)
+            parameter_values.update(
+                {
+                    "Current function [A]": 0.0,
+                    "Ambient temperature [K]": 313.15,
+                    "Initial temperature [K]": 298.15,
+                }
+            )
+            solution = solve(model, parameter_values, 600)
+            rises.append(solution["Stack-averaged temperature [K]"](600) - 298.15)
+        np.testing.assert_allclose(rises[0], rises[1], rtol=0.025)
+
+    def test_the_ambient_is_taken_on_the_cooled_face(self):
+        """An ambient varying normal to the one cooled face acts as its value
+        on that face, not at the centres of the cells beside it."""
+        model = MultiLayer3DThermalSPM(2)
+        width = model.default_parameter_values["Electrode width [m]"]
+
+        def falling_towards_front(y, z, t):
+            return 298.15 - 30.0 * (y / width - 0.5)
+
+        averages = []
+        for ambient in (falling_towards_front, 283.15):
+            parameter_values = cooled(model, h=0.0, Front=200.0)
+            parameter_values["Ambient temperature [K]"] = ambient
+            parameter_values["Initial temperature [K]"] = 298.15
+            solution = solve(model, parameter_values, 600)
+            averages.append(solution["Stack-averaged temperature [K]"](600))
+        assert averages[1] < 298.15 - 0.1
+        np.testing.assert_allclose(averages[0], averages[1], rtol=1e-9)
 
     @pytest.mark.parametrize(
         "model_class", [MultiLayer3DThermalSPMe, MultiLayer3DThermalDFN]
