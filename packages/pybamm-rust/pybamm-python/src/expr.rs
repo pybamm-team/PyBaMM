@@ -21,6 +21,7 @@ use pybamm_core::{
 };
 
 use crate::arrays::{IndexVector, RealVector};
+use crate::compiled_function::CompileRequest;
 use crate::dag_view::{DagView, parse_stage};
 use crate::errors::{BindingResult, InvalidInputError, poisoned};
 
@@ -838,7 +839,12 @@ impl ExprGraph {
         n_states: Option<usize>,
     ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let node_id = expr.node_id_in(&slf)?;
-        crate::compiled_function::CompiledFunction::build(py, slf, node_id, name, n_states, None)
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: None,
+        };
+        crate::compiled_function::CompiledFunction::build(py, slf, node_id, request)
     }
 
     /// Compile a named set of outputs into one shared tape as a `CompiledFunction`.
@@ -863,9 +869,12 @@ impl ExprGraph {
                 InvalidInputError::new_err("compile_outputs requires at least one output").into(),
             );
         }
-        crate::compiled_function::CompiledFunction::build_outputs(
-            py, slf, names, ids, name, n_states,
-        )
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: None,
+        };
+        crate::compiled_function::CompiledFunction::build_outputs(py, slf, names, ids, request)
     }
 
     /// Write the graph `expr` reaches to `path` as a serialized `DagSnapshot`.

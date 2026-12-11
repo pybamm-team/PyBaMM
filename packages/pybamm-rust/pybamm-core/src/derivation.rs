@@ -58,6 +58,35 @@ impl ValidatedRoots {
         }))
     }
 
+    /// The roots joined, in order, into one `Concat` root of the copy.
+    ///
+    /// # Errors
+    /// If the joined width is past the tape's `u32` index range.
+    pub fn concatenated(self) -> Result<Self, GraphError> {
+        let Self {
+            mut arena,
+            roots,
+            output_lens,
+            reads,
+        } = self;
+        let width = output_lens
+            .iter()
+            .try_fold(0_usize, |sum, &len| sum.checked_add(len))
+            .filter(|&width| u32::try_from(width).is_ok())
+            .ok_or_else(|| {
+                GraphError::Invalid(
+                    "the roots' joined width is past the tape's u32 index range".to_owned(),
+                )
+            })?;
+        let root = arena.alloc(Node::Concat(roots));
+        Ok(Self {
+            arena,
+            roots: vec![root],
+            output_lens: vec![width],
+            reads: vec![union_of(&reads)],
+        })
+    }
+
     /// The width of root `index`: the rows its tape writes.
     #[inline]
     pub fn output_len(&self, index: usize) -> usize {
@@ -402,6 +431,61 @@ mod tests {
             .expect("valid families");
         let copied = families.map(|family| (family.arena.len(), family.output_lens));
         assert_eq!(copied, [(2, vec![2]), (0, vec![]), (4, vec![2, 1])]);
+    }
+
+    #[test]
+    fn concatenated_roots_match_a_concat_validated_in_place() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let input = arena.alloc(Node::InputParameter {
+            name: "k".to_owned(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let scaled = arena.alloc(Node::Mul(input, y));
+        let dot = arena.alloc(Node::StateVectorDot { start: 1, end: 3 });
+        let roots = [scaled, dot, y];
+
+        let joined = ValidatedRoots::new(&arena, &roots)
+            .expect("valid roots")
+            .concatenated()
+            .expect("narrow enough");
+        let concat = arena.alloc(Node::Concat(roots.to_vec()));
+        let in_place = ValidatedRoots::new(&arena, &[concat]).expect("valid concat");
+
+        assert_eq!(joined.roots.len(), 1);
+        assert_eq!(joined.output_len(0), in_place.output_len(0));
+        assert_eq!(joined.reads(0), in_place.reads(0));
+        assert_eq!(
+            format!(
+                "{:?}",
+                joined.simplify().root(0).primal().ir().instructions()
+            ),
+            format!(
+                "{:?}",
+                in_place.simplify().root(0).primal().ir().instructions()
+            )
+        );
+    }
+
+    #[test]
+    fn concatenated_refuses_a_width_past_the_tape_index_range() {
+        let half = 1_usize << 31;
+        let mut arena = Arena::new();
+        let low = arena.alloc(Node::StateVector {
+            start: 0,
+            end: half,
+        });
+        let high = arena.alloc(Node::StateVector {
+            start: 1,
+            end: half + 1,
+        });
+        let roots = ValidatedRoots::new(&arena, &[low, high]).expect("each fits");
+        assert!(matches!(
+            roots.concatenated(),
+            Err(GraphError::Invalid(message)) if message.contains("u32 index range")
+        ));
     }
 
     /// A root reads what it was built to read, though simplifying drops the read.
