@@ -80,11 +80,9 @@ class Parameter(pybamm.Symbol):
         return cls(snippet["name"])
 
 
-def _post_processor_key(post_processor):
+def _post_processor_identity(post_processor):
     """
-    The post-processor's part of a FunctionParameter's id. One that cannot be
-    hashed (e.g. a callable object that defines ``__eq__`` but not ``__hash__``)
-    is identified by the object itself, which the parameter keeps alive.
+    Return ``post_processor``, or ``(type, id)`` of it if it cannot be hashed.
     """
     try:
         hash(post_processor)
@@ -150,7 +148,7 @@ class FunctionParameter(pybamm.Symbol):
         # assign diff variable
         self.diff_variable = diff_variable
         self.post_processor = post_processor
-        self._post_processor_key = _post_processor_key(post_processor)
+        self._post_processor_key = _post_processor_identity(post_processor)
         children_list = list(inputs.values())
 
         # Turn numbers into scalars
@@ -208,7 +206,7 @@ class FunctionParameter(pybamm.Symbol):
         # key, so it is rebuilt
         post_processor = getattr(self, "post_processor", None)
         object.__setattr__(
-            self, "_post_processor_key", _post_processor_key(post_processor)
+            self, "_post_processor_key", _post_processor_identity(post_processor)
         )
 
     @staticmethod

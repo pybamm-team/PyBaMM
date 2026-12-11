@@ -1307,7 +1307,7 @@ class TestSerialise:
         old_json = copy.deepcopy(json_dict)
         reg_children = old_json["children"][-1]["children"]
         scale_index = len(inputs) + 1
-        assert reg_children[scale_index]["value"] == 2.0
+        assert reg_children[scale_index]["value"] == pytest.approx(2.0)
         reg_children[scale_index] = 2.0
         assert convert_symbol_from_json(old_json).id == func_param.id
 

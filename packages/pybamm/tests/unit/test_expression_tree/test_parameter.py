@@ -11,6 +11,16 @@ import sympy
 import pybamm
 
 
+class UnhashableScale:
+    """A picklable post-processor that defines ``__eq__`` but not ``__hash__``."""
+
+    def __eq__(self, other):
+        return isinstance(other, UnhashableScale)
+
+    def __call__(self, symbol, inputs=None):
+        return 2 * symbol
+
+
 class TestParameter:
     def test_parameter_init(self):
         a = pybamm.Parameter("a")
@@ -189,23 +199,28 @@ class TestFunctionParameter:
         restored.__setstate__(state)
         assert restored.id == func_param.id
 
+    def test_function_parameter_unhashable_key_after_unpickling(self):
+        """An unhashable post-processor is a new object once unpickled, so its key
+        is rebuilt for that object rather than kept from the pickled state."""
+        unhashable = pybamm.FunctionParameter(
+            "f", {"x": pybamm.Parameter("x0")}, post_processor=UnhashableScale()
+        )
+        restored = pickle.loads(pickle.dumps(unhashable))
+        key = (UnhashableScale, id(restored.post_processor))
+        assert restored._post_processor_key == key
+        assert restored.id != unhashable.id
+
     def test_function_parameter_unhashable_post_processor(self):
         """A post-processor that defines __eq__ but not __hash__ is compared by
         object identity: the same object gives equal ids, two instances give
         different ids, and processing still works."""
-
-        class Scale:
-            def __eq__(self, other):
-                return isinstance(other, Scale)
-
-            def __call__(self, f, inputs=None):
-                return 2 * f
-
         x0 = pybamm.Parameter("x0")
-        scale = Scale()
+        scale = UnhashableScale()
         first = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
         same = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
-        other = pybamm.FunctionParameter("f", {"x": x0}, post_processor=Scale())
+        other = pybamm.FunctionParameter(
+            "f", {"x": x0}, post_processor=UnhashableScale()
+        )
         assert first.id == same.id
         assert first.id != other.id
 
