@@ -133,6 +133,16 @@ pub fn identity_mass_matrix(n: usize) -> CsrData {
     }
 }
 
+/// `diag(1, 0)`: a differential state, then an algebraic one.
+pub fn differential_then_algebraic_mass() -> CsrData {
+    CsrData {
+        indptr: vec![0, 1, 1],
+        indices: vec![0],
+        data: vec![1.0],
+        shape: Shape::matrix(2, 2),
+    }
+}
+
 /// A mass matrix with no entries, so every state is algebraic.
 pub fn all_algebraic_mass_matrix(n: usize) -> CsrData {
     CsrData {

@@ -31,6 +31,22 @@ class TestCasadiSolver:
         with pytest.raises(ValueError, match=r"invalid mode"):
             pybamm.CasadiSolver(mode="bad mode")
 
+    def test_rust_model_is_converted_to_casadi(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: 0.1 * var}
+        model.initial_conditions = {var: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+
+        t_eval = np.linspace(0, 1, 10)
+        solution = pybamm.CasadiSolver(rtol=1e-8, atol=1e-8).solve(model, t_eval)
+
+        assert model.convert_to_format == "casadi"
+        np.testing.assert_allclose(
+            solution.y.full()[0], np.exp(0.1 * t_eval), rtol=1e-6, atol=1e-8
+        )
+
     def test_model_solver(self):
         # Create model
         model = pybamm.BaseModel()
@@ -203,10 +219,10 @@ class TestCasadiSolver:
         )
 
         # the integrator failure message carries a hint for DAE models solved
-        # without algebraic IC perturbation
+        # without algebraic IC perturbation; the hint follows any IDAS failure
         with pytest.raises(
             pybamm.SolverError,
-            match=r"(?s)IDA_CONV_FAIL.*perturb_algebraic_initial_conditions",
+            match=r"(?s)IDASolve returned.*perturb_algebraic_initial_conditions",
         ):
             sim.solve()
 
@@ -387,7 +403,7 @@ class TestCasadiSolver:
         )
 
         # Step again (return 5 points)
-        step_sol_2 = solver.step(step_sol, model, dt, npts=5)
+        step_sol_2 = solver.step(step_sol, model, dt, t_eval=np.linspace(0, dt, 5))
         np.testing.assert_array_equal(
             step_sol_2.t, np.array([0, 1, np.nextafter(1, np.inf), 1.25, 1.5, 1.75, 2])
         )
@@ -421,14 +437,18 @@ class TestCasadiSolver:
 
         # Step with an input
         dt = 0.1
-        step_sol = solver.step(None, model, dt, npts=5, inputs={"a": 0.1})
+        step_sol = solver.step(
+            None, model, dt, t_eval=np.linspace(0, dt, 5), inputs={"a": 0.1}
+        )
         np.testing.assert_array_equal(step_sol.t, np.linspace(0, dt, 5))
         np.testing.assert_allclose(
             step_sol.all_ys[0].full()[0], np.exp(0.1 * step_sol.t)
         )
 
         # Step again with different inputs
-        step_sol_2 = solver.step(step_sol, model, dt, npts=5, inputs={"a": -1})
+        step_sol_2 = solver.step(
+            step_sol, model, dt, t_eval=np.linspace(0, dt, 5), inputs={"a": -1}
+        )
         np.testing.assert_allclose(
             step_sol_2.t,
             np.array([0, 0.025, 0.05, 0.075, 0.1, 0.1 + 1e-9, 0.125, 0.15, 0.175, 0.2]),
@@ -470,7 +490,9 @@ class TestCasadiSolver:
         end_time = 5
         step_solution = None
         while time < end_time:
-            step_solution = step_solver.step(step_solution, model, dt=dt, npts=10)
+            step_solution = step_solver.step(
+                step_solution, model, dt=dt, t_eval=np.linspace(0, dt, 10)
+            )
             time += dt
         np.testing.assert_array_less(
             concatenated_states(step_solution.all_ys).full()[0, :-1], 1.5
@@ -710,7 +732,9 @@ class TestCasadiSolver:
         end_time = 3
         step_solution = None
         while time < end_time:
-            step_solution = step_solver.step(step_solution, model, dt=dt, npts=10)
+            step_solution = step_solver.step(
+                step_solution, model, dt=dt, t_eval=np.linspace(0, dt, 10)
+            )
             time += dt
         np.testing.assert_array_less(
             concatenated_states(step_solution.all_ys)[0, :-1], 0.55

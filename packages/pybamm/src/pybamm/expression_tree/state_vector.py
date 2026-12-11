@@ -90,7 +90,7 @@ class StateVectorBase(pybamm.Symbol):
                 "The 'evaluation_array' argument of StateVector is deprecated and "
                 "ignored; the entries read are given by the y_slices.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
         if name is None:
             if y_slices[0].start is None:
@@ -196,17 +196,6 @@ class StateVectorBase(pybamm.Symbol):
             state["_index_ranges"] = self._merge_slices(state["_y_slices"])
         super().__setstate__(state)
 
-    def set_evaluation_array(self, y_slices, evaluation_array):
-        """Set the slices to read (deprecated); ``evaluation_array`` is ignored."""
-        pybamm.expression_tree.symbol._warn_mutation(
-            "set_evaluation_array",
-            "Construct a new StateVector with the desired slices.",
-        )
-        object.__setattr__(self, "_y_slices", tuple(y_slices))
-        object.__setattr__(self, "_first_point", y_slices[0].start)
-        object.__setattr__(self, "_last_point", y_slices[-1].stop)
-        object.__setattr__(self, "_index_ranges", self._merge_slices(y_slices))
-
     def _jac_diff_vector(self, variable: pybamm.StateVectorBase):
         """
         Differentiate a slice of a StateVector of size m with respect to another slice
@@ -278,7 +267,7 @@ class StateVectorBase(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             *self.y_slices,
             name=self.name,
@@ -392,8 +381,16 @@ class StateVector(StateVectorBase):
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         if y is None:
-            raise ValueError("Must provide a 'y' for converting state vectors")
+            raise pybamm.ModelError("Must provide a 'y' for converting state vectors")
         return casadi.vertcat(*[y[y_slice] for y_slice in self.y_slices])
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        exprs = [graph.state_vector(s.start, s.stop) for s in self._y_slices]
+        if len(exprs) == 1:
+            return exprs[0]
+        return graph.concat(exprs)
 
     def _jac(self, variable: pybamm.StateVector | pybamm.StateVectorDot):
         if isinstance(variable, pybamm.StateVector):
@@ -477,11 +474,19 @@ class StateVectorDot(StateVectorBase):
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         if y_dot is None:
-            raise ValueError(
+            raise pybamm.ModelError(
                 "Must provide a 'y_dot' for converting state vectors differentiated "
                 "in time, e.g. by `symbol.diff(pybamm.t)`"
             )
         return casadi.vertcat(*[y_dot[y_slice] for y_slice in self.y_slices])
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        exprs = [graph.state_vector_dot(s.start, s.stop) for s in self._y_slices]
+        if len(exprs) == 1:
+            return exprs[0]
+        return graph.concat(exprs)
 
     def _jac(self, variable: pybamm.StateVector | pybamm.StateVectorDot):
         if isinstance(variable, pybamm.StateVectorDot):

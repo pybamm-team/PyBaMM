@@ -17,7 +17,7 @@ use crate::row_extract::extract_scalar_rows;
 use crate::simplify::{dce, simplify_pipeline};
 use crate::sparsity::{CsrPattern, detect_sparsity_per_output, transpose};
 use crate::tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states, tangent_wrt_subset};
-use crate::tangent_batch::{self, LanePlan, MAX_LANES};
+use crate::tangent_batch::{self, LanePlan, MAX_LANES, Seeding};
 
 /// `differentiate`'s graph of `dag`, built over only the nodes its root reaches.
 ///
@@ -52,6 +52,15 @@ impl From<&CsrPattern> for CscPattern {
             colptr,
             rowind: entries.iter().map(|&(row, _)| row).collect(),
         }
+    }
+}
+
+/// Reinterpret the pattern as faer's symbolic sparsity.
+#[cfg(feature = "diffsol")]
+impl From<&CscPattern> for faer::sparse::SymbolicSparseColMat<usize> {
+    fn from(csc: &CscPattern) -> Self {
+        let (col_ptrs, row_indices) = (csc.colptr.clone(), csc.rowind.clone());
+        Self::new_checked(csc.nrows, csc.ncols, col_ptrs, None, row_indices)
     }
 }
 
@@ -189,7 +198,7 @@ impl AdjointDenseRows {
     ) {
         self.tape.eval_forward(scratch, t, y, y_dot, inputs);
         for (row, targets) in scatter.iter().enumerate() {
-            self.tape.assemble_row(scratch, bar, grad, row);
+            self.tape.assemble_row(scratch, inputs, bar, grad, row);
             for &(col, slot) in targets {
                 out[slot] = grad[col];
             }
@@ -507,8 +516,8 @@ impl JacobianData {
         } else {
             Arc::new(SplitCompiledExpr::compile(tangent.as_ref()))
         };
-        let assembly_lanes = LanePlan::new(&assembly_jvp_expr);
-        let action_lanes = LanePlan::new(&jvp_expr);
+        let assembly_lanes = LanePlan::new(&assembly_jvp_expr, Seeding::Sparse);
+        let action_lanes = LanePlan::new(&jvp_expr, Seeding::DenseStates);
         Self {
             jvp_expr,
             assembly_jvp_expr,
@@ -1577,6 +1586,19 @@ pub(crate) mod tests {
         assert_eq!(plans(&arena, root, 2000), (3, 4, MAX_LANES));
     }
 
+    #[test]
+    fn a_cheap_action_walks_scalar_rather_than_transpose_its_directions() {
+        // A scaled 60-state field: its walk alone batches, but not once it pays for its seeds
+        let n = 60;
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: n });
+        let scale = arena.alloc(Node::Scalar(1.5));
+        let root = arena.alloc(Node::Mul(scale, y));
+        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n, n);
+        assert!(LanePlan::new(&jac.jvp_expr, Seeding::Sparse).widest() > 1);
+        assert_eq!(jac.action_lanes, LanePlan::SCALAR);
+    }
+
     /// The bench fixtures' tapes batch, so real models take the lane-batched sweep.
     #[cfg(feature = "serialize")]
     #[test]
@@ -1838,6 +1860,16 @@ pub(crate) mod tests {
         let diagonal = CscPattern::from(&pattern_from_rows(3, &[vec![0], vec![1], vec![2]]));
         assert_eq!(diagonal.colptr(), [0, 1, 2, 3]);
         assert_eq!(diagonal.rowind(), [0, 1, 2]);
+    }
+
+    #[test]
+    #[cfg(feature = "diffsol")]
+    fn the_faer_sparsity_preserves_the_pattern() {
+        let csc = CscPattern::from(&pattern_from_rows(3, &[vec![0], vec![1], vec![1, 2]]));
+        let sparsity = faer::sparse::SymbolicSparseColMat::from(&csc);
+        assert_eq!((sparsity.nrows(), sparsity.ncols()), (3, 3));
+        assert_eq!(sparsity.col_ptr(), csc.colptr());
+        assert_eq!(sparsity.row_idx(), csc.rowind());
     }
 
     #[test]

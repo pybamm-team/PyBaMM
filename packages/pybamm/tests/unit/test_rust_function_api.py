@@ -28,6 +28,16 @@ def _make_fn(name=None):
     return g, g.compile(expr, name=name)
 
 
+def _full_residual_symbol(built_model):
+    """rhs concatenated with algebraic, matching the solver's residual."""
+    if built_model.len_alg > 0:
+        return pybamm.numpy_concatenation(
+            built_model.concatenated_rhs,
+            built_model.concatenated_algebraic,
+        )
+    return built_model.concatenated_rhs
+
+
 class TestSignature:
     def test_properties(self):
         _, f = _make_fn(name="RHS")
@@ -381,6 +391,156 @@ class TestJvp:
             f.jvp(0.0, y, p, vy, vp=np.zeros(3))
 
 
+class TestInterpolantOfExprs:
+    KNOTS = (0.0, 0.1, 0.3, 0.7)
+    ORDINATES = (0.2, -1.3, 2.9, 0.05)
+    # The ordinates are registered out of knot order, with another input among them.
+    REGISTRATION_ORDER = ("v2", "scale", "v0", "v3", "v1")
+
+    def _fitted(self, n_states=1):
+        """scale * table(y), the table's ordinates the scalar inputs v0..v3."""
+        g = ExprGraph()
+        inputs = {name: g.input_parameter(name) for name in self.REGISTRATION_ORDER}
+        values = g.concat([inputs[f"v{i}"] for i in range(len(self.KNOTS))])
+        table = g.interpolant_1d_linear(self.KNOTS, values, g.state_vector(0, n_states))
+        return g.compile(g.mul(inputs["scale"], table))
+
+    def _inputs(self, scale=1.0):
+        return {"scale": scale, **{f"v{i}": v for i, v in enumerate(self.ORDINATES)}}
+
+    def test_matches_the_fixed_table_of_its_ordinates(self):
+        g = ExprGraph()
+        fixed = g.compile(
+            g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, g.state_vector(0, 5))
+        )
+        fitted = self._fitted(n_states=5)
+        # Below, on, between and past the knots.
+        y = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        np.testing.assert_array_equal(
+            fitted(0.0, y, self._inputs()), fixed(0.0, y, np.zeros(0))
+        )
+
+    def test_each_ordinate_carries_its_own_sensitivity(self):
+        fitted = self._fitted()
+        assert fitted.input_names == self.REGISTRATION_ORDER
+        # A quarter of the way along the segment between knots 1 and 2.
+        y, weight = np.array([0.15]), 0.25
+        p = fitted.pack(self._inputs(scale=2.0))
+        value = float(fitted(0.0, y, p)[0])
+        by_name = {
+            "scale": value / 2.0,
+            "v0": 0.0,
+            "v1": 2.0 * (1 - weight),
+            "v2": 2.0 * weight,
+            "v3": 0.0,
+        }
+        expected = [by_name[name] for name in fitted.input_names]
+        np.testing.assert_allclose(
+            fitted.jacobian("p")(0.0, y, p).toarray(), [expected], rtol=1e-13
+        )
+        slope = (self.ORDINATES[2] - self.ORDINATES[1]) / (
+            self.KNOTS[2] - self.KNOTS[1]
+        )
+        np.testing.assert_allclose(
+            fitted.jacobian("y")(0.0, y, p).toarray(), [[2.0 * slope]], rtol=1e-13
+        )
+
+    def test_constant_values_mix_with_inputs(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        values = [g.input_parameter("v0"), g.scalar(self.ORDINATES[1])]
+        values += [g.input_parameter(f"v{i}") for i in (2, 3)]
+        mixed = g.compile(g.interpolant_1d_linear(self.KNOTS, g.concat(values), y))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+        inputs = mixed.pack({f"v{i}": self.ORDINATES[i] for i in (0, 2, 3)})
+        # One graph registers the inputs, so the fixed table takes the same vector.
+        np.testing.assert_array_equal(
+            mixed(0.0, points, inputs), fixed(0.0, points, inputs)
+        )
+
+    def test_expression_values_match_the_fixed_table_and_differentiate(self):
+        g = ExprGraph()
+        a, b = (g.input_parameter(name) for name in "ab")
+        values = g.concat([a, g.add(a, b), g.mul(a, b), g.scalar(0.05)])
+        y = g.state_vector(0, 1)
+        table = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        p = table.pack({"a": 0.2, "b": -1.5})
+        ordinates = (0.2, 0.2 - 1.5, 0.2 * -1.5, 0.05)
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, ordinates, y))
+        # A quarter of the way along the segment between knots 1 and 2.
+        point, weight = np.array([0.15]), 0.25
+        np.testing.assert_allclose(table(0.0, point, p), fixed(0.0, point, p))
+        # a and b each move both ordinates beside the point, through a + b and a * b.
+        expected = [
+            (1 - weight) + weight * -1.5,
+            (1 - weight) + weight * 0.2,
+        ]
+        np.testing.assert_allclose(
+            table.jacobian("p")(0.0, point, p).toarray(), [expected], rtol=1e-13
+        )
+
+    def test_tables_of_each_kind_pickle_with_their_values(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        a, b = (g.input_parameter(name) for name in "ab")
+        some_fixed = [a, g.scalar(-1.3), b, g.scalar(0.05)]
+        expressions = [a, g.add(a, b), g.mul(a, b), g.scalar(0.05)]
+        constants = [g.scalar(value) for value in self.ORDINATES]
+        tables = [
+            g.interpolant_1d_linear(self.KNOTS, g.concat(values), y)
+            for values in (some_fixed, expressions, constants)
+        ]
+        fn = g.compile(g.concat(tables))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        p = fn.pack({"a": 0.2, "b": 2.9})
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+
+        out = fn(0.0, points, p)
+        # Constants alone make the fixed table of the same values.
+        np.testing.assert_array_equal(out[8:], fixed(0.0, points, p))
+        np.testing.assert_array_equal(
+            pickle.loads(pickle.dumps(fn))(0.0, points, p), out
+        )
+        restored = pickle.loads(pickle.dumps(g))
+        assert restored.n_nodes == g.n_nodes
+
+    def test_a_vector_input_is_read_as_the_values(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 4)
+        values = g.input_parameter("v", len(self.KNOTS))
+        fitted = g.compile(g.interpolant_1d_linear(self.KNOTS, values, y))
+        fixed = g.compile(g.interpolant_1d_linear(self.KNOTS, self.ORDINATES, y))
+        points = np.array([0.05, 0.1, 0.2, 0.5])
+        p = fitted.pack({"v": np.array(self.ORDINATES)})
+        np.testing.assert_allclose(
+            fitted(0.0, points, p), fixed(0.0, points, p), rtol=1e-15
+        )
+
+    def test_a_refused_value_leaves_the_graph_unchanged(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        values = g.concat([g.state_vector(0, 2), g.scalar(1.0)])
+        before = g.n_nodes
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
+            g.interpolant_1d_linear([0.0, 1.0], values, y)
+        assert g.n_nodes == before
+
+    def test_values_must_hold_one_element_per_knot(self):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        a, b = (g.input_parameter(name) for name in "ab")
+        wide = g.input_parameter("wide", 2)
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
+            g.interpolant_1d_linear([0.0, 1.0], g.concat([a, wide]), y)
+        with pytest.raises(ValueError, match=r"width 3; expected 2"):
+            g.interpolant_1d_linear([0.0, 1.0], g.concat([a, b, a]), y)
+        with pytest.raises(ValueError, match=r"width 1; expected 2"):
+            g.interpolant_1d_linear([0.0, 1.0], a, y)
+        with pytest.raises(ValueError, match=r"at least 2 knots"):
+            g.interpolant_1d_linear([0.0], g.concat([a]), y)
+
+
 class TestJacobian:
     def test_wrt_y_matches_fd(self):
         _, f = _make_fn()
@@ -459,6 +619,35 @@ class TestJacobian:
         indptr, indices = J.sparsity()
         np.testing.assert_array_equal(indptr, m2.indptr)
         np.testing.assert_array_equal(indices, m2.indices)
+
+    def test_spme_vaas_dense_row_coloring(self):
+        # The voltage row is dense; without the split, coloring needs ~65 colors.
+        model = pybamm.lithium_ion.SPMe(options={"voltage as a state": "true"})
+        model.events = []
+        sim = pybamm.Simulation(model)
+        sim.build()
+        built = sim.built_model
+        g = ExprGraph()
+        fn = g.compile(
+            _full_residual_symbol(built).to_rust(g, {}),
+            name="spme",
+            n_states=built.len_rhs_and_alg,
+        )
+        jac = fn.jacobian()
+        assert jac.n_dense_rows == 1
+        assert jac.n_colors <= 8
+
+        y0 = built.concatenated_initial_conditions.evaluate().flatten()
+        J = jac(0.0, y0, np.array([])).toarray()
+        h = 1e-7
+        for col in [0, built.len_rhs_and_alg // 2, built.len_rhs_and_alg - 1]:
+            yp, ym = y0.copy(), y0.copy()
+            yp[col] += h
+            ym[col] -= h
+            fd = (fn(0.0, yp, np.array([])) - fn(0.0, ym, np.array([]))) / (2 * h)
+            np.testing.assert_allclose(
+                J[:, col], np.asarray(fd).flatten(), rtol=1e-4, atol=1e-6
+            )
 
 
 class TestEvalTrajectory:
@@ -738,6 +927,150 @@ class TestInstructionCounts:
         assert reported(2) == reported(6)
 
 
+class TestCompiledModelBundle:
+    def _setup(self, sens_param_indices=()):
+        from pybamm.rust import CompiledModel
+
+        g = ExprGraph()
+        a = g.input_parameter("a")
+        y0 = g.state_vector(0, 1)
+        y1 = g.state_vector(1, 2)
+        rhs = g.concat([g.mul(a, y1), g.neg(y0)])
+        out = g.mul(y0, y1)
+        event = g.sub(y0, g.scalar(10.0))
+        mass = np.array([1.0, 1.0])
+        indptr = np.array([0, 1, 2], dtype=np.int64)
+        indices = np.array([0, 1], dtype=np.int64)
+        model = CompiledModel.from_expr(
+            g,
+            rhs,
+            mass,
+            indptr,
+            indices,
+            sens_param_indices=list(sens_param_indices),
+            output_exprs=[out],
+            event_exprs=[event],
+        )
+        return g, model
+
+    def _check_views(self, model, p):
+        y = np.array([1.0, 2.0])
+        np.testing.assert_array_equal(model.rhs(0.0, y, p), [6.0, -1.0])
+        np.testing.assert_array_equal(model.outputs[0](0.0, y, p), [2.0])
+        np.testing.assert_array_equal(model.events[0](0.0, y, p), [-9.0])
+        np.testing.assert_allclose(
+            model.jacobian(0.0, y, p).toarray(), [[0.0, 3.0], [-1.0, 0.0]]
+        )
+
+    def test_views_keep_the_inputs_the_model_was_compiled_with(self):
+        # A later lowering, such as Solution.observe, can register inputs on the graph.
+        g, model = self._setup()
+        g.input_parameter("late")
+        self._check_views(model, np.array([3.0]))
+        assert model.rhs.input_names == ("a",)
+        with pytest.raises(ValueError, match=r"rhs: expected 1 input values"):
+            model.rhs(0.0, np.array([1.0, 2.0]), np.array([3.0, 0.0]))
+        restored = pickle.loads(pickle.dumps(model.rhs))
+        assert restored.input_names == ("a",)
+        np.testing.assert_array_equal(
+            restored(0.0, np.array([1.0, 2.0]), np.array([3.0])), [6.0, -1.0]
+        )
+
+    def test_a_late_input_survives_a_pickle_round_trip(self):
+        g, model = self._setup(sens_param_indices=[0])
+        g.input_parameter("late")
+        restored = pickle.loads(pickle.dumps(model))
+        assert restored.n_inputs == 1
+        assert restored.n_sens_params == 1
+        assert restored.__reduce__()[1][1:] == model.__reduce__()[1][1:]
+        self._check_views(restored, np.array([3.0]))
+
+    def test_rebuild_refuses_a_node_count_that_misses_a_root_or_the_graph(self):
+        g, model = self._setup()
+        rebuild, args = model.__reduce__()
+        before, after = args[:8], args[9:]
+        with pytest.raises(ValueError, match=r"root \d+ is not among the 1 nodes"):
+            rebuild(*before, 1, *after)
+        too_many = g.n_nodes + 1
+        with pytest.raises(
+            ValueError, match=rf"n_nodes={too_many} exceeds the graph's {g.n_nodes}"
+        ):
+            rebuild(*before, too_many, *after)
+
+    def test_rhs_view(self):
+        _, model = self._setup()
+        f = model.rhs
+        y = np.array([1.0, 2.0])
+        p = np.array([3.0])
+        np.testing.assert_array_equal(f(0.0, y, p), [6.0, -1.0])
+        assert f.n_states == 2
+
+    def test_jacobian_view_is_pure_df_dy(self):
+        _, model = self._setup()
+        J = model.jacobian
+        mat = J(0.0, np.array([1.0, 2.0]), np.array([3.0]))
+        # df/dy = [[0, a], [-1, 0]] — no mass, no cj
+        np.testing.assert_allclose(mat.toarray(), [[0.0, 3.0], [-1.0, 0.0]])
+
+    def test_outputs_and_events_views(self):
+        _, model = self._setup()
+        (out_fn,) = model.outputs
+        (event_fn,) = model.events
+        y = np.array([1.0, 2.0])
+        p = np.array([3.0])
+        np.testing.assert_array_equal(out_fn(0.0, y, p), [2.0])
+        np.testing.assert_array_equal(event_fn(0.0, y, p), [-9.0])
+
+    def test_algebraic_views_none_for_ode(self):
+        _, model = self._setup()
+        assert model.algebraic_residual is None
+        assert model.algebraic_jacobian is None
+
+    def test_algebraic_jacobian_view_is_the_algebraic_block_of_df_dy(self):
+        model = pybamm.lithium_ion.DFN()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model)
+        sim.build()
+        built = sim.built_model
+        sim.solver.set_up(built, inputs=[{}])
+        rust_model = sim.solver._setup["rust_model"]
+        n_rhs, n_algebraic = built.len_rhs, rust_model.n_algebraic
+        assert n_algebraic == built.len_alg > 0
+
+        view = rust_model.algebraic_jacobian
+        assert view.shape == (n_algebraic, n_algebraic)
+        # The algebraic rows of the residual are g, so their algebraic columns are dg/dy_alg
+        y0 = built.concatenated_initial_conditions.evaluate(0, inputs={}).ravel()
+        full = rust_model.jacobian(0.0, y0, {})
+        np.testing.assert_allclose(
+            view(0.0, y0, {}).toarray(),
+            full[n_rhs:, n_rhs:].toarray(),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+    def test_views_are_cached_objects(self):
+        _, model = self._setup()
+        assert model.rhs is model.rhs
+        assert model.jacobian is model.jacobian
+        assert model.outputs[0] is model.outputs[0]
+        assert model.events[0] is model.events[0]
+
+    def test_kept_solver_surface(self):
+        _, model = self._setup()
+        assert model.n_states == 2
+        assert model.nnz >= 2
+        assert model.n_colors >= 1
+        assert repr(model.evaluator()).startswith(
+            '<capsule object "pybamm.rust.evaluator"'
+        )
+        model.csc_sparsity_pattern()
+        stats = model.jacobian_stats()
+        assert stats["n_dense_rows"] == 0
+        assert stats["dense_row_entries"] == 0
+        assert stats["dense_row_tape_instructions"] == 0
+
+
 class TestJvpTrajectory:
     def _setup(self):
         _, f = _make_fn()
@@ -937,7 +1270,9 @@ class TestExtensionModuleLocation:
 
         for name in (
             "CompiledFunction",
+            "CompiledModel",
             "ExprGraph",
+            "PreparedSolver",
         ):
             assert hasattr(pybamm.rust, name), name
 

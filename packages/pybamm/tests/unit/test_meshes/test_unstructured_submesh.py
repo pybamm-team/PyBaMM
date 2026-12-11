@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -204,6 +206,14 @@ class TestUnstructuredSubMesh:
 
         assert "my_boundary" in mesh.boundary_faces
         np.testing.assert_array_equal(mesh.boundary_faces["my_boundary"], [3, 4])
+
+    def test_axis_names(self):
+        nodes, elements = _unit_square_two_triangles()
+        assert UnstructuredSubMesh(nodes, elements).axis_names == ["x", "z"]
+        box = _hex_grid(*[np.linspace(0, 1, 2)] * 3)
+        assert UnstructuredSubMesh(*box).axis_names == ["x", "y", "z"]
+        with pytest.raises(pybamm.GeometryError, match="axis_names"):
+            UnstructuredSubMesh(nodes, elements, axis_names=["x", "y", "z"])
 
     def test_unsupported_element_raises(self):
         """2D cell with 5 verts, or 3D cell with 5 verts, should raise."""
@@ -692,6 +702,74 @@ class TestUnstructuredMeshGenerator:
 
         assert len(left_right_bnd) == len(right_left_bnd)
         assert len(left_right_bnd) > 0
+
+    @staticmethod
+    def _current_collector(tabs, n, element_type="quad"):
+        """A 2 x 1 y-z box with the given tabs."""
+        lims = {
+            pybamm.standard_spatial_vars.y: {"min": 0.0, "max": 2.0},
+            pybamm.standard_spatial_vars.z: {"min": 0.0, "max": 1.0},
+            "tabs": tabs,
+        }
+        return UnstructuredMeshGenerator(element_type=element_type)(
+            lims, {"y": n, "z": n}
+        )
+
+    @pytest.mark.parametrize("element_type", ["quad", "triangle"])
+    @pytest.mark.parametrize("n", [3, 4, 7, 20])
+    @pytest.mark.parametrize("width", [0.3, 0.01])
+    def test_tabs_have_exact_width(self, element_type, n, width):
+        tabs = {
+            "negative": {"y_centre": 0.5, "z_centre": 1.0, "width": width},
+            "positive": {"y_centre": 2.0, "z_centre": 0.4, "width": width},
+        }
+        mesh = self._current_collector(tabs, n, element_type)
+        assert mesh.axis_names == ["y", "z"]
+
+        for tag, normal, position, centre in [
+            ("negative tab", 1, 1.0, 0.5),
+            ("positive tab", 0, 2.0, 0.4),
+        ]:
+            faces = mesh.boundary_faces[tag]
+            np.testing.assert_allclose(mesh.face_areas[faces].sum(), width)
+            centroids = mesh.face_centroids[faces]
+            np.testing.assert_allclose(centroids[:, normal], position)
+            assert np.all(np.abs(centroids[:, 1 - normal] - centre) < width / 2)
+
+        # every exterior face sits in exactly one bucket
+        tagged = np.concatenate(list(mesh.boundary_faces.values()))
+        np.testing.assert_array_equal(
+            np.sort(tagged),
+            np.arange(mesh._boundary_face_start, len(mesh.face_owner)),
+        )
+
+    @pytest.mark.parametrize("z_centre", [1 - 1e-7, 1e-7])
+    def test_tab_centre_within_tolerance_of_the_edge(self, z_centre):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": z_centre, "width": 0.3}}
+        mesh = self._current_collector(tabs, 4)
+        faces = mesh.boundary_faces["negative tab"]
+        np.testing.assert_allclose(mesh.face_areas[faces].sum(), 0.3)
+        np.testing.assert_allclose(
+            mesh.face_centroids[faces, 1], round(z_centre), atol=1e-12
+        )
+
+    def test_zero_width_tab_raises(self):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": 1.0, "width": 0.0}}
+        with pytest.raises(pybamm.GeometryError, match="no boundary faces under"):
+            self._current_collector(tabs, 4)
+
+    def test_full_width_tab_replaces_its_side(self):
+        tabs = {"negative": {"y_centre": 1.0, "z_centre": 1.0, "width": 2.0}}
+        mesh = self._current_collector(tabs, 4)
+        assert "top" not in mesh.boundary_faces
+        np.testing.assert_allclose(
+            mesh.face_areas[mesh.boundary_faces["negative tab"]].sum(), 2.0
+        )
+
+    def test_tab_off_the_boundary_raises(self):
+        tabs = {"negative": {"y_centre": 0.5, "z_centre": 0.5, "width": 0.1}}
+        with pytest.raises(pybamm.GeometryError, match="negative tab centre"):
+            self._current_collector(tabs, 4)
 
 
 # ======================================================================
@@ -1496,6 +1574,13 @@ class TestMeshIntegration:
         ):
             UnstructuredSubMesh.combine([tri, quad])
 
+    def test_combine_different_axis_names_raises(self):
+        nodes, elements = _unit_square_two_triangles()
+        x_z = UnstructuredSubMesh(nodes, elements)
+        y_z = UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+        with pytest.raises(pybamm.GeometryError, match="different axis names"):
+            UnstructuredSubMesh.combine([x_z, y_z])
+
     def test_combine_disconnected_domains_raises(self):
         """A non-conforming interface must raise, not solve silently to garbage."""
         import pytest
@@ -1766,3 +1851,121 @@ class TestContainsPoints:
         np.testing.assert_array_equal(mesh.contains_points(points), [True, False])
         assert len(cache) == 2
         assert oldest_key not in cache
+
+
+class TestUnstructuredSubMeshSerialisation:
+    @staticmethod
+    def _round_trip(submesh):
+        """Encode through JSON text and decode, as a saved model would."""
+        from pybamm.expression_tree.operations.serialise_kernel import decode, encode
+
+        return decode(json.loads(json.dumps(encode(submesh))))
+
+    @staticmethod
+    def _tagged_hex_box():
+        """Hex box with box tags plus a custom tag on part of its top face."""
+        submesh = UnstructuredSubMesh(
+            *_hex_grid(
+                np.linspace(0, 1, 3), np.linspace(0, 2, 4), np.linspace(0, 3, 3)
+            ),
+            coord_sys="cartesian",
+        )
+        submesh.detect_box_boundaries()
+        top = submesh.boundary_faces["top"]
+        submesh.boundary_faces["tab_top"] = top[submesh.face_centroids[top, 1] < 1.0]
+        return submesh
+
+    def test_round_trip_reproduces_submesh(self):
+        submesh = self._tagged_hex_box()
+        loaded = self._round_trip(submesh)
+
+        assert type(loaded) is UnstructuredSubMesh
+        assert loaded.coord_sys == submesh.coord_sys
+        assert loaded.axis_names == submesh.axis_names
+        assert loaded.element_type == submesh.element_type
+        for attribute in (
+            "vertices",
+            "elements",
+            "faces",
+            "face_owner",
+            "face_neighbor",
+            "face_areas",
+            "face_normals",
+            "cell_volumes",
+            "cell_centroids",
+        ):
+            np.testing.assert_array_equal(
+                getattr(loaded, attribute), getattr(submesh, attribute)
+            )
+        assert loaded.boundary_faces.keys() == submesh.boundary_faces.keys()
+        for name, faces in submesh.boundary_faces.items():
+            np.testing.assert_array_equal(loaded.boundary_faces[name], faces)
+
+    def test_round_trip_keeps_axis_names(self):
+        submesh = UnstructuredSubMesh(
+            *_unit_square_two_triangles(), axis_names=["y", "z"]
+        )
+        assert self._round_trip(submesh).axis_names == ["y", "z"]
+
+    def test_round_trip_triangles(self):
+        submesh = UnstructuredSubMesh(*_unit_square_two_triangles())
+        submesh.detect_box_boundaries()
+        loaded = self._round_trip(submesh)
+
+        np.testing.assert_array_equal(loaded.elements, submesh.elements)
+        for name, faces in submesh.boundary_faces.items():
+            np.testing.assert_array_equal(loaded.boundary_faces[name], faces)
+
+    def test_round_trip_after_reordering_keeps_boundary_faces(self):
+        submesh = self._tagged_hex_box()
+        submesh.optimize_ordering()
+        loaded = self._round_trip(submesh)
+
+        def by_row(centroids):
+            # Whole rows, so the same coordinates on different faces cannot match
+            return centroids[np.lexsort(centroids.T[::-1])]
+
+        np.testing.assert_array_equal(loaded.elements, submesh.elements)
+        for name, faces in submesh.boundary_faces.items():
+            np.testing.assert_allclose(
+                by_row(loaded.face_centroids[loaded.boundary_faces[name]]),
+                by_row(submesh.face_centroids[faces]),
+            )
+
+    def test_interfaces_recomputed_in_mesh(self):
+        left = UnstructuredSubMesh(
+            *_hex_grid(np.linspace(0, 1, 3), np.linspace(0, 1, 3), [0, 1])
+        )
+        right = UnstructuredSubMesh(
+            *_hex_grid(np.linspace(1, 2, 4), np.linspace(0, 1, 3), [0, 1])
+        )
+        for submesh in (left, right):
+            submesh.detect_box_boundaries()
+        submesh_types = {"negative electrode": left, "separator": right}
+        expected = pybamm.Mesh({}, submesh_types, {})
+        loaded = pybamm.Mesh(
+            {}, {d: self._round_trip(m) for d, m in submesh_types.items()}, {}
+        )
+
+        for domain, other in [
+            ("negative electrode", "separator"),
+            ("separator", "negative electrode"),
+        ]:
+            expected_data = expected[domain].interface_data[other]
+            loaded_data = loaded[domain].interface_data[other]
+            assert loaded_data["other_mesh"] is loaded[other]
+            for key in (
+                "left_cells",
+                "right_cells",
+                "left_faces",
+                "right_faces",
+                "face_areas",
+                "cell_distances",
+            ):
+                np.testing.assert_array_equal(loaded_data[key], expected_data[key])
+
+    def test_unknown_boundary_face_raises(self):
+        snippet = self._tagged_hex_box().to_json()
+        snippet["boundary_faces"]["bad"] = [[0, 1, 2, 3]]
+        with pytest.raises(pybamm.GeometryError, match=r"Boundary 'bad'"):
+            UnstructuredSubMesh._from_json(snippet)

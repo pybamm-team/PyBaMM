@@ -124,7 +124,7 @@ class TestLatexify:
 
     def test_sympy_preview_resolution_fallback(self, mocker, ode_model):
         preview = mocker.patch("sympy.preview", side_effect=[RuntimeError, None])
-        with pytest.warns(UserWarning, match="output resolution to default"):
+        with pytest.warns(UserWarning, match="rendering at the default resolution"):
             ode_model.latexify("eqn.png")
         assert preview.call_count == 2
         assert "dvioptions" not in preview.call_args.kwargs
@@ -149,3 +149,36 @@ class TestLatexify:
         model = pybamm.lithium_ion.SPM(options={"lithium plating": "irreversible"})
         # Should not raise KeyError
         model.latexify()
+
+    @pytest.mark.parametrize(
+        ("z_range", "derivative", "geometry_range"),
+        [
+            ({"position": 1}, r"\frac{d}{d t} u", None),
+            ({"min": 0, "max": 1}, r"\frac{\partial}{\partial t} u", "0 < z < 1"),
+        ],
+        ids=["point domain", "domain spanning a range"],
+    )
+    def test_latexify_time_derivative(self, z_range, derivative, geometry_range):
+        class Model(pybamm.BaseModel):
+            @property
+            def default_geometry(self):
+                # The tabs have no range, so they must not name the spatial variable
+                return {
+                    "current collector": {
+                        pybamm.standard_spatial_vars.z: z_range,
+                        "tabs": {"negative": {"z_centre": 1}},
+                    }
+                }
+
+        model = Model()
+        var = pybamm.Variable("u", domain="current collector")
+        var.print_name = "u"
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        equations = str(model.latexify())
+
+        assert derivative in equations
+        if geometry_range is None:
+            assert "< z <" not in equations
+        else:
+            assert geometry_range in equations

@@ -12,7 +12,7 @@ from scipy.sparse import csr_matrix, issparse
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
-from pybamm.type_definitions import ChildSymbol, DomainsType
+from pybamm.type_definitions import DomainsType
 from pybamm.util import import_optional_dependency
 
 
@@ -51,17 +51,6 @@ class UnaryOperator(pybamm.Symbol):
     def child(self) -> pybamm.Symbol:
         return self._children[0]
 
-    @child.setter
-    def child(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "child", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[0] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
-
     def to_json(self):
         """See :meth:`pybamm.Symbol.to_json()`; extra symbol fields go in children."""
         json_dict = super().to_json()
@@ -92,7 +81,7 @@ class UnaryOperator(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         if new_children and len(new_children) > 1:
             raise ValueError(
                 f"Unary operator of type {type(self)} must have exactly one child."
@@ -128,6 +117,21 @@ class UnaryOperator(pybamm.Symbol):
             0
         ]
         return self._casadi_evaluate(converted_child)
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        (child,) = self._children_to_rust(graph, rust_symbols)
+        return self._rust_node(graph, child)
+
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
+        """Allocate this operator's node in ``graph`` over its converted child."""
+        raise NotImplementedError(
+            f"Cannot convert unary operator of type '{type(self).__name__}' "
+            f"to the Rust backend. {self._RUST_FALLBACK_HINT}"
+        )
 
     def evaluate(
         self,
@@ -197,6 +201,10 @@ class Negate(UnaryOperator):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return -child
 
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        return graph.neg(child)
+
     def _unary_new_copy(self, child, perform_simplifications: bool = True):
         """
         Creates a new copy of the operator with the child `child`.
@@ -232,6 +240,10 @@ class AbsoluteValue(UnaryOperator):
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.abs(child)
+
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        return graph.abs(child)
 
     def _casadi_evaluate(self, child):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
@@ -308,6 +320,10 @@ class Sign(UnaryOperator):
             with np.errstate(invalid="ignore"):
                 return np.sign(child)
 
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        return graph.sign(child)
+
     def _unary_new_copy(self, child, perform_simplifications: bool = True):
         """
         Creates a new copy of the operator with the child `child`.
@@ -344,6 +360,10 @@ class Floor(UnaryOperator):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.floor(child)
 
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        return graph.floor(child)
+
     def _casadi_evaluate(self, child):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.floor(child)
@@ -371,6 +391,10 @@ class Ceiling(UnaryOperator):
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.ceil(child)
+
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        return graph.ceiling(child)
 
     def _casadi_evaluate(self, child):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
@@ -464,6 +488,26 @@ class Index(UnaryOperator):
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return child[self.slice]
+
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        s = self.slice
+        if s.step is not None and s.step != 1:
+            raise NotImplementedError(
+                "Cannot convert a strided Index (step != 1) to the Rust backend. "
+                f"{self._RUST_FALLBACK_HINT}"
+            )
+        size = self.children[0].size
+        start = 0 if s.start is None else s.start
+        stop = size if s.stop is None else s.stop
+        if start < 0:
+            start += size
+        if stop < 0:
+            stop += size
+        # Clamp like numpy slicing; the Rust builder takes usize bounds
+        start = max(0, min(start, size))
+        stop = max(0, min(stop, size))
+        return graph.index(child, start, stop)
 
     def _unary_new_copy(self, child, perform_simplifications=True):
         """See :meth:`UnaryOperator._unary_new_copy()`."""
@@ -1181,6 +1225,16 @@ class DeltaFunction(SpatialOperator):
         return np.outer(child_eval, vec).reshape(-1, 1)
 
 
+def _add_superscript(latex, superscript):
+    """
+    Add a superscript to a LaTeX expression, grouping the expression first if it
+    already has a superscript, since e.g. ``a^{b}^{c}`` is invalid LaTeX.
+    """
+    if "^" in latex:
+        latex = "{" + latex + "}"
+    return latex + "^{" + superscript + "}"
+
+
 class BoundaryOperator(SpatialOperator):
     """
     A node in the expression tree which gets the boundary value of a variable on its
@@ -1278,15 +1332,15 @@ class BoundaryValue(BoundaryOperator):
             if str(child) == "1":
                 return child
             else:
-                latex_child = sympy.latex(child) + r"^{surf}"
-                return sympy.Symbol(latex_child)
+                return sympy.Symbol(_add_superscript(sympy.latex(child), "surf"))
 
         elif self.side == "positive tab":
             return child
 
         else:
-            latex_child = sympy.latex(child) + r"^{" + sympy.latex(self.side) + r"}"
-            return sympy.Symbol(latex_child)
+            return sympy.Symbol(
+                _add_superscript(sympy.latex(child), sympy.latex(self.side))
+            )
 
 
 class BoundaryMeshSize(BoundaryOperator):
@@ -1332,6 +1386,11 @@ class ExplicitTimeIntegral(UnaryOperator):
         # return result of evaluating the child, we'll only implement the sum once the model is solved (in pybamm.ProcessedVariable)
         return child
 
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        # Pass-through: the actual computation happens in ProcessedVariable
+        return child
+
     def is_constant(self):
         return False
 
@@ -1364,10 +1423,9 @@ class BoundaryGradient(BoundaryOperator):
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
-        latex_child = (
-            r"\nabla " + sympy.latex(child) + r"^{" + sympy.latex(self.side) + r"}"
+        return sympy.Symbol(
+            r"\nabla " + _add_superscript(sympy.latex(child), sympy.latex(self.side))
         )
-        return sympy.Symbol(latex_child)
 
 
 class EvaluateAt(SpatialOperator):
@@ -1655,6 +1713,10 @@ class NotConstant(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
+        return child
+
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return child
 
     def is_constant(self):

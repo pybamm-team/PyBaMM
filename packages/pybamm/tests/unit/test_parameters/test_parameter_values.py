@@ -3,9 +3,10 @@
 #
 
 
+import copy
 import os
+import pickle
 import re
-import warnings
 
 import casadi
 import numpy as np
@@ -21,6 +22,116 @@ from tests import shared
 
 
 class TestParameterValues:
+    @pytest.mark.parametrize("pair_type", [tuple, list])
+    def test_citation_metadata_pairs(self, pair_type):
+        pybamm.citations._reset()
+        metadata = ["Chen2020", pair_type(["Nyman2008", "Electrolyte transport"])]
+        original = copy.deepcopy(metadata)
+        parameters = pybamm.ParameterValues({"citations": metadata})
+        assert metadata == original
+        assert pybamm.citations._citation_tags["Chen2020"] == {"ParameterValues"}
+        assert pybamm.citations._citation_tags["Nyman2008"] == {"Electrolyte transport"}
+        parameters["citations"].append("Marquis2019")
+        assert metadata == original
+        if pair_type is list:
+            parameters["citations"][1][1] = "Changed reason"
+            assert metadata == original
+
+    @pytest.mark.parametrize("pair_type", [tuple, list])
+    @pytest.mark.parametrize(
+        "members",
+        [
+            [],
+            ["Nyman2008"],
+            ["Nyman2008", "reason", "extra"],
+            [1, "reason"],
+            ["Nyman2008", 1],
+            [None, "reason"],
+            ["Nyman2008", None],
+            [[], "reason"],
+            ["Nyman2008", {}],
+        ],
+    )
+    def test_invalid_citation_pair(self, pair_type, members):
+        with pytest.raises(ValueError, match=r"Invalid citation.*expected"):
+            pybamm.ParameterValues({"citations": [pair_type(members)]})
+
+    @pytest.mark.parametrize("citation", [None, 1, {}, {"key": "Nyman2008"}])
+    def test_invalid_citation_metadata(self, citation):
+        with pytest.raises(ValueError, match=r"Invalid citation.*expected"):
+            pybamm.ParameterValues({"citations": [citation]})
+
+    @pytest.mark.parametrize(
+        "copy_parameters", [lambda p: p.copy(), pybamm.ParameterValues]
+    )
+    def test_named_citation_reason_copy(self, copy_parameters):
+        parameters = pybamm.ParameterValues("Chen2020")
+        original = copy.deepcopy(parameters["citations"])
+        pybamm.citations._reset()
+        copied = copy_parameters(parameters)
+        copy_parameters(copied)
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+        copied["citations"].append("Marquis2019")
+        assert parameters["citations"] == original
+
+    def test_named_citation_metadata(self, monkeypatch):
+        metadata = ["Chen2020", ["Nyman2008", "Custom reason"]]
+        original = copy.deepcopy(metadata)
+        monkeypatch.setattr(
+            type(pybamm.parameter_sets),
+            "__getitem__",
+            lambda self, name: {"citations": metadata},
+        )
+        parameters = pybamm.ParameterValues("Chen2020")
+        assert metadata == original
+        pybamm.citations._reset()
+        copied = parameters.copy()
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+        assert pybamm.citations._citation_tags["Nyman2008"] == {"Custom reason"}
+        copied["citations"][1][1] = "Changed reason"
+        assert parameters["citations"][1][1] == "Custom reason"
+        assert metadata == original
+
+    def test_simulation_citation_reason(self):
+        parameters = pybamm.ParameterValues("Chen2020")
+        pybamm.citations._reset()
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=parameters,
+        )
+        simulation.build()
+        assert pybamm.citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            ["Chen2020"],
+            [("Nyman2008", "Electrolyte transport")],
+            ["Chen2020", ("Nyman2008", "Electrolyte transport")],
+        ],
+    )
+    def test_citation_reasons(self, metadata):
+        citations = pybamm.citations
+        citations._reset()
+        values = {"Some parameter [m]": 1, "citations": metadata}
+        original = metadata.copy()
+        parameters = pybamm.ParameterValues(values)
+        assert values == {"Some parameter [m]": 1, "citations": original}
+        assert parameters["citations"] == original
+        if "Chen2020" in metadata:
+            assert citations._citation_tags["Chen2020"] == {"ParameterValues"}
+        if ("Nyman2008", "Electrolyte transport") in metadata:
+            assert citations._citation_tags["Nyman2008"] == {"Electrolyte transport"}
+
+    def test_named_set_citation_reason(self):
+        citations = pybamm.citations
+        citations._reset()
+        parameters = pybamm.ParameterValues("Chen2020")
+        assert isinstance(parameters["citations"], list)
+        assert "Chen2020" in parameters["citations"]
+        assert all(isinstance(citation, str) for citation in parameters["citations"])
+        assert citations._citation_tags["Chen2020"] == {"Chen2020 parameter set"}
+
     def test_init(self):
         # from dict
         param = pybamm.ParameterValues({"a": 1})
@@ -46,33 +157,11 @@ class TestParameterValues:
         assert "'a': 1" in repr(param)
         assert param._ipython_key_completions_() == ["a"]
 
-    def test_deprecated_constants_warning(self):
-        """Test that accessing physical constants emits a warning."""
-
+    def test_physical_constants_are_not_parameters(self):
         param = pybamm.ParameterValues({"a": 1})
-        deprecated_constants = {
-            "Ideal gas constant [J.K-1.mol-1]": "pybamm.constants.R",
-            "Faraday constant [C.mol-1]": "pybamm.constants.F",
-            "Boltzmann constant [J.K-1]": "pybamm.constants.k_b",
-            "Electron charge [C]": "pybamm.constants.q_e",
-        }
-
-        for key, replacement in deprecated_constants.items():
-            # Escape regex special characters in the key
-            escaped_key = re.escape(key)
-            with pytest.raises(
-                KeyError,
-                match=f"Accessing '{escaped_key}' from ParameterValues is deprecated.*{replacement}",
-            ):
-                # Access via __getitem__
-                _ = param[key]
-
-            with pytest.warns(
-                DeprecationWarning,
-                match=f"Accessing '{escaped_key}' from ParameterValues is deprecated.*{replacement}",
-            ):
-                # Access via get
-                _ = param.get(key)
+        with pytest.raises(KeyError, match=r"Faraday constant \[C\.mol-1\]' not found"):
+            _ = param["Faraday constant [C.mol-1]"]
+        assert param.get("Faraday constant [C.mol-1]") is None
 
     def test_eq(self):
         assert pybamm.ParameterValues({"a": 1}) == pybamm.ParameterValues({"a": 1})
@@ -84,25 +173,17 @@ class TestParameterValues:
         # no conflict
         param.update({"a": 2})
         assert param["a"] == 2
-        param.update({"a": 2}, check_conflict=True)
-        assert param["a"] == 2
         # with conflict
         param.update({"a": 3})
         # via __setitem__
         param["a"] = 2
         assert param["a"] == 2
 
-        # test deprecated check_already_exists
-        with pytest.warns(
-            DeprecationWarning, match=r"check_already_exists is deprecated"
-        ):
+        # the removed check_already_exists / check_conflict arguments are rejected
+        with pytest.raises(TypeError, match=r"check_already_exists"):
             param.update({"c": 1}, check_already_exists=True)
-        assert param["c"] == 1
-
-        # test deprecated check_conflict
-        with pytest.warns(DeprecationWarning, match=r"check_conflict is deprecated"):
+        with pytest.raises(TypeError, match=r"check_conflict"):
             param.update({"c": 1}, check_conflict=True)
-        assert param["c"] == 1
 
         # update with a ParameterValues object
         new_param = pybamm.ParameterValues(param)
@@ -171,12 +252,6 @@ class TestParameterValues:
         assert "'zzzz'" in str(excinfo.value)
         assert "best matches" not in str(excinfo.value)
 
-    def test_deprecated_parameter_raises_error(self):
-        # Guard: deprecated parameter detection must work (388d1366f)
-        param = pybamm.ParameterValues("Chen2020")
-        with pytest.raises(ValueError):
-            param.update({"1 + dlnf/dlnc": 1.5})
-
     def test_set_initial_stoichiometries(self):
         param = pybamm.ParameterValues("Chen2020")
         param.set_initial_state(0.4)
@@ -194,9 +269,6 @@ class TestParameterValues:
         y_0 = param_0["Initial concentration in positive electrode [mol.m-3]"]
         y_100 = param_100["Initial concentration in positive electrode [mol.m-3]"]
         assert y == pytest.approx(y_0 - 0.4 * (y_0 - y_100))
-
-        with pytest.warns(DeprecationWarning):
-            param.set_initial_stoichiometries(0.4, None)
 
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
@@ -256,11 +328,6 @@ class TestParameterValues:
         y_100 = param_100["Initial concentration in positive electrode [mol.m-3]"]
         assert y == pytest.approx(y_0 - 0.4 * (y_0 - y_100))
 
-        with pytest.warns(DeprecationWarning):
-            param.set_initial_stoichiometry_half_cell(
-                0.4, options={"working electrode": "positive"}
-            )
-
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param[input_param]
@@ -300,9 +367,6 @@ class TestParameterValues:
         Up_100 = param_100["Initial voltage in positive electrode [V]"]
         assert Up_100 - Un_100 == pytest.approx(4.2)
 
-        with pytest.warns(DeprecationWarning):
-            param_100.set_initial_ocps("4.2 V", None, inplace=False, options=options)
-
         # check that passing inputs gives the same result
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param_100[input_param]
@@ -320,39 +384,83 @@ class TestParameterValues:
             pybamm.ParameterValues(
                 {"Negative electrode LAM constant propotional term": 1}
             )
-            # The + character in "1 + dlnf/dlnc" is appended with a backslash (\+),
-            # since + has other meanings in regex
         with pytest.raises(ValueError, match=r"Thermodynamic factor"):
             pybamm.ParameterValues({"1 + dlnf/dlnc": 1})
 
-    def test_deprecated_electrode_diffusivity_migration(self):
-        # the deprecated name populates the current name (and, for backward
-        # compatibility, is itself kept) with a deprecation warning
-        with pytest.warns(DeprecationWarning, match=r"renamed"):
-            param = pybamm.ParameterValues(
-                {"Negative electrode diffusivity [m2.s-1]": 3.3e-14}
-            )
-        assert param["Negative electrode diffusivity [m2.s-1]"] == 3.3e-14
-        assert param["Negative particle diffusivity [m2.s-1]"] == 3.3e-14
+    @pytest.mark.parametrize(
+        ("old_name", "new_name"),
+        [
+            (
+                "Negative electrode diffusivity [m2.s-1]",
+                "Negative particle diffusivity [m2.s-1]",
+            ),
+            ("Q_p_2", "Positive electrode host site occupancy capacity (2) [A.h]"),
+            (
+                "X_n_d_3",
+                "Negative electrode host site occupancy fraction (delithiation) (3)",
+            ),
+        ],
+    )
+    def test_renamed_parameter_is_rejected_next_to_its_new_name(
+        self, old_name, new_name
+    ):
+        match = rf"renamed to '{re.escape(new_name)}'; keep only"
+        for existing, written in [(new_name, old_name), (old_name, new_name)]:
+            param = pybamm.ParameterValues({existing: 1.0})
+            with pytest.raises(ValueError, match=match):
+                param.update({written: 2.0})
+            with pytest.raises(ValueError, match=match):
+                param[written] = 2.0
+            assert param[existing] == pytest.approx(1.0)
+            assert written not in param
 
-        # supplying only the current name is untouched and warning-free
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            param = pybamm.ParameterValues(
-                {"Negative particle diffusivity [m2.s-1]": 1e-17}
-            )
-        assert param["Negative particle diffusivity [m2.s-1]"] == 1e-17
+        with pytest.raises(ValueError, match=match):
+            pybamm.ParameterValues({old_name: 2.0, new_name: 1.0})
 
-        # when both names are present the current name wins (regression: the
-        # deprecated alias used to silently clobber it) and a conflict is warned
-        with pytest.warns(UserWarning, match=r"Both the deprecated"):
-            param = pybamm.ParameterValues(
-                {
-                    "Negative electrode diffusivity [m2.s-1]": 3.3e-14,
-                    "Negative particle diffusivity [m2.s-1]": 1e-17,
-                }
-            )
-        assert param["Negative particle diffusivity [m2.s-1]"] == 1e-17
+    def test_renamed_parameter_alone_is_an_ordinary_key(self):
+        # not aliased to the new name, and custom names like "a_n_1" stay usable
+        param = pybamm.ParameterValues(
+            {"Negative electrode diffusivity [m2.s-1]": 3.3e-14, "a_n_1": 1}
+        )
+        assert "Negative particle diffusivity [m2.s-1]" not in param
+        assert param["a_n_1"] == 1
+        param["Negative electrode diffusivity [m2.s-1]"] = 1e-14
+        # "Q_p_2" was only ever renamed to the name with units
+        param["Q_p_2"] = 1.0
+        param["Positive electrode host site occupancy capacity (2)"] = 2.0
+
+    def _legacy_parameter_values(self):
+        # Older releases stored a renamed parameter under both names
+        param = pybamm.ParameterValues(
+            {
+                "Negative particle diffusivity [m2.s-1]": 3.3e-14,
+                "Positive electrode host site occupancy fraction (1)": 0.5,
+            }
+        )
+        param.store["Negative electrode diffusivity [m2.s-1]"] = 3.3e-14
+        param.store["X_p_1"] = 0.5
+        return param
+
+    def _assert_old_names_dropped(self, param):
+        assert "Negative electrode diffusivity [m2.s-1]" not in param
+        assert "X_p_1" not in param
+        assert param["Negative particle diffusivity [m2.s-1]"] == pytest.approx(3.3e-14)
+        assert param[
+            "Positive electrode host site occupancy fraction (1)"
+        ] == pytest.approx(0.5)
+        param.copy()
+
+    def test_legacy_json_with_both_names_loads(self, tmp_path):
+        legacy = self._legacy_parameter_values()
+        self._assert_old_names_dropped(ParameterValues.from_json(legacy.to_json()))
+
+        filename = tmp_path / "parameters.json"
+        pybamm.Serialise.save_parameters(dict(legacy.items()), str(filename))
+        self._assert_old_names_dropped(pybamm.Serialise.load_parameters(filename))
+
+    def test_legacy_pickle_with_both_names_loads(self):
+        legacy = self._legacy_parameter_values()
+        self._assert_old_names_dropped(pickle.loads(pickle.dumps(legacy)))
 
     def test_process_symbol(self):
         parameter_values = pybamm.ParameterValues({"a": 4, "b": 2, "c": 3})
@@ -1187,19 +1295,6 @@ class TestParameterValues:
         with pytest.raises(ValueError):
             parameter_values.evaluate(y)
 
-    def test_exchange_current_density_plating(self):
-        parameter_values = pybamm.ParameterValues(
-            {"Exchange-current density for plating [A.m-2]": 1}
-        )
-        param = pybamm.Parameter(
-            "Exchange-current density for lithium metal electrode [A.m-2]"
-        )
-        with pytest.raises(
-            KeyError,
-            match=r"referring to the reaction at the surface of a lithium metal electrode",
-        ):
-            parameter_values.evaluate(param)
-
     def test_contains_method(self):
         """Test for __contains__ method to check the functionality of 'in' keyword"""
         parameter_values = ParameterValues(
@@ -1646,6 +1741,70 @@ class TestParameterValues:
 
         # This would require a key to appear in both processed and untouched scalars
         # which shouldn't happen in normal operation
+
+    def test_environment_thermal_resistance_is_mapped(self):
+        options = {"thermal": "lumped", "surface temperature": "lumped"}
+        old_values = pybamm.ParameterValues("Chen2020")
+        old_values.update(
+            {
+                "Casing heat capacity [J.K-1]": 30,
+                "Environment thermal resistance [K.W-1]": 10,
+            }
+        )
+        h = old_values["Total heat transfer coefficient [W.m-2.K-1]"]
+        area = old_values["Cell cooling surface area [m2]"]
+        new_values = pybamm.ParameterValues("Chen2020")
+        new_values.update(
+            {
+                "Casing heat capacity [J.K-1]": 30,
+                "Core-to-surface thermal resistance [K.W-1]": 1 / (h * area),
+                "Total heat transfer coefficient [W.m-2.K-1]": 1 / (10 * area),
+            }
+        )
+
+        with pytest.warns(DeprecationWarning, match=r"Environment thermal resistance"):
+            sol_old = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(options), parameter_values=old_values
+            ).solve([0, 600])
+        sol_new = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(options), parameter_values=new_values
+        ).solve([0, 600])
+
+        t = np.linspace(0, 600, 20)
+        for name in ["Volume-averaged cell temperature [K]", "Surface temperature [K]"]:
+            np.testing.assert_allclose(
+                sol_old[name](t), sol_new[name](t), rtol=1e-8, atol=1e-10
+            )
+        # The caller's parameter values are left untouched
+        assert old_values["Total heat transfer coefficient [W.m-2.K-1]"] == h
+
+    def test_process_model_attaches_mapped_copy(self):
+        model = pybamm.lithium_ion.SPM(
+            {"thermal": "lumped", "surface temperature": "lumped"}
+        )
+        values = pybamm.ParameterValues("Chen2020")
+        values["Casing heat capacity [J.K-1]"] = 30
+        values["Environment thermal resistance [K.W-1]"] = 10
+        with pytest.warns(DeprecationWarning, match=r"Mapping the old values"):
+            values.process_model(model, delayed_variable_processing=True)
+        attached = model.symbol_processor.parameter_values
+        assert attached is not values
+        assert "Core-to-surface thermal resistance [K.W-1]" in attached
+        assert "Core-to-surface thermal resistance [K.W-1]" not in values
+
+    def test_environment_thermal_resistance_not_mapped(self):
+        lumped = pybamm.lithium_ion.SPM(
+            {"thermal": "lumped", "surface temperature": "lumped"}
+        )
+        values = pybamm.ParameterValues("Chen2020")
+        values["Environment thermal resistance [K.W-1]"] = 10
+        # Ambient surface models never use the old parameter
+        ambient = pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert values._map_environment_thermal_resistance(ambient) is values
+        # With the new parameter set, the old one is ignored with a warning
+        values["Core-to-surface thermal resistance [K.W-1]"] = 20
+        with pytest.warns(DeprecationWarning, match=r"It is ignored"):
+            assert values._map_environment_thermal_resistance(lumped) is values
 
     def test_process_model_attaches_to_symbol_processor(self):
         """Test that process_model attaches parameter_values to model's symbol_processor."""

@@ -516,7 +516,7 @@ class TestUnaryOperators:
         a = pybamm.Symbol("a", domain="test domain")
         symbol = pybamm.UpwindDownwind2D(a, "upwind", "upwind")
         assert isinstance(symbol, pybamm.UpwindDownwind2D)
-        assert symbol.new_copy([a]) == symbol
+        assert symbol.create_copy([a]) == symbol
 
     def test_diff(self):
         a = pybamm.StateVector(slice(0, 1))
@@ -776,6 +776,18 @@ class TestUnaryOperators:
         # Test BoundaryGradient
         assert pybamm.BoundaryGradient(a, "left").to_equation() == sympy.Symbol(
             r"\nabla a^{\mathtt{\text{left}}}"
+        )
+
+        # A child that already has a superscript is grouped, to avoid a double
+        # superscript in the LaTeX
+        assert pybamm.BoundaryValue(c**2, "left").to_equation() == sympy.Symbol(
+            r"{c^{2.0}}^{\mathtt{\text{left}}}"
+        )
+        assert pybamm.BoundaryGradient(c**2, "left").to_equation() == sympy.Symbol(
+            r"\nabla {c^{2.0}}^{\mathtt{\text{left}}}"
+        )
+        assert pybamm.BoundaryValue(a**2, "right").to_equation() == sympy.Symbol(
+            r"{a^{2.0}}^{surf}"
         )
 
         # Test Integral

@@ -58,22 +58,6 @@ class Scalar(pybamm.Symbol):
         """The value returned by the node when evaluated."""
         return self._value
 
-    # address numpy 1.25 deprecation warning: array should have ndim=0 before conversion
-    @value.setter
-    def value(self, value):
-        pybamm.expression_tree.symbol._warn_mutation(
-            "value", "Construct a new Scalar(value)."
-        )
-        object.__setattr__(
-            self,
-            "_value",
-            (
-                np.float64(value.item())
-                if isinstance(value, np.ndarray)
-                else np.float64(value)
-            ),
-        )
-
     def _base_evaluate(
         self,
         t: float | None = None,
@@ -88,6 +72,11 @@ class Scalar(pybamm.Symbol):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         return casadi.MX(self.evaluate(t, y, y_dot, inputs))
 
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        return graph.scalar(float(self.value))
+
     def _jac(self, variable: pybamm.Variable) -> pybamm.Scalar:
         """See :meth:`pybamm.Symbol._jac()`."""
         return pybamm.Scalar(0)
@@ -97,7 +86,7 @@ class Scalar(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         if new_children is None or len(new_children) == 0:
             return Scalar(self.value, self.name)
         else:

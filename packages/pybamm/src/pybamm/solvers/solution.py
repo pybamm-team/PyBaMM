@@ -12,7 +12,7 @@ import numbers
 import os
 import pickle
 import warnings
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, fields
 from itertools import chain
 
 import casadi
@@ -22,7 +22,7 @@ import numpy.typing as npt
 import pybamm
 from pybamm.codegen.compilation import aot_compile
 from pybamm.solvers.base_solver import flatten_inputs
-from pybamm.solvers.observation import build_variable
+from pybamm.solvers.observation import build_variable, build_variables
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -203,6 +203,25 @@ class SolverStatistics:
         Convergence failures of the nonlinear solver.
     number_of_error_test_failures : int
         Steps rejected by the local error test.
+    number_of_linear_solver_setups_from_checkpoint : int
+        Linear solver setups triggered by a checkpoint or reinitialisation.
+    number_of_linear_solver_setups_from_first_convergence_fail : int
+        Linear solver setups triggered by a first nonlinear convergence failure.
+    number_of_linear_solver_setups_from_second_convergence_fail : int
+        Linear solver setups triggered by a second nonlinear convergence failure.
+    number_of_linear_solver_setups_from_error_test_fail : int
+        Linear solver setups triggered by a local error test failure.
+    number_of_linear_solver_setups_from_step_success : int
+        Linear solver setups triggered after a successful step.
+    problem_setup_time_secs : float
+        Seconds spent building the problem, before any initialisation.
+    ic_time_secs : float
+        Seconds spent computing consistent initial conditions.
+    solver_setup_time_secs : float
+        Seconds spent creating the solver instance.
+
+    Only :class:`pybamm.DiffsolSolver` reports the fields after
+    ``number_of_error_test_failures``.
     """
 
     number_of_steps: int = 0
@@ -210,6 +229,14 @@ class SolverStatistics:
     number_of_nonlinear_solver_iterations: int = 0
     number_of_nonlinear_solver_fails: int = 0
     number_of_error_test_failures: int = 0
+    number_of_linear_solver_setups_from_checkpoint: int = 0
+    number_of_linear_solver_setups_from_first_convergence_fail: int = 0
+    number_of_linear_solver_setups_from_second_convergence_fail: int = 0
+    number_of_linear_solver_setups_from_error_test_fail: int = 0
+    number_of_linear_solver_setups_from_step_success: int = 0
+    problem_setup_time_secs: float = 0.0
+    ic_time_secs: float = 0.0
+    solver_setup_time_secs: float = 0.0
 
     def __add__(self, other: SolverStatistics) -> SolverStatistics:
         if not isinstance(other, SolverStatistics):
@@ -217,6 +244,12 @@ class SolverStatistics:
         return SolverStatistics(
             *(a + b for a, b in zip(astuple(self), astuple(other), strict=True))
         )
+
+    def __setstate__(self, state: list) -> None:
+        # Pickles from before the diffsol fields carry only the leading values
+        for index, field in enumerate(fields(self)):
+            value = state[index] if index < len(state) else field.default
+            object.__setattr__(self, field.name, value)
 
 
 # Shared by every first and last state, which do no solver work
@@ -361,17 +394,23 @@ class EISSolution(SolutionBase):
         Frequencies in Hz at which impedance was computed.
     impedance : np.ndarray
         Complex impedance values at each frequency.
+    components : dict, optional
+        Named per-electrode impedances, e.g.
+        ``{"Positive electrode impedance [Ohm]": ..., "Negative electrode impedance [Ohm]": ...}``,
+        made available alongside ``solution.impedance``.
     """
 
     __slots__ = ()
 
-    def __init__(self, frequencies, impedance):
+    def __init__(self, frequencies, impedance, components=None):
         super().__init__()
         impedance = np.asarray(impedance, dtype=complex)
         self._data["Frequency [Hz]"] = np.asarray(frequencies)
         self._data["Impedance [Ohm]"] = impedance
         self._data["Z_re [Ohm]"] = impedance.real
         self._data["Z_im [Ohm]"] = impedance.imag
+        for name, values in (components or {}).items():
+            self._data[name] = np.asarray(values, dtype=complex)
 
     @property
     def frequencies(self):
@@ -402,7 +441,9 @@ class EISSolution(SolutionBase):
         Parameters
         ----------
         **kwargs
-            Keyword arguments forwarded to :func:`pybamm.nyquist_plot`.
+            Keyword arguments forwarded to :func:`pybamm.nyquist_plot`. When
+            per-electrode impedances are present, ``label`` is ignored because
+            each component is labeled automatically.
 
         Returns
         -------
@@ -411,7 +452,39 @@ class EISSolution(SolutionBase):
         """
         from pybamm.plotting.nyquist_plot import nyquist_plot
 
-        return nyquist_plot(self.impedance, **kwargs)
+        electrode_keys = [
+            key for key in self._data if key.endswith(" electrode impedance [Ohm]")
+        ]
+        if not electrode_keys:
+            return nyquist_plot(self.impedance, **kwargs)
+
+        plot_kwargs = dict(kwargs)
+        ax = plot_kwargs.pop("ax", None)
+        show_plot = plot_kwargs.pop("show_plot", True)
+        plot_kwargs.pop("label", None)
+        fig, ax = nyquist_plot(
+            self.impedance,
+            ax=ax,
+            show_plot=False,
+            label="Cell",
+            **plot_kwargs,
+        )
+        for key in electrode_keys:
+            label = key.removesuffix(" impedance [Ohm]")
+            _, ax = nyquist_plot(
+                self._data[key],
+                ax=ax,
+                show_plot=False,
+                label=label,
+                **plot_kwargs,
+            )
+        ax.legend()
+
+        if show_plot:  # pragma: no cover
+            plt = pybamm.import_optional_dependency("matplotlib.pyplot")
+            plt.show()
+
+        return fig, ax
 
     def bode_plot(self, **kwargs):
         """Generate a Bode plot from the impedance data.
@@ -463,6 +536,10 @@ class Solution(SolutionBase):
     """
     Class containing the solution of, and various attributes associated with, a PyBaMM
     model.
+
+    A solution behaves like a dictionary of :class:`pybamm.ProcessedVariable`
+    objects, keyed by variable name. Index it with a name to get a variable, and
+    call the variable to evaluate it, e.g. ``solution["Voltage [V]"](t=100)``.
 
     Parameters
     ----------
@@ -1098,14 +1175,25 @@ class Solution(SolutionBase):
         )
 
     def update(self, variables: str | list[str]):
-        """Add ProcessedVariables to the dictionary of variables in the solution"""
-        # Single variable
-        if isinstance(variables, str):
-            variables = [variables]
+        """Add ProcessedVariables to the dictionary of variables in the solution.
 
-        # Process
-        for variable in variables:
-            self._update_variable(variable)
+        Every listed variable is rebuilt; a list is built as one set, and stored
+        only once every variable in it has built.
+        """
+        if isinstance(variables, str):
+            self._update_variable(variables)
+            return
+        names = list(dict.fromkeys(variables))
+        self._variables.update(build_variables(self, names))
+
+    def _build_missing(self, names: list[str]) -> None:
+        """Build, as one set, the variables in ``names`` not yet built.
+
+        Built variables are kept: one computed during the solve has no states.
+        """
+        missing = [name for name in dict.fromkeys(names) if name not in self._variables]
+        if missing:
+            self._variables.update(build_variables(self, missing))
 
     def _update_variable(self, name: str):
         self._variables[name] = build_variable(self, name)
@@ -1280,6 +1368,7 @@ class Solution(SolutionBase):
         else:
             if isinstance(variables, str):
                 variables = [variables]
+            self._build_missing(variables)
             # otherwise, save only the variables specified
             data_long_names = {}
             for name in variables:

@@ -64,7 +64,7 @@ class InputParameter(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ) -> pybamm.InputParameter:
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         new_input_parameter = InputParameter(
             self.name, self._domains["primary"], expected_size=self._expected_size
         )
@@ -85,6 +85,18 @@ class InputParameter(pybamm.Symbol):
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         return casadi.MX(self.evaluate(t, y, y_dot, inputs))
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        # A model's graph fixes its inputs; another would shift the stacked inputs
+        input_names = getattr(rust_symbols, "input_names", None)
+        if input_names is not None and self.name not in input_names:
+            raise pybamm.SolverError(
+                f"Input parameter '{self.name}' is not one of the inputs given, "
+                f"{sorted(input_names)}"
+            )
+        return graph.input_parameter(self.name, self._expected_size or 1)
 
     def _jac(self, variable: pybamm.StateVector) -> pybamm.Matrix:
         """See :meth:`pybamm.Symbol._jac()`."""

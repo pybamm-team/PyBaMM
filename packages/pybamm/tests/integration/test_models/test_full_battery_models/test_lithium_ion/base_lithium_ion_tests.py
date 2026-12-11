@@ -171,7 +171,6 @@ class BaseIntegrationTestLithiumIon:
                 "Positive electrode coupled ion-electron transfer rate constant "
                 "[A.m-2]": 10,
             },
-            check_already_exists=False,
         )
         self.run_basic_processing_test(options, parameter_values=parameter_values)
 
@@ -305,44 +304,17 @@ class BaseIntegrationTestLithiumIon:
     def test_negative_cracking(self):
         options = {"particle mechanics": ("swelling and cracking", "none")}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_positive_cracking(self):
         options = {"particle mechanics": ("none", "swelling and cracking")}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_both_cracking(self):
         options = {"particle mechanics": "swelling and cracking"}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_both_swelling_only(self):
         options = {"particle mechanics": "swelling only"}
@@ -377,6 +349,58 @@ class BaseIntegrationTestLithiumIon:
         model = self.model(options)
         modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
         modeltest.test_all(skip_output_tests=True)
+
+    def test_psd_hysteresis_relaxes_at_rest(self):
+        # Lithium exchanged between sizes at rest shifts their hysteresis
+        # branches, so only a distribution relaxes after a pulse.
+        def U(sto):
+            return (
+                3.42
+                - 0.02 * (sto - 0.5)
+                + 0.2 * np.exp(-60 * sto)
+                - 0.2 * np.exp(-60 * (1 - sto))
+            )
+
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C for 10 minutes", "Rest for 20 minutes"]
+        )
+        rise = {}
+        for psd in ["single", "distribution"]:
+            parameter_values = pybamm.ParameterValues("Chen2020")
+            if psd == "distribution":
+                parameter_values = pybamm.get_size_distribution_parameters(
+                    parameter_values, sd_p=0.5
+                )
+            parameter_values.update(
+                {
+                    "Positive electrode lithiation OCP [V]": lambda sto: U(sto) - 0.015,
+                    "Positive electrode delithiation OCP [V]": lambda sto: (
+                        U(sto) + 0.015
+                    ),
+                    "Positive particle lithiation hysteresis decay rate": 50,
+                    "Positive particle delithiation hysteresis decay rate": 50,
+                    "Initial hysteresis state in positive electrode": 1.0,
+                    "Initial concentration in positive electrode [mol.m-3]": 31552,
+                },
+            )
+            model = self.model(
+                {
+                    "open-circuit potential": ("single", "one-state hysteresis"),
+                    "particle size": psd,
+                }
+            )
+            sim = pybamm.Simulation(
+                model, parameter_values=parameter_values, experiment=experiment
+            )
+            rest = sim.solve().cycles[1]
+            t = rest.t
+            h = rest["X-averaged positive electrode hysteresis state"](t[[0, -1]])
+            # voltage from 1 min into the rest, past the ohmic/electrolyte jump
+            voltage = rest["Voltage [V]"]
+            rise[psd] = (h[-1] - h[0], voltage(t[-1]) - voltage(t[0] + 60))
+
+        assert rise["distribution"][0] > rise["single"][0] + 0.05
+        assert rise["distribution"][1] > rise["single"][1]
 
     def test_composite_graphite_silicon(self):
         options = {
@@ -722,10 +746,8 @@ class BaseIntegrationTestLithiumIon:
         sol = sim.solve([0, 180], initial_soc=0.5)
         t = sol.t
         for domain in ["negative", "positive"]:
-            for extreme, compare in [
-                ("Maximum", np.greater_equal),
-                ("Minimum", np.less_equal),
-            ]:
+            for extreme, sign in [("Maximum", 1), ("Minimum", -1)]:
                 bulk = sol[f"{extreme} {domain} particle stoichiometry"](t)
                 surf = sol[f"{extreme} {domain} particle surface stoichiometry"](t)
-                assert compare(bulk, surf).all()
+                # both are scaled along different paths, so allow one rounding
+                assert np.all(sign * (bulk - surf) >= -np.spacing(surf))

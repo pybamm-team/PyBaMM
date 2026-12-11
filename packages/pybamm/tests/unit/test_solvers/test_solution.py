@@ -1475,6 +1475,36 @@ class TestSolution:
         np.testing.assert_allclose(solution["c"].entries, built.entries)
         assert "2c" in solution._variables
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_update_stores_nothing_when_a_listed_variable_fails(
+        self, convert_to_format
+    ):
+        model = pybamm.BaseModel()
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {c: 1}
+        model.variables = {"c": c, "2c": 2 * c}
+        model.convert_to_format = convert_to_format
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 1])
+        built = solution["c"]
+
+        with pytest.raises(KeyError, match=r"missing"):
+            solution.update(["c", "2c", "missing"])
+
+        assert solution._variables["c"] is built
+        assert "2c" not in solution._variables
+
+    def test_solution_save_load_rust_backend(self, tmp_path):
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model, solver=pybamm.IDAKLUSolver())
+        sol = sim.solve([0, 3600])
+        expected = sol["Voltage [V]"].data
+        path = tmp_path / "sol.pkl"
+        sol.save(str(path))
+        loaded = pybamm.load(str(path))
+        np.testing.assert_allclose(loaded["Voltage [V]"].data, expected)
+
     def test_solution_evals_with_inputs(self):
         model = pybamm.lithium_ion.SPM()
         geometry = model.default_geometry
@@ -1737,10 +1767,14 @@ class TestSolution:
                 )
                 assert isinstance(sol["integral"].sensitivities["a"], np.ndarray)
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_output_var", [False, True])
-    def test_explicit_time_integral_initial_condition_sensitivity(self, use_output_var):
+    def test_explicit_time_integral_initial_condition_sensitivity(
+        self, use_output_var, convert_to_format
+    ):
         times = np.linspace(0, 1, 10)
         model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
         c = pybamm.Variable("c")
         a = pybamm.InputParameter("a")
         model.rhs = {c: -a * c}
@@ -1765,6 +1799,7 @@ class TestSolution:
             sol["integral"].sensitivities["a"], [expected], rtol=1e-3
         )
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_post_sum", [False, True])
     @pytest.mark.parametrize(
         ("t_later", "integral", "integral_sensitivity"),
@@ -1772,9 +1807,10 @@ class TestSolution:
         ids=["shared-boundary", "gap"],
     )
     def test_explicit_time_integral_sensitivity_over_joined_solutions(
-        self, t_later, integral, integral_sensitivity, use_post_sum
+        self, t_later, integral, integral_sensitivity, use_post_sum, convert_to_format
     ):
         model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
         y = pybamm.Variable("y")
         a = pybamm.InputParameter("a")
         model.rhs = {y: 0 * y}
@@ -1798,12 +1834,14 @@ class TestSolution:
         np.testing.assert_allclose(joined.entries, [value], rtol=1e-6)
         np.testing.assert_allclose(joined.sensitivities["a"], [sensitivity], rtol=1e-6)
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_output_var", [False, True])
     @pytest.mark.parametrize("sensitivity_name", ["a", "b"])
     def test_explicit_time_integral_post_sum_sensitivity_to_one_input(
-        self, sensitivity_name, use_output_var
+        self, sensitivity_name, use_output_var, convert_to_format
     ):
         model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
         c = pybamm.Variable("c")
         a = pybamm.InputParameter("a")
         b = pybamm.InputParameter("b")
@@ -1832,6 +1870,7 @@ class TestSolution:
             "a": 2 * integral * 2.0 * dintegral_da,
             "b": integral**2,
         }[sensitivity_name]
+        np.testing.assert_allclose(sol["value"].entries, [integral**2 * 2.0], rtol=1e-6)
         sensitivities = sol["value"].sensitivities
         assert sorted(sensitivities) == sorted(["all", sensitivity_name])
         np.testing.assert_allclose(sensitivities["all"], [[expected]], rtol=1e-6)
@@ -1909,7 +1948,7 @@ class TestSolution:
         with pytest.raises(ValueError, match=r"Input cannot be converted"):
             sol.observe(None)
         # Time derivatives need the state derivatives, which aren't stored
-        with pytest.raises(ValueError, match=r"Must provide a 'y_dot'"):
+        with pytest.raises(pybamm.ModelError, match=r"Must provide a 'y_dot'"):
             sol.observe(model.variables["Voltage [V]"].diff(pybamm.t))
 
         # 2. Trying to observe a symbol which is not part of the parameter_values or model
@@ -2624,6 +2663,26 @@ class TestSolutionSolverStatistics:
         statistics = pybamm.SolverStatistics(1, 2, 3, 4, 5)
         solution = self._solution(0, statistics)
         assert pickle.loads(pickle.dumps(solution)).solver_statistics == statistics
+
+    def test_statistics_pickled_before_the_diffsol_fields_load(self):
+        # Such a pickle holds a value for each of the five earlier fields only
+        earlier_fields = (
+            "number_of_steps",
+            "number_of_linear_solver_setups",
+            "number_of_nonlinear_solver_iterations",
+            "number_of_nonlinear_solver_fails",
+            "number_of_error_test_failures",
+        )
+        statistics = pybamm.SolverStatistics(1, 2, 3, 4, 5)
+        state = [getattr(statistics, name) for name in earlier_fields]
+
+        class EarlierPickle:
+            def __reduce__(self):
+                return object.__new__, (pybamm.SolverStatistics,), state
+
+        loaded = pickle.loads(pickle.dumps(EarlierPickle()))
+        assert loaded == statistics
+        assert loaded + statistics == pybamm.SolverStatistics(2, 4, 6, 8, 10)
 
     def test_solution_pickled_before_slots_loads(self, caplog):
         solution = self._solution(0, pybamm.SolverStatistics(1, 2, 3, 4, 5))

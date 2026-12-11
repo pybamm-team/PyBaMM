@@ -7,7 +7,7 @@ import numbers
 import platform
 import re
 import warnings
-from typing import cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -19,6 +19,12 @@ from pybamm.expression_tree.array import to_casadi_dm
 from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.input_parameter import DUMMY_INPUT_PARAMETER_VALUE
 from pybamm.models.base_model import ModelSolutionObservability
+from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
 _NOT_IDENTIFIER_CHARS = re.compile(r"[^a-z0-9]+")
@@ -33,19 +39,25 @@ class BaseSolver:
         The method to use for integration, specific to each solver
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
-    atol : float, optional
-        The absolute tolerance for the solver (default is 1e-6).
+    atol : float or array-like, optional
+        The absolute tolerance for the solver, one value or one per state
+        (default is 1e-6). Only IDAKLU and Diffsol solvers honour per-state values.
     root_method : str or pybamm algebraic solver class, optional
-        The method to use to find initial conditions (for DAE solvers).
-        Default is "nonlinear_solver", which uses a custom Newton solver for consistent
-        initial conditions (recommended). If "casadi", the solver uses
-        casadi's Newton rootfinding algorithm as a fallback.
-        Otherwise, the solver uses 'scipy.optimize.root' with method
-        specified by 'root_method' (e.g. "lm", "hybr", ...)
+        The method to use to find initial conditions (for DAE solvers). Default is
+        None, which skips the consistent initialisation; subclasses set their own
+        default. "nonlinear_solver" uses a custom Newton solver for consistent
+        initial conditions (recommended). Any other string is passed as the
+        ``method`` of :func:`scipy.optimize.root` (e.g. "lm", "hybr", ...) through
+        :class:`pybamm.AlgebraicSolver`. An algebraic solver instance can also be
+        passed directly. "casadi" is deprecated.
     root_tol : float, optional
         The tolerance for the initial-condition solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not. Default is 0.
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     output_variables : list[str], optional
         List of variables to calculate and return. If none are specified then
         the complete state vector is returned (can be very large) (default is [])
@@ -94,7 +106,7 @@ class BaseSolver:
         # the parent's failure policy down to the constructed root solver.
         self.on_failure = on_failure or "error"
         self.root_method = root_method
-        self.extrap_tol = extrap_tol or -1e-10
+        self.extrap_tol = -1e-10 if extrap_tol is None else extrap_tol
         self.output_variables = [] if output_variables is None else output_variables
         if not isinstance(store_first_last, bool):
             raise TypeError("store_first_last must be a bool")
@@ -182,10 +194,11 @@ class BaseSolver:
             raise ValueError("on_failure must be 'warn', 'error', or 'ignore'")
         self._on_failure = value
 
-        # Keep root solver's failure policy in sync with the parent's
-        root_method = getattr(self, "_root_method", None)
-        if isinstance(root_method, pybamm.BaseSolver):
-            root_method.on_failure = value
+        # Keep root solvers' failure policy in sync with the parent's
+        for attribute in ("_root_method", "_rust_root_method"):
+            root_method = getattr(self, attribute, None)
+            if isinstance(root_method, pybamm.BaseSolver):
+                root_method.on_failure = value
 
     @property
     def root_method(self):
@@ -194,18 +207,13 @@ class BaseSolver:
     @root_method.setter
     def root_method(self, method):
         if method == "nonlinear_solver":
-            # use the tighter of the two tolerances; a per-state atol contributes
-            # its tightest entry, since the root solver takes a single tolerance
-            atol = min(self.root_tol, float(np.min(self.atol)))
-            method = pybamm.NonlinearSolver(
-                atol=atol, rtol=self.rtol, on_failure=self.on_failure
-            )
+            method = self._nonlinear_root_solver()
         elif method == "casadi":
             warnings.warn(
                 "root_method='casadi' is deprecated and will be removed in a future "
                 "release. Use root_method='nonlinear_solver' instead.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=pybamm.util.user_stacklevel(),
             )
             # CasadiAlgebraicSolver is itself deprecated; its warning is redundant
             # with the one above for this kwarg, so suppress it here.
@@ -223,6 +231,40 @@ class BaseSolver:
         ):
             raise pybamm.SolverError("Root method must be an algebraic solver")
         self._root_method = method
+        self._rust_root_method = None
+
+    def _nonlinear_root_solver(self):
+        """Build the root method that ``"nonlinear_solver"`` selects."""
+        # use the tighter of the two tolerances; a per-state atol contributes
+        # its tightest entry, since the root solver takes a single tolerance
+        atol = min(self.root_tol, float(np.min(self.atol)))
+        return pybamm.NonlinearSolver(
+            atol=atol, rtol=self.rtol, on_failure=self.on_failure
+        )
+
+    def _root_method_for(self, model: pybamm.BaseModel):
+        """Return the root method that finds consistent states for ``model``.
+
+        A CasADi root method cannot evaluate a rust model, which gets a
+        ``NonlinearSolver`` instead, kept until ``root_method`` is set again.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The model whose consistent states are needed.
+
+        Returns
+        -------
+        :class:`pybamm.BaseSolver` or None
+            The algebraic solver, or None if there is no root method.
+        """
+        if model.convert_to_format != "rust" or not isinstance(
+            self.root_method, pybamm.CasadiAlgebraicSolver
+        ):
+            return self.root_method
+        if getattr(self, "_rust_root_method", None) is None:
+            self._rust_root_method = self._nonlinear_root_solver()
+        return self._rust_root_method
 
     def copy(self):
         """Returns a copy of the solver"""
@@ -230,6 +272,251 @@ class BaseSolver:
         # clear _model_set_up
         new_solver._model_set_up = {}
         return new_solver
+
+    def _check_atol_type(
+        self, atol: float | list | tuple | np.ndarray, model: pybamm.BaseModel
+    ) -> np.ndarray:
+        """Widen an absolute tolerance to one value per state.
+
+        Parameters
+        ----------
+        atol : float, list, tuple or :class:`numpy.ndarray`
+            One tolerance for every state, or one per state with shape ``(n,)``
+            or ``(n, 1)``, where ``n`` is the number of states.
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+
+        Returns
+        -------
+        :class:`numpy.ndarray`
+            Float64 tolerances with shape ``(n,)``.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If ``atol`` is not a real number, or a list, tuple or array of real
+            numbers with one value per state.
+        """
+        number_of_states = model.len_rhs_and_alg
+        if isinstance(atol, bool) or not isinstance(
+            atol, numbers.Real | list | tuple | np.ndarray
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a float, or a list, tuple or array "
+                f"of floats with one value per state, not {type(atol).__name__}"
+            )
+        if isinstance(atol, numbers.Real):
+            return np.full(number_of_states, float(atol))
+
+        try:
+            values = np.asarray(atol)
+        except ValueError as error:
+            raise pybamm.SolverError(
+                "Absolute tolerances must be a flat list, tuple or array"
+            ) from error
+        # NumPy upcasts a bool beside numbers to 1.0 or 0.0, losing it
+        if isinstance(atol, list | tuple) and any(
+            isinstance(value, bool | np.bool_)
+            for value in np.asarray(atol, dtype=object).ravel()
+        ):
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not booleans"
+            )
+        # Bool and complex arrays would otherwise cast to float silently
+        if values.dtype.kind not in "iuf":
+            raise pybamm.SolverError(
+                "Absolute tolerances must be real numbers, not an array of "
+                f"dtype {values.dtype}"
+            )
+        if values.ndim == 0:
+            return np.full(number_of_states, float(values))
+        if values.shape not in ((number_of_states,), (number_of_states, 1)):
+            raise pybamm.SolverError(
+                f"Absolute tolerances have shape {values.shape} but "
+                f"({number_of_states},) was expected (one value per state)"
+            )
+        return np.ascontiguousarray(values.ravel(), dtype=np.float64)
+
+    def _upsampling_variable(self, model) -> tuple[str, pybamm.Symbol] | None:
+        """The name and expression of the variable to upsample, or None for none."""
+        return None
+
+    def _set_up_rust_model(
+        self, model: pybamm.BaseModel, lowering: RustModelLowering
+    ) -> None:
+        """Compile the model's ``CompiledModel`` and bind its evaluators to it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model, with ``convert_to_format='rust'``.
+        lowering : :class:`pybamm.solvers.rust_lowering.RustModelLowering`
+            The model's lowering.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If a sensitivity input is a vector.
+        """
+        if model.calculate_sensitivities:
+            validate_rust_sensitivity_widths(model, model.calculate_sensitivities)
+        compiled = lowering.compile_model(
+            sensitivities=model.calculate_sensitivities,
+            output_variables=self.output_variables,
+            time_integral_vars=self._time_integral_vars,
+            upsampling=self._upsampling_variable(model),
+            allow_y_dot_events=self.supports_state_derivative_events,
+        )
+        self._bind_rust_evaluators(model, compiled)
+
+    def _bind_rust_evaluators(
+        self, model: pybamm.BaseModel, compiled: CompiledModel
+    ) -> None:
+        """Set the model's generic ``*_eval`` functions to views of ``compiled``.
+
+        The right-hand side is the residual's first ``len_rhs`` rows, and its
+        Jacobian is served only to a solver that uses it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        compiled : :class:`pybamm.rust.CompiledModel`
+            The model's ``CompiledModel``.
+        """
+        from pybamm.solvers.rust_evaluator import RustEvaluator
+
+        residual, jacobian = compiled.rhs, compiled.jacobian
+        use_jacobian = model.use_jacobian
+        # An ODE's residual is its right-hand side, so needs no row selection
+        rows = None if model.len_alg == 0 else slice(0, model.len_rhs)
+        algebraic = compiled.algebraic_residual
+
+        model.rhs_eval = RustEvaluator(residual, "func", rows=rows)
+        model.algebraic_eval = (
+            None if algebraic is None else RustEvaluator(algebraic, "func")
+        )
+        model.rhs_algebraic_eval = RustEvaluator(residual, "func")
+        model.terminate_events_eval = [
+            RustEvaluator(event, "func") for event in compiled.events
+        ]
+        # Views, so a Jacobian is evaluated only when read
+        model.jac_rhs_eval = (
+            RustEvaluator(residual, "jac", rows=rows, jacobian=jacobian)
+            if use_jacobian and self.uses_rhs_jacobian
+            else None
+        )
+        model.jac_algebraic_eval = (
+            RustEvaluator(algebraic, "jac")
+            if algebraic is not None and use_jacobian
+            else None
+        )
+        model.jac_rhs_algebraic_eval = (
+            RustEvaluator(residual, "jac", jacobian=jacobian) if use_jacobian else None
+        )
+        # Nothing reads these for a Rust model: its solvers take the CompiledModel
+        model.jac_rhs_action_eval = model.jacp_rhs_eval = None
+        model.jac_algebraic_action_eval = model.jacp_algebraic_eval = None
+        model.jac_rhs_algebraic_action_eval = model.jacp_rhs_algebraic_eval = None
+
+    def _set_up_part_evaluators(
+        self,
+        model: pybamm.BaseModel,
+        vars_for_processing: dict,
+        terminate_events: list,
+        casadi_switch_events: list,
+    ) -> None:
+        """Convert the right-hand side, the algebraic equations and their concatenation.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        vars_for_processing : dict
+            The variables the conversion uses.
+        terminate_events : list
+            The converted termination events.
+        casadi_switch_events : list
+            The converted switch events of the CasADi solver's "fast with events".
+        """
+        rhs, jac_rhs, jacp_rhs, jac_rhs_action = process(
+            model.concatenated_rhs,
+            "RHS",
+            vars_for_processing,
+            use_jacobian=model.use_jacobian and self.uses_rhs_jacobian,
+        )
+
+        algebraic, jac_algebraic, jacp_algebraic, jac_algebraic_action = process(
+            model.concatenated_algebraic, "algebraic", vars_for_processing
+        )
+
+        # combine rhs and algebraic functions
+        if len(model.rhs) == 0:
+            rhs_algebraic = model.concatenated_algebraic
+        elif len(model.algebraic) == 0:
+            rhs_algebraic = model.concatenated_rhs
+        else:
+            rhs_algebraic = pybamm.NumpyConcatenation(
+                model.concatenated_rhs, model.concatenated_algebraic
+            )
+
+        (
+            rhs_algebraic,
+            jac_rhs_algebraic,
+            jacp_rhs_algebraic,
+            jac_rhs_algebraic_action,
+        ) = process(rhs_algebraic, "rhs_algebraic", vars_for_processing)
+
+        model.rhs_eval = rhs
+        model.algebraic_eval = algebraic
+        model.rhs_algebraic_eval = rhs_algebraic
+
+        model.terminate_events_eval = terminate_events
+
+        model.jac_rhs_eval = jac_rhs
+        model.jac_rhs_action_eval = jac_rhs_action
+        model.jacp_rhs_eval = jacp_rhs
+
+        model.jac_algebraic_eval = jac_algebraic
+        model.jac_algebraic_action_eval = jac_algebraic_action
+        model.jacp_algebraic_eval = jacp_algebraic
+
+        model.jac_rhs_algebraic_eval = jac_rhs_algebraic
+        model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
+        model.jacp_rhs_algebraic_eval = jacp_rhs_algebraic
+
+        # The functions the CasADi solvers and CasADi root method read
+        if isinstance(
+            self._root_method_for(model), pybamm.CasadiAlgebraicSolver
+        ) or isinstance(
+            self,
+            pybamm.CasadiSolver | pybamm.CasadiAlgebraicSolver,
+        ):
+            rhs, algebraic = (
+                cast(casadi.Function, rhs),
+                cast(casadi.Function, algebraic),
+            )
+            # can use DAE solver to solve model with algebraic equations only
+            if len(model.rhs) > 0:
+                t_casadi = vars_for_processing["t_casadi"]
+                y_casadi = vars_for_processing["y_casadi"]
+                p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
+                rhs_eval = rhs(t_casadi, y_casadi, p_casadi_stacked)
+                if model.is_standard_form_dae:
+                    explicit_rhs = rhs_eval
+                else:
+                    M_ode = to_casadi_dm(
+                        model.mass_matrix.entries[: model.len_rhs, : model.len_rhs]
+                    )
+                    explicit_rhs = casadi.solve(M_ode, rhs_eval)
+                model.casadi_rhs = casadi.Function(
+                    "rhs", [t_casadi, y_casadi, p_casadi_stacked], [explicit_rhs]
+                )
+            model.casadi_switch_events = casadi_switch_events
+            model.casadi_algebraic = algebraic
+            model.casadi_sensitivities = jacp_rhs_algebraic
+            model.casadi_sensitivities_rhs = jacp_rhs
+            model.casadi_sensitivities_algebraic = jacp_algebraic
 
     def set_up(
         self,
@@ -268,53 +555,42 @@ class BaseSolver:
         self._set_up_model_sensitivities_inplace(model)
 
         vars_for_processing = self._get_vars_for_processing(model, inputs[0])
+        initial_vars = vars_for_processing
+        if model.convert_to_format == "rust":
+            # Initial conditions are replaced between solves; a graph per set-up
+            # keeps the model's graph from growing with each one
+            initial_vars = {
+                **vars_for_processing,
+                "lowering": RustModelLowering(model, inputs[0]),
+            }
 
-        # Process initial conditions
         initial_conditions, _, jacp_ic, _ = process(
             model.concatenated_initial_conditions,
             "initial_conditions",
-            vars_for_processing,
+            initial_vars,
             use_jacobian=False,
         )
         model.initial_conditions_eval = initial_conditions
         model.jacp_initial_conditions_eval = jacp_ic
 
-        # set initial conditions
         self._set_initial_conditions(model, 0.0, inputs)
 
         if ics_only:
             pybamm.logger.info("Finish solver set-up")
             return
 
-        # Process rhs, algebraic, residual and event expressions
-        # and wrap in callables
-        rhs, jac_rhs, jacp_rhs, jac_rhs_action = process(
-            model.concatenated_rhs,
-            "RHS",
-            vars_for_processing,
-            use_jacobian=model.use_jacobian and self.uses_rhs_jacobian,
-        )
-
-        algebraic, jac_algebraic, jacp_algebraic, jac_algebraic_action = process(
-            model.concatenated_algebraic, "algebraic", vars_for_processing
-        )
-
-        # combine rhs and algebraic functions
-        if len(model.rhs) == 0:
-            rhs_algebraic = model.concatenated_algebraic
-        elif len(model.algebraic) == 0:
-            rhs_algebraic = model.concatenated_rhs
-        else:
-            rhs_algebraic = pybamm.NumpyConcatenation(
-                model.concatenated_rhs, model.concatenated_algebraic
+        # Check for any ExplicitTimeIntegral or DiscreteTimeSum output variables,
+        # whose sum node is evaluated in the solver and summed afterwards
+        self._time_integral_vars = {}
+        for key in self.output_variables:
+            processed_time_integral = (
+                pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
+                    model.get_processed_variable_or_event(key),
+                    model.len_rhs_and_alg,
+                )
             )
-
-        (
-            rhs_algebraic,
-            jac_rhs_algebraic,
-            jacp_rhs_algebraic,
-            jac_rhs_algebraic_action,
-        ) = process(rhs_algebraic, "rhs_algebraic", vars_for_processing)
+            if processed_time_integral is not None:
+                self._time_integral_vars[key] = processed_time_integral
 
         (
             casadi_switch_events,
@@ -324,80 +600,31 @@ class BaseSolver:
             discontinuity_events,
             discontinuity_periods,
         ) = self._set_up_events(model, inputs, vars_for_processing)
-
-        # Add the solver attributes
-        model.rhs_eval = rhs
-        model.algebraic_eval = algebraic
-        model.rhs_algebraic_eval = rhs_algebraic
-
-        model.terminate_events_eval = terminate_events
         model.interpolant_extrapolation_events_eval = interpolant_extrapolation_events
         model.discontinuity_events_eval = discontinuity_events
         model.discontinuity_periods_eval = discontinuity_periods
         model.t_discon_constant_symbols = t_discon_constant_symbols
 
-        model.jac_rhs_eval = jac_rhs
-        model.jac_rhs_action_eval = jac_rhs_action
-        model.jacp_rhs_eval = jacp_rhs
-
-        model.jac_algebraic_eval = jac_algebraic
-        model.jac_algebraic_action_eval = jac_algebraic_action
-        model.jacp_algebraic_eval = jacp_algebraic
-
-        model.jac_rhs_algebraic_eval = jac_rhs_algebraic
-        model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
-        model.jacp_rhs_algebraic_eval = jacp_rhs_algebraic
-
-        # Save CasADi functions for the CasADi solver
-        # Save CasADi functions for solvers that use CasADi
-        # Note: when we pass to casadi the ode part of the problem must be in
-        if isinstance(self.root_method, pybamm.CasadiAlgebraicSolver) or isinstance(
-            self,
-            pybamm.CasadiSolver | pybamm.CasadiAlgebraicSolver,
-        ):
-            # can use DAE solver to solve model with algebraic equations only
-            if len(model.rhs) > 0:
-                t_casadi = vars_for_processing["t_casadi"]
-                y_casadi = vars_for_processing["y_casadi"]
-                p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
-                rhs_eval = rhs(t_casadi, y_casadi, p_casadi_stacked)
-                if model.is_standard_form_dae:
-                    explicit_rhs = rhs_eval
-                else:
-                    M_ode = to_casadi_dm(
-                        model.mass_matrix.entries[: model.len_rhs, : model.len_rhs]
-                    )
-                    explicit_rhs = casadi.solve(M_ode, rhs_eval)
-                model.casadi_rhs = casadi.Function(
-                    "rhs", [t_casadi, y_casadi, p_casadi_stacked], [explicit_rhs]
-                )
-            model.casadi_switch_events = casadi_switch_events
-            model.casadi_algebraic = algebraic
-            model.casadi_sensitivities = jacp_rhs_algebraic
-            model.casadi_sensitivities_rhs = jacp_rhs
-            model.casadi_sensitivities_algebraic = jacp_algebraic
-
-        # if output_variables specified then convert functions to casadi
-        # expressions for evaluation within the respective solver
         self.computed_var_fcns = {}
         self.computed_dvar_dy_fcns = {}
         self.computed_dvar_dp_fcns = {}
-        self._time_integral_vars = {}
+        if model.convert_to_format == "rust":
+            # Its output variables are compiled into the CompiledModel
+            self._set_up_rust_model(model, vars_for_processing["lowering"])
+            pybamm.logger.info("Finish solver set-up")
+            return
+
+        self._set_up_part_evaluators(
+            model, vars_for_processing, terminate_events, casadi_switch_events
+        )
+        # Convert any output variables for evaluation within the solver
         function_names = BaseSolver._wrangle_names(self.output_variables)
         for key in self.output_variables:
-            # Check for any ExplicitTimeIntegral or DiscreteTimeSum variables
-            processed_time_integral = (
-                pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
-                    model.get_processed_variable_or_event(key),
-                    model.len_rhs_and_alg,
-                )
-            )
-            # We will evaluate the sum node in the solver and sum it afterwards
+            processed_time_integral = self._time_integral_vars.get(key)
             if processed_time_integral is None:
                 var = model.get_processed_variable_or_event(key)
             else:
                 var = processed_time_integral.sum_node
-                self._time_integral_vars[key] = processed_time_integral
 
             # Generate Casadi function to calculate variable and derivates
             # to enable sensitivites to be computed within the solver
@@ -429,7 +656,7 @@ class BaseSolver:
         )
         for ipts in inputs:
             if stacked:
-                inputs_y0_ics = stack_inputs(ipts)
+                inputs_y0_ics = stack_inputs(ipts, model.convert_to_format)
             else:
                 inputs_y0_ics = ipts
 
@@ -549,14 +776,17 @@ class BaseSolver:
                 f"Converting {model.name} to CasADi for solving with CasADi solver"
             )
             model.convert_to_format = "casadi"
-        if (
-            isinstance(self.root_method, pybamm.CasadiAlgebraicSolver)
-            and model.convert_to_format != "casadi"
-        ):
-            pybamm.logger.warning(
-                f"Converting {model.name} to CasADi for calculating ICs with CasADi"
-            )
-            model.convert_to_format = "casadi"
+        if isinstance(self.root_method, pybamm.CasadiAlgebraicSolver):
+            if model.convert_to_format == "rust":
+                pybamm.logger.warning(
+                    f"Calculating ICs of rust model {model.name} with NonlinearSolver "
+                    "instead of the CasADi root method"
+                )
+            elif model.convert_to_format != "casadi":
+                pybamm.logger.warning(
+                    f"Converting {model.name} to CasADi for calculating ICs with CasADi"
+                )
+                model.convert_to_format = "casadi"
 
     @staticmethod
     def _get_vars_for_processing(model, inputs: dict):
@@ -564,7 +794,11 @@ class BaseSolver:
             "model": model,
         }
 
-        if model.convert_to_format != "casadi":
+        if model.convert_to_format == "rust":
+            vars_for_processing["lowering"] = RustModelLowering.of(model, inputs)
+            return vars_for_processing
+
+        elif model.convert_to_format != "casadi":
             # Create Jacobian from concatenated rhs and algebraic
             y = pybamm.StateVector(slice(0, model.len_rhs_and_alg))
             # set up Jacobian object, for re-use of dict
@@ -614,10 +848,7 @@ class BaseSolver:
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
-        # Check for heaviside and modulo functions in rhs and algebraic and add
-        # discontinuity events if these exist.
-        # Note: only checks for the case of t < X, t <= X, X < t, or X <= t,
-        # but also accounts for the fact that t might be dimensional
+        # Only switches of the form t < X, t <= X, X < t or X <= t restart the solver
 
         def supports_t_eval_discontinuities(expr):
             # Only IDAKLUSolver supports discontinuities represented by t_eval
@@ -627,28 +858,19 @@ class BaseSolver:
             # Evaluated as the residual is, since numpy can round it differently
             return process(expression, name, vars_for_processing, use_jacobian=False)[0]
 
-        def add_discontinuity_event(name, expression):
-            # Set-up reruns on the same model, which may already have this event
-            for event in model.events:
-                if (
-                    event.event_type == pybamm.EventType.DISCONTINUITY
-                    and event.name == name
-                    and event.expression == expression
-                ):
-                    return
-            model.events.append(
-                pybamm.Event(name, expression, pybamm.EventType.DISCONTINUITY)
-            )
-
         # Find all the constant time-based discontinuities
         t_discon_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] = []
+        # Switches at times that change with the inputs, each with its time
+        switches: dict[_Heaviside, pybamm.Symbol] = {}
         # Periods of `t mod period` that restart the solver, expanded at each solve,
         # with their evaluators
         discontinuity_periods = []
 
+        # Each node once: a repeat only re-adds events and stop times, which are
+        # deduplicated
         for symbol in itertools.chain(
-            model.concatenated_rhs.pre_order(),
-            model.concatenated_algebraic.pre_order(),
+            model.concatenated_rhs.pre_order(unique=True),
+            model.concatenated_algebraic.pre_order(unique=True),
         ):
             if isinstance(symbol, _Heaviside):
                 if symbol.right == pybamm.t:
@@ -664,7 +886,7 @@ class BaseSolver:
                     # save the symbol and expression ready for evaluation later
                     t_discon_symbols.append((symbol, expr))
                 else:
-                    add_discontinuity_event(str(symbol), expr)
+                    switches[symbol] = expr
 
             elif isinstance(symbol, pybamm.Modulo) and symbol.left == pybamm.t:
                 expr = symbol.right
@@ -680,12 +902,16 @@ class BaseSolver:
         casadi_switch_events = []
         terminate_events = []
         interpolant_extrapolation_events = []
-        discontinuity_events = []
+        # Evaluated before the solver is called, for each input set
+        discontinuity_events: list[tuple[_Heaviside | None, Callable[..., Any]]] = [
+            (symbol, process_time(expr, f"switch_event_{n}"))
+            for n, (symbol, expr) in enumerate(switches.items())
+        ]
+        skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
-                # Evaluated before the solver is called, for each input set
                 discontinuity_events.append(
-                    process_time(event.expression, f"event_{n}")
+                    (None, process_time(event.expression, f"event_{n}"))
                 )
             elif event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
@@ -721,6 +947,10 @@ class BaseSolver:
                 )[0]
                 # use the actual casadi object as this will go into the rhs
                 casadi_switch_events.append(event_casadi)
+            elif skip_event_lowering:
+                # Termination events are the CompiledModel's; nothing reads
+                # extrapolation events
+                continue
             elif event.event_type == pybamm.EventType.TERMINATION:
                 terminate_events.append(
                     process(
@@ -832,10 +1062,11 @@ class BaseSolver:
         pybamm.logger.debug("Start calculating consistent states")
         inputs = inputs or [{}]
 
-        if self.root_method is None:
+        root_method = self._root_method_for(model)
+        if root_method is None:
             return model.y0_list
         try:
-            root_sols = self.root_method._integrate(model, np.array([time]), inputs)
+            root_sols = root_method._integrate(model, np.array([time]), inputs)
         except pybamm.SolverError as e:
             raise pybamm.SolverError(
                 f"Could not find consistent states: {e.args[0]}"
@@ -1149,7 +1380,7 @@ class BaseSolver:
             inputs_list = inputs or [{}]
 
         model_inputs_list: list[dict] = [
-            self._set_up_model_inputs(model, inputs) for inputs in inputs_list
+            self.set_up_model_inputs(model, inputs) for inputs in inputs_list
         ]
 
         # Before the sensitivity setting below changes the model
@@ -1450,21 +1681,43 @@ class BaseSolver:
             pybamm.logger.verbose("No additional discontinuity events found")
             return [0], [len(t_eval)], t_eval
 
-        stacked_inputs = stack_inputs(inputs) if model.uses_stacked_inputs else None
+        stacked_inputs = (
+            stack_inputs(inputs, model.convert_to_format)
+            if model.uses_stacked_inputs
+            else None
+        )
 
         def evaluate(function):
             if stacked_inputs is None:
                 return np.ravel(function(t=0, y=y0, inputs=inputs))
-            # Much faster than numpy's conversion of a CasADi matrix
-            return np.array(function(0, y0, stacked_inputs).elements())
+            value = function(0, y0, stacked_inputs)
+            if isinstance(value, casadi.DM):
+                # Much faster than numpy's conversion of a CasADi matrix
+                return np.array(value.elements())
+            return np.ravel(value)
 
-        # The last float before and the first float after each discontinuity
+        # Only a solver that restarts at each time in t_eval restarts inside a segment
+        restarts_in_segment = self.supports_t_eval_discontinuities
+        # An integrator fails on a jump in an algebraic state inside a segment
+        jump_in_segment = (
+            restarts_in_segment or self._algebraic_solver or model.len_alg == 0
+        )
+
+        # Adjacent floats either side of each discontinuity, the switch time on the
+        # side whose value the switch takes there
         stops, restarts = [], []
-        for event in model.discontinuity_events_eval:
+        for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            # Either side of a switch time may be continuous, so skip it
-            stops.append(np.nextafter(t_discon, -np.inf))
-            restarts.append(np.nextafter(t_discon, np.inf))
+            if switch is not None:
+                t_next = switch._t_discon_next(t_discon)
+            else:
+                # An event's side is unknown, so its time restarts on its own if it can
+                t_next = np.nextafter(t_discon, np.inf)
+                if restarts_in_segment:
+                    stops.append(np.nextafter(t_discon, -np.inf))
+                    restarts.append(t_discon)
+            stops.append(np.minimum(t_discon, t_next))
+            restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
             period = evaluate(period_eval)[0]
             if not period > 0:
@@ -1505,16 +1758,23 @@ class BaseSolver:
                 )
                 end_indices.append(lower + 1)
                 start_indices.append(lower + 1)
-            else:
-                # No time to stop in since the segment started, so start it after
-                t_eval = np.concatenate(
-                    [t_eval[:segment_start], [after], t_eval[upper:]]
-                )
+            elif before == t_eval[segment_start]:
+                # The segment starts at the stop, and keeps it if it can hold the jump
+                keep = segment_start + 1 if jump_in_segment else segment_start
+                t_eval = np.concatenate([t_eval[:keep], [after], t_eval[upper:]])
         end_indices.append(len(t_eval))
 
         return start_indices, end_indices, t_eval
 
+    @property
+    def _internal_initialisation(self) -> bool:
+        """Whether the integrator finds consistent initial conditions itself."""
+        return False
+
     def _check_event_violation_on_initialisation(self, *args, **kwargs):
+        # An integrator that initialises itself is handed only a guess.
+        if self._internal_initialisation:
+            return
         self._check_event_violation(*args, **kwargs)
 
     def _check_event_violation_post_solve(self, *args, **kwargs):
@@ -1527,7 +1787,7 @@ class BaseSolver:
 
         inputs = inputs_dict
         if model.uses_stacked_inputs:
-            inputs = stack_inputs(inputs_dict)
+            inputs = stack_inputs(inputs_dict, model.convert_to_format)
 
         events_eval = np.empty(num_terminate_events)
         for idx, event in enumerate(model.terminate_events_eval):
@@ -1726,8 +1986,9 @@ class BaseSolver:
         for var in model.initial_conditions:
             sensitivities = last_state[var.name].sensitivities
             dvar_dp = np.hstack([sensitivities[name].reshape(-1, 1) for name in names])
-            reference = var.reference.to_casadi(inputs=p_casadi)
-            scale = var.scale.to_casadi(inputs=p_casadi)
+            scale, reference = model.scale_and_reference(var)
+            reference = reference.to_casadi(inputs=p_casadi)
+            scale = scale.to_casadi(inputs=p_casadi)
             reference_and_scale = casadi.Function(
                 "reference_and_scale",
                 [p_casadi_stacked],
@@ -1823,7 +2084,7 @@ class BaseSolver:
         model,
         dt,
         t_eval=None,
-        npts=None,
+        *,
         inputs=None,
         save=True,
         calculate_sensitivities=False,
@@ -1850,7 +2111,6 @@ class BaseSolver:
             By default, the solution is returned at t0 and t0 + dt. If no float lies
             between the start of the step and a discontinuity whose time depends on an
             input, the step starts just after the discontinuity.
-        npts : deprecated
         inputs : dict, optional
             Any input parameters to pass to the model when solving
         save : bool, optional
@@ -1913,15 +2173,7 @@ class BaseSolver:
         if dt <= 0:
             raise pybamm.SolverError("Step time must be >0")
 
-        # Raise deprecation warning for npts and convert it to t_eval
-        if npts is not None:
-            warnings.warn(
-                "The 'npts' parameter is deprecated, use 't_eval' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            t_eval = np.linspace(0, dt, npts)
-        elif t_eval is None:
+        if t_eval is None:
             t_eval = np.array([0, dt])
         elif t_eval[0] != 0:
             raise pybamm.SolverError(
@@ -1959,7 +2211,7 @@ class BaseSolver:
         timer = pybamm.Timer()
 
         # Set up inputs
-        model_inputs = self._set_up_model_inputs(model, inputs)
+        model_inputs = self.set_up_model_inputs(model, inputs)
 
         # Before the sensitivity setting below changes the model
         self._check_single_model(model)
@@ -2033,7 +2285,7 @@ class BaseSolver:
                 for name in sorted(ip.name for ip in previous_model.input_parameters):
                     if name not in mapper_p_inputs or mapper_p_inputs[name] is None:
                         mapper_p_inputs[name] = inputs.get(name, 0)
-                mapper_inputs = BaseSolver._set_up_model_inputs(
+                mapper_inputs = BaseSolver.set_up_model_inputs(
                     previous_model, mapper_p_inputs
                 )
                 p_casadi_stacked = casadi.vertcat(*[p for p in mapper_inputs.values()])
@@ -2303,9 +2555,36 @@ class BaseSolver:
         return "spawn"
 
     @staticmethod
-    def _set_up_model_inputs(model: pybamm.BaseModel, inputs: dict):
-        """Set up input parameters"""
+    def set_up_model_inputs(model: pybamm.BaseModel, inputs: dict) -> dict:
+        """Set up and order the input parameter values for a model.
+
+        List values are expanded to ``"name (i)"`` keys and values are not
+        type-checked. Inputs referenced by the model's equations, initial
+        conditions, events or variables are required. An input declared in the
+        parameter values but not referenced by the model gets a NaN placeholder if
+        missing, and ``solution.observe`` is then permanently disabled on ``model``,
+        even if a later call supplies the input. Other inputs are dropped.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The model whose input parameters are set up.
+        inputs : dict or :class:`pybamm.ParameterValues`
+            Input parameter values, keyed by name.
+
+        Returns
+        -------
+        dict
+            Input parameter values for the model, sorted by name.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If a value is missing for a required input.
+        """
         inputs = ParameterValues.check_parameter_values(inputs)
+        if model.convert_to_format == "rust":
+            validate_rust_input_widths(model, inputs)
 
         # First, check all the strictly required input parameters that must be included
         # for the model to be solvable.
@@ -2332,6 +2611,21 @@ class BaseSolver:
                 f"No value provided for input: [{missing_str}].\n"
                 f"Required inputs: [{ip_str}].\n"
             )
+
+        if model.convert_to_format == "rust":
+            # The dummy is one value, but the Rust backend packs each input at its width.
+            widths = rust_input_parameter_widths(model)
+            vector_inputs = sorted(
+                name
+                for name in input_parameters
+                if inputs.get(name) is None and widths.get(name, 1) > 1
+            )
+            if vector_inputs:
+                raise pybamm.SolverError(
+                    f"No value provided for vector input(s): {vector_inputs}. "
+                    "With convert_to_format='rust', every vector input needs a value "
+                    "of its expected size, even one that only variables use."
+                )
 
         # Next, check the full set of specified input parameters that are required for
         # the model to be observable.
@@ -2369,6 +2663,41 @@ class BaseSolver:
         return ordered_inputs
 
 
+def validate_rust_input_widths(model: pybamm.BaseModel, inputs: dict) -> None:
+    """Reject a given input whose number of values is not its packed width."""
+    widths = rust_input_parameter_widths(model)
+    for name, value in inputs.items():
+        expected = widths.get(name)
+        if value is None or expected is None:
+            continue
+        # `np.size` dominates a check over thousands of scalar inputs.
+        size = 1 if isinstance(value, float | int) else np.size(value)
+        if size != expected:
+            raise pybamm.SolverError(
+                f"Input '{name}' has {size} value(s), but the model expects {expected}."
+            )
+
+
+def validate_rust_sensitivity_widths(
+    model: pybamm.BaseModel, calculate_sensitivities: list[str]
+) -> None:
+    """Reject sensitivity requests for vector-width inputs on the Rust backend."""
+    widths = rust_input_parameter_widths(model)
+    wide_params = sorted(
+        name for name in calculate_sensitivities if widths.get(name, 1) > 1
+    )
+    if wide_params:
+        raise pybamm.SolverError(
+            "convert_to_format='rust' sensitivities are not supported "
+            f"for vector-width input parameters: {wide_params}. The Rust "
+            "backend's tangent/JVP machinery assumes one scalar direction "
+            "per named parameter, so seeding a sensitivity direction for "
+            "a vector input would silently compute the wrong derivative. "
+            "Use convert_to_format='casadi' for sensitivities with "
+            "respect to these inputs."
+        )
+
+
 def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     """Flatten ``{name: value}`` into one 1D array.
 
@@ -2387,33 +2716,41 @@ def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     """
     if not inputs_dict:
         return np.zeros(0, dtype=np.float64)
-    return np.concatenate(
-        [
-            np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
-            for v in inputs_dict.values()
-        ]
-    )
+    try:
+        # One conversion when every value has the same shape, as all-scalar inputs do.
+        return np.asarray(list(inputs_dict.values()), dtype=np.float64).reshape(-1)
+    except ValueError:
+        return np.concatenate(
+            [
+                np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
+                for v in inputs_dict.values()
+            ]
+        )
 
 
-def stack_inputs(inputs_dict: dict) -> casadi.DM:
+def stack_inputs(
+    inputs_dict: dict, convert_to_format: str = "casadi"
+) -> casadi.DM | npt.NDArray[np.float64]:
     """Stack ``{name: value}`` into one column vector, in dict-key order.
 
     Parameters
     ----------
     inputs_dict : dict
         Input values for one input set.
+    convert_to_format : str, optional
+        The format of the evaluators the vector is for (default is "casadi").
 
     Returns
     -------
-    :class:`casadi.DM`
-        Column vector of the input values, with zero rows for an empty dict.
+    :class:`casadi.DM` or numpy.ndarray
+        The input values, with zero rows for an empty dict: a flat numpy array
+        for ``"rust"``, and a column :class:`casadi.DM` otherwise.
     """
+    if convert_to_format == "rust":
+        return flatten_inputs(inputs_dict)
     if not inputs_dict:
         return casadi.DM.zeros(0, 1)
-    stacked = np.concatenate(
-        [np.asarray(value, dtype=float).reshape(-1) for value in inputs_dict.values()]
-    )
-    return to_casadi_dm(stacked)
+    return to_casadi_dm(flatten_inputs(inputs_dict))
 
 
 def process(
@@ -2440,31 +2777,35 @@ def process(
         of jacp
     use_state_derivatives: bool, optional
         whether the CasADi functions take the state derivatives, `y_dot`, as a
-        fourth input. Default is False
+        fourth input; a Rust model refuses it. Default is False
 
     Returns
     -------
     func: :class:`pybamm.EvaluatorPython` or
             :class:`pybamm.EvaluatorJax` or
-            :class:`casadi.Function`
+            :class:`casadi.Function` or
+            :class:`pybamm.solvers.rust_evaluator.RustEvaluator`
         evaluator for the function $f(y, t, p)$ given by `symbol`
 
     jac: :class:`pybamm.EvaluatorPython` or
             :class:`pybamm.EvaluatorJaxJacobian` or
-            :class:`casadi.Function`
+            :class:`casadi.Function` or
+            :class:`pybamm.solvers.rust_evaluator.RustEvaluator`
         evaluator for the Jacobian $\\frac{\\partial f}{\\partial y}$
         of the function given by `symbol`
 
     jacp: :class:`pybamm.EvaluatorPython` or
             :class:`pybamm.EvaluatorJaxSensitivities` or
-            :class:`casadi.Function`
+            :class:`casadi.Function` or
+            :class:`pybamm.solvers.rust_evaluator.RustEvaluator`
         evaluator for the parameter sensitivities
         $\frac{\\partial f}{\\partial p}$
         of the function given by `symbol`
 
     jac_action: :class:`pybamm.EvaluatorPython` or
             :class:`pybamm.EvaluatorJax` or
-            :class:`casadi.Function`
+            :class:`casadi.Function` or
+            :class:`pybamm.solvers.rust_evaluator.RustEvaluator`
         evaluator for product of the Jacobian with a vector $v$,
         i.e. $\\frac{\\partial f}{\\partial y} * v$
     """
@@ -2496,6 +2837,41 @@ def process(
         else:
             jac = None
             jac_action = None
+
+    elif model.convert_to_format == "rust":
+        from pybamm.solvers.rust_evaluator import RustEvaluator
+
+        if use_state_derivatives:
+            raise pybamm.SolverError(
+                f"'{name}' cannot read y_dot on a Rust model, whose termination "
+                "events alone do, in its CompiledModel"
+            )
+        if return_jacp_stacked and model.calculate_sensitivities:
+            raise pybamm.SolverError(
+                "return_jacp_stacked is not supported for convert_to_format='rust'. "
+                "Use the per-parameter tuple returned by jacp instead."
+            )
+        report(f"Converting {name} to Rust")
+        lowering = vars_for_processing["lowering"]
+        cf = lowering.function(symbol, name)
+        func = RustEvaluator(cf, "func")
+        # Derived from the function on its first call
+        jac = RustEvaluator(cf, "jac") if use_jacobian else None
+        jac_action = None
+        if model.calculate_sensitivities:
+            report(
+                f"Calculating sensitivities for {name} with respect "
+                f"to parameters {model.calculate_sensitivities} using Rust"
+            )
+            jacp = RustEvaluator(
+                cf,
+                "jacp",
+                sens_indices=lowering.sensitivity_indices(
+                    model.calculate_sensitivities
+                ),
+            )
+        else:
+            jacp = None
 
     elif model.convert_to_format != "casadi":
         y = vars_for_processing["y"]

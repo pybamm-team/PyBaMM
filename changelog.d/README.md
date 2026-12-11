@@ -18,13 +18,9 @@ A PR with several entries of the same type numbers the extras: `1234.bugfix.1.md
 `1234.bugfix.2.md`.
 
 The file holds the entry text only, without a leading `- ` or a PR link; the link is added
-from the file name. Nested bullets go on the following lines, unindented:
-
-```markdown
-`IDAKLUSolver.jaxify` now returns correct derivatives at any requested time.
-- Inputs are looked up by name.
-- Missing inputs raise a `SolverError`.
-```
+from the file name. An entry is one line of at most 40 words, with no sub-bullets: give each
+further point its own numbered fragment instead. The `comment-slop` pre-commit hook checks
+the fragments a PR adds or changes.
 
 To cite an issue as well, link it in the entry text, e.g. `Fixes [#1200](https://github.com/pybamm-team/PyBaMM/issues/1200).`;
 a fragment named after the issue fails CI's check that fragments are named after their PR.

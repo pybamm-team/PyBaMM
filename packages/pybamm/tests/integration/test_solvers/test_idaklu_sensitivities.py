@@ -54,9 +54,7 @@ class SensitivityCase:
 
     def build(self) -> pybamm.BaseModel:
         parameter_values = self.parameter_values()
-        parameter_values.update(
-            {name: "[input]" for name in self.inputs}, check_already_exists=False
-        )
+        parameter_values.update({name: "[input]" for name in self.inputs})
         simulation = pybamm.Simulation(
             self.model(), parameter_values=parameter_values, var_pts=self.var_pts
         )
@@ -86,7 +84,7 @@ class SensitivityCase:
 def _parameter_values(name, **updates):
     def parameter_values():
         parameter_values = pybamm.ParameterValues(name)
-        parameter_values.update(updates, check_already_exists=False)
+        parameter_values.update(updates)
         return parameter_values
 
     return parameter_values
@@ -144,6 +142,9 @@ NEGATIVE_INITIAL_CONCENTRATION = "Initial concentration in negative electrode [m
 # Diffusivities and conductivities barely bend voltage, so their finite differences
 # are noise-limited at small steps; a larger step costs little truncation.
 WEAK_STEP = 1e-3
+# The heat of mixing varies faster than the other heat sources, so interpolated
+# temperatures carry more error between solver steps and need a larger step still
+MIXING_STEP = 3e-3
 
 CASES = {
     # An integer current; c_max enters many places, the cut-off only an event and
@@ -177,6 +178,7 @@ CASES = {
             "Initial temperature [K]": 298.15,
         },
         outputs=("Voltage [V]", "X-averaged cell temperature [K]"),
+        steps={NEGATIVE_DIFFUSIVITY: MIXING_STEP},
     ),
     "DFN": SensitivityCase(
         lithium_ion.DFN,

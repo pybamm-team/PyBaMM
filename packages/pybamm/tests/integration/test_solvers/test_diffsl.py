@@ -3,7 +3,9 @@
 #
 
 import csv
+import difflib
 import importlib.util
+import itertools
 import logging
 import time
 from pathlib import Path
@@ -54,15 +56,45 @@ class TestDiffSLExport:
             ]
         )
 
+    @staticmethod
+    def _assert_same_program(simulation_code, model_code):
+        # pytest would print the whole program on a mismatch; show where it differs
+        diff = difflib.unified_diff(
+            model_code.splitlines(),
+            simulation_code.splitlines(),
+            "model export",
+            "simulation export",
+            n=1,
+            lineterm="",
+        )
+        first_lines = [line[:200] for line in itertools.islice(diff, 30)]
+        if first_lines:
+            pytest.fail("Exported DiffSL code differs:\n" + "\n".join(first_lines))
+
+    @staticmethod
+    def _plot_voltages(name, t, voltage_pybamm, voltage_diffsol):
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots()
+        ax.plot(t, voltage_pybamm, label="PyBaMM")
+        ax.plot(t, voltage_diffsol, label="DiffSL")
+        ax.set_xlabel("Time [s]")
+        ax.set_ylabel("Voltage [V]")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(Path(f"{name}.png"), dpi=150)
+        plt.close(fig)
+
     @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    # Slowest first, so xdist does not finish on a lone DFN compile
     @pytest.mark.parametrize(
         "model",
         [
-            pybamm.lithium_ion.SPM(),
-            pybamm.lithium_ion.SPMe(),
             pybamm.lithium_ion.DFN(),
+            pybamm.lithium_ion.SPMe(),
+            pybamm.lithium_ion.SPM(),
         ],
-        ids=["SPM", "SPMe", "DFN"],
+        ids=["DFN", "SPMe", "SPM"],
     )
     @pytest.mark.parametrize(
         "inputs",
@@ -153,31 +185,101 @@ class TestDiffSLExport:
                 }
             )
 
+        if OUTPUT_PLOTS:
+            self._plot_voltages(
+                request.node.name, t_interp, voltage_pybamm, voltage_diffsol
+            )
+
         np.testing.assert_allclose(voltage_pybamm, voltage_diffsol, rtol=2e-3)
 
-    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    # Slowest first, matching the compile tests
     @pytest.mark.parametrize(
         "model",
         [
-            pybamm.lithium_ion.SPM(),
-            pybamm.lithium_ion.SPMe(),
             pybamm.lithium_ion.DFN(),
+            pybamm.lithium_ion.SPMe(),
+            pybamm.lithium_ion.SPM(),
         ],
-        ids=["SPM", "SPMe", "DFN"],
+        ids=["DFN", "SPMe", "SPM"],
     )
     @pytest.mark.parametrize(
         "inputs",
         [[], ["Lower voltage cut-off [V]"], ["Upper voltage cut-off [V]"]],
         ids=["no_inputs", "with_lower_cutoff", "with_upper_cutoff"],
     )
+    def test_simulation_export_matches_model(self, model, inputs, request):
+        """Without an experiment, a Simulation exports the same DiffSL program and
+        inputs as its discretised model, so test_models' diffsol check covers it."""
+        pv = model.default_parameter_values.copy()
+        pv_inputs = {}
+        for input_name in inputs:
+            input_value = (
+                1.1 * pv[input_name]
+                if "Upper voltage" in input_name
+                else 0.9 * pv[input_name]
+            )
+            pv_inputs[input_name] = input_value
+            pv[input_name] = "[input]"
+        # Copied before any processing, so the Simulation shares no cached state
+        pv_simulation = pv.copy()
+        output_variable = "Voltage [V]"
+
+        geometry = model.default_geometry
+        model_param = pv.process_model(model, inplace=False)
+        pv.process_geometry(geometry)
+        mesh = pybamm.Mesh(geometry, model.default_submesh_types, model.default_var_pts)
+        disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
+        model_disc = disc.process_model(model_param, inplace=True)
+        model_exporter = pybamm.DiffSLExport(model_disc)
+
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pv_simulation,
+            experiment_model_mode="unified",
+            solver=pybamm.IDAKLUSolver(output_variables=[output_variable]),
+        )
+        sim_exporter = pybamm.DiffSLExport(sim)
+        assert sim.built_model is not None
+        diffsl_code = sim_exporter.to_diffeq(outputs=[output_variable])
+        if OUTPUT_DIFFSL:
+            Path(f"{request.node.name}.txt").write_text(diffsl_code)
+        self._assert_same_program(
+            diffsl_code, model_exporter.to_diffeq(outputs=[output_variable])
+        )
+        np.testing.assert_array_equal(
+            sim_exporter.map_inputs(pv_inputs, outputs=[output_variable]),
+            model_exporter.map_inputs(pv_inputs, outputs=[output_variable]),
+        )
+
+        t_eval = [0, 3600]
+        t_interp = np.linspace(t_eval[0], t_eval[1], 100)
+        voltage_model = pybamm.IDAKLUSolver(output_variables=[output_variable]).solve(
+            model_disc, t_eval, t_interp=t_interp, inputs=pv_inputs
+        )[output_variable](t_interp)
+        # The second solve re-solves the already-built Simulation
+        for _ in range(2):
+            voltage_simulation = sim.solve(t_eval, t_interp=t_interp, inputs=pv_inputs)[
+                output_variable
+            ](t_interp)
+            np.testing.assert_allclose(voltage_simulation, voltage_model, rtol=1e-10)
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    # Slowest first, so xdist does not finish on a lone DFN compile
     @pytest.mark.parametrize(
-        "experiment",
+        "model",
         [
-            None,
-            pytest.param("simple", id="with_experiment"),
+            pybamm.lithium_ion.DFN(),
+            pybamm.lithium_ion.SPMe(),
+            pybamm.lithium_ion.SPM(),
         ],
+        ids=["DFN", "SPMe", "SPM"],
     )
-    def test_simulations(self, model, inputs, experiment, request, timing_results):
+    @pytest.mark.parametrize(
+        "inputs",
+        [[], ["Lower voltage cut-off [V]"], ["Upper voltage cut-off [V]"]],
+        ids=["no_inputs", "with_lower_cutoff", "with_upper_cutoff"],
+    )
+    def test_simulations_with_experiment(self, model, inputs, request, timing_results):
         import pydiffsol as ds
 
         pv = model.default_parameter_values.copy()
@@ -191,7 +293,7 @@ class TestDiffSLExport:
             pv_inputs[input_name] = input_value
             pv[input_name] = "[input]"
         output_variable = "Voltage [V]"
-        experiment = self._simple_experiment() if experiment == "simple" else None
+        experiment = self._simple_experiment()
         solver = pybamm.IDAKLUSolver(output_variables=[output_variable])
 
         sim = pybamm.Simulation(
@@ -205,19 +307,11 @@ class TestDiffSLExport:
         t0 = time.perf_counter()
         exporter = pybamm.DiffSLExport(sim)
         diffsl_code = exporter.to_diffeq(outputs=[output_variable])
-        # For experiment simulations, ambient temperature is injected as an
-        # InputParameter; supply its default value so map_inputs can resolve it.
-        map_inputs_dict = dict(pv_inputs)
-        if experiment is not None:
-            map_inputs_dict["Ambient temperature [K]"] = pv["Ambient temperature [K]"]
-        ds_inputs = exporter.map_inputs(map_inputs_dict, outputs=[output_variable])
+        ds_inputs = exporter.map_inputs(pv_inputs, outputs=[output_variable])
         logger = logging.getLogger()
         logger.info(f"DiffSL export time: {time.perf_counter() - t0:.5f} seconds")
 
-        model_disc = (
-            sim.built_model if experiment is None else sim._built_experiment_model
-        )
-        assert model_disc is not None
+        assert sim._built_experiment_model is not None
         if OUTPUT_DIFFSL:
             code_path = Path(f"{request.node.name}.txt")
             with open(code_path, "w") as f:
@@ -239,15 +333,10 @@ class TestDiffSLExport:
             ode.ic_options.armijo_constant = 1e-1
             ode.options.max_nonlinear_solver_iterations = 100
 
-        t_eval = [0, 3600]
-        t_interp = np.linspace(t_eval[0], t_eval[1], 100)
         for _i in range(2):
             t0 = time.perf_counter()
-            if experiment is None:
-                solution = sim.solve(t_eval, t_interp=t_interp, inputs=pv_inputs)
-            else:
-                solution = sim.solve(inputs=pv_inputs)
-                t_interp = solution.t
+            solution = sim.solve(inputs=pv_inputs)
+        t_interp = solution.t
 
         voltage_pybamm = solution[output_variable].data
         pybamm_solve_time = time.perf_counter() - t0
@@ -262,8 +351,7 @@ class TestDiffSLExport:
         if voltage_diffsol.shape[0] == 1:
             voltage_diffsol = voltage_diffsol.flatten()
 
-        if experiment is not None:
-            voltage_pybamm = np.interp(diffsol_solution.ts, solution.t, voltage_pybamm)
+        voltage_pybamm = np.interp(diffsol_solution.ts, solution.t, voltage_pybamm)
 
         if OUTPUT_TIMING:
             timing_results.append(
@@ -276,24 +364,133 @@ class TestDiffSLExport:
             )
 
         if OUTPUT_PLOTS:
-            import matplotlib.pyplot as plt
-
-            figure_path = Path(f"{request.node.name}.png")
-            fig, ax = plt.subplots()
-            ax.plot(diffsol_solution.ts, voltage_pybamm, label="PyBaMM")
-            ax.plot(diffsol_solution.ts, voltage_diffsol, label="DiffSL")
-            ax.set_xlabel("Time [s]")
-            ax.set_ylabel("Voltage [V]")
-            ax.legend()
-            fig.tight_layout()
-            fig.savefig(figure_path, dpi=150)
-            plt.close(fig)
+            self._plot_voltages(
+                request.node.name, diffsol_solution.ts, voltage_pybamm, voltage_diffsol
+            )
 
         # Note this tolerance is quite loose, for SPM and SPMe (not DFN) with experiment
         # there are often 1-2 points with higher error just after events,
         # unsure why the discrepancy occurs, maybe interpolation near events.
         # Error away from events is below solver tolerances.
         np.testing.assert_allclose(voltage_pybamm, voltage_diffsol, rtol=2e-3)
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_experiment_with_control_steps(self):
+        import pydiffsol as ds
+
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heating power [W]")
+        cooling = pybamm.Parameter("Cooling power [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 100, "Cooling power [W]": 5}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 0, "Cooling power [W]": 7}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heating power [W]": 0, "Cooling power [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+
+        output_variable = "Temperature [K]"
+        exporter = pybamm.DiffSLExport(sim)
+        diffsl_code = exporter.to_diffeq(outputs=[output_variable])
+        ds_inputs = exporter.map_inputs({}, outputs=[output_variable])
+        ode = ds.Ode(
+            diffsl_code,
+            matrix_type=ds.faer_sparse,
+            scalar_type=ds.f64,
+            linear_solver=ds.lu,
+            ode_solver=ds.bdf,
+        )
+        ode.rtol = 1e-8
+        ode.atol = 1e-10
+
+        t_interp = np.linspace(0, 30, 31)
+        diffsol_solution = ode.solve_dense(ds_inputs, t_interp)
+        temperature_diffsol = diffsol_solution.ys.flatten()
+
+        # 95 W for 10 s, then -7 W for 20 s, into a heat capacity of 1000 J/K
+        ts = diffsol_solution.ts
+        temperature_exact = 300 + np.where(
+            ts <= 10, 0.095 * ts, 0.95 - 0.007 * (ts - 10)
+        )
+        np.testing.assert_allclose(temperature_diffsol, temperature_exact, rtol=1e-6)
+        temperature_pybamm = sim.solve()[output_variable](ts)
+        np.testing.assert_allclose(temperature_diffsol, temperature_pybamm, rtol=1e-6)
+
+    @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
+    def test_experiment_with_step_temperatures(self):
+        import pydiffsol as ds
+
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        ambient_temperature = pybamm.Parameter("Ambient temperature [K]")
+        # Reading the current lets a step without a temperature act on the model
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: (ambient_temperature - temperature) / 10 + current}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 20 seconds", temperature="30 oC"),
+                "Rest for 20 seconds",
+                pybamm.step.string("Rest for 20 seconds", temperature="40 oC"),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Ambient temperature [K]": 290, "Current function [A]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+
+        output_variable = "Temperature [K]"
+        exporter = pybamm.DiffSLExport(sim)
+        diffsl_code = exporter.to_diffeq(outputs=[output_variable])
+        ds_inputs = exporter.map_inputs({}, outputs=[output_variable])
+        ode = ds.Ode(
+            diffsl_code,
+            matrix_type=ds.faer_sparse,
+            scalar_type=ds.f64,
+            linear_solver=ds.lu,
+            ode_solver=ds.bdf,
+        )
+        ode.rtol = 1e-8
+        ode.atol = 1e-10
+
+        diffsol_solution = ode.solve_dense(ds_inputs, np.linspace(0, 60, 61))
+        temperature_diffsol = diffsol_solution.ys.flatten()
+
+        # Relax towards 30 oC, then the parameter value, then 40 oC
+        ts = diffsol_solution.ts
+        temperature_exact = np.empty_like(ts)
+        start = 300
+        for index, ambient in enumerate([303.15, 290, 313.15]):
+            in_step = (ts >= 20 * index) & (ts <= 20 * (index + 1))
+            relaxation = np.exp(-(ts[in_step] - 20 * index) / 10)
+            temperature_exact[in_step] = ambient + (start - ambient) * relaxation
+            start = ambient + (start - ambient) * np.exp(-2)
+        np.testing.assert_allclose(temperature_diffsol, temperature_exact, rtol=1e-6)
+        temperature_pybamm = sim.solve()[output_variable](ts)
+        # PyBaMM solves to its default tolerances, which are looser than the export's
+        np.testing.assert_allclose(temperature_diffsol, temperature_pybamm, rtol=1e-3)
 
     @pytest.mark.skipif(not has_pydiffsol, reason="pydiffsol is not installed")
     def test_interpolant_solve_matches_pybamm(self):

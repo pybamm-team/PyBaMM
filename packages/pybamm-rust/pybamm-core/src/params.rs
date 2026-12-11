@@ -4,6 +4,8 @@
 //! diverge once any input is vector-valued, so each is its own type.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(feature = "diffsol")]
+use std::sync::Arc;
 
 use crate::arena::Arena;
 use crate::error::CoreError;
@@ -118,10 +120,12 @@ impl ParamRegistry {
     /// Recover the registry an arena's nodes describe.
     ///
     /// Whole-arena, so a parameter only an output or event reads stays registered.
-    /// Conflicting or overlapping slots are refused; holes in the index space, such as a
-    /// rewrite leaves, are not.
+    /// Conflicting or overlapping parameter slots are refused; holes in the index space, such
+    /// as a rewrite leaves, are not. An input interpolant's ordinates widen both spaces to hold
+    /// them, naming no parameter, and each must agree with its index's slot.
     pub fn from_arena(arena: &Arena) -> Result<Self, CoreError> {
         let mut registry = Self::new();
+        let mut ordinate_extent = 0;
         for node in arena.nodes() {
             match node {
                 Node::InputParameter {
@@ -131,11 +135,60 @@ impl ParamRegistry {
                     width,
                 } => registry.absorb(name, param_index(*index)?, *offset, *width)?,
                 Node::TangentParameter { index } => registry.reserve(param_index(*index)?),
+                Node::InputInterpolant1DLinear { data, .. }
+                | Node::InputInterpolant1DLinearDeriv { data, .. }
+                | Node::InputInterpolant1DLinearTangent { data, .. } => {
+                    // A table of constants reads neither space.
+                    if let Some(last) = data.index_extent().checked_sub(1) {
+                        registry.reserve(param_index(last)?);
+                    }
+                    ordinate_extent = ordinate_extent.max(data.input_extent());
+                },
                 _ => {},
             }
         }
-        registry.packed_width = registry.checked_packed_extent()?;
+        registry.check_ordinates(arena)?;
+        let named_extent = registry.checked_packed_extent()?.get();
+        registry.packed_width = PackedWidth::new(named_extent.max(ordinate_extent));
         Ok(registry)
+    }
+
+    /// Refuse an input interpolant's ordinate that reads a slot other than its parameter's.
+    ///
+    /// A registered parameter fixes the slot; at an unregistered index, its first ordinate does.
+    fn check_ordinates(&self, arena: &Arena) -> Result<(), CoreError> {
+        const ORDINATE: &str = "input interpolant ordinate";
+        let mut unnamed = HashMap::new();
+        for node in arena.nodes() {
+            let (Node::InputInterpolant1DLinear { data, .. }
+            | Node::InputInterpolant1DLinearDeriv { data, .. }
+            | Node::InputInterpolant1DLinearTangent { data, .. }) = node
+            else {
+                continue;
+            };
+            for (index, offset) in data.input_slots() {
+                let (other_name, other_offset, other_width) =
+                    self.entry(param_index(index)?).map_or_else(
+                        || (ORDINATE, *unnamed.entry(index).or_insert(offset), 1),
+                        |entry| {
+                            let slot = entry.slot;
+                            (entry.name.as_str(), slot.offset.index(), slot.width.index())
+                        },
+                    );
+                if (other_offset, other_width) != (offset, 1) {
+                    return Err(CoreError::ParamSlotConflict {
+                        index,
+                        name: ORDINATE.to_string(),
+                        offset,
+                        width: 1,
+                        other_name: other_name.to_string(),
+                        other_offset,
+                        other_width,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The registration index `name` holds, or `None` if it holds none.
@@ -315,6 +368,83 @@ pub const fn resolve_input_width(
         }),
         Some(width) => Ok(width),
         None => Ok(extent),
+    }
+}
+
+/// What a solve's parameter vector stands for: one entry per differentiated parameter, in
+/// sensitivity-column order, each at its offset in the packed input array.
+///
+/// The default binds nothing, for a solve without sensitivities.
+#[cfg(feature = "diffsol")]
+#[derive(Clone, Debug, Default)]
+pub struct ParamBinding {
+    packed_offsets: Arc<[InputOffset]>,
+}
+
+#[cfg(feature = "diffsol")]
+impl ParamBinding {
+    /// One entry per differentiated parameter, in sensitivity-column order.
+    ///
+    /// # Panics
+    /// If a column names no registered input, which a compiled model has already refused.
+    pub fn sensitivities(params: &ParamRegistry, columns: &[ParamIdx]) -> Self {
+        let packed_offsets: Arc<[InputOffset]> = columns
+            .iter()
+            .map(|&param| {
+                params
+                    .slot(param)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "sensitivity column {} names no input parameter",
+                            param.get()
+                        )
+                    })
+                    .offset
+            })
+            .collect();
+        Self { packed_offsets }
+    }
+
+    /// How many entries the parameter vector carries.
+    pub fn len(&self) -> usize {
+        self.packed_offsets.len()
+    }
+
+    /// Whether the parameter vector carries no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Write the parameter vector into the packed input array, leaving other inputs as given.
+    ///
+    /// # Panics
+    /// If `values` does not hold [`len`](Self::len) entries, or `inputs` is too short for them.
+    pub fn splice_into(&self, inputs: &mut [f64], values: &[f64]) {
+        self.check_vector(values.len());
+        for (&offset, &value) in self.packed_offsets.iter().zip(values) {
+            inputs[offset.index()] = value;
+        }
+    }
+
+    /// Read the parameter vector out of the packed input array.
+    ///
+    /// # Panics
+    /// If `values` does not hold [`len`](Self::len) entries, or `inputs` is too short for them.
+    pub fn gather_from(&self, inputs: &[f64], values: &mut [f64]) {
+        self.check_vector(values.len());
+        for (dst, &offset) in values.iter_mut().zip(self.packed_offsets.iter()) {
+            *dst = inputs[offset.index()];
+        }
+    }
+
+    #[track_caller]
+    fn check_vector(&self, len: usize) {
+        assert_eq!(
+            len,
+            self.len(),
+            "a parameter vector of {len} entries for a binding of {}",
+            self.len()
+        );
     }
 }
 
@@ -635,6 +765,126 @@ mod tests {
         let registry = registry_of(&arena);
         assert_eq!(registry.n_registered(), 2);
         assert_eq!(registry.packed_width(), PackedWidth::new(5));
+    }
+
+    #[test]
+    fn an_input_interpolants_ordinates_span_both_spaces_unnamed() {
+        use crate::node::Ordinate;
+
+        let mut arena = Arena::new();
+        let _ = arena.alloc(Node::InputParameter {
+            name: "a".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let x = arena.alloc(Node::Scalar(0.5));
+        // A constant ordinate reads neither space.
+        let ordinates = vec![
+            Ordinate::Input {
+                index: 4,
+                offset: 8,
+            },
+            Ordinate::Constant(2.5),
+            Ordinate::Input {
+                index: 6,
+                offset: 6,
+            },
+        ];
+        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates)
+            .expect("valid table");
+        let _ = arena.alloc(Node::InputInterpolant1DLinear {
+            data: Box::new(data),
+            child: x,
+        });
+
+        let registry = registry_of(&arena);
+        assert_eq!(registry.n_registered(), 1);
+        assert_eq!(registry.index_extent(), 7);
+        assert_eq!(registry.packed_width(), PackedWidth::new(9));
+    }
+
+    /// An arena holding `parameters`, as `(name, index, offset, width)`, and one table over
+    /// `[0, 1, 2]` per entry of `tables`.
+    fn arena_with_tables(
+        parameters: &[(&str, usize, usize, usize)],
+        tables: &[Vec<crate::node::Ordinate>],
+    ) -> Arena {
+        let mut arena = Arena::new();
+        for &(name, index, offset, width) in parameters {
+            let _ = arena.alloc(Node::InputParameter {
+                name: name.to_string(),
+                index,
+                offset,
+                width,
+            });
+        }
+        let x = arena.alloc(Node::Scalar(0.5));
+        for ordinates in tables {
+            let data =
+                crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates.clone())
+                    .expect("valid table");
+            let _ = arena.alloc(Node::InputInterpolant1DLinear {
+                data: Box::new(data),
+                child: x,
+            });
+        }
+        arena
+    }
+
+    #[test]
+    fn a_table_of_constants_reads_neither_space() {
+        use crate::node::Ordinate::Constant;
+
+        let arena = arena_with_tables(
+            &[("a", 0, 0, 1)],
+            &[vec![Constant(1.0), Constant(2.0), Constant(f64::NAN)]],
+        );
+        let registry = registry_of(&arena);
+        assert_eq!(registry.index_extent(), 1);
+        assert_eq!(registry.packed_width(), PackedWidth::new(1));
+    }
+
+    #[test]
+    fn an_ordinate_must_read_its_parameters_slot() {
+        use crate::node::Ordinate::{Constant, Input};
+
+        let table = |index, offset| vec![Input { index, offset }, Constant(0.0), Constant(1.0)];
+        let refused = [
+            // Registered at offset 0, read at offset 5.
+            arena_with_tables(&[("a", 0, 0, 1)], &[table(0, 5)]),
+            // Registered two wide, read as one scalar.
+            arena_with_tables(&[("wide", 0, 0, 2)], &[table(0, 0)]),
+            // Registered nowhere, read at two offsets.
+            arena_with_tables(&[], &[table(3, 4), table(3, 6)]),
+        ];
+        for arena in refused {
+            let result = ParamRegistry::from_arena(&arena);
+            assert!(
+                matches!(result, Err(CoreError::ParamSlotConflict { .. })),
+                "{result:?}"
+            );
+        }
+        let agreeing =
+            arena_with_tables(&[("a", 0, 0, 1)], &[table(0, 0), table(3, 4), table(3, 4)]);
+        assert_eq!(registry_of(&agreeing).packed_width(), PackedWidth::new(5));
+    }
+
+    #[test]
+    #[cfg(feature = "diffsol")]
+    fn a_sens_binding_splices_at_packed_offsets() {
+        let registry = registry_of(&wide_then_scalar());
+
+        let binding = ParamBinding::sensitivities(&registry, &[ParamIdx::new(1)]);
+        assert_eq!(binding.len(), 1);
+
+        let mut inputs = vec![1.0, 2.0, 3.0, 4.0];
+        binding.splice_into(&mut inputs, &[9.0]);
+        assert_eq!(inputs, vec![1.0, 2.0, 3.0, 9.0]);
+
+        let mut values = vec![0.0];
+        binding.gather_from(&inputs, &mut values);
+        assert_eq!(values, vec![9.0]);
     }
 
     #[test]

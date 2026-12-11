@@ -74,9 +74,19 @@ class UnstructuredSubMesh(SubMesh):
         built-in generator tags its own box output, file generators use
         the mesh file's boundary names), or call
         :meth:`detect_box_boundaries` for a hand-built axis-aligned box.
+    axis_names : list of str or None, optional
+        Spatial-variable name of each coordinate column, e.g. ``["y", "z"]``.
+        If ``None``, columns are ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D.
     """
 
-    def __init__(self, vertices, elements, coord_sys="cartesian", boundary_faces=None):
+    def __init__(
+        self,
+        vertices,
+        elements,
+        coord_sys="cartesian",
+        boundary_faces=None,
+        axis_names=None,
+    ):
         super().__init__()
         self.vertices = np.asarray(vertices, dtype=float)
         self.elements = np.asarray(elements, dtype=int)
@@ -102,12 +112,91 @@ class UnstructuredSubMesh(SubMesh):
         self._compute_face_geometry()
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
+        if axis_names is None:
+            axis_names = ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
+        if len(axis_names) != self.dimension:
+            raise pybamm.GeometryError(
+                f"axis_names {axis_names} do not match the mesh dimension "
+                f"{self.dimension}"
+            )
+        self.axis_names = list(axis_names)
 
         self.npts = len(self.elements)
         self.npts_lr = self.npts
         self.npts_tb = 1
         self.internal_boundaries = []
         self.interface_data = {}
+
+    def to_json(self):
+        """
+        Return a JSON-serialisable dict that reconstructs this submesh.
+
+        Boundary faces are stored as the vertex indices of each face rather
+        than as face indices, so they survive any change of face numbering.
+        Interface data is not stored: it couples two submeshes, and
+        :class:`pybamm.Mesh` recomputes it from the boundary faces.
+
+        Returns
+        -------
+        dict
+            The vertices, elements, coordinate system, axis names and boundary
+            faces.
+        """
+        return {
+            "vertices": self.vertices.tolist(),
+            "elements": self.elements.tolist(),
+            "coord_sys": self.coord_sys,
+            "axis_names": self.axis_names,
+            "boundary_faces": {
+                name: self.faces[np.asarray(face_indices, dtype=int)].tolist()
+                for name, face_indices in self.boundary_faces.items()
+            },
+        }
+
+    @classmethod
+    def _from_json(cls, snippet: dict):
+        """
+        Reconstruct a submesh from the dict returned by :meth:`to_json`.
+
+        Parameters
+        ----------
+        snippet : dict
+            The serialised submesh.
+
+        Returns
+        -------
+        UnstructuredSubMesh
+            The reconstructed submesh.
+
+        Raises
+        ------
+        pybamm.GeometryError
+            If a stored boundary face is not a face of the reconstructed mesh.
+        """
+        submesh = cls(
+            np.array(snippet["vertices"], dtype=float),
+            np.array(snippet["elements"], dtype=int),
+            coord_sys=snippet["coord_sys"],
+            axis_names=snippet.get("axis_names"),
+        )
+        face_index = {
+            tuple(face): index
+            for index, face in enumerate(np.sort(submesh.faces, axis=1).tolist())
+        }
+        boundary_faces = {}
+        for name, faces in snippet["boundary_faces"].items():
+            keys = [tuple(sorted(face)) for face in faces]
+            missing = [key for key in keys if key not in face_index]
+            if missing:
+                raise pybamm.GeometryError(
+                    f"Boundary '{name}' has {len(missing)} face(s) that are not "
+                    f"faces of the mesh, e.g. vertices {list(missing[0])}."
+                )
+            boundary_faces[name] = np.array(
+                [face_index[key] for key in keys], dtype=int
+            )
+        submesh.boundary_faces = boundary_faces
+        return submesh
 
     # ------------------------------------------------------------------
     # Cell geometry
@@ -422,6 +511,12 @@ class UnstructuredSubMesh(SubMesh):
                 f"types: {sorted(t.value for t in element_types)}. All domains "
                 f"must use the same element type."
             )
+        axis_names = {tuple(sm.axis_names) for sm in submeshes}
+        if len(axis_names) > 1:
+            raise pybamm.GeometryError(
+                "Cannot combine unstructured submeshes with different axis "
+                f"names: {sorted(axis_names)}."
+            )
 
         # Weld coincident nodes across submeshes regardless of which face tag
         # they belong to, so that interfaces of arbitrary topology (star, tree,
@@ -447,6 +542,7 @@ class UnstructuredSubMesh(SubMesh):
             combined_nodes,
             combined_elements,
             coord_sys=submeshes[0].coord_sys,
+            axis_names=submeshes[0].axis_names,
         )
 
         # The combined mesh starts with no tags: every tag is propagated from
@@ -783,7 +879,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
         spatial_vars, spatial_lims = self._parse_lims(lims)
         dim = len(spatial_vars)
         if dim == 2:
-            return self._generate_2d(spatial_vars, spatial_lims, npts)
+            return self._generate_2d(spatial_vars, spatial_lims, npts, lims.get("tabs"))
         elif dim == 3:
             return self._generate_3d(spatial_vars, spatial_lims, npts)
         else:
@@ -793,6 +889,17 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     def __repr__(self):
         return "Generator for UnstructuredSubMesh"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        Returns
+        -------
+        dict
+            The coordinate system and element type.
+        """
+        return {"coord_sys": self.coord_sys, "element_type": self._element_type}
 
     # ------------------------------------------------------------------
 
@@ -813,7 +920,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
     # 2D
     # ------------------------------------------------------------------
 
-    def _generate_2d(self, spatial_vars, spatial_lims, npts):
+    def _generate_2d(self, spatial_vars, spatial_lims, npts, tabs=None):
         var_x, var_z = spatial_vars
         lim_x, lim_z = spatial_lims
         nx = npts[var_x.name]
@@ -821,6 +928,11 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
         x_edges = np.linspace(lim_x["min"], lim_x["max"], nx + 1)
         z_edges = np.linspace(lim_z["min"], lim_z["max"], nz + 1)
+        if tabs:
+            # tab ends become cell edges, so the mesh can have more cells than npts
+            tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
+            x_edges = _snap_edges(x_edges, [t["ends"] for t in tabs if t["along"] == 0])
+            z_edges = _snap_edges(z_edges, [t["ends"] for t in tabs if t["along"] == 1])
 
         etype = self._element_type or ElementType.TRIANGLE
         if etype == ElementType.QUAD:
@@ -829,9 +941,16 @@ class UnstructuredMeshGenerator(MeshGenerator):
             nodes, elements = _quad_to_tri(x_edges, z_edges)
         else:
             raise pybamm.GeometryError(f"Unsupported 2D element_type: {etype!r}")
-        submesh = UnstructuredSubMesh(nodes, elements, coord_sys=self.coord_sys)
+        submesh = UnstructuredSubMesh(
+            nodes,
+            elements,
+            coord_sys=self.coord_sys,
+            axis_names=[var.name.split("_")[0] for var in spatial_vars],
+        )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
+        if tabs:
+            _tag_tabs(submesh, tabs)
         return submesh
 
     # ------------------------------------------------------------------
@@ -909,6 +1028,21 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         self._cached_mesh = None
         self._cached_cells = None
         self._cached_cells_source = None
+
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self.filepath}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
 
     def __call__(self, lims, npts):
         meshio = pybamm.import_optional_dependency("meshio")
@@ -1133,6 +1267,21 @@ class TaggedSubMeshGenerator(MeshGenerator):
         self.coord_sys = coord_sys
         self.boundary_mapping = boundary_mapping or {}
 
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self._mesh_path}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
+
     @classmethod
     def _read(cls, path):
         if path not in cls._mesh_cache:
@@ -1205,6 +1354,45 @@ class TaggedSubMeshGenerator(MeshGenerator):
 # ======================================================================
 # Interface data
 # ======================================================================
+
+
+def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
+    """
+    Store the interface data for two submeshes from their matched faces.
+
+    Used by graph auto-pairing (``FiniteVolumeUnstructured``) and when a saved
+    :class:`pybamm.Mesh` is loaded, which rebuilds the data from the
+    ``iface_<other>`` boundary tags that pairing left behind.
+
+    Parameters
+    ----------
+    a_mesh, b_mesh : :class:`UnstructuredSubMesh`
+        The two submeshes.
+    a_faces, b_faces : numpy.ndarray
+        Matched boundary-face indices, element-wise: ``a_faces[i]`` meets
+        ``b_faces[i]``.
+    a_name, b_name : str
+        The submeshes' domain names.
+    """
+    a_cells = a_mesh.face_owner[a_faces]
+    b_cells = b_mesh.face_owner[b_faces]
+    face_areas = a_mesh.face_areas[a_faces]
+    cell_distances = np.linalg.norm(
+        b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells], axis=1
+    )
+    for mesh, other, name, own, theirs, own_cells, their_cells in (
+        (a_mesh, b_mesh, b_name, a_faces, b_faces, a_cells, b_cells),
+        (b_mesh, a_mesh, a_name, b_faces, a_faces, b_cells, a_cells),
+    ):
+        mesh.interface_data[name] = {
+            "left_cells": own_cells,
+            "right_cells": their_cells,
+            "left_faces": own,
+            "right_faces": theirs,
+            "face_areas": face_areas,
+            "cell_distances": cell_distances,
+            "other_mesh": other,
+        }
 
 
 def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=None):
@@ -1472,6 +1660,94 @@ def _match_facets_to_boundary_faces(facets, submesh):
         if key in lookup
     }
     return np.array(sorted(matched), dtype=int)
+
+
+def _locate_tabs(tabs, spatial_vars, edges):
+    """Return each tab as its name, the box side it sits on and its end points.
+
+    Each tab is a segment of the box boundary centred on
+    ``(<var>_centre, ...)`` with length ``width``.
+    """
+    lower = np.array([e[0] for e in edges])
+    upper = np.array([e[-1] for e in edges])
+    tol = 1e-10 * np.max(upper - lower)
+    # a centre this close to a side, either side, is taken to be on it
+    edge_tol = 1e-6 * np.max(upper - lower)
+    located = []
+    for name, tab in tabs.items():
+        centre = np.array([float(tab[f"{var.name}_centre"]) for var in spatial_vars])
+        on_lower = np.isclose(centre, lower, rtol=0, atol=edge_tol)
+        on_upper = np.isclose(centre, upper, rtol=0, atol=edge_tol)
+        if (on_lower | on_upper).sum() != 1:
+            raise pybamm.GeometryError(
+                f"{name} tab centre {centre} is not on exactly one edge of the box"
+            )
+        normal = int(np.argmax(on_lower | on_upper))
+        along = 1 - normal
+        half_width = float(tab["width"]) / 2
+        ends = np.clip(
+            [centre[along] - half_width, centre[along] + half_width],
+            lower[along],
+            upper[along],
+        )
+        located.append(
+            {
+                "tag": f"{name} tab",
+                "normal": normal,
+                "position": (upper if on_upper[normal] else lower)[normal],
+                "along": along,
+                "ends": ends,
+                "tol": tol,
+            }
+        )
+    return located
+
+
+def _snap_edges(edges, tab_ends):
+    """Make every tab end point a cell edge.
+
+    Moves the nearest interior edge onto each end point, or inserts the end
+    point when that edge is a box corner or already holds another end point.
+    """
+    edges = edges.copy()
+    fixed = {0, len(edges) - 1}
+    inserted = []
+    for point in np.ravel(tab_ends):
+        i = int(np.argmin(np.abs(edges - point)))
+        if np.isclose(edges[i], point, rtol=0, atol=1e-12 * (edges[-1] - edges[0])):
+            fixed.add(i)
+        elif i in fixed:
+            inserted.append(point)
+        else:
+            edges[i] = point
+            fixed.add(i)
+    return np.unique(np.concatenate([edges, inserted]))
+
+
+def _tag_tabs(submesh, tabs):
+    """Move the boundary faces under each tab into a ``"<name> tab"`` bucket."""
+    centroids = submesh.face_centroids
+    for tab in tabs:
+        start, end = tab["ends"]
+        tol = tab["tol"]
+        for side, indices in list(submesh.boundary_faces.items()):
+            c = centroids[indices]
+            in_tab = (
+                (np.abs(c[:, tab["normal"]] - tab["position"]) < tol)
+                & (c[:, tab["along"]] > start)
+                & (c[:, tab["along"]] < end)
+            )
+            if in_tab.any():
+                submesh.boundary_faces[tab["tag"]] = np.concatenate(
+                    [submesh.boundary_faces.get(tab["tag"], []), indices[in_tab]]
+                ).astype(int)
+                if in_tab.all():
+                    # an empty side would silently drop any BC given on it
+                    del submesh.boundary_faces[side]
+                else:
+                    submesh.boundary_faces[side] = indices[~in_tab]
+        if tab["tag"] not in submesh.boundary_faces:
+            raise pybamm.GeometryError(f"no boundary faces under the {tab['tag']}")
 
 
 # ======================================================================

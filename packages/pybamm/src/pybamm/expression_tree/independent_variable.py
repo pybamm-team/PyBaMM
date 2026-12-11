@@ -78,7 +78,7 @@ class IndependentVariable(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(self.name, domains=self._domains)
 
 
@@ -101,7 +101,7 @@ class Time(IndependentVariable):
         new_children=None,
         perform_simplifications=True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return Time()
 
     def _base_evaluate(
@@ -126,6 +126,11 @@ class Time(IndependentVariable):
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         return casadi.MX(self.evaluate(t, y, y_dot, inputs))
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        return graph.time()
 
     def to_equation(self):
         """Convert the node and its subtree into a SymPy equation."""
@@ -200,7 +205,7 @@ class SpatialVariable(IndependentVariable):
         new_children=None,
         perform_simplifications=True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             self.name, domains=self._domains, coord_sys=self.coord_sys
         )

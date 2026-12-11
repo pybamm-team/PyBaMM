@@ -1,10 +1,11 @@
 # PyBaMM Rust Core
 
 Expression compiler and evaluator for PyBaMM models, filling the role CasADi plays on
-PyBaMM's other backends. Python hands over an expression DAG; this workspace turns it
-into flat instruction tapes it can evaluate and differentiate.
+PyBaMM's other backends. Python hands over a discretised model as an expression DAG;
+this workspace turns it into flat instruction tapes it can evaluate, differentiate and
+solve.
 
-Python reaches it through `pybamm.rust`.
+Models opt in with `model.convert_to_format = "rust"`.
 
 ## Layout
 
@@ -23,6 +24,21 @@ differentiate, lower and evaluate. The crate-level doc walks through them, links
 module, and explains how the Jacobian is assembled (see
 [Finding your way around](#finding-your-way-around)).
 
+## Who consumes it
+
+Two paths, and they differ in how they reach the crate:
+
+- **diffsol**, in-process. The `solver` module implements one operator trait per
+  callback diffsol needs and runs the integration entirely in Rust.
+- **IDAKLU**, through the C ABI in `ffi.rs`. `pybammsolvers` cannot link against this
+  crate, because PyBaMM depends on `pybammsolvers` and not the reverse. So each evaluator
+  reaches IDAKLU in a Python capsule that also carries the function table of the build
+  that made it, and IDAKLU calls only through that table. Nothing is resolved by symbol
+  name, so IDAKLU loads standalone. The table leads with an ABI version, which IDAKLU
+  must match, and its size: within a version entries are only appended, so a newer core
+  still works with an older IDAKLU. Bumping the Rust version means bumping the C++ one
+  in the same change.
+
 ## Building
 
 Build through the workspace, not `cargo` or `maturin` directly:
@@ -34,6 +50,14 @@ uv sync --extra all --group dev
 The pybamm package declares `cache-keys` over both crates' sources and manifests, so
 `uv sync --extra all --group dev` and `uv run` rebuild the extension whenever Rust code
 changes. Reaching for maturin by hand produces a wheel the Python side will not pick up.
+
+The extension's maturin settings (features, profile, `locked`) live in this directory's
+`pyproject.toml`, which pybamm's build hook uses for its wheel. For pybamm's sdist, the
+hook runs `maturin sdist`, which lists each crate's files with `cargo package`: a crate's
+`exclude` decides what ships, so never exclude a file the library build reads. If
+building the sdist fails with cargo's `No such file or directory (os error 2)`, run
+`git submodule update --init --recursive` first: `cargo package` has failed that way in
+git worktrees whose submodules were not fully checked out.
 
 For work that stays inside Rust, the usual cargo commands apply from this directory:
 
@@ -53,7 +77,8 @@ uv run --group dev pytest -m unit packages/pybamm/tests    # python side, from r
 
 Rust and Python tests cover different things. The Rust suite owns the compiler and
 interpreter, including property tests that check AD against finite differences and the
-split primal/tangent tape against a monolithic one. The Python suite owns the bindings.
+split primal/tangent tape against a monolithic one. The Python suite owns parity: the
+same model solved through Rust and through CasADi must agree.
 
 ## Benchmarking
 
@@ -88,5 +113,6 @@ doc comments are the reference; this README only orients you.
   available.
 - **Dependency versions** live in each crate's `Cargo.toml`, except those both crates
   use, which the workspace's `[workspace.dependencies]` pins once.
-- **Feature flags**: `serialize` enables snapshot support that some tests and benches require.
-  A `required-features` error means the target needs it.
+- **Feature flags**: `diffsol` (on by default) pulls in the integrator and its matrix
+  backend; `serialize` enables snapshot support that some tests and benches require. A
+  `required-features` error means the target needs one of these.

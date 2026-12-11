@@ -599,6 +599,156 @@ class TestDiffSLExport:
 
         assert export.count("10 - steptime0_i") == 2
 
+    def test_unified_experiment_model_without_ambient_temperature(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: current / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            ["Discharge at 2 A for 10 seconds", "Rest for 20 seconds"]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"Current function [A]": 1}),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        assert "10 - steptime0_i" in export
+        assert "20 - steptime0_i" in export
+        assert "ambienttemperature" not in export
+
+    def test_unified_experiment_control_step_value_tensors(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heating power [W]")
+        cooling = pybamm.Parameter("Cooling power [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 100, "Cooling power [W]": 5}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heating power [W]": 0, "Cooling power [W]": 7}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heating power [W]": 0, "Cooling power [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        # Each control reads its per-step targets from its own tensor
+        assert "constantStepTargetValueheatingpowerw_i {\n  100,\n  0,\n}" in export
+        assert "constantStepTargetValuecoolingpowerw_i {\n  5,\n  7,\n}" in export
+        assert "constantStepTargetValueheatingpowerw_i[N]" in export
+        assert "constantStepTargetValuecoolingpowerw_i[N]" in export
+        # The targets are not left as inputs of the exported model
+        assert "experimentstepvalue" not in export
+        assert "in_i" not in export
+        # No step drives a current, so there is no tensor of current targets
+        assert "constantStepTargetValue_i" not in export
+
+    def test_unified_experiment_control_names_that_sanitise_alike(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        heating = pybamm.Parameter("Heat in [W]")
+        cooling = pybamm.Parameter("Heat-in [W]")
+        model.rhs = {temperature: (heating - cooling) / 1000}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {"Temperature [K]": temperature}
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.ControlStep(
+                    {"Heat in [W]": 1, "Heat-in [W]": 2}, duration=10
+                ),
+                pybamm.step.ControlStep(
+                    {"Heat in [W]": 3, "Heat-in [W]": 4}, duration=20
+                ),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Heat in [W]": 0, "Heat-in [W]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim).to_diffeq(outputs=["Temperature [K]"])
+
+        # Both controls sanitise to "heatinw" but keep their own targets
+        assert "constantStepTargetValueheatinw_i {\n  1,\n  3,\n}" in export
+        assert "constantStepTargetValueheatinw2_i {\n  2,\n  4,\n}" in export
+        assert "constantStepTargetValueheatinw_i[N]" in export
+        assert "constantStepTargetValueheatinw2_i[N]" in export
+
+    def test_unified_experiment_step_temperatures(self):
+        model = pybamm.BaseModel()
+        temperature = pybamm.Variable("Temperature [K]")
+        ambient_temperature = pybamm.Parameter("Ambient temperature [K]")
+        # Reading the current lets a step without a temperature act on the model
+        current = pybamm.FunctionParameter(
+            "Current function [A]", {"Time [s]": pybamm.t}
+        )
+        model.rhs = {temperature: (ambient_temperature - temperature) / 10 + current}
+        model.initial_conditions = {temperature: 300}
+        model.variables = {
+            "Temperature [K]": temperature,
+            "Ambient temperature [K]": ambient_temperature,
+        }
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.string("Rest for 20 seconds", temperature="30 oC"),
+                "Rest for 20 seconds",
+                pybamm.step.string("Rest for 20 seconds", temperature="40 oC"),
+            ]
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues(
+                {"Ambient temperature [K]": 290, "Current function [A]": 0}
+            ),
+            experiment=experiment,
+            experiment_model_mode="unified",
+        )
+        export = pybamm.DiffSLExport(sim, float_precision=6).to_diffeq(
+            outputs=["Temperature [K]", "Ambient temperature [K]"]
+        )
+
+        # Each step sets its own temperature, or keeps the parameter value
+        tensor = "constantStepTargetValueambienttemperaturek_i"
+        assert f"{tensor} {{\n  303.15,\n  290,\n  313.15,\n}}" in export
+        assert f"{tensor}[N]" in export
+        # Neither the equations nor the outputs leave it as an input of the model
+        assert "in_i" not in export
+
+    @pytest.mark.parametrize(
+        ("name", "variable_name"),
+        [
+            ("Voltage [V]", "voltagev"),
+            ("Relative humidity [%]", "relativehumidity"),
+            ("Heat in, out [W]", "heatinoutw"),
+            ("Temperature [°C]", "temperaturec"),
+        ],
+    )
+    def test_to_variable_name(self, name, variable_name):
+        to_variable_name = pybamm.expression_tree.operations.diffsl.to_variable_name
+        assert to_variable_name(name) == variable_name
+
     def test_unified_experiment_step_value_tensor_values(self):
         experiment = pybamm.Experiment(
             [
@@ -622,8 +772,8 @@ class TestDiffSLExport:
         sorted_states = sorted(
             exporter._schedule_states, key=lambda s: s.schedule_index
         )
-        v0 = sorted_states[0].target_value
-        v1 = sorted_states[1].target_value
+        v0 = sorted_states[0].target_values[exporter.STEP_VALUE_TENSOR_NAME]
+        v1 = sorted_states[1].target_values[exporter.STEP_VALUE_TENSOR_NAME]
         assert v0 < v1
 
         assert "experimentstepvalue" not in export
@@ -655,6 +805,13 @@ class TestDiffSLExport:
         export = pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
         assert "interpolant" not in export.lower()
         assert "interp1d(" in export
+
+    def test_interpolant_symbolic_y_not_supported(self):
+        x = np.linspace(0.0, 1.0, 4)
+        values = [pybamm.InputParameter(f"v{i}") for i in range(4)]
+        model = self._interpolant_ode(x, pybamm.numpy_concatenation(*values), "fitted")
+        with pytest.raises(NotImplementedError, match=r"'fitted', whose y is a symbol"):
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
 
     def test_interpolant_2d_exports_interp1d(self):
         # 2D Interpolant exports via successive 1D interpolation (interp1d along

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import numbers
-import warnings
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Self, cast
 
@@ -13,11 +12,6 @@ import numpy.typing as npt
 from scipy.sparse import csr_matrix, issparse
 
 import pybamm
-from pybamm.expression_tree.legacy_mutation import (
-    _warn_mutation,
-    legacy_property,
-    upgrade_pickled_state,
-)
 from pybamm.expression_tree.printing.print_name import prettify_print_name
 from pybamm.util import import_optional_dependency
 
@@ -379,9 +373,62 @@ def simplify_if_constant(symbol: pybamm.Symbol):
     return symbol
 
 
+# attributes stored under a different slot name before symbols were slotted
+_RENAMED_PICKLED_FIELDS = {
+    "mesh": "_mesh",
+    "secondary_mesh": "_secondary_mesh",
+    "tertiary_mesh": "_tertiary_mesh",
+    "bounds": "_bounds",
+}
+
+
+def _upgrade_pickled_state(cls: type, state: dict) -> dict:
+    """Convert the ``__dict__`` of a symbol pickled before symbols were slotted
+    into the current slot state of ``cls``."""
+    leaf_fields, state_fields, _ = pybamm.expression_tree.tree_util.layout(cls)
+    slots = {*leaf_fields, *state_fields}
+    state = {
+        _RENAMED_PICKLED_FIELDS.get(key, key): value for key, value in state.items()
+    }
+    upgraded = dict.fromkeys(slots)
+    upgraded.update((key, value) for key, value in state.items() if key in slots)
+    upgraded["_domains"] = Symbol._normalise_domains(state["_domains"])
+    if upgraded.get("_raw_print_name") is None:
+        upgraded["_raw_print_name"] = state.get("_print_name")
+    return upgraded
+
+
 class Symbol:
     """
     Base node class for the expression tree.
+
+    Every equation is a tree of symbols. The leaves hold values or unknowns, such
+    as :class:`pybamm.Scalar`, :class:`pybamm.Parameter`, :class:`pybamm.Variable`
+    and :class:`pybamm.StateVector`, and every other node is an operator or a
+    function acting on its :attr:`children`. A tree is symbolic: it is only turned
+    into numbers by :meth:`evaluate`.
+
+    Trees are built by combining symbols with Python operators, each of which
+    returns a new symbol:
+
+    - ``+``, ``-``, ``*``, ``/``, ``**``, ``%``, ``@`` (matrix multiplication),
+      unary ``-`` and ``abs`` give the matching arithmetic node. Numbers on either
+      side are converted to :class:`pybamm.Scalar`, except for ``%``, which needs
+      the symbol on the left.
+    - ``<``, ``<=``, ``>`` and ``>=`` give a Heaviside step function, which is 1
+      where the comparison holds and 0 elsewhere.
+    - Comparisons and ``abs`` are exact by default. If
+      ``pybamm.settings.heaviside_smoothing`` or ``pybamm.settings.abs_smoothing``
+      is set to a number, they return a smooth approximation instead.
+    - ``==`` is not symbolic: it returns True if the two trees are the same.
+
+    A symbol has no truth value, so it cannot be used in ``if``, ``and``, ``or``,
+    ``max`` or ``min``. Use :func:`pybamm.maximum` and :func:`pybamm.minimum`
+    instead.
+
+    The `expression tree notebook
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/expression_tree/expression-tree.ipynb>`_
+    gives a longer introduction.
 
     Parameters
     ----------
@@ -406,6 +453,21 @@ class Symbol:
         'domain' and 'auxiliary_domains', or just 'domains', should be provided
         (not both). In future, the 'domain' and 'auxiliary_domains' arguments may be
         deprecated.
+
+    Examples
+    --------
+    >>> y = pybamm.StateVector(slice(0, 1))
+    >>> expression = 4 * y + 1
+    >>> print(expression)
+    1.0 + 4.0 * y[0:1]
+    >>> type(expression).__name__
+    'Addition'
+    >>> [type(child).__name__ for child in expression.children]
+    ['Scalar', 'Multiplication']
+    >>> expression.evaluate(y=np.array([2.0]))
+    array([[9.]])
+    >>> expression == 4 * y + 1
+    True
     """
 
     __slots__ = (
@@ -500,6 +562,10 @@ class Symbol:
     # Static slots that are stored but do not define identity (e.g. callables,
     # raw arrays whose string form is hashed instead). Subclasses extend this.
     _id_excluded_fields: tuple[str, ...] = ()
+    # The fix every Rust conversion error suggests
+    _RUST_FALLBACK_HINT = (
+        "Use a CasADi-backed model (set `model.convert_to_format = 'casadi'`) instead."
+    )
 
     @property
     def leaves(self) -> Sequence[Symbol]:
@@ -512,39 +578,10 @@ class Symbol:
         """name of the node."""
         return self._name
 
-    @name.setter
-    def name(self, value: str):
-        _warn_mutation("name", "Construct a new symbol with the desired name.")
-        if not isinstance(value, str):
-            raise TypeError(f"{value} must be of type str")
-        object.__setattr__(self, "_name", value)
-
     @property
     def domains(self) -> ReadOnlyDomains:
         """A read-only copy of the domains of this node."""
         return ReadOnlyDomains(self._domains)
-
-    @domains.setter
-    def domains(self, domains):
-        _warn_mutation("domains", "Use symbol = symbol.with_domains(domains).")
-        object.__setattr__(self, "_domains", self._normalise_domains(domains))
-
-    def copy_domains(self, symbol: Symbol) -> None:
-        """Copy domains in place (deprecated)."""
-        _warn_mutation("copy_domains", "Use symbol = symbol.with_domains(other).")
-        object.__setattr__(self, "_domains", symbol._domains)
-
-    def clear_domains(self) -> None:
-        """Clear domains in place (deprecated)."""
-        _warn_mutation("clear_domains", "Use symbol = symbol.without_domains().")
-        object.__setattr__(self, "_domains", _EMPTY_DOMAINS)
-
-    def set_id(self) -> None:
-        """Recompute identity after a legacy update (deprecated)."""
-        _warn_mutation(
-            "set_id", "Build a new symbol; its ID is computed automatically."
-        )
-        self._id = self._compute_id()
 
     @staticmethod
     def _normalise_domains(domains: dict) -> Domains:
@@ -619,13 +656,6 @@ class Symbol:
         )
 
     @property
-    def auxiliary_domains(self):
-        """Returns auxiliary domains."""
-        raise NotImplementedError(
-            "symbol.auxiliary_domains has been deprecated, use symbol.domains instead"
-        )
-
-    @property
     def secondary_domain(self):
         """Helper function to get the secondary domain of a symbol."""
         return self._domains["secondary"]
@@ -640,17 +670,20 @@ class Symbol:
         """Helper function to get the quaternary domain of a symbol."""
         return self._domains["quaternary"]
 
-    mesh = legacy_property(
-        "_mesh",
-        "Use symbol = symbol.with_mesh(...).",
-        doc="Mesh of the primary domain, attached by the discretisation (else None).",
-    )
-    secondary_mesh = legacy_property(
-        "_secondary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
-    tertiary_mesh = legacy_property(
-        "_tertiary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
+    @property
+    def mesh(self):
+        """Mesh of the primary domain, attached by the discretisation (else None)."""
+        return self._mesh
+
+    @property
+    def secondary_mesh(self):
+        """Mesh of the secondary domain, attached by the discretisation."""
+        return self._secondary_mesh
+
+    @property
+    def tertiary_mesh(self):
+        """Mesh of the tertiary domain, attached by the discretisation."""
+        return self._tertiary_mesh
 
     def _replace(self, **changes) -> Self:
         """
@@ -841,16 +874,15 @@ class Symbol:
         # self is the stack's last node, so the loop has just set its id
         return cast(int, self._id)
 
-    scale = legacy_property(
-        "_scale",
-        "Use symbol = symbol.create_copy(scale=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
-    reference = legacy_property(
-        "_reference",
-        "Use symbol = symbol.create_copy(reference=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
+    @property
+    def scale(self):
+        """The scale of the symbol."""
+        return self._scale
+
+    @property
+    def reference(self):
+        """The reference value of the symbol."""
+        return self._reference
 
     def __eq__(self, other):
         if isinstance(other, numbers.Number):
@@ -879,7 +911,7 @@ class Symbol:
 
     def __setstate__(self, state):
         if "_orphans" in state:  # pickled before symbols were slotted
-            state = upgrade_pickled_state(type(self), state)
+            state = _upgrade_pickled_state(type(self), state)
         # string hashes are randomised per process, so a pickled id is stale here
         for key, value in state.items():
             object.__setattr__(self, key, value)
@@ -963,9 +995,16 @@ class Symbol:
 
         return new_node, counter
 
-    def pre_order(self):
+    def pre_order(self, unique: bool = False):
         """
         returns an iterable that steps through the tree in pre-order fashion.
+
+        Parameters
+        ----------
+        unique : bool, optional
+            Whether to yield each node object once, skipping its repeat occurrences
+            and their subtrees (default False). Nodes come in the order of their
+            first occurrence.
 
         Examples
         --------
@@ -979,8 +1018,14 @@ class Symbol:
         b
         """
         stack = [self]
+        seen: set[int] = set()
         while stack:
             node = stack.pop()
+            if unique:
+                # By identity: a repeated object's subtree has already been yielded
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
             yield node
             stack.extend(reversed(node._children))
 
@@ -1458,6 +1503,62 @@ class Symbol:
             for child in self._children
         ]
 
+    def to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict | None = None
+    ) -> pybamm.rust.Expr:
+        """
+        Allocate this expression into a Rust expression graph.
+
+        Parameters
+        ----------
+        graph : :class:`pybamm.rust.ExprGraph`
+            The graph to allocate nodes into.
+        rust_symbols : dict, optional
+            Id-to-handle cache; share one across calls on a graph to reuse subgraphs.
+
+        Returns
+        -------
+        :class:`pybamm.rust.Expr`
+            Handle to the root node.
+        """
+        if rust_symbols is None:
+            rust_symbols = {}
+        return self._to_rust_inner(graph, rust_symbols)
+
+    def _to_rust_inner(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        cached = rust_symbols.get(self.id, None)
+        if cached is not None:
+            return cached
+        result = self._to_rust(graph, rust_symbols)
+        rust_symbols[self.id] = result
+        return result
+
+    def _to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        raise NotImplementedError(
+            f"Cannot convert symbol of type '{type(self).__name__}' to the Rust "
+            f"backend. {self._RUST_FALLBACK_HINT}"
+        )
+
+    def _to_rust_matmul_left(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        """
+        Allocate this expression as the left operand of a matrix product.
+
+        By default the operand is allocated as a value. :class:`pybamm.Array`
+        overrides this to allocate a sparse matrix node when its entries are sparse.
+        """
+        return self._to_rust_inner(graph, rust_symbols)
+
+    def _children_to_rust(
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> list[pybamm.rust.Expr]:
+        return [child._to_rust_inner(graph, rust_symbols) for child in self.children]
+
     def _children_for_copying(
         self, children: list[Symbol] | None = None
     ) -> list[Symbol]:
@@ -1489,20 +1590,6 @@ class Symbol:
         """
         children = self._children_for_copying(new_children)
         return self.__class__(self.name, children, domains=self._domains)
-
-    def new_copy(
-        self,
-        new_children: list[Symbol] | None = None,
-        perform_simplifications: bool = True,
-    ):
-        """Deprecated alias for :meth:`create_copy`."""
-        warnings.warn(
-            "The 'new_copy' function for expression tree symbols is deprecated, use "
-            "'create_copy' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.create_copy(new_children, perform_simplifications)
 
     @property
     def size(self):

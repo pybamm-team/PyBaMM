@@ -81,6 +81,20 @@ class Discretisation:
             self._spatial_methods = spatial_methods
             for domain, method in self._spatial_methods.items():
                 method.build(mesh)
+                submesh = mesh.get((domain,))
+                n_edges = getattr(submesh, "n_edges", None)
+                if (
+                    isinstance(method, pybamm.FiniteVolume)
+                    and n_edges is not None
+                    and n_edges != submesh.npts + 1
+                ):
+                    raise pybamm.DiscretisationError(
+                        f"{type(method).__name__} needs a submesh with an edge "
+                        f"between each pair of nodes, but '{domain}' has a "
+                        f"{type(submesh).__name__} with {submesh.npts} nodes and "
+                        f"{n_edges} edges. Set submesh_types for '{domain}' too, "
+                        "for example to Uniform1DSubMesh."
+                    )
                 # Check zero-dimensional methods are only applied to zero-dimensional
                 # meshes
                 if isinstance(
@@ -227,6 +241,12 @@ class Discretisation:
         model_disc.y_slices = self.y_slices_explicit
         # Keep a record of the bounds in the model
         model_disc.bounds = self.bounds
+        # Discretised scale and reference of each state variable, which may vary in
+        # space and so cannot be evaluated undiscretised
+        model_disc.state_scales = {
+            var: (self.process_symbol(var.scale), self.process_symbol(var.reference))
+            for var in self.y_slices_explicit
+        }
 
         model_disc.bcs = self.bcs
 
@@ -635,7 +655,7 @@ class Discretisation:
         """
         div_children = []
         for equation in itertools.chain(model.rhs.values(), model.algebraic.values()):
-            for symbol in equation.pre_order():
+            for symbol in equation.pre_order(unique=True):
                 if isinstance(symbol, pybamm.Divergence):
                     div_children.append(symbol.child)
 
@@ -958,12 +978,12 @@ class Discretisation:
 
         processed_eqn = self.process_symbol(eqn)
         if ics and (reference := getattr(name, "reference", 0)) != 0:
-            processed_eqn = processed_eqn - reference
+            processed_eqn = processed_eqn - self.process_symbol(reference)
 
         # Calculate scale if the key has a scale
         scale = getattr(name, "scale", 1)
         if scale != 1:
-            processed_eqn = processed_eqn / scale
+            processed_eqn = processed_eqn / self.process_symbol(scale)
 
         return processed_eqn
 
@@ -1020,7 +1040,11 @@ class Discretisation:
             if LEGACY_TAB_SIDES & set(self.bcs[key_id].keys()):
                 self.bcs[key_id] = self.check_tab_conditions(symbol, self.bcs[key_id])
         handler = self._handler_for(type(symbol))
-        discretised_symbol = handler(self, symbol, new_leaves[: len(symbol._children)])
+        if isinstance(symbol, pybamm.Variable | pybamm.VariableDot):
+            disc_children = new_leaves
+        else:
+            disc_children = new_leaves[: len(symbol._children)]
+        discretised_symbol = handler(self, symbol, disc_children)
         discretised_symbol.test_shape()
         # a discretised node keeps its symbol's domains, and processed variables read
         # the meshes of those domains off the result
@@ -1295,14 +1319,16 @@ class Discretisation:
             raise pybamm.DiscretisationError("Invalid direction")
 
     def _disc_variable_dot(self, symbol, disc_children):
+        scale, *_ = disc_children
         # Multiply by the symbol's scale so that the state vector is of order 1;
         # the constant reference drops out of the time derivative
-        return symbol.scale * pybamm.StateVectorDot(
+        return scale * pybamm.StateVectorDot(
             *self.y_slices[symbol.get_variable()],
             domains=symbol.domains,
         )
 
     def _disc_variable(self, symbol, disc_children):
+        scale, reference, *_ = disc_children
         # check_well_posedness usually catches this, but not without debug_mode
         try:
             y_slices = self.y_slices[symbol]
@@ -1314,9 +1340,7 @@ class Discretisation:
             ) from error
         # Add symbol's reference and multiply by the symbol's scale
         # so that the state vector is of order 1
-        return symbol.reference + symbol.scale * pybamm.StateVector(
-            *y_slices, domains=symbol.domains
-        )
+        return reference + scale * pybamm.StateVector(*y_slices, domains=symbol.domains)
 
     def _disc_spatial_variable(self, symbol, disc_children):
         return self._spatial_method_of(symbol).spatial_variable(symbol)
@@ -1333,10 +1357,17 @@ class Discretisation:
         self.y_slices = old_y_slices
         new_symbol = self._spatial_method_of(symbol).concatenation(new_children)
         # apply scale to the whole concatenation
-        return symbol.reference + symbol.scale * new_symbol
+        return self.process_symbol(symbol.reference) + (
+            self.process_symbol(symbol.scale) * new_symbol
+        )
 
     def _disc_concatenation(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).concatenation(list(disc_children))
+        spatial_method = self._spatial_method_of(symbol)
+        if spatial_method is None:
+            # A concatenation without a domain, as a NumpyConcatenation always is, needs no
+            # mesh: its discretised children join as they are
+            return self._disc_children_copy(symbol, disc_children)
+        return spatial_method.concatenation(list(disc_children))
 
     def _disc_input_parameter(self, symbol, disc_children):
         if symbol.domain != []:

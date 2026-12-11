@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 import pybamm
-from pybamm.solvers.grid_interpolation import RectilinearGrid
+from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
 
 from .base_processed_variable import BaseProcessedVariable
 
@@ -52,6 +52,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     time_integral = None
     _unjoinable = False
     _interp_args = None
+    _unstructured_grid = None
 
     def __init__(
         self,
@@ -72,7 +73,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.all_inputs = solution.all_inputs
         self.all_inputs_stacked = solution.all_inputs_stacked
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.cumtrapz_ic = cumtrapz_ic
@@ -97,11 +98,48 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self._initialised = False
         # The (values, coords) grid that initialise_* sets for interpolation
         self._interp_args = None
+        self._unstructured_grid = self._resolve_unstructured_grid()
         self._initialise_method, self.dimensions = self._resolve_initialise_method()
+
+    def _resolve_unstructured_grid(self):
+        """The interpolation grid of a variable on an unstructured mesh, or None."""
+        base_var = self.base_variables[0]
+        secondary = getattr(base_var, "secondary_mesh", None)
+        tertiary = getattr(base_var, "tertiary_mesh", None)
+        if isinstance(base_var, pybamm.VectorField):
+            raise NotImplementedError(
+                "Vector fields are not yet supported as output variables."
+            )
+        if isinstance(tertiary, pybamm.UnstructuredSubMesh):
+            raise NotImplementedError(
+                "Post-processing variables whose tertiary domain is on an "
+                "unstructured mesh is not yet supported."
+            )
+        if isinstance(self.mesh, pybamm.UnstructuredSubMesh):
+            grid = UnstructuredGrid(self.mesh)
+        elif isinstance(secondary, pybamm.UnstructuredSubMesh):
+            if self.domain[0].endswith("particle size"):
+                primary_name = "R"
+            elif self.domain[0].endswith("particle"):
+                primary_name = "r"
+            else:
+                primary_name = "x"
+            grid = UnstructuredGrid.with_primary(
+                secondary, primary_name, self.mesh, self.base_eval_size
+            )
+        else:
+            return None
+        if self.time_indep:
+            raise NotImplementedError(
+                "Time integrals of unstructured-mesh variables are not yet supported."
+            )
+        return grid
 
     def _resolve_initialise_method(self):
         """Return (initialise_* method, dimensions) for this variable's shape."""
         base_var = self.base_variables[0]
+        if self._unstructured_grid is not None:
+            return self.initialise_unstructured, len(self._unstructured_grid.axis_names)
         if (
             self.mesh
             and "current collector" in self.domain
@@ -124,7 +162,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         n = self.mesh.npts
         base_shape = self.base_eval_shape[0]
-        if base_shape in [n, n + 1]:
+        if base_shape in [n, self.mesh.n_edges]:
             return self.initialise_1D, 1
 
         first_dim_nodes = self.mesh.nodes
@@ -178,7 +216,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             values, grid = state["_interp_args"]
             # Saved as coordinates, so saved files do not depend on the grid's class
             if isinstance(grid, RectilinearGrid):
-                state["_interp_args"] = (values, grid.coords)
+                state["_interp_args"] = (values, {**grid.coords, **grid.bases})
         return state
 
     def __setstate__(self, state):
@@ -253,6 +291,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         return entries
 
     def unroll(self, realdata=None):
+        if self._unstructured_grid is not None:
+            # (n_entries, n_t), like unroll_1D
+            return (
+                self._concatenate(realdata).reshape((len(self.t_pts), -1)).transpose()
+            )
         if self.dimensions == 0:
             return self.unroll_0D(realdata=realdata)
         elif self.dimensions == 1:
@@ -263,6 +306,16 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             return self.unroll_3D(realdata=realdata)
         else:
             raise NotImplementedError(f"Unsupported data dimension: {self.dimensions}")
+
+    def initialise_unstructured(self):
+        """Initialise a variable on an unstructured mesh (possibly secondary)."""
+        entries = self.unroll()
+        grid = self._unstructured_grid
+        if grid.primary is not None:
+            # entries vary fastest along the primary mesh
+            n_primary = len(grid.primary[1])
+            entries = np.swapaxes(entries.reshape(grid.mesh.npts, n_primary, -1), 0, 1)
+        self._entries = entries
 
     def initialise_time_independent(self):
         self._entries = self.unroll_0D()
@@ -286,23 +339,12 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def initialise_1D(self):
         entries = self.unroll_1D()
 
-        # Get node and edge values
+        # The values are at the nodes or, as the shape check allowed, the edges
         nodes = self.mesh.nodes
-        edges = self.mesh.edges
-        if entries.shape[0] == len(nodes):
-            space = nodes
-        elif entries.shape[0] == len(edges):
-            space = edges
+        space = nodes if entries.shape[0] == len(nodes) else self.mesh.edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        pts_for_interp, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self._entries = entries
@@ -327,11 +369,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             self.x_sol = space
 
         # assign attributes for reference
-        pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
-
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
 
         # set up interpolation
         self._interp_args = (
@@ -347,10 +385,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         first_dim_edges = self.mesh.edges
         second_dim_nodes = self.base_variables[0].secondary_mesh.nodes
         second_dim_edges = self.base_variables[0].secondary_mesh.edges
-        if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes):
-            first_dim_pts = first_dim_nodes
-        elif self.base_eval_size // len(second_dim_nodes) == len(first_dim_edges):
-            first_dim_pts = first_dim_edges
+        first_dim_pts = (
+            first_dim_nodes
+            if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes)
+            else first_dim_edges
+        )
 
         second_dim_pts = second_dim_nodes
         first_dim_size = len(first_dim_pts)
@@ -363,21 +402,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             axis_swaps=[(0, 2), (0, 1)],
         )
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_for_interp, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -455,11 +481,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         # assign attributes for reference
         self._entries = entries
-        first_dim_pts_for_interp = first_dim_pts
+        first_dim_pts_for_interp = first_dim_for_interp
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # set up interpolation
@@ -696,10 +722,29 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         """
         if self.time_indep:
             return self.entries
+        if self._unstructured_grid is not None:
+            return self._call_unstructured(t, x=x, r=r, y=y, z=z, R=R)
         queries = {"t": t, "x": x, "r": r, "y": y, "z": z, "R": R}
         queries = {key: value for key, value in queries.items() if value is not None}
         values, grid = self._interpolation_grid()
         return grid.interpolate(values, queries)
+
+    def _call_unstructured(self, t, **spatial):
+        """Interpolate linearly in time, then over the unstructured grid."""
+        from scipy.interpolate import interp1d
+
+        entries = self.entries
+        if t is not None:
+            entries = interp1d(
+                self.t_pts,
+                entries,
+                axis=-1,
+                bounds_error=False,
+                fill_value="extrapolate",
+            )(np.atleast_1d(t))
+        result = self._unstructured_grid.interpolate(entries, spatial)
+        # scalar t drops the time axis; array-valued t (any length) keeps it
+        return result[..., 0] if t is not None and np.ndim(t) == 0 else result
 
     @property
     def data(self):

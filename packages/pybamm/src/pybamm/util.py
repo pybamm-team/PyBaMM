@@ -8,9 +8,9 @@ import numbers
 import os
 import pathlib
 import pickle
+import sys
 import timeit
 import weakref
-from warnings import warn
 
 import pybamm
 
@@ -21,45 +21,63 @@ def root_dir():
 
 
 class FuzzyDict(dict):
+    """
+    A dictionary that suggests the closest keys when a key is not found.
+
+    Items are read and set with square brackets, like a dictionary.
+    """
+
     def get_best_matches(self, key):
-        """Get best matches from keys"""
+        """
+        Get the keys that best match a key.
+
+        Parameters
+        ----------
+        key : str
+            The key to match.
+
+        Returns
+        -------
+        list of str
+            Up to three keys of the dictionary that are closest to ``key``.
+        """
         return difflib.get_close_matches(key, list(self.keys()), n=3, cutoff=0.5)
 
     def __getitem__(self, key):
+        """
+        Get the value for a key.
+
+        Parameters
+        ----------
+        key : str
+            The key to look up.
+
+        Returns
+        -------
+        object
+            The value stored under ``key``.
+
+        Raises
+        ------
+        KeyError
+            If the key is not found. The message lists the closest keys or, for a
+            key that has been renamed, gives its new name. Deprecated
+            diffusivity keys are redirected to their new name with a warning
+            instead.
+        """
         try:
             return super().__getitem__(key)
         except KeyError as error:
-            if "electrode diffusivity" in key or "particle diffusivity" in key:
-                old_term, new_term = (
-                    ("electrode", "particle")
-                    if "electrode diffusivity" in key
-                    else ("particle", "electrode")
-                )
-                alternative_key = key.replace(old_term, new_term)
-
-                if old_term == "electrode":
-                    warn(
-                        f"The parameter '{key}' has been renamed to '{alternative_key}' and will be removed in a future release. Using '{alternative_key}'",
-                        DeprecationWarning,
-                        stacklevel=2,
-                    )
-
-                return super().__getitem__(alternative_key)
-            if key in ["Negative electrode SOC", "Positive electrode SOC"]:
-                domain = key.split(" ")[0]
+            renamed_heat_flows = {
+                "Surface total cooling [W]": "Core to surface heat flux [W]",
+                "Surface total cooling [W.m-3]": "Core to surface heat flux [W.m-3]",
+                "Environment total cooling [W]": "Surface to environment heat flux [W]",
+            }
+            if key in renamed_heat_flows:
                 raise KeyError(
-                    f"Variable '{domain} electrode SOC' has been renamed to "
-                    f"'{domain} electrode stoichiometry' to avoid confusion "
-                    "with cell SOC"
-                ) from error
-            if "Measured open circuit voltage" in key:
-                raise KeyError(
-                    "The variable that used to be called "
-                    "'Measured open circuit voltage [V]' is now called "
-                    "'Surface open-circuit voltage [V]'. There is also another "
-                    "variable called 'Bulk open-circuit voltage [V]' which is the"
-                    "open-circuit voltage evaluated at the average particle "
-                    "concentrations."
+                    f"Variable '{key}' has been renamed to "
+                    f"'{renamed_heat_flows[key]}', which is positive in the direction "
+                    "it names (the opposite sign to the old cooling variable)"
                 ) from error
             if "Open-circuit voltage at 0% SOC [V]" in key:
                 raise KeyError(
@@ -131,8 +149,8 @@ class FuzzyDict(dict):
         min_similarity: float = 0.4,
     ):
         """
-        Search dictionary for keys containing all terms in 'keys'.
-        If print_values is True, both the keys and values will be printed.
+        Search dictionary for keys containing all terms in ``keys``.
+        If ``print_values`` is True, both the keys and values will be printed.
         Otherwise, just the keys will be printed. If no results are found,
         the best matches are printed.
 
@@ -230,11 +248,12 @@ class Timer:
     """
     Provides accurate timing.
 
-    Example
-    -------
-    timer = pybamm.Timer()
-    print(timer.time())
+    Examples
+    --------
+    .. code-block:: python
 
+        timer = pybamm.Timer()
+        print(timer.time())
     """
 
     def __init__(self):
@@ -249,7 +268,7 @@ class Timer:
     def time(self):
         """
         Returns the time (float, in seconds) since this timer was created,
-        or since meth:`reset()` was last called.
+        or since :meth:`reset` was last called.
         """
         return TimerTime(timeit.default_timer() - self._start)
 
@@ -445,6 +464,26 @@ def has_jax():
     return (importlib.util.find_spec("jax") is not None) and (
         importlib.util.find_spec("jaxlib") is not None
     )
+
+
+def user_stacklevel():
+    """
+    Stack level of the first frame outside PyBaMM, relative to the caller.
+
+    Returns
+    -------
+    int
+        A ``stacklevel`` for :func:`warnings.warn` that attributes the warning to user
+        code, so the default warning filters show it.
+    """
+    # the separator keeps sibling packages such as pybammsolvers outside pybamm
+    pybamm_dir = os.path.dirname(pybamm.__file__) + os.sep
+    level = 1
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_filename.startswith(pybamm_dir):
+        frame = frame.f_back
+        level += 1
+    return level
 
 
 def is_macos_intel():

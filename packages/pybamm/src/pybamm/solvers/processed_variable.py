@@ -1,37 +1,12 @@
 import functools
-import warnings
 
 import numpy as np
 
 import pybamm
-from pybamm.solvers.grid_interpolation import RectilinearGrid
+from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
 from pybamm.solvers.variable_observer import as_observer
 
 from .base_processed_variable import BaseProcessedVariable
-
-
-def _deprecated_leaves_keyword(init):
-    """Accept the deprecated ``base_variables_casadi`` keyword as ``observer``."""
-
-    @functools.wraps(init)
-    def wrapper(self, *args, **kwargs):
-        if "base_variables_casadi" in kwargs:
-            if "observer" in kwargs or len(args) > 2:
-                raise TypeError(
-                    "Pass the CasADi functions once, as `observer` (not also as "
-                    "`base_variables_casadi`)."
-                )
-            warnings.warn(
-                "The `base_variables_casadi` argument is deprecated and will be "
-                "removed in a future release; pass the CasADi functions as "
-                "`observer` instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs["observer"] = kwargs.pop("base_variables_casadi")
-        return init(self, *args, **kwargs)
-
-    return wrapper
 
 
 class ProcessedVariable(BaseProcessedVariable):
@@ -54,15 +29,13 @@ class ProcessedVariable(BaseProcessedVariable):
     observer : :class:`pybamm.solvers.variable_observer.VariableObserver`
         Evaluates the variable's per-sub-solution leaves. A bare list of
         :class:`casadi.Function` is accepted and wrapped in a
-        :class:`CasadiObserver`, one function per sub-solution. Passing it as
-        ``base_variables_casadi`` is deprecated.
+        :class:`CasadiObserver`, one function per sub-solution.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
     time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
         Not none if the variable is to be time-integrated (default is None)
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -82,7 +55,7 @@ class ProcessedVariable(BaseProcessedVariable):
         self.all_inputs_stacked = solution.all_inputs_stacked
         self.sensitivity_names = solution.sensitivity_names
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.time_integral = time_integral
@@ -126,17 +99,6 @@ class ProcessedVariable(BaseProcessedVariable):
         # A variable pickled by 26.10 or earlier may hold an unused xarray cache
         state.pop("_xr_array_raw", None)
         self.__dict__.update(state)
-
-    @property
-    def base_variables_casadi(self):
-        """The per-sub-solution CasADi functions (deprecated)."""
-        warnings.warn(
-            "`ProcessedVariable.base_variables_casadi` is deprecated and will be "
-            "removed in a future release; evaluate the variable by calling it.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._observer.leaves
 
     def initialise(self):
         if self.entries_raw_initialized:
@@ -487,7 +449,6 @@ class ProcessedVariable(BaseProcessedVariable):
 
 
 class ProcessedVariable0D(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -508,9 +469,12 @@ class ProcessedVariable0D(ProcessedVariable):
     def _observe_postfix(self, entries, t):
         if self.time_integral is None:
             return entries
-        return self.time_integral.postfix(
-            entries, self.t_pts, self.all_inputs_stacked[0]
-        )
+        # A CasADi post-sum takes stacked inputs; the symbolic fallback takes the dict
+        if self.time_integral.post_sum is None:
+            inputs = self.all_inputs[0]
+        else:
+            inputs = self.all_inputs_stacked[0]
+        return self.time_integral.postfix(entries, self.t_pts, inputs)
 
     def _interp_setup(self, entries, t):
         # save attributes for interpolation
@@ -547,7 +511,6 @@ class ProcessedVariable1D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -574,15 +537,8 @@ class ProcessedVariable1D(ProcessedVariable):
         elif entries.shape[0] == len(edges):
             space = edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        space, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self.spatial_variable_names = {
@@ -594,9 +550,6 @@ class ProcessedVariable1D(ProcessedVariable):
         # assign attributes for reference
         pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
-
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
 
         # save attributes for interpolation
         coords_for_interp = {self.first_dimension: pts_for_interp, "t": t}
@@ -633,7 +586,6 @@ class ProcessedVariable2D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -677,21 +629,8 @@ class ProcessedVariable2D(ProcessedVariable):
 
         second_dim_pts = second_dim_nodes
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_pts, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -737,7 +676,7 @@ class ProcessedVariable2D(ProcessedVariable):
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # save attributes for interpolation
@@ -780,7 +719,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -827,7 +765,6 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
 
 
 class ProcessedVariable2DFVM(ProcessedVariable):
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -901,7 +838,6 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     on cell centroids; query it at arbitrary points with ``pv(t, x=, y=, z=)``.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -911,7 +847,7 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
         time_integral: pybamm.ProcessedVariableTimeIntegral | None = None,
     ):
         mesh = base_variables[0].mesh
-        if base_variables[0].size != mesh.npts:
+        if not self._size_matches_mesh(base_variables[0]):
             raise NotImplementedError(
                 "Post-processing of unstructured-mesh variables with "
                 f"auxiliary domains is not yet supported: variable {name!r} "
@@ -935,6 +871,10 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
         self._time_interpolator = None
         self.internal_boundaries = []
 
+    @staticmethod
+    def _size_matches_mesh(variable):
+        return variable.size == variable.mesh.npts
+
     def _shape(self, t):
         return [self.mesh.npts, len(t)]
 
@@ -949,75 +889,16 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
             self.t_pts,
             self._entries_raw,
             kind="linear",
-            axis=1,
+            axis=-1,
             bounds_error=False,
             fill_value="extrapolate",
         )
 
-    def _augmented_points(self):
-        """Return the interpolation point cloud (cell centroids + boundary
-        face centroids) and the index array for mapping cell values to
-        boundary face values.  Cached after first call."""
-        if not hasattr(self, "_aug_pts"):
-            mesh = self.mesh
-            bnd_start = mesh._boundary_face_start
-            bnd_centroids = mesh.face_centroids[bnd_start:]
-            self._aug_pts = np.concatenate([mesh.cell_centroids, bnd_centroids], axis=0)
-            self._aug_bnd_owners = mesh.face_owner[bnd_start:]
-        return self._aug_pts, self._aug_bnd_owners
-
-    def _get_triangulation(self):
-        """Return a cached Delaunay triangulation of the augmented point cloud."""
-        if not hasattr(self, "_cached_tri"):
-            from scipy.spatial import Delaunay
-
-            pts, _ = self._augmented_points()
-            self._cached_tri = Delaunay(pts)
-        return self._cached_tri
-
-    def _get_boundary_mask(self, query_pts):
-        """Boolean mask of query points outside the domain, or ``None`` when
-        the mesh cannot decide (2D mesh without boundary edges)."""
-        inside = self.mesh.contains_points(query_pts)
-        return None if inside is None else ~inside
-
-    def _interpolate_spatial(self, values, query_pts, fill_value=np.nan):
-        """Interpolate cell-centered data to query points.
-
-        ``values`` has one entry per cell and, optionally, one column per
-        time step; all columns are interpolated in a single pass, so the
-        nearest-neighbour tree and boundary mask are built once rather
-        than per time step.  Points outside the domain are set to
-        ``fill_value``.  NaNs in ``values`` propagate to the output.
-        """
-        from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
-
-        pts, bnd_owners = self._augmented_points()
-        vals = np.concatenate([values, values[bnd_owners]])
-
-        tri = self._get_triangulation()
-        linear = LinearNDInterpolator(tri, vals)
-        result = linear(query_pts)
-
-        # A query point outside the convex hull is NaN in every column
-        # (it is a location property), so whole rows are nearest-filled;
-        # requiring all columns avoids clobbering valid columns when the
-        # input itself contains NaNs. Points outside the domain get
-        # fill_value instead, so they are excluded before the (costly)
-        # nearest-neighbour fill rather than filled and then overwritten.
-        outside = self._get_boundary_mask(query_pts)
-        mask = np.isnan(result)
-        if result.ndim == 2:
-            mask = mask.all(axis=1)
-        if outside is not None:
-            mask &= ~outside
-        if np.any(mask):
-            nearest = NearestNDInterpolator(pts, vals)
-            result[mask] = nearest(query_pts[mask])
-        if outside is not None:
-            result[outside] = fill_value
-
-        return result
+    def _grid(self):
+        """The interpolation grid over the mesh, built on first use."""
+        if getattr(self, "_unstructured_grid", None) is None:
+            self._unstructured_grid = UnstructuredGrid(self.mesh)
+        return self._unstructured_grid
 
     def _data_at_time(self, t):
         """Return cell-centered data at time t."""
@@ -1030,51 +911,59 @@ class ProcessedVariableUnstructuredFVM(ProcessedVariable):
     def __call__(
         self, t=None, x=None, r=None, y=None, z=None, R=None, fill_value=np.nan
     ):
-        if r is not None or R is not None:
-            raise ValueError(
-                f"Variable {self._name!r} is on an unstructured mesh, which "
-                "has no r or R coordinates."
-            )
-        if y is not None and self.mesh.dimension == 2:
-            raise ValueError(
-                f"Variable {self._name!r} is on a 2D unstructured mesh, which "
-                "has no y coordinate; its in-plane coordinates are x and z."
-            )
         data_at_t = self._data_at_time(t)
         scalar_t = t is not None and np.ndim(t) == 0
-
-        spatial_provided = any(c is not None for c in [x, y, z])
-        if not spatial_provided:
-            return data_at_t
-
-        nodes = self.mesh.vertices
-
-        def coord(values, axis):
-            if values is not None:
-                return np.asarray(values).ravel()
-            # a missing coordinate defaults to the domain midplane
-            return np.array([0.5 * (nodes[:, axis].min() + nodes[:, axis].max())])
-
-        if self.mesh.dimension == 2:
-            axes = [coord(x, 0), coord(z, 1)]
-        else:
-            axes = [coord(x, 0), coord(y, 1), coord(z, 2)]
-        grid = np.meshgrid(*axes, indexing="ij")
-        query = np.column_stack([g.ravel() for g in grid])
-        out_shape = grid[0].shape
-
-        if data_at_t.ndim == 1:
-            data_at_t = data_at_t[:, np.newaxis]
-        n_t = data_at_t.shape[1]
-        result = self._interpolate_spatial(
-            data_at_t, query, fill_value=fill_value
-        ).reshape(*out_shape, n_t)
-
+        result = self._grid().interpolate(
+            data_at_t, {"x": x, "y": y, "z": z, "r": r, "R": R}, fill_value
+        )
         # scalar t drops the time axis; array-valued t (any length) keeps it
-        if scalar_t:
-            result = result[..., 0]
+        return result[..., 0] if scalar_t else result
 
-        return result
+
+class ProcessedVariableSecondaryUnstructuredFVM(ProcessedVariableUnstructuredFVM):
+    """
+    Processed variable on a 1D primary mesh (e.g. ``x``) whose secondary
+    domain is an unstructured mesh (e.g. a y-z current collector).
+
+    Query it with ``pv(t, x=, y=, z=)``: values are interpolated linearly in
+    the primary coordinate, then over the secondary mesh as in
+    :class:`ProcessedVariableUnstructuredFVM`. Called without coordinates it
+    returns the values with shape ``(n_primary, n_secondary[, n_t])``, as are
+    its ``entries``.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        base_variables,
+        observer,
+        solution,
+        time_integral: pybamm.ProcessedVariableTimeIntegral | None = None,
+    ):
+        super().__init__(name, base_variables, observer, solution, time_integral)
+        self.primary_mesh = self.mesh
+        self.mesh = base_variables[0].secondary_mesh
+        self._unstructured_grid = UnstructuredGrid.with_primary(
+            self.mesh,
+            self.spatial_variables["primary"][0].split("_")[0],
+            self.primary_mesh,
+            self.base_eval_size,
+        )
+        self.primary_pts = self._unstructured_grid.primary[1]
+        self.dimensions = 1 + self.mesh.dimension
+
+    @staticmethod
+    def _size_matches_mesh(variable):
+        # UnstructuredGrid.with_primary checks the size against both meshes
+        return True
+
+    def _shape(self, t):
+        return [self.base_eval_size, len(t)]
+
+    def _observe_postfix(self, entries, t):
+        # entries vary fastest along the primary mesh
+        shape = (self.mesh.npts, len(self.primary_pts), len(t))
+        return np.swapaxes(entries.reshape(shape), 0, 1)
 
 
 class ProcessedVariableVectorFieldUnstructuredFVM:
@@ -1086,7 +975,6 @@ class ProcessedVariableVectorFieldUnstructuredFVM:
     data.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1105,21 +993,21 @@ class ProcessedVariableVectorFieldUnstructuredFVM:
         self.internal_boundaries = []
 
         self._component_vars = []
-        leaves = as_observer(observer).leaves
+        observer = as_observer(observer)
         for k in range(vf.n_components):
             comp_base_k = [bv.components[k] for bv in base_variables]
-            comp_casadi_k = []
-            for bvc in leaves:
+            comp_leaves_k = []
+            for bvc in observer.leaves:
                 if isinstance(bvc, list):
-                    comp_casadi_k.append(bvc[k])
+                    comp_leaves_k.append(bvc[k])
                 elif isinstance(bvc, pybamm.VectorField):
-                    comp_casadi_k.append(bvc.components[k])
+                    comp_leaves_k.append(bvc.components[k])
                 else:
-                    comp_casadi_k.append(bvc)
+                    comp_leaves_k.append(bvc)
             pv = ProcessedVariableUnstructuredFVM(
                 f"{name}[{k}]",
                 comp_base_k,
-                comp_casadi_k,
+                observer.with_leaves(comp_leaves_k),
                 solution,
                 time_integral=time_integral,
             )
@@ -1189,7 +1077,6 @@ class ProcessedVariable3D(ProcessedVariable):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1385,7 +1272,6 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
         The solution object to be used to create the processed variables
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1480,7 +1366,6 @@ class ProcessedVariableUnstructured(ProcessedVariable):
         If provided, the processed variable will handle time integration using this object.
     """
 
-    @_deprecated_leaves_keyword
     def __init__(
         self,
         name: str,
@@ -1586,6 +1471,20 @@ def process_variable(name: str, base_variables, *args, **kwargs):
             )
         return ProcessedVariable2DFVM(name, base_variables, *args, **kwargs)
 
+    if isinstance(
+        getattr(base_variables[0], "secondary_mesh", None), pybamm.UnstructuredSubMesh
+    ):
+        return ProcessedVariableSecondaryUnstructuredFVM(
+            name, base_variables, *args, **kwargs
+        )
+    if isinstance(
+        getattr(base_variables[0], "tertiary_mesh", None), pybamm.UnstructuredSubMesh
+    ):
+        raise NotImplementedError(
+            f"Post-processing {name!r} is not yet supported: its tertiary domain "
+            "is on an unstructured mesh."
+        )
+
     if isinstance(mesh, pybamm.UnstructuredSubMesh):
         if isinstance(base_variables[0], pybamm.VectorField):
             return ProcessedVariableVectorFieldUnstructuredFVM(
@@ -1602,7 +1501,7 @@ def process_variable(name: str, base_variables, *args, **kwargs):
     n = mesh.npts
     base_shape = base_eval_shape[0]
     # Try some shapes that could make the variable a 1D variable
-    if base_shape in [n, n + 1]:
+    if base_shape in [n, mesh.n_edges]:
         return ProcessedVariable1D(name, base_variables, *args, **kwargs)
 
     # Try some shapes that could make the variable a 2D variable
