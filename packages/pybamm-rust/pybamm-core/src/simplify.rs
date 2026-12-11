@@ -128,6 +128,11 @@ fn simplify_node(
         | Node::Concat(_)
         | Node::Interpolant1DLinear { .. }
         | Node::Interpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinear { .. }
+        | Node::InputInterpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearTangent { .. }
+        | Node::ExprInterpolant1DLinear { .. }
+        | Node::ExprInterpolant1DLinearDeriv { .. }
         | Node::Interpolant1DCubic { .. }
         | Node::Interpolant1DCubicDeriv { .. }
         | Node::InterpolantNd { .. }

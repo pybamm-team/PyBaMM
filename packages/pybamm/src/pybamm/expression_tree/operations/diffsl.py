@@ -1302,8 +1302,18 @@ def _interp_tensor_block(name, values, float_precision):
     return "\n".join(lines) + "\n}"
 
 
+def _refuse_symbolic_values(equation):
+    """Raise for an Interpolant whose y is a symbol, which DiffSL cannot hold."""
+    if equation.y is None:
+        raise NotImplementedError(
+            f"DiffSL export does not support Interpolant '{equation.name}', "
+            "whose y is a symbol"
+        )
+
+
 def _check_exportable(equation):
     """Raise for an Interpolant ``interp1d`` cannot represent exactly."""
+    _refuse_symbolic_values(equation)
     dim = equation.dimension
     if dim > 2:
         raise NotImplementedError(
