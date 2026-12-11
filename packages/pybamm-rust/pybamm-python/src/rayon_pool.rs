@@ -2,10 +2,11 @@
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::{ThreadPool, ThreadPoolBuilder};
+
+use crate::errors::IntegrationError;
 
 /// Pools kept at once; building another drops the least recently used from the cache.
 const MAX_CACHED_POOLS: usize = 4;
@@ -75,7 +76,7 @@ fn build_pool(threads: usize) -> PyResult<ThreadPool> {
         .thread_name(|i| format!("pybamm-solve-{i}"))
         .build()
         .map_err(|e| {
-            PyRuntimeError::new_err(format!(
+            IntegrationError::new_err(format!(
                 "could not build a rayon pool of {threads} thread(s): {e}"
             ))
         })
@@ -107,10 +108,16 @@ fn pool_for_with(
 #[pyfunction]
 #[pyo3(name = "_pool_ids")]
 pub fn pool_ids(py: Python<'_>) -> PyResult<Py<PyDict>> {
+    // Copied out first: building the dict while locked could wait on a free-threaded GC
+    // pause that a thread blocked on this lock never reaches.
+    let pools: Vec<(usize, usize)> = lock_cache()
+        .pools
+        .iter()
+        .map(|(threads, pool)| (*threads, Arc::as_ptr(pool).addr()))
+        .collect();
     let dict = PyDict::new(py);
-    // Integer keys run no Python, so `set_item` cannot re-enter `pool_for` under the lock.
-    for (threads, pool) in &lock_cache().pools {
-        dict.set_item(threads, Arc::as_ptr(pool).addr())?;
+    for (threads, id) in pools {
+        dict.set_item(threads, id)?;
     }
     Ok(dict.unbind())
 }
