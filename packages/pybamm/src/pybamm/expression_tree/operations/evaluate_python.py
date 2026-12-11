@@ -5,12 +5,19 @@ from __future__ import annotations
 
 import numbers
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
-import scipy.sparse
+
+# The generated code calls scipy.sparse through this module's namespace
+import scipy.sparse  # noqa: F401
 from numpy.typing import ArrayLike
 
 import pybamm
+from pybamm.util import is_sparse
+
+if TYPE_CHECKING:
+    from pybamm.type_definitions import SparseMatrix
 
 if pybamm.has_jax():
     import jax
@@ -97,7 +104,7 @@ class JaxCooMatrix:
         return self.dot_product(b)
 
 
-def create_jax_coo_matrix(value: scipy.sparse.spmatrix | scipy.sparse.sparray):
+def create_jax_coo_matrix(value: SparseMatrix):
     """
     Creates a JaxCooMatrix from a scipy.sparse matrix
 
@@ -180,7 +187,7 @@ def find_symbols(
     if symbol.is_constant():
         value = symbol.evaluate()
         if not isinstance(value, numbers.Number):
-            if output_jax and scipy.sparse.issparse(value):
+            if output_jax and is_sparse(value):
                 # convert any remaining sparse matrices to our custom coo matrix
                 constant_symbols[symbol.id] = create_jax_coo_matrix(value)
             else:
@@ -221,21 +228,21 @@ def find_symbols(
         if isinstance(symbol, pybamm.Multiplication):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply({children_vars[1]})"
                     )
                 else:
                     symbol_str = f"{children_vars[0]}.multiply({children_vars[1]})"
-            elif scipy.sparse.issparse(dummy_eval_right):
+            elif is_sparse(dummy_eval_right):
                 symbol_str = f"{children_vars[1]}.multiply({children_vars[0]})"
             else:
                 symbol_str = f"{children_vars[0]} * {children_vars[1]}"
         elif isinstance(symbol, pybamm.Division):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply(1/{children_vars[1]})"
@@ -248,14 +255,14 @@ def find_symbols(
         elif isinstance(symbol, pybamm.Inner):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply({children_vars[1]})"
                     )
                 else:
                     symbol_str = f"{children_vars[0]}.multiply({children_vars[1]})"
-            elif scipy.sparse.issparse(dummy_eval_right):
+            elif is_sparse(dummy_eval_right):
                 if output_jax and is_scalar(dummy_eval_left):
                     symbol_str = (
                         f"{children_vars[1]}.scalar_multiply({children_vars[0]})"
@@ -274,8 +281,7 @@ def find_symbols(
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
             if output_jax and (
-                scipy.sparse.issparse(dummy_eval_left)
-                and scipy.sparse.issparse(dummy_eval_right)
+                is_sparse(dummy_eval_left) and is_sparse(dummy_eval_right)
             ):
                 raise NotImplementedError(
                     "sparse mat-mat multiplication not supported for output_jax == True"

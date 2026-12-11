@@ -8,12 +8,12 @@ import warnings
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
 from pybamm.type_definitions import DomainsType
-from pybamm.util import import_optional_dependency
+from pybamm.util import import_optional_dependency, is_sparse
 
 
 class UnaryOperator(pybamm.Symbol):
@@ -314,7 +314,7 @@ class Sign(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
-        if issparse(child):
+        if is_sparse(child):
             return csr_matrix.sign(child)
         else:
             with np.errstate(invalid="ignore"):

@@ -11,7 +11,7 @@ from typing import cast
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse, kron
+from scipy.sparse import csr_matrix, kron
 
 import pybamm
 from pybamm.expression_tree.operations._casadi_matmul import (
@@ -22,6 +22,7 @@ from pybamm.expression_tree.tracing import is_tracing
 
 # create type alias(s)
 from pybamm.type_definitions import ChildSymbol, ChildValue, Numeric
+from pybamm.util import is_sparse
 
 
 def _preprocess_binary(
@@ -84,7 +85,7 @@ def _sparse_column_entries(symbol: pybamm.Symbol) -> csr_matrix | None:
     """
     if not (
         isinstance(symbol, pybamm.Array)
-        and issparse(symbol.entries)
+        and is_sparse(symbol.entries)
         and symbol.entries.shape[1:] == (1,)
     ):
         return None
@@ -546,9 +547,9 @@ class Multiplication(BinaryOperator):
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
-        if issparse(left):
+        if is_sparse(left):
             return csr_matrix(left.multiply(right))
-        elif issparse(right):
+        elif is_sparse(right):
             # Hadamard product is commutative, so we can switch right and left
             return csr_matrix(right.multiply(left))
         else:
@@ -596,7 +597,7 @@ class KroneckerProduct(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
-        if issparse(left) or issparse(right):
+        if is_sparse(left) or is_sparse(right):
             return kron(left, right)
         else:
             return np.kron(left, right)
@@ -781,7 +782,7 @@ class Division(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
-        if issparse(left):
+        if is_sparse(left):
             return csr_matrix(left.multiply(1 / right))
         # casadi oversimplifies division of sparse matrices
         elif isinstance(right, casadi.casadi.MX):
@@ -849,9 +850,9 @@ class Inner(BinaryOperator):
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
-        if issparse(left):
+        if is_sparse(left):
             return left.multiply(right)
-        elif issparse(right):
+        elif is_sparse(right):
             # Hadamard product is commutative, so we can switch right and left
             return right.multiply(left)
         else:
@@ -1502,7 +1503,7 @@ def _power_distributes(
         return False
     value = exponent.evaluate_ignoring_errors(t=None)
     if value is not None:
-        value = value.toarray() if issparse(value) else np.asarray(value)
+        value = value.toarray() if is_sparse(value) else np.asarray(value)
         if np.all(np.isfinite(value)) and np.all(value == np.round(value)):
             return True
     for factor in product.children:
@@ -1510,7 +1511,7 @@ def _power_distributes(
             continue
         value = factor.evaluate_ignoring_errors(t=None)
         # a sparse factor has implicit zeros, which are not strictly positive
-        if value is None or issparse(value):
+        if value is None or is_sparse(value):
             return False
         if not np.all(np.asarray(value) > 0):
             return False
