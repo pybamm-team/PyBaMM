@@ -367,7 +367,6 @@ class ElectrodeSOHSolver:
         self.known_value = known_value
         self.options = options or pybamm.BatteryModelOptions({})
 
-        self.lims_ocp = self._get_lims_ocp()
         self.OCV_function = None
         self._get_electrode_soh_sims_full = lru_cache()(
             self.__get_electrode_soh_sims_full
@@ -376,6 +375,7 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._get_lims_ocp = lru_cache()(self.__get_lims_ocp)
 
     @property
     def variable_names(self) -> list[str]:
@@ -393,6 +393,7 @@ class ElectrodeSOHSolver:
         result["_get_electrode_soh_sims_full"] = None  # Exclude LRU cache
         result["_get_electrode_soh_sims_split"] = None  # Exclude LRU cache
         result["_get_energy_ocv_function"] = None  # Exclude LRU cache
+        result["_get_lims_ocp"] = None  # Exclude LRU cache
         return result
 
     def __setstate__(self, state):
@@ -407,39 +408,36 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._get_lims_ocp = lru_cache()(self.__get_lims_ocp)
 
-    def _get_lims_ocp(self):
-        parameter_values = self.parameter_values
+    def _ocp_stoichiometry_limits(self, direction, electrode):
+        branch = get_lithiation_delithiation(direction, electrode, self.options)
+        electrode_name = electrode.capitalize()
+        base_name = f"{electrode_name} electrode OCP [V]"
+        branch_name = (
+            f"{electrode_name} electrode {branch} OCP [V]"
+            if branch is not None
+            else None
+        )
+        if branch_name is not None and branch_name in self.parameter_values:
+            ocp = self.parameter_values[branch_name]
+        else:
+            ocp = self.parameter_values[base_name]
 
-        # Check whether each electrode OCP is a function (False) or data (True)
-        # Set to false for MSMR models
+        if isinstance(ocp, tuple):
+            stoichiometry = ocp[1][0]
+            return (
+                max(np.min(stoichiometry), 0) + 1e-6,
+                min(np.max(stoichiometry), 1) - 1e-6,
+            )
+        return 1e-6, 1 - 1e-6
+
+    def __get_lims_ocp(self, direction=None):
         if self.options["open-circuit potential"] == "MSMR":
-            OCPp_data = False
-            OCPn_data = False
-        else:
-            OCPp_data = isinstance(
-                parameter_values["Positive electrode OCP [V]"], tuple
-            )
-            OCPn_data = isinstance(
-                parameter_values["Negative electrode OCP [V]"], tuple
-            )
+            return (1e-6, 1 - 1e-6, 1e-6, 1 - 1e-6)
 
-        # Calculate stoich limits for the open-circuit potentials
-        if OCPp_data:
-            Up_sto = parameter_values["Positive electrode OCP [V]"][1][0]
-            y100_min = max(np.min(Up_sto), 0) + 1e-6
-            y0_max = min(np.max(Up_sto), 1) - 1e-6
-        else:
-            y100_min = 1e-6
-            y0_max = 1 - 1e-6
-
-        if OCPn_data:
-            Un_sto = parameter_values["Negative electrode OCP [V]"][1][0]
-            x0_min = max(np.min(Un_sto), 0) + 1e-6
-            x100_max = min(np.max(Un_sto), 1) - 1e-6
-        else:
-            x0_min = 1e-6
-            x100_max = 1 - 1e-6
+        y100_min, y0_max = self._ocp_stoichiometry_limits(direction, "positive")
+        x0_min, x100_max = self._ocp_stoichiometry_limits(direction, "negative")
         return (x0_min, x100_max, y100_min, y0_max)
 
     def __get_electrode_soh_sims_full(self, direction):
@@ -574,7 +572,7 @@ class ElectrodeSOHSolver:
                     }
 
         # Fall back to initial conditions calculated from limits
-        x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs)
+        x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs, direction=direction)
         if self.known_value == "cyclable lithium capacity":
             # trial and error suggests theses are good values
             x100_init = np.minimum(x100_max, 0.8)
@@ -644,14 +642,14 @@ class ElectrodeSOHSolver:
 
         return x0_sol
 
-    def _get_lims(self, inputs):
+    def _get_lims(self, inputs, direction=None):
         """
         Get stoichiometry limits based on Q_Li, Q_n, and Q_p
         """
         Q_p = inputs["Q_p"]
         Q_n = inputs["Q_n"]
 
-        x0_min, x100_max, y100_min, y0_max = self.lims_ocp
+        x0_min, x100_max, y100_min, y0_max = self._get_lims_ocp(direction)
 
         if self.known_value == "cyclable lithium capacity":
             Q_Li = inputs["Q_Li"]
@@ -698,7 +696,7 @@ class ElectrodeSOHSolver:
         """
         Check that the electrode SOH calculation is feasible, based on voltage limits
         """
-        x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs)
+        x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs, direction=direction)
 
         # Parameterize the OCP functions
         if self.OCV_function is None:
