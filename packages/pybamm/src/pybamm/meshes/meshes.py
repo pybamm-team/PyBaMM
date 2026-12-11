@@ -91,7 +91,7 @@ class Mesh(dict):
         # Save geometry; prebuilt domains get an empty entry because processed
         # variables read each domain's coordinate names from it
         if prebuilt_submeshes:
-            self.geometry = pybamm.Geometry(
+            self._geometry = pybamm.Geometry(
                 {**geometry, **{domain: {} for domain in prebuilt_submeshes}}
             )
             geometry = {
@@ -100,7 +100,7 @@ class Mesh(dict):
                 if domain not in prebuilt_submeshes
             }
         else:
-            self.geometry = geometry
+            self._geometry = geometry
 
         # A string key that is not a standard spatial variable names a custom one
         var_name_pts = {}
@@ -130,8 +130,9 @@ class Mesh(dict):
                         # We only need to warn once per domain.
                         break
 
-        # create submesh_pts from var_pts
-        submesh_pts = {}
+        # create submesh_pts from var_pts; the points of a 3D finite-element domain
+        # may be None, as its mesh size sets them
+        submesh_pts: dict[str, int | dict[str, int | None]] = {}
         for domain in geometry:
             # create mesh generator if just class is passed (will throw an error
             # later if the mesh needed parameters)
@@ -144,7 +145,8 @@ class Mesh(dict):
                 submesh_pts[domain] = 1
             # other cases
             else:
-                submesh_pts[domain] = {}
+                domain_pts: dict[str, int | None] = {}
+                submesh_pts[domain] = domain_pts
                 if len(list(geometry[domain].keys())) > 3:
                     raise pybamm.GeometryError("Too many keys provided")
                 for var in list(geometry[domain].keys()):
@@ -165,7 +167,7 @@ class Mesh(dict):
                                 f"Points not given for variable '{var.name}' in domain '{domain}'"
                             )
                         # Otherwise add to the dictionary of submesh points
-                        submesh_pts[domain][var.name] = var_name_pts[var.name]
+                        domain_pts[var.name] = var_name_pts[var.name]
         for domain in prebuilt_submeshes:
             submesh_pts[domain] = {}
         self.submesh_pts = submesh_pts

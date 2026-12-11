@@ -84,6 +84,10 @@ class UnstructuredSubMesh(SubMesh):
         :attr:`resolved_axis_names`), and may pair with a mesh in any plane.
     """
 
+    # None until contains_points fills it; class-level so meshes unpickled from
+    # older versions get it too
+    _cached_boundary_loops: list | None = None
+
     def __init__(
         self,
         vertices,
@@ -112,9 +116,18 @@ class UnstructuredSubMesh(SubMesh):
                 f"Unsupported: {verts_per_cell} vertices per cell in {self.dimension}D"
             )
 
-        self._compute_cell_geometry()
-        self._build_face_connectivity()
-        self._compute_face_geometry()
+        self.cell_centroids, self.cell_volumes = self._compute_cell_geometry()
+        (
+            self.faces,
+            self.face_owner,
+            self.face_neighbor,
+            self.n_internal_faces,
+            self._n_boundary_faces,
+        ) = self._build_face_connectivity()
+        self._boundary_face_start = self.n_internal_faces
+        self.face_centroids, self.face_areas, self.face_normals = (
+            self._compute_face_geometry()
+        )
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
         if axis_names is not None:
@@ -216,20 +229,29 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_cell_geometry(self):
+        """
+        Compute each cell's centroid and area (2D) or volume (3D).
+
+        Returns
+        -------
+        tuple
+            ``(cell_centroids, cell_volumes)``, of shapes ``(n_cells, d)`` and
+            ``(n_cells,)``.
+        """
         # Contiguous (n_cells, d) array per local vertex
         verts = [
             self.vertices[self.elements[:, i]] for i in range(self.elements.shape[1])
         ]
         # Vertex mean is the exact centroid for simplices (triangles, tets);
         # quads and hexes overwrite it with the true area/volume centroid.
-        self.cell_centroids = np.mean(verts, axis=0)
+        cell_centroids = np.mean(verts, axis=0)
 
         if self.element_type == ElementType.TRIANGLE:
             v0, v1, v2 = verts
             cross = (v1[:, 0] - v0[:, 0]) * (v2[:, 1] - v0[:, 1]) - (
                 v1[:, 1] - v0[:, 1]
             ) * (v2[:, 0] - v0[:, 0])
-            self.cell_volumes = 0.5 * np.abs(cross)
+            cell_volumes = 0.5 * np.abs(cross)
         elif self.element_type == ElementType.QUAD:
             # Shoelace formula for arbitrary simple quadrilaterals
             # Vertices ordered: v0, v1, v2, v3 (counterclockwise or clockwise)
@@ -240,12 +262,12 @@ class UnstructuredSubMesh(SubMesh):
             y_next = np.roll(y, -1, axis=1)
             cross = x * y_next - x_next * y
             signed_area = 0.5 * np.sum(cross, axis=1)
-            self.cell_volumes = np.abs(signed_area)
+            cell_volumes = np.abs(signed_area)
             # Polygon centroid (exact for non-parallelogram quads, where the
             # vertex mean is not)
             cx = np.sum((x + x_next) * cross, axis=1) / (6.0 * signed_area)
             cy = np.sum((y + y_next) * cross, axis=1) / (6.0 * signed_area)
-            self.cell_centroids = np.column_stack([cx, cy])
+            cell_centroids = np.column_stack([cx, cy])
         elif self.element_type == ElementType.TETRAHEDRON:
             v0, v1, v2, v3 = verts
             d1 = v1 - v0
@@ -256,7 +278,7 @@ class UnstructuredSubMesh(SubMesh):
                 - d1[:, 1] * (d2[:, 0] * d3[:, 2] - d2[:, 2] * d3[:, 0])
                 + d1[:, 2] * (d2[:, 0] * d3[:, 1] - d2[:, 1] * d3[:, 0])
             )
-            self.cell_volumes = np.abs(det) / 6.0
+            cell_volumes = np.abs(det) / 6.0
         elif self.element_type == ElementType.HEXAHEDRON:
             # 5-tet split, exact for planar-faced hexes; signed sum so an
             # inverted cell cannot cancel into a plausible positive volume
@@ -269,19 +291,32 @@ class UnstructuredSubMesh(SubMesh):
                 # Volume-weighted tet centroids: exact for planar-faced hexes
                 # such as frusta, where the vertex mean is not
                 moment += tet_vol[:, None] * (p0 + p1 + p2 + p3) / 4.0
-            self.cell_volumes = np.abs(vol)
+            cell_volumes = np.abs(vol)
             safe_vol = np.where(vol == 0.0, 1.0, vol)
             nonzero = (vol != 0.0)[:, None]
-            self.cell_centroids = np.where(
-                nonzero, moment / safe_vol[:, None], self.cell_centroids
+            cell_centroids = np.where(
+                nonzero, moment / safe_vol[:, None], cell_centroids
             )
+
+        return cell_centroids, cell_volumes
 
     # ------------------------------------------------------------------
     # Face-cell connectivity
     # ------------------------------------------------------------------
 
     def _build_face_connectivity(self):
-        """Extract faces, identify internal / boundary, record owner-neighbor."""
+        """
+        Extract the faces, split them into internal and boundary faces, and return
+        each face's owner and neighbour cells.
+
+        Returns
+        -------
+        tuple
+            ``(faces, face_owner, face_neighbor, n_internal_faces,
+            n_boundary_faces)``: the face vertex indices, internal faces first; the
+            owner cell of every face; the neighbour cell of each internal face; and
+            the internal and boundary face counts.
+        """
         if self.element_type == ElementType.HEXAHEDRON:
             n_verts_per_face = 4
         else:
@@ -333,12 +368,14 @@ class UnstructuredSubMesh(SubMesh):
         n_internal = len(internal_owner)
         n_boundary = len(bnd_owners)
 
-        self.faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
-        self.face_owner = np.concatenate([internal_owner, bnd_owners])
-        self.face_neighbor = internal_neighbor
-        self.n_internal_faces = n_internal
-        self._n_boundary_faces = n_boundary
-        self._boundary_face_start = n_internal
+        faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
+        return (
+            faces,
+            np.concatenate([internal_owner, bnd_owners]),
+            internal_neighbor,
+            n_internal,
+            n_boundary,
+        )
 
     # Standard hex vertex ordering:
     #   0=(i,j,k)   1=(i+1,j,k)   2=(i+1,j+1,k)   3=(i,j+1,k)
@@ -363,16 +400,26 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_face_geometry(self):
+        """
+        Compute each face's centroid, length (2D) or area (3D), and unit normal
+        pointing out of its owner cell.
+
+        Returns
+        -------
+        tuple
+            ``(face_centroids, face_areas, face_normals)``, of shapes
+            ``(n_faces, d)``, ``(n_faces,)`` and ``(n_faces, d)``.
+        """
         # Contiguous (n_faces, d) array per local vertex
         face_verts = [
             self.vertices[self.faces[:, i]] for i in range(self.faces.shape[1])
         ]
-        self.face_centroids = np.mean(face_verts, axis=0)
+        face_centroids = np.mean(face_verts, axis=0)
 
         if self.dimension == 2:
             v0, v1 = face_verts
             edge = v1 - v0
-            self.face_areas = np.linalg.norm(edge, axis=1)
+            face_areas = np.linalg.norm(edge, axis=1)
             normals = np.column_stack([edge[:, 1], -edge[:, 0]])
         elif self.element_type == ElementType.HEXAHEDRON:
             # Face = quad: 4 vertices. Area via cross product of diagonals.
@@ -401,7 +448,7 @@ class UnstructuredSubMesh(SubMesh):
             diag1 = v2 - v0
             diag2 = v3 - v1
             cross = _cross(diag1, diag2)
-            self.face_areas = 0.5 * np.sqrt(_dot(cross, cross))
+            face_areas = 0.5 * np.sqrt(_dot(cross, cross))
             normals = cross
 
             # Area-weighted centroid over the (0,1,2)/(0,2,3) triangle split:
@@ -420,12 +467,12 @@ class UnstructuredSubMesh(SubMesh):
                 area1[:, None] * (v0 + v1 + v2) + area2[:, None] * (v0 + v2 + v3)
             ) / (3.0 * safe_total[:, None])
             nonzero = np.abs(total) >= 1e-30
-            self.face_centroids[nonzero] = weighted[nonzero]
+            face_centroids[nonzero] = weighted[nonzero]
         else:
             # Face = triangle: 3 vertices
             v0, v1, v2 = face_verts
             cross = np.cross(v1 - v0, v2 - v0)
-            self.face_areas = 0.5 * np.linalg.norm(cross, axis=1)
+            face_areas = 0.5 * np.linalg.norm(cross, axis=1)
             normals = cross
 
         # Normalize
@@ -436,12 +483,12 @@ class UnstructuredSubMesh(SubMesh):
         # Orient outward from owner cell: if the normal points from the
         # owner centroid toward the face centroid, keep it; otherwise flip.
         owner_centroids = self.cell_centroids[self.face_owner]
-        to_face = self.face_centroids - owner_centroids
+        to_face = face_centroids - owner_centroids
         dot = np.sum(normals * to_face, axis=1)
         flip = dot < 0
         normals[flip] *= -1
 
-        self.face_normals = normals
+        return face_centroids, face_areas, normals
 
     # ------------------------------------------------------------------
     # Boundary identification
@@ -687,7 +734,7 @@ class UnstructuredSubMesh(SubMesh):
         if self.dimension == 3:
             inside = self.contains_points_3d(query_pts)
         else:
-            if not hasattr(self, "_cached_boundary_loops"):
+            if self._cached_boundary_loops is None:
                 self._cached_boundary_loops = self.boundary_loops()
             loops = self._cached_boundary_loops
             if loops is None or len(loops) == 0:
@@ -695,10 +742,11 @@ class UnstructuredSubMesh(SubMesh):
             radius = 1e-9 * max(
                 np.ptp(self.vertices, axis=0).max(), np.finfo(float).tiny
             )
-            containment_count = sum(
-                path.contains_points(query_pts[:, :2], radius=radius).astype(int)
-                for path in loops
-            )
+            containment_count = np.zeros(len(query_pts), dtype=int)
+            for path in loops:
+                containment_count += path.contains_points(
+                    query_pts[:, :2], radius=radius
+                ).astype(int)
             inside = (containment_count % 2) == 1
 
         if len(cache) >= _CONTAINS_POINTS_CACHE_SIZE:
@@ -1086,10 +1134,12 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         domain_name = self._domain_name_from_lims(lims)
 
         # Extract (and validate) supported cells once per loaded mesh
-        if self._cached_cells_source is not mesh:
-            self._cached_cells = self._extract_supported_cells(mesh)
+        cached_cells = self._cached_cells
+        if cached_cells is None or self._cached_cells_source is not mesh:
+            cached_cells = self._extract_supported_cells(mesh)
+            self._cached_cells = cached_cells
             self._cached_cells_source = mesh
-        cells, cell_type = self._cached_cells
+        cells, cell_type = cached_cells
 
         if domain_name and domain_name in self.subdomain_mapping:
             tag_value = self.subdomain_mapping[domain_name]
@@ -1100,6 +1150,7 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
         # Weld coincident nodes across cell blocks so touching regions
         # (e.g. body-tab interfaces) are thermally connected.
+        welded_index = None
         if self.merge_tolerance is not None and self.merge_tolerance > 0:
             scale = 1.0 / self.merge_tolerance
             quantized = np.round(nodes * scale).astype(np.int64)
@@ -1107,9 +1158,9 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
                 quantized, axis=0, return_index=True, return_inverse=True
             )
             # numpy 2.0.0 returns inverse with shape (n, 1); 2.0.1+ (n,)
-            inverse = inverse.reshape(-1)
+            welded_index = inverse.reshape(-1)
             nodes = nodes[unique_idx]
-            elements = inverse[elements]
+            elements = welded_index[elements]
 
         # Re-index nodes to compact numbering
         unique_nodes = np.unique(elements)
@@ -1145,8 +1196,8 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
                     f"facets found in {self.filepath}; no boundary tags set"
                 )
             else:
-                if self.merge_tolerance is not None and self.merge_tolerance > 0:
-                    facets = inverse[facets]
+                if welded_index is not None:
+                    facets = welded_index[facets]
                 facets = node_map[facets]
                 # Facets of other subdomains reference nodes outside this
                 # submesh and cannot match
