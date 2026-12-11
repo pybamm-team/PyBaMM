@@ -1050,6 +1050,22 @@ class TestCalculateTheoreticalEnergy:
         assert 0 < discharge_energy
         assert 0 < theoretical_energy
 
+    def test_integral_matches_calculate_theoretical_energy(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        param = pybamm.LithiumIonParameters()
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
+        x_100, y_100 = esoh_solver.get_initial_stoichiometries(1, "discharge")
+        x_0, y_0 = esoh_solver.get_initial_stoichiometries(0, "discharge")
+        Q_p = parameter_values.evaluate(param.p.prim.Q_init)
+        inputs = {"x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p}
+
+        electrode_soh = pybamm.lithium_ion.electrode_soh
+        integral = electrode_soh.theoretical_energy_integral(
+            parameter_values, param, inputs
+        )
+        energy = electrode_soh.calculate_theoretical_energy(parameter_values)
+        assert integral == pytest.approx(energy, rel=1e-12)
+
     def test_repeated_solves_do_not_grow_parameter_cache(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
         param = pybamm.LithiumIonParameters()
