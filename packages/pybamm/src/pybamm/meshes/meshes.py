@@ -557,6 +557,11 @@ class Mesh(dict):
             submesh = pybamm.SubMesh2D(
                 combined_submesh_edges_lr, combined_submesh_edges_tb, coord_sys
             )
+        else:
+            raise pybamm.GeometryError(
+                "Cannot combine submeshes of dimension "
+                f"{self[submeshnames[0]].dimension}"
+            )
 
         # add in internal boundaries
         for i, submeshname in enumerate(submeshnames[1:]):

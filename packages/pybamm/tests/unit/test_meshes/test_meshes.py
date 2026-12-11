@@ -390,6 +390,21 @@ class TestMesh:
         assert loaded.length == submesh.length
         assert loaded.describe() == "4 points"
 
+    def test_combine_submeshes_unsupported_dimension(self, submesh_types):
+        class Block(pybamm.SubMesh):
+            def __init__(self):
+                self.npts = 1
+                self.dimension = 3
+                self.coord_sys = "cartesian"
+
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+        mesh["block"] = Block()
+        with pytest.raises(
+            pybamm.GeometryError, match=r"Cannot combine submeshes of dimension 3"
+        ):
+            mesh.combine_submeshes("block")
+
     def test_numeric_limit_after_symbolic_limit(self):
         r = pybamm.SpatialVariable(
             "r", domain=["negative particle"], coord_sys="spherical polar"
