@@ -1084,6 +1084,26 @@ class ElectrodeSOHSolver:
         )
 
     def theoretical_energy_integral(self, inputs, points=1000, direction="discharge"):
+        """
+        Integrate the open-circuit voltage over the capacity between two pairs of
+        stoichiometries.
+
+        Parameters
+        ----------
+        inputs : dict
+            The stoichiometries at the start ("x_100", "y_100") and end ("x_0",
+            "y_0") of the integral, the positive electrode capacity ("Q_p") and any
+            other input parameters.
+        points : int, optional
+            The number of points at which to evaluate the voltage. Default is 1000.
+        direction : str, optional
+            The OCV branch to use. Default is "discharge".
+
+        Returns
+        -------
+        E
+            The energy in Wh
+        """
         x_0 = inputs["x_0"]
         y_0 = inputs["y_0"]
         x_100 = inputs["x_100"]
@@ -1367,24 +1387,18 @@ def calculate_theoretical_energy(
     E
         The total energy of the cell in Wh
     """
-    direction = "discharge"
-    # Get initial and final stoichiometric values.
-    x_100, y_100 = get_initial_stoichiometries(
-        initial_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    esoh_solver = ElectrodeSOHSolver(parameter_values)
+    x_100, y_100 = esoh_solver.get_initial_stoichiometries(
+        initial_soc, direction="discharge", tol=tol
     )
-    x_0, y_0 = get_initial_stoichiometries(
-        final_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    x_0, y_0 = esoh_solver.get_initial_stoichiometries(
+        final_soc, direction="discharge", tol=tol
     )
-    Q_p = parameter_values.evaluate(
-        pybamm.LithiumIonParameters().p.prim.Q_init, inputs=inputs
-    )
-    E = theoretical_energy_integral(
-        parameter_values,
-        pybamm.LithiumIonParameters(),
+    Q_p = parameter_values.evaluate(esoh_solver.param.p.prim.Q_init, inputs=inputs)
+    return esoh_solver.theoretical_energy_integral(
         {"x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p},
         points=points,
     )
-    return E
 
 
 def _soc_stoichiometries(soc, x_0, x_100, y_100, y_0):
