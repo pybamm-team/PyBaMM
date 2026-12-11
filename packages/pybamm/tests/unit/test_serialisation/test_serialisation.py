@@ -625,6 +625,19 @@ class TestSerialise:
         assert isinstance(interp2.y, np.ndarray)
         assert interp2.children[0].name == "z"
 
+    def test_interpolant_symbolic_y_serialisation(self):
+        values = [pybamm.InputParameter(f"v{i}") for i in range(3)]
+        interp = pybamm.Interpolant(
+            np.linspace(0, 1, 3),
+            pybamm.numpy_concatenation(*values),
+            pybamm.Variable("z"),
+            name="fitted",
+        )
+        interp2 = convert_symbol_from_json(convert_symbol_to_json(interp))
+
+        assert interp2 == interp
+        assert interp2.y is None
+
     def test_variable_serialisation(self):
         var = pybamm.Variable("var", domain="separator")
         json_dict = convert_symbol_to_json(var)
@@ -1245,6 +1258,54 @@ class TestSerialise:
         assert expr2.diff_variable.name == "r"
         assert expr2.name == "my_func"
         assert list(expr2.input_names) == ["x"]
+
+    def test_function_parameter_post_processor_serialisation(self):
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"Concentration [mol.m-3]": c, "Maximum concentration": c_max}
+        regulariser = pybamm.RegulariseSqrtAndPower(
+            {c: c_max, c_max - c: c_max}, inputs=inputs
+        )
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        loaded = convert_symbol_from_json(convert_symbol_to_json(func_param))
+
+        assert isinstance(loaded.post_processor, pybamm.RegulariseSqrtAndPower)
+        assert loaded.post_processor.scales == regulariser.scales
+        assert loaded.post_processor.symbol_to_name == regulariser.symbol_to_name
+
+        def process(symbol):
+            # a fresh ParameterValues each time: its cache ignores post_processor
+            return pybamm.ParameterValues(
+                {"j0": lambda c, c_max: c**0.5 * (c_max - c) ** 0.5, "c_max": 2.0}
+            ).process_symbol(symbol)
+
+        processed = process(loaded)
+        assert processed == process(func_param)
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
+
+    def test_function_parameter_unserialisable_post_processor_raises(self):
+        func_param = pybamm.FunctionParameter(
+            "f", {"x": pybamm.Variable("x")}, post_processor=lambda symbol: symbol
+        )
+        with pytest.raises(sk.SerialisationError, match="function"):
+            convert_symbol_to_json(func_param)
+
+    def test_custom_model_keeps_exchange_current_regularisation(self, tmp_path):
+        model = pybamm.lithium_ion.SPM()
+        path = tmp_path / "spm.json"
+        Serialise.save_custom_model(model, str(path))
+        loaded = Serialise.load_custom_model(str(path))
+
+        name = "X-averaged negative electrode exchange current density [A.m-2]"
+        expected = pybamm.ParameterValues("Chen2020").process_symbol(
+            model.variables[name]
+        )
+        processed = pybamm.ParameterValues("Chen2020").process_symbol(
+            loaded.variables[name]
+        )
+        assert processed == expected
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
 
     def test_indefinite_integral_serialisation(self):
         x = pybamm.SpatialVariable("x", domain="negative electrode")
@@ -1913,6 +1974,16 @@ class TestExpressionFunctionParameter:
         assert 'name="D_interp"' in src
         assert 'interpolator="linear"' in src
         assert 'Parameter("scale")' in src
+
+    def test_interpolant_symbolic_y_raises(self):
+        sto = pybamm.Parameter("sto")
+        values = pybamm.numpy_concatenation(
+            pybamm.Parameter("a"), pybamm.Parameter("b")
+        )
+        interp = pybamm.Interpolant(np.array([0.0, 1.0]), values, sto, name="fit")
+        efp = ExpressionFunctionParameter("f", interp, "f", ["sto"])
+        with pytest.raises(NotImplementedError, match=r"'fit' has symbolic y"):
+            efp.to_source()
 
     def test_interpolant_2d(self):
         """Test that 2D Interpolant is properly serialized with data arrays."""

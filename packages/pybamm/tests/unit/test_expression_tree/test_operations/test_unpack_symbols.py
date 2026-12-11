@@ -58,6 +58,33 @@ class TestSymbolUnpacker:
         unpacked = unpacker.unpack_list_of_symbols([a + b, a - c, b + c])
         assert unpacked == {b, c}
 
+    def test_unpack_list_of_symbols_sharing_subtrees(self):
+        # Running sums share every earlier sum, as a fitted table's values can
+        inputs = [pybamm.InputParameter(f"p{i}") for i in range(4)]
+        sums = [inputs[0]]
+        for parameter in inputs[1:]:
+            sums.append(sums[-1] + parameter)
+        copy = sums[2].create_copy()
+
+        unpacker = pybamm.SymbolUnpacker(pybamm.InputParameter)
+        unpacked = unpacker.unpack_list_of_symbols([*sums, copy, sums[1] * 2])
+        assert unpacked == set(inputs)
+
+    def test_unpack_list_of_symbols_deeper_than_the_recursion_limit(self):
+        total = pybamm.InputParameter("p0")
+        for i in range(1, 3000):
+            total = total + pybamm.InputParameter(f"p{i}")
+
+        unpacker = pybamm.SymbolUnpacker(pybamm.InputParameter)
+        assert len(unpacker.unpack_list_of_symbols([total])) == 3000
+
+    def test_unpack_list_of_symbols_reuses_unpacked_symbols(self):
+        a, b, cached = (pybamm.Parameter(name) for name in ("a", "b", "cached"))
+        unpacker = pybamm.SymbolUnpacker(
+            pybamm.Parameter, unpacked_symbols={a + b: {cached}}
+        )
+        assert unpacker.unpack_list_of_symbols([(a + b) * 2]) == {cached}
+
     def test_unpack_parameter_values(self):
         a = pybamm.Scalar(1)
         b = pybamm.Parameter("b")
