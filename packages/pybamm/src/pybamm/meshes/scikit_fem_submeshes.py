@@ -293,8 +293,8 @@ class ScikitChebyshev2DSubMesh(ScikitSubMesh2D):
     .. math::
         x_{k} = \\frac{1}{2}(a+b) + \\frac{1}{2}(b-a) \\cos(\\frac{2k-1}{2N}\\pi),
 
-    for k = 1, ..., N nodes, with a and b appended as edges. Only piecewise-linear
-    triangular elements are supported.
+    for k = 1, ..., N nodes; the edges are these nodes in ascending order with a and b
+    appended. Only piecewise-linear triangular elements are supported.
 
     .. deprecated:: 27.1
         Use :class:`pybamm.UnstructuredMeshGenerator` with

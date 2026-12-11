@@ -10,7 +10,7 @@ from tests import get_2p1d_mesh_for_testing, get_unit_2p1D_mesh_for_testing
 
 # The scikit-fem classes are deprecated; these tests exercise them on purpose
 pytestmark = pytest.mark.filterwarnings(
-    "ignore:.* is deprecated and will be removed:DeprecationWarning"
+    "ignore:(Scikit|UserSupplied)\\w+ is deprecated:DeprecationWarning"
 )
 
 
@@ -18,8 +18,10 @@ class TestScikitFiniteElement:
     def test_deprecated(self):
         with pytest.warns(
             DeprecationWarning, match=r"ScikitFiniteElement is deprecated"
-        ):
+        ) as record:
             pybamm.ScikitFiniteElement()
+        # attributed to the caller, so the default filters show it to users
+        assert record[0].filename == __file__
 
     def test_not_implemented(self):
         mesh = get_2p1d_mesh_for_testing(include_particles=False)

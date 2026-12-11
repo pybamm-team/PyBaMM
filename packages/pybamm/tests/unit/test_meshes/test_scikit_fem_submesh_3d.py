@@ -7,7 +7,7 @@ import pybamm
 
 # The scikit-fem classes are deprecated; these tests exercise them on purpose
 pytestmark = pytest.mark.filterwarnings(
-    "ignore:.* is deprecated and will be removed:DeprecationWarning"
+    "ignore:(Scikit|UserSupplied)\\w+ is deprecated:DeprecationWarning"
 )
 
 
