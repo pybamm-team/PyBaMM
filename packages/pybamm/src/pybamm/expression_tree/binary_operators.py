@@ -1477,6 +1477,45 @@ def _simplified_binary_broadcast_concatenation(
     return None
 
 
+def _power_distributes(
+    product: Multiplication | Division, exponent: pybamm.Symbol
+) -> bool:
+    """
+    Whether ``(a * b) ** c`` (or ``(a / b) ** c``) equals ``a ** c * b ** c`` (or
+    ``a ** c / b ** c``) for every value of the non-constant factor.
+
+    Parameters
+    ----------
+    product : :class:`pybamm.Multiplication` or :class:`pybamm.Division`
+        The base of the power, with at least one constant factor.
+    exponent : :class:`pybamm.Symbol`
+        The exponent of the power.
+
+    Returns
+    -------
+    bool
+        True if the exponent is a constant integer or every constant factor is
+        strictly positive.
+    """
+    # A negative factor to a fractional power is NaN, although the product may not be
+    if exponent.is_constant():
+        value = exponent.evaluate_ignoring_errors(t=None)
+        if value is not None:
+            value = value.toarray() if issparse(value) else np.asarray(value)
+            if np.all(np.isfinite(value)) and np.all(value == np.round(value)):
+                return True
+    for factor in product.children:
+        if not factor.is_constant():
+            continue
+        value = factor.evaluate_ignoring_errors(t=None)
+        if value is None:
+            return False
+        value = value.toarray() if issparse(value) else np.asarray(value)
+        if not np.all(value > 0):
+            return False
+    return True
+
+
 def simplified_power(
     left: ChildSymbol,
     right: ChildSymbol,
@@ -1504,14 +1543,18 @@ def simplified_power(
         if isinstance(left, Multiplication):
             # Simplify (a * b) ** c to (a ** c) * (b ** c)
             # if (a ** c) is constant or (b ** c) is constant
-            if left.left.is_constant() or left.right.is_constant():
+            if (
+                left.left.is_constant() or left.right.is_constant()
+            ) and _power_distributes(left, right):
                 l_left, l_right = left.orphans
                 new_left = l_left**right
                 new_right = l_right**right
                 if new_left.is_constant() or new_right.is_constant():
                     return new_left * new_right
-        elif isinstance(left, Division) and (
-            left.left.is_constant() or left.right.is_constant()
+        elif (
+            isinstance(left, Division)
+            and (left.left.is_constant() or left.right.is_constant())
+            and _power_distributes(left, right)
         ):
             # Simplify (a / b) ** c to (a ** c) / (b ** c)
             # if (a ** c) is constant or (b ** c) is constant
