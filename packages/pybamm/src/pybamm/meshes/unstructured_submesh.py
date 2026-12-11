@@ -877,6 +877,14 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     def __call__(self, lims, npts):
         spatial_vars, spatial_lims = self._parse_lims(lims)
+        for var in spatial_vars:
+            if npts.get(var.name) is None:
+                raise pybamm.GeometryError(
+                    f"UnstructuredMeshGenerator needs a number of cells for "
+                    f"'{var.name}', got None. 3D pouch models now default to "
+                    "finite volumes; to use scikit-fem instead, set "
+                    "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
+                )
         dim = len(spatial_vars)
         if dim == 2:
             return self._generate_2d(spatial_vars, spatial_lims, npts, lims.get("tabs"))

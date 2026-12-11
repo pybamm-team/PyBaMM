@@ -487,6 +487,23 @@ class TestUnstructuredSubMesh:
         with pytest.raises(pybamm.GeometryError, match="Unsupported 3D element_type"):
             gen(lims, {"x_n": 2, "y": 2, "z": 2})
 
+    def test_generator_none_cell_count_raises(self):
+        """Generator rejects a None cell count with a pointer to scikit-fem."""
+        import pytest
+
+        x = pybamm.SpatialVariable("x_n", domain=["negative electrode"])
+        y = pybamm.SpatialVariable("y", domain=["negative electrode"])
+        z = pybamm.SpatialVariable("z", domain=["negative electrode"])
+        lims = {
+            x: {"min": 0.0, "max": 1.0},
+            y: {"min": 0.0, "max": 1.0},
+            z: {"min": 0.0, "max": 1.0},
+        }
+        with pytest.raises(
+            pybamm.GeometryError, match=r"number of cells for 'y', got None"
+        ):
+            UnstructuredMeshGenerator()(lims, {"x_n": 2, "y": None, "z": 2})
+
     def test_generator_quad_element_type(self):
         """Generator with element_type='quad' produces quad submesh."""
         gen = UnstructuredMeshGenerator(element_type="quad")
