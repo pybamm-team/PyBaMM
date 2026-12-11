@@ -15,7 +15,7 @@ use pybamm_core::{CompiledExpr, JacobianData, NodeId, ValidatedRoots, Wrt};
 
 use crate::arrays::{RealMatrix, RealOutput, RealVector, column_major};
 use crate::errors::{BindingResult, InvalidInputError};
-use crate::expr::ExprGraph;
+use crate::expr::{ExprGraph, GraphState};
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
 use crate::release;
@@ -77,6 +77,38 @@ impl OutputLayout {
     }
 }
 
+/// What a caller asks of a compile, beyond the graph and its roots.
+#[derive(Debug)]
+pub struct CompileRequest {
+    /// The function's name, for errors and introspection.
+    pub(crate) name: Option<String>,
+    /// States the function takes, at least as many as it reads; that many for `None`.
+    pub(crate) n_states: Option<usize>,
+    /// Inputs it takes, those registered below this index; every one the graph holds for
+    /// `None`.
+    pub(crate) vp_len: Option<usize>,
+}
+
+impl CompileRequest {
+    /// What a function compiled from `source`'s one root takes and returns, refusing one that
+    /// reads more states than [`Self::n_states`] or an input [`Self::vp_len`] drops.
+    fn metadata(
+        self,
+        graph: &GraphState,
+        source: &ValidatedRoots,
+    ) -> BindingResult<FunctionMetadata> {
+        let (reads, output_len) = (source.reads(0), source.output_len(0));
+        let n_states = resolve_n_states(reads.n_states(), self.n_states, self.name.as_deref())?;
+        Ok(FunctionMetadata {
+            params: graph.registry_at(self.vp_len, &reads)?,
+            n_states,
+            uses_y_dot: reads.y_dot.is_some(),
+            output_len,
+            name: self.name,
+        })
+    }
+}
+
 /// One expression compiled into one tape: `f(t, y, p)`, plus `y_dot` when read.
 ///
 /// `p` is a name-keyed mapping or an already-packed array; derivatives are memoised.
@@ -108,35 +140,32 @@ impl std::fmt::Debug for CompiledFunction {
 }
 
 impl CompiledFunction {
-    /// Compile `root` of `graph`, refusing a graph the core cannot lower or one that reads
-    /// more states than `n_states_override`.
-    ///
-    /// The function takes the inputs registered below `vp_len` indices, or every input the
-    /// graph holds for `None`.
+    /// Compile `root` of `graph`, refusing a graph the core cannot lower or one `request`
+    /// refuses.
     pub(crate) fn build(
         py: Python<'_>,
         graph: Py<ExprGraph>,
         root: NodeId,
-        name: Option<String>,
-        n_states_override: Option<usize>,
-        vp_len: Option<usize>,
+        request: CompileRequest,
     ) -> BindingResult<Self> {
         let g = graph.get().read(py)?;
         // A reachable copy, so simplifying leaves the retained graph untouched.
         let source = ValidatedRoots::new(g.arena(), &[root])?;
-        let (reads, output_len) = (source.reads(0), source.output_len(0));
-        let n_states = resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
-        let params = g.registry_at(vp_len, &reads)?;
+        let metadata = request.metadata(&g, &source)?;
         drop(g);
+        Ok(Self::compile_validated(py, graph, root, source, metadata))
+    }
+
+    /// Compile `source`, the validated copy of `root`.
+    fn compile_validated(
+        py: Python<'_>,
+        graph: Py<ExprGraph>,
+        root: NodeId,
+        source: ValidatedRoots,
+        metadata: FunctionMetadata,
+    ) -> Self {
         let expr = py.detach(|| source.simplify().root(0).primal());
-        let metadata = FunctionMetadata {
-            params,
-            n_states,
-            uses_y_dot: reads.y_dot.is_some(),
-            output_len,
-            name,
-        };
-        Ok(Self {
+        Self {
             expr: Arc::new(expr),
             metadata,
             pool: ScratchPool::default(),
@@ -148,7 +177,7 @@ impl CompiledFunction {
             jvp_pool: ScratchPool::default(),
             jac_y: PyOnceLock::new(),
             jac_p: PyOnceLock::new(),
-        })
+        }
     }
 
     /// Compile named outputs into one tape via a `Concat`, so shared subexpressions run once.
@@ -157,21 +186,23 @@ impl CompiledFunction {
         graph: Py<ExprGraph>,
         names: Vec<String>,
         ids: Vec<NodeId>,
-        name: Option<String>,
-        n_states_override: Option<usize>,
+        request: CompileRequest,
     ) -> BindingResult<Self> {
-        let (root, lens) = {
+        let (root, source, metadata, layout) = {
             let mut g = graph.get().write(py)?;
-            // Checked before the concat exists, so a refused call leaves the graph as it was.
             let outputs = ValidatedRoots::new(g.arena(), &ids)?;
-            let reads = outputs.reads_any();
-            resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
-            let lens = (0..ids.len()).map(|index| outputs.output_len(index));
+            let lens = (0..ids.len())
+                .map(|index| outputs.output_len(index))
+                .collect();
+            // Joined in the copy and checked first, so a refused call leaves the graph as it was.
+            let source = outputs.concatenated()?;
+            let metadata = request.metadata(&g, &source)?;
+            let layout = OutputLayout::new(names, lens, metadata.output_len)?;
             // Kept in the graph, which `_rebuild` and the derivatives compile from.
-            (g.concat_of(&ids), lens.collect())
+            (g.concat_of(&ids), source, metadata, layout)
         };
-        let mut this = Self::build(py, graph, root, name, n_states_override, None)?;
-        this.layout = Some(OutputLayout::new(names, lens, this.metadata.output_len)?);
+        let mut this = Self::compile_validated(py, graph, root, source, metadata);
+        this.layout = Some(layout);
         Ok(this)
     }
 
@@ -691,7 +722,12 @@ impl CompiledFunction {
         output_lens: Option<Vec<usize>>,
     ) -> BindingResult<Self> {
         let root = graph.get().read(py)?.checked_root(root)?;
-        let mut this = Self::build(py, graph, root, name, n_states, Some(vp_len))?;
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: Some(vp_len),
+        };
+        let mut this = Self::build(py, graph, root, request)?;
         this.layout = match (output_names, output_lens) {
             (Some(names), Some(lens)) => {
                 Some(OutputLayout::new(names, lens, this.metadata.output_len)?)
