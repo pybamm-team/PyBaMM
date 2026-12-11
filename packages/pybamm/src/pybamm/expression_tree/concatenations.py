@@ -617,10 +617,7 @@ class FluxConcatenation(DomainConcatenation):
 
     def _evaluate_for_shape(self):
         """See :meth:`pybamm.Symbol.evaluate_for_shape`"""
-        if len(self.children) == 0:
-            return np.array([])
-        else:
-            return np.nan * np.ones((self._size, 1))
+        return np.nan * np.ones((self._size, 1))
 
 
 class SparseStack(Concatenation):
