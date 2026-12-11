@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from pybamm.solvers.rust_lowering import RustModelLowering
 
 Stage: TypeAlias = Literal["built", "simplified", "jvp_y", "jvp_p"]
+# Node kinds whose operands commute, so a drawing need not number them.
+_COMMUTATIVE = frozenset({"Add", "Mul", "Minimum", "Maximum", "Hypot", "Equality"})
 # Time, state, state derivative and packed inputs.
 EvalPoint: TypeAlias = tuple[
     float,
@@ -78,6 +80,31 @@ class GraphNode:
     def name(self) -> str | None:
         """The first of :attr:`names`, or ``None``."""
         return self.names[0] if self.names else None
+
+    def split_operands(
+        self, folded: Mapping[int, str]
+    ) -> tuple[dict[int, str], list[tuple[int, int]]]:
+        """The node's operands by position, its folded constants apart from the rest.
+
+        Parameters
+        ----------
+        folded : mapping of int to str
+            The text of each folded constant, by node id.
+
+        Returns
+        -------
+        tuple
+            The text of each folded operand by position, and ``(position, child)`` of
+            every other operand, in order.
+        """
+        constants: dict[int, str] = {}
+        others: list[tuple[int, int]] = []
+        for position, child in enumerate(self.children):
+            if child in folded:
+                constants[position] = folded[child]
+            else:
+                others.append((position, child))
+        return constants, others
 
     @cached_property
     def value_summary(self) -> dict[str, float]:
@@ -443,6 +470,9 @@ class GraphView:
     ) -> str:
         """Graphviz DOT source for the graph, data flowing top to bottom.
 
+        A node whose operand order matters numbers its operands from 0: a folded constant
+        in its label, an incoming edge at its head.
+
         Parameters
         ----------
         collapse_depth : int, optional
@@ -495,12 +525,19 @@ class GraphView:
                 f'color="{SECONDARY_INK}", penwidth=1.2];'
             )
 
-        edges = {
-            (representative(child), representative(node.id)): None
-            for node in visible
-            for child in node.children
-            if child not in folded and representative(child) != representative(node.id)
-        }
+        # The operand positions each edge feeds, where its target numbers them.
+        edges: dict[tuple[str, str], list[int]] = {}
+        for node in visible:
+            target = representative(node.id)
+            drawn_alone = target == _dot_id("node", str(node.id))
+            numbered = drawn_alone and _numbers_operands(node)
+            for position, child in node.split_operands(folded)[1]:
+                source = representative(child)
+                if source == target:
+                    continue
+                positions = edges.setdefault((source, target), [])
+                if numbered:
+                    positions.append(position)
         lines = [
             "digraph G {",
             (
@@ -511,10 +548,14 @@ class GraphView:
                 f'  node [fontname="{font}", fontsize=11, fontcolor="{INK}", '
                 'margin="0.08,0.04", height=0.3];'
             ),
-            f'  edge [color="{SECONDARY_INK}", arrowsize=0.5, penwidth=0.8];',
+            (
+                f'  edge [color="{SECONDARY_INK}", arrowsize=0.5, penwidth=0.8, '
+                f'labelfontname="{font}", labelfontsize=8, '
+                f'labelfontcolor="{SECONDARY_INK}"];'
+            ),
             *(f"  {statement}" for statement in statements),
             *_dot_clusters(members),
-            *(f"  {source} -> {target};" for source, target in edges),
+            *(f"  {_dot_edge(*edge, positions)}" for edge, positions in edges.items()),
             "}",
         ]
         return "\n".join(lines)
@@ -526,7 +567,11 @@ class GraphView:
         title = self.label(node)
         lines = [f"<B>{html.escape(title, quote=False)}</B>"]
         detail = node.detail if title != node.detail else ""
-        operands = [folded[c] for c in node.children if c in folded]
+        numbered = _numbers_operands(node)
+        operands = [
+            f"{position}: {text}" if numbered else text
+            for position, text in node.split_operands(folded)[0].items()
+        ]
         extra = ", ".join(filter(None, [detail, *operands]))
         if node.kind == "StateVector" and node.name:
             extra = node.detail
@@ -676,6 +721,11 @@ def _named_nodes(
     ]
 
 
+def _numbers_operands(node: GraphNode) -> bool:
+    """Whether a drawing of ``node`` numbers its operands, whose order matters."""
+    return len(node.children) > 1 and node.kind not in _COMMUTATIVE
+
+
 def _constant_text(node: GraphNode) -> str:
     """How a folded constant reads in its parent's label."""
     if node.kind == "Scalar":
@@ -712,6 +762,13 @@ def _dot_clusters(members: Mapping[tuple[str, ...], list[str]]) -> list[str]:
         ]
 
     return emit((), "  ") if children else []
+
+
+def _dot_edge(source: str, target: str, positions: list[int]) -> str:
+    """A DOT edge, its head labelled with the operand positions it feeds, if any."""
+    if not positions:
+        return f"{source} -> {target};"
+    return f'{source} -> {target} [headlabel="{",".join(map(str, positions))}"];'
 
 
 def _segment(label: str) -> str:
