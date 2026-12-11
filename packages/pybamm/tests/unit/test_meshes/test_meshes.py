@@ -244,6 +244,19 @@ class TestMesh:
         )
         assert submesh.min == mesh["negative electrode"].min
 
+    def test_numeric_limit_after_symbolic_limit(self):
+        r = pybamm.SpatialVariable(
+            "r", domain=["negative particle"], coord_sys="spherical polar"
+        )
+        # A limit that is neither a symbol nor a number is used as it is
+        geometry = {
+            "negative particle": {r: {"min": pybamm.Scalar(0), "max": np.array(1.0)}}
+        }
+        mesh = pybamm.Mesh(
+            geometry, {"negative particle": pybamm.Uniform1DSubMesh}, {r: 10}
+        )
+        np.testing.assert_allclose(mesh["negative particle"].edges[[0, -1]], [0, 1])
+
     def test_combine_submeshes_2d(self):
         # 2D geometry
         x = pybamm.SpatialVariable(

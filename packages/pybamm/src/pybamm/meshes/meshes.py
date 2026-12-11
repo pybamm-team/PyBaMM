@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import copy
-import numbers
 import warnings
 
 import numpy as np
@@ -193,27 +192,27 @@ class Mesh(dict):
                                 geometry[domain]["tabs"][tab][position_size] = sym_eval
                 else:
                     for lim, sym in spatial_limits.items():
-                        if isinstance(sym, pybamm.Symbol):
-                            try:
-                                sym_eval = sym.evaluate()
-                            except KeyError:
-                                # Input-dependent limits stay symbolic
-                                sym_eval = sym
-                                input_dependent_domains.setdefault(
-                                    domain, set()
-                                ).update(self._input_names(sym))
-                            except NotImplementedError as error:
-                                if sym.has_symbol_of_classes(pybamm.Parameter):
-                                    raise pybamm.DiscretisationError(
-                                        "Parameter values have not yet been set for "
-                                        "geometry. Make sure that something like "
-                                        "`param.process_geometry(geometry)` has been "
-                                        "run."
-                                    ) from error
-                                else:
-                                    raise
-                        elif isinstance(sym, numbers.Number):
+                        # Other limits, such as numbers, are used as they are
+                        if not isinstance(sym, pybamm.Symbol):
+                            continue
+                        try:
+                            sym_eval = sym.evaluate()
+                        except KeyError:
+                            # Input-dependent limits stay symbolic
                             sym_eval = sym
+                            input_dependent_domains.setdefault(domain, set()).update(
+                                self._input_names(sym)
+                            )
+                        except NotImplementedError as error:
+                            if sym.has_symbol_of_classes(pybamm.Parameter):
+                                raise pybamm.DiscretisationError(
+                                    "Parameter values have not yet been set for "
+                                    "geometry. Make sure that something like "
+                                    "`param.process_geometry(geometry)` has been "
+                                    "run."
+                                ) from error
+                            else:
+                                raise
                         geometry[domain][spatial_variable][lim] = sym_eval
 
         self._check_symbolic_limits_supported(input_dependent_domains, submesh_types)
