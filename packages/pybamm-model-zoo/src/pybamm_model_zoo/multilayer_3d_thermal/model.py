@@ -536,11 +536,17 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
         self._outer_face_temperatures = {}
         for i, T in enumerate(self.thermal_variables):
             _, y, z = self._layer_spatial_vars[i]
-            T_amb = param.T_amb(y, z, pybamm.t)
+            # Ambient on each face's plane; boundary_value reads it at cell centroids.
+            on_face = {
+                "y_min": (0, z),
+                "y_max": (param.L_y, z),
+                "z_min": (y, 0),
+                "z_max": (y, param.L_z),
+            }
             faces = {}
             for face, coefficient in heat_transfer.items():
                 surface = self._face_average(T, face)
-                # Per boundary face, so an ambient varying in y and z cools unevenly.
+                T_amb = param.T_amb(*on_face.get(face, (y, z)), pybamm.t)
                 ambient = pybamm.boundary_value(T_amb, face)
                 facing, step = neighbours.get(face, (None, 0))
                 if step and 0 <= i + step < self.num_subdivisions:

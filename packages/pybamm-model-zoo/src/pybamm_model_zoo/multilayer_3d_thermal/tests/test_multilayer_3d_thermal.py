@@ -645,6 +645,25 @@ class TestPhysics:
         top = temperature(t=600, x=x, y=y, z=z[-1])
         assert top - bottom > 0.1, (bottom, top)
 
+    def test_the_ambient_is_taken_on_the_cooled_face(self):
+        """An ambient varying normal to the one cooled face acts as its value
+        on that face, not at the centres of the cells beside it."""
+        model = MultiLayer3DThermalSPM(2)
+        width = model.default_parameter_values["Electrode width [m]"]
+
+        def falling_towards_front(y, z, t):
+            return 298.15 - 30.0 * (y / width - 0.5)
+
+        averages = []
+        for ambient in (falling_towards_front, 283.15):
+            parameter_values = cooled(model, h=0.0, Front=200.0)
+            parameter_values["Ambient temperature [K]"] = ambient
+            parameter_values["Initial temperature [K]"] = 298.15
+            solution = solve(model, parameter_values, 600)
+            averages.append(solution["Stack-averaged temperature [K]"](600))
+        assert averages[1] < 298.15 - 0.1
+        np.testing.assert_allclose(averages[0], averages[1], rtol=1e-9)
+
     @pytest.mark.parametrize(
         "model_class", [MultiLayer3DThermalSPMe, MultiLayer3DThermalDFN]
     )
