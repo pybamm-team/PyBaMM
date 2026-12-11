@@ -162,8 +162,8 @@ impl DagView {
             .collect())
     }
 
-    /// The tape the first root compiles to; a tangent stage's is split into primal and
-    /// tangent sections, as the Jacobian sweep runs it.
+    /// The tape the first root compiles to; a tangent stage's is the full JVP, split into
+    /// primal and tangent sections.
     ///
     /// Each instruction is `(op, detail, writes, reads, deps, node)`: windows are
     /// `(offset, length)`, `writes` is `None` for a `Dispatch`, `deps` are the earlier

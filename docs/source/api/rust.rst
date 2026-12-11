@@ -35,6 +35,11 @@ that earlier ones wrote and writes one, so values flow from the loads of states,
 inputs and constants to the output at the end. A differentiated graph's tape runs
 its primal section once, then its tangent section once per seed.
 
+A differentiated graph is the full residual JVP, the tape every Jacobian-vector
+product runs. Assembling the Jacobian for the solver runs a copy with the rows it
+needs no sweep for masked off, and may fill dense rows by reverse passes instead,
+so its tape can be shorter.
+
 .. autofunction:: pybamm.rust.inspection.model_views
 
 .. autoclass:: pybamm.rust.inspection.GraphView

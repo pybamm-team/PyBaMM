@@ -603,21 +603,24 @@ mod tests {
         );
     }
 
-    /// The staged views lower, instruction for instruction, to the tapes a model runs, even
-    /// with every equation as a root and their nodes tracked.
+    /// The simplified view lowers to the residual's tape and each tangent view to its
+    /// Jacobian's full action tape, instruction for instruction, even with every equation as
+    /// a root and their nodes tracked.
     #[cfg(feature = "serialize")]
     #[test]
-    fn stages_compile_the_tapes_a_model_runs() {
-        use crate::DagSnapshot;
+    fn stages_compile_the_residual_and_full_jacobian_action_tapes() {
+        use crate::{DagSnapshot, JacobianData};
 
-        let bytes = include_bytes!("../benches/fixtures/dfn.bin");
+        // This DFN reads an input, so its parameter tangent is not all zeros.
+        let bytes = include_bytes!("../benches/fixtures/solve/dfn.bin");
         let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
+        let n_params = snapshot.packed_input_width.get();
+        assert!(n_params > 0, "the fixture reads an input");
         let (arena, root) = (snapshot.dag().arena(), snapshot.dag().root());
         let simplified = ValidatedRoots::new(arena, &[root])
             .expect("valid")
             .simplify();
         let primal = simplified.root(0).primal();
-        let jvp = simplified.root(0).split_tangent_tape(Wrt::States);
 
         let Node::Concat(equations) = &arena[root] else {
             panic!("the fixture's rhs is a concatenation");
@@ -639,14 +642,27 @@ mod tests {
             format!("{:?}", primal.ir().instructions())
         );
 
-        let staged =
-            stage(arena, &roots, &tracked, Stage::Tangent(Wrt::States)).expect("valid roots");
-        let view = tape_of(&staged, true);
-        assert_eq!(
-            format!("{:?}", view.ir.instructions()),
-            format!("{:?}", jvp.ir().instructions())
-        );
-        assert_eq!(view.split.unwrap().primal_end, jvp.split_info().primal_end);
+        let jacobians = [
+            (
+                Wrt::States,
+                JacobianData::new_wrt_states(simplified.root(0), snapshot.n_states),
+            ),
+            (
+                Wrt::Params,
+                JacobianData::new_wrt_params(simplified.root(0), n_params),
+            ),
+        ];
+        for (wrt, jacobian) in jacobians {
+            let staged = stage(arena, &roots, &tracked, Stage::Tangent(wrt)).expect("valid roots");
+            let view = tape_of(&staged, true);
+            let jvp = jacobian.action_tape();
+            assert_eq!(
+                format!("{:?}", view.ir.instructions()),
+                format!("{:?}", jvp.ir().instructions()),
+                "{wrt:?}"
+            );
+            assert_eq!(view.split.unwrap().primal_end, jvp.split_info().primal_end);
+        }
     }
 
     #[test]
