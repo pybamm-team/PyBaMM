@@ -268,6 +268,31 @@ class TestMesh:
         assert type(ghost) is pybamm.SymbolicSubMesh1D
         assert ghost.length == mesh["negative electrode"].length
 
+    @pytest.mark.parametrize("symbolic", ["negative electrode", "separator"])
+    def test_combine_symbolic_and_numerical_submeshes_raises(self, symbolic):
+        # A numerical submesh first used to give wrong points, and a symbolic one
+        # first an AttributeError
+        x_n = pybamm.SpatialVariable(
+            "x_n", ["negative electrode"], coord_sys="cartesian"
+        )
+        x_s = pybamm.SpatialVariable("x_s", ["separator"], coord_sys="cartesian")
+        geometry = {
+            "negative electrode": {x_n: {"min": 0, "max": 1}},
+            "separator": {x_s: {"min": 1, "max": 2}},
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        submesh_types[symbolic] = pybamm.SymbolicUniform1DSubMesh
+        mesh = pybamm.Mesh(geometry, submesh_types, {x_n: 3, x_s: 3})
+        (numerical,) = set(geometry) - {symbolic}
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=re.escape(
+                f"Cannot combine the submeshes of ['{numerical}'], whose limits are "
+                f"numbers, with the symbolic submeshes of ['{symbolic}']"
+            ),
+        ):
+            mesh[("negative electrode", "separator")]
+
     @staticmethod
     def make_input_length_mesh(submesh_type):
         """A mesh of one domain whose length is an input, with ``submesh_type``."""

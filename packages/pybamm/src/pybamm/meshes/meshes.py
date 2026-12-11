@@ -419,6 +419,19 @@ class Mesh(dict):
                     "trying to combine two meshes in different coordinate systems"
                 )
 
+        symbolic = [
+            name
+            for name in submeshnames
+            if isinstance(self[name], pybamm.SymbolicSubMesh1D)
+        ]
+        if symbolic and len(symbolic) < len(submeshnames):
+            numeric = [name for name in submeshnames if name not in symbolic]
+            raise pybamm.GeometryError(
+                f"Cannot combine the submeshes of {numeric}, whose limits are numbers, "
+                f"with the symbolic submeshes of {symbolic}. Use "
+                "pybamm.SymbolicUniform1DSubMesh for all of these domains."
+            )
+
         first = self[submeshnames[0]]
         coord_sys = first.coord_sys
         if isinstance(first, pybamm.UnstructuredSubMesh):
