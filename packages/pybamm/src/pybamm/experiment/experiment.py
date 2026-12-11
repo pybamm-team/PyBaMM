@@ -220,9 +220,7 @@ class Experiment:
         compact : bool, optional
             If True, write each run of two or more identical consecutive cycles
             once, as ``{"cycle": [step_config, ...], "repeat": n}``, so a cycle
-            repeated ``n`` times costs about one cycle. PyBaMM versions before
-            this option raise an error on such a config instead of reading it.
-            Default is False.
+            repeated ``n`` times costs about one cycle. Default is False.
 
         Returns
         -------

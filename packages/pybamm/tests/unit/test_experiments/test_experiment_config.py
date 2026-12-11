@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -16,13 +17,21 @@ SEVEN_STEP_CYCLE = (
 )
 
 
+def _value_state(step):
+    if step.is_drive_cycle:
+        return step.input_value.tolist()
+    if isinstance(step.value, pybamm.InputParameter):
+        return step.value.name
+    return repr(step.value)
+
+
 def _step_state(step):
     termination = [
         (type(term).__name__, term.value, term.operator) for term in step.termination
     ]
     return (
         type(step).__name__,
-        repr(step.value),
+        _value_state(step),
         step.duration,
         step.input_duration,
         termination,
@@ -94,6 +103,17 @@ class TestCompactExperimentConfig:
             entry["repeat"] if isinstance(entry, dict) else 1
             for entry in config["cycles"]
         ] == [1, 4, 1, 2, 3, 1]
+
+    def test_drive_cycle_and_input_parameter_runs(self):
+        time = np.linspace(0, 100, 11)
+        drive_cycle = np.column_stack([time, np.sin(time / 10)])
+        drive_step = pybamm.step.current(drive_cycle, tags=["drive"])
+        input_step = pybamm.step.c_rate(pybamm.InputParameter("C-rate"), duration=60)
+        experiment = pybamm.Experiment(
+            [(drive_step, "Rest for 1 minute")] * 3 + [(input_step,)] * 2
+        )
+        config = _round_trip(experiment)
+        assert [entry["repeat"] for entry in config["cycles"]] == [3, 2]
 
     def test_runs_split_on_any_difference(self):
         steps = [
