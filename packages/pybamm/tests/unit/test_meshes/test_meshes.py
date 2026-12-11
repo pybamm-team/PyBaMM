@@ -664,10 +664,11 @@ class TestMesh:
             f"{thickness}; 'separator' (Uniform1DSubMesh) depends on {thickness}; "
             f"'positive electrode' (Uniform1DSubMesh) depends on {thickness}; "
             f"'negative particle' (Uniform1DSubMesh) depends on {radius}. Use "
-            "pybamm.SymbolicUniform1DSubMesh for these domains, or a custom "
+            "pybamm.SymbolicUniform1DSubMesh for ['negative electrode', "
+            "'separator', 'positive electrode', 'negative particle'], or a custom "
             "submesh that subclasses pybamm.SymbolicSubMesh1D."
         )
-        with pytest.raises(pybamm.GeometryError, match=match):
+        with pytest.raises(pybamm.GeometryError, match=match + "$"):
             make_mesh(dict(submesh_types))
 
         symbolic_domains = [
@@ -684,6 +685,33 @@ class TestMesh:
         )
         assert isinstance(mesh["negative particle"].length, pybamm.InputParameter)
         assert mesh["positive particle"].edges[-1] == pytest.approx(0.5)
+
+    def test_input_dependent_geometry_names_the_domains_that_meet(self):
+        # Following the advice must not lead to combining symbolic and numerical
+        # submeshes, so the domains that meet the input-dependent one are named too
+        param = get_param()
+        param.update({"Positive electrode thickness [m]": "[input]"})
+        geometry = pybamm.battery_geometry()
+        param.process_geometry(geometry)
+        var_pts = {"x_n": 10, "x_s": 10, "x_p": 12, "r_n": 5, "r_p": 6}
+        submesh_types = {
+            **dict.fromkeys(geometry, pybamm.Uniform1DSubMesh),
+            "current collector": pybamm.SubMesh0D,
+        }
+        x_domains = ["negative electrode", "separator", "positive electrode"]
+        match = re.escape(
+            f"Use pybamm.SymbolicUniform1DSubMesh for {x_domains}, or a custom "
+            "submesh that subclasses pybamm.SymbolicSubMesh1D. This includes the "
+            "domains that meet them, as a symbolic submesh cannot be combined with a "
+            "numerical one."
+        )
+        with pytest.raises(pybamm.GeometryError, match=match):
+            pybamm.Mesh(geometry, dict(submesh_types), var_pts)
+
+        submesh_types.update(dict.fromkeys(x_domains, pybamm.SymbolicUniform1DSubMesh))
+        mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
+        combined = mesh[tuple(x_domains)]
+        assert isinstance(combined, pybamm.SymbolicSubMesh1D)
 
     def test_input_dependent_tabs_raise(self):
         z = pybamm.SpatialVariable("z", ["current collector"])

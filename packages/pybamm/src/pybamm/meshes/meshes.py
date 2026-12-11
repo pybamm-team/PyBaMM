@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import warnings
+from collections.abc import Iterable
 
 import numpy as np
 
@@ -215,7 +216,9 @@ class Mesh(dict):
                                 raise
                         geometry[domain][spatial_variable][lim] = sym_eval
 
-        self._check_symbolic_limits_supported(input_dependent_domains, submesh_types)
+        self._check_symbolic_limits_supported(
+            input_dependent_domains, submesh_types, geometry
+        )
 
         # Create submeshes
         self.base_domains = []
@@ -254,24 +257,88 @@ class Mesh(dict):
 
     @staticmethod
     def _check_symbolic_limits_supported(
-        input_dependent_domains: dict[str, set[str]], submesh_types: dict
+        input_dependent_domains: dict[str, set[str]],
+        submesh_types: dict,
+        geometry: dict,
     ) -> None:
-        """Raise a GeometryError if a submesh needs numerical limits but has inputs."""
-        unsupported = []
-        for domain, input_names in input_dependent_domains.items():
-            submesh_type = submesh_types[domain].submesh_type
-            if not submesh_type.supports_symbolic_limits:
-                unsupported.append(
-                    f"'{domain}' ({submesh_type.__name__}) depends on "
-                    f"{sorted(input_names)}"
-                )
-        if unsupported:
-            raise pybamm.GeometryError(
-                "Geometry limits depend on input parameters, but the submesh types "
-                f"need numerical limits: {'; '.join(unsupported)}. Use "
-                "pybamm.SymbolicUniform1DSubMesh for these domains, or a custom "
-                "submesh that subclasses pybamm.SymbolicSubMesh1D."
+        """
+        Raise a GeometryError if a submesh needs numerical limits but has inputs. The
+        error names the domains whose submeshes must change, including those that meet
+        an input-dependent domain, since a symbolic submesh cannot be combined with a
+        numerical one.
+        """
+
+        def supports_symbolic_limits(domain: str) -> bool:
+            return submesh_types[domain].submesh_type.supports_symbolic_limits
+
+        unsupported = [
+            f"'{domain}' ({submesh_types[domain].submesh_type.__name__}) depends on "
+            f"{sorted(input_names)}"
+            for domain, input_names in input_dependent_domains.items()
+            if not supports_symbolic_limits(domain)
+        ]
+        if not unsupported:
+            return
+        to_change = [
+            domain
+            for domain in Mesh._meeting_domains(geometry, input_dependent_domains)
+            if not supports_symbolic_limits(domain)
+        ]
+        message = (
+            "Geometry limits depend on input parameters, but the submesh types need "
+            f"numerical limits: {'; '.join(unsupported)}. Use "
+            f"pybamm.SymbolicUniform1DSubMesh for {to_change}, or a custom submesh "
+            "that subclasses pybamm.SymbolicSubMesh1D."
+        )
+        if len(to_change) > len(unsupported):
+            message += (
+                " This includes the domains that meet them, as a symbolic submesh "
+                "cannot be combined with a numerical one."
             )
+        raise pybamm.GeometryError(message)
+
+    @staticmethod
+    def _meeting_domains(geometry: dict, domains: Iterable[str]) -> list[str]:
+        """
+        The domains of ``geometry`` that are among ``domains``, or are 1D and meet one
+        of them directly or through others: one ends where the other starts, in the
+        same coordinate system. The domains are in the order of ``geometry``.
+        """
+        intervals = {}
+        for domain, domain_geometry in geometry.items():
+            limits = [
+                (variable, lims)
+                for variable, lims in domain_geometry.items()
+                if not (isinstance(variable, str) and variable == "tabs")
+            ]
+            if len(limits) != 1 or not {"min", "max"} <= set(limits[0][1]):
+                continue
+            variable, lims = limits[0]
+            if isinstance(variable, str):
+                variable = getattr(pybamm.standard_spatial_vars, variable, None)
+            coord_sys = getattr(variable, "coord_sys", None)
+            intervals[domain] = (coord_sys, lims["min"], lims["max"])
+
+        def same_limit(first, second) -> bool:
+            # A limit that depends on inputs only equals another symbol
+            first_symbolic = isinstance(first, pybamm.Symbol)
+            if first_symbolic != isinstance(second, pybamm.Symbol):
+                return False
+            return bool(first == second)
+
+        found = set(domains)
+        pending = [domain for domain in found if domain in intervals]
+        while pending:
+            coord_sys, start, end = intervals[pending.pop()]
+            for other, (other_coord_sys, other_start, other_end) in intervals.items():
+                if (
+                    other not in found
+                    and other_coord_sys == coord_sys
+                    and (same_limit(end, other_start) or same_limit(other_end, start))
+                ):
+                    found.add(other)
+                    pending.append(other)
+        return [domain for domain in geometry if domain in found]
 
     def __getitem__(self, domains):
         """
