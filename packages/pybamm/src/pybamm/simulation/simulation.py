@@ -233,6 +233,8 @@ class Simulation(BaseSimulation):
     def _is_internal_experiment_input(self, name):
         if name in self._INTERNAL_EXPERIMENT_INPUTS:
             return True
+        if name in self._experiment_step_start_inputs:
+            return True
         # Only the value inputs of this experiment's controls, not any similar name
         steps = self.experiment.steps if self.experiment is not None else []
         return any(
@@ -552,6 +554,34 @@ class Simulation(BaseSimulation):
         for step in self.experiment.unique_steps:
             self.experiment_unique_steps_to_model[step.basic_repr()] = processed_model
 
+    @property
+    def _experiment_step_start_inputs(self) -> dict[str, str]:
+        """Inputs of step capacity and energy terminations, keyed to their variable."""
+        names = {
+            term.variable_name
+            for step in self.experiment.unique_steps
+            for term in step.termination
+            if isinstance(term, pybamm.step.step_termination._ThroughputTermination)
+        }
+        return {
+            pybamm.step.step_termination.step_start_input(name): name
+            for name in sorted(names)
+        }
+
+    def _step_start_values(self, solution) -> dict[str, float]:
+        """Values of the throughput variables at the end of ``solution``."""
+        start_inputs = self._experiment_step_start_inputs
+        if not start_inputs:
+            return {}
+        if solution is None or isinstance(solution, pybamm.EmptySolution):
+            # Throughput states start at zero
+            return dict.fromkeys(start_inputs, 0.0)
+        last_state = solution.last_state
+        return {
+            input_name: float(np.asarray(last_state[name].entries).ravel()[-1])
+            for input_name, name in start_inputs.items()
+        }
+
     def _build_experiment_step_inputs(
         self,
         user_inputs: dict[str, Number],
@@ -559,10 +589,12 @@ class Simulation(BaseSimulation):
         start_time: float,
         active_step_index: int | None = None,
         include_temperature: bool = True,
+        previous_solution=None,
     ):
         inputs = user_inputs.copy()
 
         inputs[self._START_TIME_INPUT] = start_time
+        inputs.update(self._step_start_values(previous_solution))
         if include_temperature and self._experiment_uses_ambient_input:
             ambient = (
                 step.temperature
@@ -602,7 +634,7 @@ class Simulation(BaseSimulation):
         return self.steps_to_built_solvers[step_or_key.basic_repr()]
 
     def _evaluate_step_termination_expression_from_solution(
-        self, term, step_solution, step
+        self, term, step_solution, step, inputs=None
     ):
         # Some custom terminations reference symbols that are not directly evaluable
         # from the raw event expression, but are available as processed solution
@@ -616,6 +648,8 @@ class Simulation(BaseSimulation):
         class SolutionVariables(dict):
             def __missing__(self, key):
                 value = step_solution[key](t)
+                if np.ndim(value) == 0:
+                    value = float(value)
                 self[key] = value
                 return value
 
@@ -624,6 +658,9 @@ class Simulation(BaseSimulation):
         except (KeyError, NotImplementedError):  # pragma: no cover
             return None
 
+        # Step capacity and energy terminations still hold their step-start inputs
+        if isinstance(value, pybamm.Symbol):
+            value = value.evaluate(inputs=inputs)
         return value
 
     def _decode_combined_step_termination(self, step_solution, step, model, inputs):
@@ -656,7 +693,7 @@ class Simulation(BaseSimulation):
                 # the processed variables on the solved step. This is slower, but it works
                 # for custom terminations built from model outputs.
                 value = self._evaluate_step_termination_expression_from_solution(
-                    term, step_solution, step
+                    term, step_solution, step, inputs
                 )
 
             if value is not None:
@@ -1250,6 +1287,7 @@ class Simulation(BaseSimulation):
                         step,
                         current_solution.t[-1],
                         self._experiment_padding_rest_index,
+                        previous_solution=current_solution,
                     )
 
                     steps = current_solution.cycles[-1].steps
@@ -1352,6 +1390,7 @@ class Simulation(BaseSimulation):
                     start_time,
                     active_step_index,
                     include_temperature=uses_unified,
+                    previous_solution=current_solution,
                 )
 
                 t_eval, t_interp_processed = step.setup_timestepping(
@@ -1419,6 +1458,7 @@ class Simulation(BaseSimulation):
                             step,
                             step_solution.t[-1],
                             self._experiment_padding_rest_index,
+                            previous_solution=step_solution,
                         )
 
                         step_solution_with_rest = self.run_padding_rest(

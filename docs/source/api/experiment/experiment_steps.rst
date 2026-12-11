@@ -49,10 +49,16 @@ Standard step termination events are implemented by the following classes, which
 called when the termination is specified by a specific string. These classes can be
 either be called directly or via the string format specified in the class docstring
 
+.. autoclass:: pybamm.step.CapacityTermination
+    :members:
+
 .. autoclass:: pybamm.step.CRateTermination
     :members:
 
 .. autoclass:: pybamm.step.CurrentTermination
+    :members:
+
+.. autoclass:: pybamm.step.EnergyTermination
     :members:
 
 .. autoclass:: pybamm.step.VoltageTermination

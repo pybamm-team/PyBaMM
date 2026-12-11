@@ -3202,6 +3202,27 @@ class TestExperimentSerialization:
         assert loaded.value == pytest.approx(0.05)
         assert loaded.operator == "<"
 
+    @pytest.mark.parametrize(
+        ("term_class", "term_type"),
+        [
+            (pybamm.step.CapacityTermination, "capacity"),
+            (pybamm.step.EnergyTermination, "energy"),
+        ],
+    )
+    def test_step_capacity_and_energy_termination_round_trip(
+        self, term_class, term_type
+    ):
+        exp = pybamm.Experiment(
+            [pybamm.step.current(1.0, duration=3600, termination=[term_class(0.5)])]
+        )
+        config = exp.to_config()
+        assert config["cycles"][0][0]["terminations"][0] == {
+            "type": term_type,
+            "value": 0.5,
+        }
+        loaded = pybamm.Experiment.from_config(config).steps[0].termination[0]
+        assert loaded == term_class(0.5)
+
 
 class TestSolverSerialization:
     """Tests for pybamm.BaseSolver.to_config() / from_config() round-trips."""
