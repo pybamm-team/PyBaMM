@@ -199,11 +199,34 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         dirichlet_type_bc = [side for side, bc in bcs.items() if bc[1] == "Dirichlet"]
         neumann_type_bc = [side for side, bc in bcs.items() if bc[1] == "Neumann"]
-        not_dirichlet_or_neumann = [
+        missing_bc = [
             side
             for side in ["left", "right"]
             if side not in dirichlet_type_bc and side not in neumann_type_bc
         ]
+
+        if missing_bc:
+            # Check if the gradient appears in a flux boundary condition
+            boundary_fluxes = {
+                side: [
+                    bc[side][1][1]
+                    for bc in boundary_conditions.values()
+                    if _is_flux_boundary_condition(bc[side][1])
+                ]
+                for side in missing_bc
+            }
+            unpacker = pybamm.SymbolUnpacker(pybamm.Gradient)
+            boundary_gradients = {
+                side: unpacker.unpack_list_of_symbols(boundary_fluxes[side])
+                for side in missing_bc
+            }
+            used_in_flux_type_bc = [
+                side
+                for side in missing_bc
+                if symbol in [grad.child for grad in boundary_gradients[side]]
+            ]
+        else:
+            used_in_flux_type_bc = []
 
         # Add Dirichlet boundary conditions, if defined
         if dirichlet_type_bc:
@@ -223,9 +246,9 @@ class FiniteVolume(pybamm.SpatialMethod):
             out = self.add_neumann_values(symbol, out, bcs, domain)
 
         # Extrapolate to the boundary edges to ensure gradient has the expected length
-        if not_dirichlet_or_neumann:
+        if used_in_flux_type_bc:
             out = self._extrapolate_gradient_to_boundaries(
-                symbol, out, not_dirichlet_or_neumann, domain
+                symbol, out, used_in_flux_type_bc, domain
             )
 
         return out
