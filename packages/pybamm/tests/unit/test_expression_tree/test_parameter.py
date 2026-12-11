@@ -3,11 +3,22 @@
 #
 
 import numbers
+import pickle
 
 import pytest
 import sympy
 
 import pybamm
+
+
+class UnhashableScale:
+    """A picklable post-processor that defines ``__eq__`` but not ``__hash__``."""
+
+    def __eq__(self, other):
+        return isinstance(other, UnhashableScale)
+
+    def __call__(self, symbol, inputs=None):
+        return 2 * symbol
 
 
 class TestParameter:
@@ -169,3 +180,60 @@ class TestFunctionParameter:
         # Test without post_processor (default)
         func_no_pp = pybamm.FunctionParameter("func2", {"var": var})
         assert func_no_pp.post_processor is None
+
+    def test_function_parameter_post_processor_in_id(self):
+        x0 = pybamm.Parameter("x0")
+        values = {"f": lambda x: x + 1, "x0": 1.0}
+        plain = pybamm.FunctionParameter("f", {"x": x0})
+        doubled = pybamm.FunctionParameter(
+            "f", {"x": x0}, post_processor=lambda f, inputs: 2 * f
+        )
+        assert plain.id != doubled.id
+
+        # a shared ParameterValues must not reuse one result for the other
+        param = pybamm.ParameterValues(values)
+        assert param.process_symbol(plain).evaluate() == pytest.approx(2)
+        assert param.process_symbol(doubled).evaluate() == pytest.approx(4)
+
+    def test_function_parameter_post_processor_key_after_unpickling(self):
+        """A FunctionParameter pickled before its post-processor key was stored
+        gets the key back when unpickled, so its id matches the original."""
+        c = pybamm.Variable("c")
+        inputs = {"c": c}
+        regulariser = pybamm.RegulariseSqrtAndPower({c: 1.0}, inputs=inputs)
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        assert pickle.loads(pickle.dumps(func_param)).id == func_param.id
+        state = func_param.__getstate__()
+        del state["_post_processor_key"]
+        restored = object.__new__(pybamm.FunctionParameter)
+        restored.__setstate__(state)
+        assert restored.id == func_param.id
+
+    def test_function_parameter_unhashable_key_after_unpickling(self):
+        """An unhashable post-processor is a new object once unpickled, so its key
+        is rebuilt for that object rather than kept from the pickled state."""
+        unhashable = pybamm.FunctionParameter(
+            "f", {"x": pybamm.Parameter("x0")}, post_processor=UnhashableScale()
+        )
+        restored = pickle.loads(pickle.dumps(unhashable))
+        key = (UnhashableScale, id(restored.post_processor))
+        assert restored._post_processor_key == key
+        assert restored.id != unhashable.id
+
+    def test_function_parameter_unhashable_post_processor(self):
+        """A post-processor that defines __eq__ but not __hash__ is compared by
+        object identity: the same object gives equal ids, two instances give
+        different ids, and processing still works."""
+        x0 = pybamm.Parameter("x0")
+        scale = UnhashableScale()
+        first = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
+        same = pybamm.FunctionParameter("f", {"x": x0}, post_processor=scale)
+        other = pybamm.FunctionParameter(
+            "f", {"x": x0}, post_processor=UnhashableScale()
+        )
+        assert first.id == same.id
+        assert first.id != other.id
+
+        param = pybamm.ParameterValues({"f": lambda x: x + 1, "x0": 1.0})
+        assert param.process_symbol(first).evaluate() == pytest.approx(4)
