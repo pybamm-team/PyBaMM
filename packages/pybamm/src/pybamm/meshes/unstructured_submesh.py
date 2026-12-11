@@ -76,6 +76,9 @@ class UnstructuredSubMesh(SubMesh):
         :meth:`detect_box_boundaries` for a hand-built axis-aligned box.
     axis_names : list of str or None, optional
         Spatial-variable name of each coordinate column, e.g. ``["y", "z"]``.
+        Generators take the leading token of each spatial variable's name
+        (``x_n`` -> ``"x"``) and ignore its ``direction``. Names are compared
+        verbatim, so neighbouring meshes pair only if their names match.
         ``None`` means the mesh's plane is unknown: it is then read as
         ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D (see
         :attr:`resolved_axis_names`), and may pair with a mesh in any plane.
