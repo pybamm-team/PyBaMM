@@ -2,6 +2,7 @@
 # Tests for the serialisation class
 #
 
+import copy
 import json
 import os
 import re
@@ -51,6 +52,24 @@ class _ExtraParamsGenerator(pybamm.MeshGenerator):
 
     def generator_params(self):
         return {"label": self.label}
+
+
+class _CoordSysParamsMixin:
+    """Mixin that supplies generator_params for an UnstructuredMeshGenerator."""
+
+    def generator_params(self):
+        return {"coord_sys": self.coord_sys, "element_type": self._element_type}
+
+
+class _MixinParamsGenerator(_CoordSysParamsMixin, pybamm.UnstructuredMeshGenerator):
+    """Generator that takes generator_params from a mixin ahead of its base."""
+
+
+class _BaseInitWithParamsGenerator(pybamm.MeshGenerator):
+    """Generator that keeps MeshGenerator.__init__ but returns params."""
+
+    def generator_params(self):
+        return {"spacing": 2}
 
 
 class _NeedsArgumentModel(pybamm.BaseModel):
@@ -607,6 +626,19 @@ class TestSerialise:
         assert isinstance(interp2.y, np.ndarray)
         assert interp2.children[0].name == "z"
 
+    def test_interpolant_symbolic_y_serialisation(self):
+        values = [pybamm.InputParameter(f"v{i}") for i in range(3)]
+        interp = pybamm.Interpolant(
+            np.linspace(0, 1, 3),
+            pybamm.numpy_concatenation(*values),
+            pybamm.Variable("z"),
+            name="fitted",
+        )
+        interp2 = convert_symbol_from_json(convert_symbol_to_json(interp))
+
+        assert interp2 == interp
+        assert interp2.y is None
+
     def test_variable_serialisation(self):
         var = pybamm.Variable("var", domain="separator")
         json_dict = convert_symbol_to_json(var)
@@ -840,7 +872,7 @@ class TestSerialise:
         assert type(loaded) is pybamm.lithium_ion.Basic3DThermalSPM
         assert loaded.options["cell geometry"] == "pouch"
         assert type(loaded.default_submesh_types["cell"]) is (
-            pybamm.ScikitFemGenerator3D
+            pybamm.UnstructuredMeshGenerator
         )
 
     def test_load_reraises_when_base_class_needs_arguments(self):
@@ -1227,6 +1259,80 @@ class TestSerialise:
         assert expr2.diff_variable.name == "r"
         assert expr2.name == "my_func"
         assert list(expr2.input_names) == ["x"]
+
+    def test_function_parameter_post_processor_serialisation(self):
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"Concentration [mol.m-3]": c, "Maximum concentration": c_max}
+        regulariser = pybamm.RegulariseSqrtAndPower(
+            {c: c_max, c_max - c: c_max}, inputs=inputs
+        )
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        loaded = convert_symbol_from_json(convert_symbol_to_json(func_param))
+
+        assert isinstance(loaded.post_processor, pybamm.RegulariseSqrtAndPower)
+        assert loaded.post_processor.scales == regulariser.scales
+        assert loaded.post_processor.symbol_to_name == regulariser.symbol_to_name
+
+        def process(symbol):
+            # a fresh ParameterValues each time: its cache ignores post_processor
+            return pybamm.ParameterValues(
+                {"j0": lambda c, c_max: c**0.5 * (c_max - c) ** 0.5, "c_max": 2.0}
+            ).process_symbol(symbol)
+
+        processed = process(loaded)
+        assert processed == process(func_param)
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
+
+    def test_function_parameter_numeric_scale_serialisation(self):
+        """A regulariser with a plain-number scale round-trips with an equal id.
+        JSON saved before numeric scales became Scalars, which holds the bare
+        number as a child, still loads to the same id."""
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"c": c, "c_max": c_max}
+        regulariser = pybamm.RegulariseSqrtAndPower(
+            {c: 2.0, c_max - c: c_max}, inputs=inputs
+        )
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        json_dict = convert_symbol_to_json(func_param)
+        loaded = convert_symbol_from_json(json_dict)
+        assert loaded.id == func_param.id
+        assert loaded.post_processor == regulariser
+
+        # the regulariser is the last child; its children are the inputs, then
+        # (symbol, scale) pairs, so the first scale follows the first symbol
+        old_json = copy.deepcopy(json_dict)
+        reg_children = old_json["children"][-1]["children"]
+        scale_index = len(inputs) + 1
+        assert reg_children[scale_index]["value"] == pytest.approx(2.0)
+        reg_children[scale_index] = 2.0
+        assert convert_symbol_from_json(old_json).id == func_param.id
+
+    def test_function_parameter_unserialisable_post_processor_raises(self):
+        func_param = pybamm.FunctionParameter(
+            "f", {"x": pybamm.Variable("x")}, post_processor=lambda symbol: symbol
+        )
+        with pytest.raises(sk.SerialisationError, match="function"):
+            convert_symbol_to_json(func_param)
+
+    def test_custom_model_keeps_exchange_current_regularisation(self, tmp_path):
+        model = pybamm.lithium_ion.SPM()
+        path = tmp_path / "spm.json"
+        Serialise.save_custom_model(model, str(path))
+        loaded = Serialise.load_custom_model(str(path))
+
+        name = "X-averaged negative electrode exchange current density [A.m-2]"
+        expected = pybamm.ParameterValues("Chen2020").process_symbol(
+            model.variables[name]
+        )
+        processed = pybamm.ParameterValues("Chen2020").process_symbol(
+            loaded.variables[name]
+        )
+        assert processed == expected
+        assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
 
     def test_indefinite_integral_serialisation(self):
         x = pybamm.SpatialVariable("x", domain="negative electrode")
@@ -1896,6 +2002,16 @@ class TestExpressionFunctionParameter:
         assert 'interpolator="linear"' in src
         assert 'Parameter("scale")' in src
 
+    def test_interpolant_symbolic_y_raises(self):
+        sto = pybamm.Parameter("sto")
+        values = pybamm.numpy_concatenation(
+            pybamm.Parameter("a"), pybamm.Parameter("b")
+        )
+        interp = pybamm.Interpolant(np.array([0.0, 1.0]), values, sto, name="fit")
+        efp = ExpressionFunctionParameter("f", interp, "f", ["sto"])
+        with pytest.raises(NotImplementedError, match=r"'fit' has symbolic y"):
+            efp.to_source()
+
     def test_interpolant_2d(self):
         """Test that 2D Interpolant is properly serialized with data arrays."""
         x1_data = np.array([0.0, 0.5, 1.0])
@@ -2443,7 +2559,8 @@ class TestSubmeshTypesSerialization:
                 self.spacing = spacing
 
         with pytest.raises(
-            pybamm.SerialisationError, match=r"inherits generator_params"
+            pybamm.SerialisationError,
+            match=r"takes __init__ from .* but generator_params from",
         ):
             Serialise.serialise_submesh_types({"cell": CustomGenerator(2)})
         with pytest.raises(
@@ -2457,9 +2574,28 @@ class TestSubmeshTypesSerialization:
                 super().__init__("pouch", h=h)
 
         with pytest.raises(
-            pybamm.SerialisationError, match=r"inherits generator_params"
+            pybamm.SerialisationError,
+            match=r"takes __init__ from .* but generator_params from",
         ):
             Serialise.serialise_submesh_types({"cell": PouchGenerator(0.2)})
+
+    def test_generator_params_from_mixin_ahead_of_init_round_trips(self):
+        restored = self._round_trip_generator(
+            _MixinParamsGenerator(element_type="quad")
+        )
+        assert type(restored) is _MixinParamsGenerator
+        assert restored.generator_params() == {
+            "coord_sys": "cartesian",
+            "element_type": "quad",
+        }
+
+    def test_generator_params_unusable_by_base_init_refuse_to_serialise(self):
+        with pytest.raises(
+            pybamm.SerialisationError, match=r"uses MeshGenerator\.__init__"
+        ):
+            Serialise.serialise_submesh_types(
+                {"cell": _BaseInitWithParamsGenerator(pybamm.Uniform1DSubMesh)}
+            )
 
     def test_load_rejects_generator_class_that_is_not_a_mesh_generator(self):
         item = Serialise.serialise_submesh_item(

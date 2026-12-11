@@ -72,8 +72,25 @@ def plot_3d_cross_section(
 
     var_obj = solution[variable]
     mesh = var_obj.mesh
-    nodes = mesh.nodes
+    unstructured = isinstance(mesh, pybamm.UnstructuredSubMesh)
+    nodes = mesh.vertices if unstructured else mesh.nodes
     elements = mesh.elements
+
+    def plane_values(grid_1, grid_2, slice_axis, slice_value):
+        """Values on the plane, shaped like ``np.meshgrid(grid_1, grid_2)``."""
+        axes = [grid_1, grid_2]
+        axes.insert(slice_axis, np.array([slice_value]))
+        if unstructured:
+            # unstructured variables take one 1D axis per coordinate
+            values = var_obj(t=t, x=axes[0], y=axes[1], z=axes[2])
+            return np.take(values, 0, axis=slice_axis).T
+        # scikit-fem variables take paired points
+        grid_a, grid_b = np.meshgrid(grid_1, grid_2)
+        coords = [grid_a, grid_b]
+        coords.insert(slice_axis, np.full_like(grid_a, slice_value))
+        return var_obj(
+            t=t, x=coords[0].ravel(), y=coords[1].ravel(), z=coords[2].ravel()
+        ).reshape(grid_a.shape)
 
     x_min, x_max = np.min(nodes[:, 0]), np.max(nodes[:, 0])
     y_min, y_max = np.min(nodes[:, 1]), np.max(nodes[:, 1])
@@ -114,16 +131,20 @@ def plot_3d_cross_section(
 
         mesh_segments = []
 
+        if elements.shape[1] == 8:
+            # hexahedron: bottom ring, top ring, then verticals
+            local_edges = [
+                (0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ]  # fmt: skip
+        else:
+            # tetrahedron: every vertex pair
+            local_edges = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+
         for element in elements:
             intersection_points = []
-            edges = [
-                (element[0], element[1]),
-                (element[0], element[2]),
-                (element[0], element[3]),
-                (element[1], element[2]),
-                (element[1], element[3]),
-                (element[2], element[3]),
-            ]
+            edges = [(element[a], element[b]) for a, b in local_edges]
 
             for p1_idx, p2_idx in edges:
                 p1, p2 = nodes[p1_idx], nodes[p2_idx]
@@ -210,6 +231,11 @@ def plot_3d_cross_section(
 
     slice_coord_val = None
     if geometry == "cylindrical":
+        if unstructured:
+            raise NotImplementedError(
+                "Cylindrical cross-sections need a scikit-fem mesh; unstructured "
+                "meshes are only plotted for pouch geometry."
+            )
         r_coords = np.sqrt(nodes[:, 0] ** 2 + nodes[:, 1] ** 2)
         r_min, r_max = np.min(r_coords), np.max(r_coords)
 
@@ -249,10 +275,7 @@ def plot_3d_cross_section(
                 np.linspace(z_min, z_max, n_pts),
             )
             Y_eval, Z_eval = np.meshgrid(grid_1, grid_2)
-            X_eval = np.full_like(Y_eval, slice_coord_val)
-            data = var_obj(
-                t=t, x=X_eval.ravel(), y=Y_eval.ravel(), z=Z_eval.ravel()
-            ).reshape(X_eval.shape)
+            data = plane_values(grid_1, grid_2, 0, slice_coord_val)
             pcm = ax.contourf(Y_eval, Z_eval, data, levels=levels, cmap=cmap, **kwargs)
             x_label, y_label = "y [m]", "z [m]"
             plot_title = f"T(y,z) at x={slice_coord_val:.2f}m, {title_suffix}"
@@ -263,10 +286,7 @@ def plot_3d_cross_section(
                 np.linspace(z_min, z_max, n_pts),
             )
             X_eval, Z_eval = np.meshgrid(grid_1, grid_2)
-            Y_eval = np.full_like(X_eval, slice_coord_val)
-            data = var_obj(
-                t=t, x=X_eval.ravel(), y=Y_eval.ravel(), z=Z_eval.ravel()
-            ).reshape(X_eval.shape)
+            data = plane_values(grid_1, grid_2, 1, slice_coord_val)
             pcm = ax.contourf(X_eval, Z_eval, data, levels=levels, cmap=cmap, **kwargs)
             x_label, y_label = "x [m]", "z [m]"
             plot_title = f"T(x,z) at y={slice_coord_val:.2f}m, {title_suffix}"
@@ -277,10 +297,7 @@ def plot_3d_cross_section(
                 np.linspace(y_min, y_max, n_pts),
             )
             X_eval, Y_eval = np.meshgrid(grid_1, grid_2)
-            Z_eval = np.full_like(X_eval, slice_coord_val)
-            data = var_obj(
-                t=t, x=X_eval.ravel(), y=Y_eval.ravel(), z=Z_eval.ravel()
-            ).reshape(X_eval.shape)
+            data = plane_values(grid_1, grid_2, 2, slice_coord_val)
             pcm = ax.contourf(X_eval, Y_eval, data, levels=levels, cmap=cmap, **kwargs)
             x_label, y_label = "x [m]", "y [m]"
             plot_title = f"T(x,y) at z={slice_coord_val:.2f}m, {title_suffix}"

@@ -3,21 +3,20 @@
 
 use std::sync::Arc;
 
-use numpy::ndarray::{Array2, ShapeBuilder};
-use numpy::{
-    IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
-};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use numpy::{PyArray1, PyArray2};
+use pyo3::Borrowed;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyFloat, PyInt, PyTuple};
 
 use pybamm_core::CoreError;
 use pybamm_core::solver::SolverOptions;
 use pybamm_core::solver::solve as core_solve;
 
-use crate::errors::core_err_to_py;
+use crate::arrays::{self, RealMatrix, RealVector};
+use crate::errors::{BindingError, BindingResult, IntegrationError, InvalidInputError};
 use crate::model::CompiledModel;
 use crate::rayon_pool::pool_for;
+use crate::signal_watch::{Polling, SignalWatch};
 
 /// Declare `PySolverOptions` and both conversions from core's option list, so the
 /// defaults dict carries exactly the keys an `options` dict must supply.
@@ -54,7 +53,7 @@ pub fn default_solver_options(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 
 /// BDF solver statistics exposed to Python.
 #[derive(Debug, Clone)]
-#[pyclass(get_all, module = "pybamm.rust")]
+#[pyclass(frozen, get_all, module = "pybamm.rust")]
 pub struct SolverStatistics {
     number_of_steps: usize,
     number_of_linear_solver_setups: usize,
@@ -127,212 +126,114 @@ impl From<core_solve::SolverStatistics> for SolverStatistics {
 }
 
 /// Result of a diffsol solve; payloads the solve was not asked for read as `None`.
+///
+/// Every array takes ownership of the solver's buffer, so none is copied, and each read
+/// returns the same object.
 #[derive(Debug)]
-#[pyclass(module = "pybamm.rust")]
+#[pyclass(frozen, get_all, module = "pybamm.rust")]
 pub struct SolveOutcome {
     /// Solver flag: 0 = success, 1 = root found
-    #[pyo3(get)]
     flag: i32,
     /// Time at which an event was triggered, if any
-    #[pyo3(get)]
     t_event: Option<f64>,
     /// Index of the termination event that ended the solve, in registration order
-    #[pyo3(get)]
     event_index: Option<usize>,
-    #[pyo3(get)]
-    statistics: SolverStatistics,
-    t_vec: Vec<f64>,
-    /// Flat column-major trajectory of states, or of outputs when requested.
-    y_flat: Vec<f64>,
-    /// Flat row-derivative trajectory matching `y_flat`, when stored.
-    yp_flat: Option<Vec<f64>>,
-    sens_blocks: Option<Vec<Vec<f64>>>,
-    n_rows: usize,
-    n_times: usize,
-    y_event_vec: Option<Vec<f64>>,
-    y_start_vec: Vec<f64>,
-    y_start_sens: Option<Vec<Vec<f64>>>,
-    y_event_sens: Option<Vec<Vec<f64>>>,
-    y_cache: Option<Py<PyArray2<f64>>>,
-    yp_cache: Option<Py<PyArray2<f64>>>,
-}
-
-#[pymethods]
-impl SolveOutcome {
-    /// Time points as a numpy array.
-    #[getter]
-    fn t<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        PyArray1::from_slice(py, &self.t_vec)
-    }
-
-    /// Trajectory matrix `(n_rows, n_times)` of states, or of outputs when requested.
-    #[getter]
-    fn y<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        take_cached_matrix(
-            py,
-            &mut self.y_cache,
-            &mut self.y_flat,
-            self.n_rows,
-            self.n_times,
-        )
-    }
-
-    /// Row-derivative matrix `(n_rows, n_times)`, or `None` without `store_yp` or for outputs.
-    #[getter]
-    fn yp<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
-        take_cached_matrix_opt(
-            py,
-            &mut self.yp_cache,
-            &mut self.yp_flat,
-            self.n_rows,
-            self.n_times,
-        )
-    }
-
+    statistics: Py<SolverStatistics>,
+    /// Time points.
+    t: Py<PyArray1<f64>>,
+    /// Trajectory `(n_rows, n_times)` of states, or of outputs when requested.
+    y: Py<PyArray2<f64>>,
+    /// Row-derivative trajectory in `y`'s shape, or `None` without `store_yp` or for outputs.
+    yp: Option<Py<PyArray2<f64>>>,
     /// Per-parameter sensitivities in the flat layout of `y`, or `None` if not requested.
-    #[getter]
     #[pyo3(name = "yS")]
-    fn param_sensitivities<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray1<f64>>>> {
-        self.sens_blocks
-            .as_ref()
-            .map(|blocks| sens_blocks(blocks, py))
-    }
-
+    sensitivities: Option<Py<PyTuple>>,
     /// Full state at a root, or at the end of an outputs solve; else `None`.
-    #[getter]
-    fn y_event<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
-        self.y_event_vec
-            .as_ref()
-            .map(|v| PyArray1::from_slice(py, v))
-    }
-
+    y_event: Option<Py<PyArray1<f64>>>,
     /// Full state after the initial-condition solve, never an outputs row.
-    #[getter]
-    fn y_start<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        PyArray1::from_slice(py, &self.y_start_vec)
-    }
-
+    y_start: Py<PyArray1<f64>>,
     /// Per-parameter state sensitivities at `y_start`, or `None` if not requested.
-    #[getter]
     #[pyo3(name = "yS_start")]
-    fn start_sensitivities<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray1<f64>>>> {
-        self.y_start_sens
-            .as_ref()
-            .map(|blocks| sens_blocks(blocks, py))
-    }
-
+    start_sensitivities: Option<Py<PyTuple>>,
     /// Per-parameter state sensitivities at `y_event`, or `None` if either is absent.
-    #[getter]
     #[pyo3(name = "yS_event")]
-    fn event_sensitivities<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray1<f64>>>> {
-        self.y_event_sens
-            .as_ref()
-            .map(|blocks| sens_blocks(blocks, py))
-    }
+    event_sensitivities: Option<Py<PyTuple>>,
 }
 
-impl From<core_solve::SolveOutcome> for SolveOutcome {
-    fn from(outcome: core_solve::SolveOutcome) -> Self {
-        Self {
+impl SolveOutcome {
+    /// Hand each of `outcome`'s buffers to a `NumPy` array without copying it.
+    fn new(py: Python<'_>, outcome: core_solve::SolveOutcome) -> PyResult<Self> {
+        let shape = (outcome.n_rows, outcome.t.len());
+        let matrix = |values| arrays::column_major(py, values, shape).map(Bound::unbind);
+        Ok(Self {
             flag: outcome.termination.as_flag(),
             t_event: outcome.termination.event_time(),
             event_index: outcome.termination.event_index(),
-            statistics: SolverStatistics::from(outcome.statistics),
-            n_times: outcome.t.len(),
-            t_vec: outcome.t,
-            y_flat: outcome.y,
-            yp_flat: outcome.yp,
-            sens_blocks: outcome.sensitivities,
-            n_rows: outcome.n_rows,
-            y_event_vec: outcome.y_event,
-            y_start_vec: outcome.y_start,
-            y_start_sens: outcome.y_start_sens,
-            y_event_sens: outcome.y_event_sens,
-            y_cache: None,
-            yp_cache: None,
-        }
+            statistics: Py::new(py, SolverStatistics::from(outcome.statistics))?,
+            t: arrays::vector(py, outcome.t),
+            y: matrix(outcome.y)?,
+            yp: outcome.yp.map(matrix).transpose()?,
+            sensitivities: outcome.sensitivities.map(|b| blocks(py, b)).transpose()?,
+            y_event: outcome.y_event.map(|v| arrays::vector(py, v)),
+            y_start: arrays::vector(py, outcome.y_start),
+            start_sensitivities: outcome.y_start_sens.map(|b| blocks(py, b)).transpose()?,
+            event_sensitivities: outcome.y_event_sens.map(|b| blocks(py, b)).transpose()?,
+        })
     }
 }
 
-/// Move a column-major flat buffer into a cached `(nrows, ncols)` F-order array.
-fn take_cached_matrix<'py>(
-    py: Python<'py>,
-    cache: &mut Option<Py<PyArray2<f64>>>,
-    flat: &mut Vec<f64>,
-    nrows: usize,
-    ncols: usize,
-) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    if let Some(cached) = cache {
-        return Ok(cached.bind(py).clone());
-    }
-    let data = std::mem::take(flat);
-    let arr = Array2::from_shape_vec((nrows, ncols).f(), data)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    let py_arr = arr.into_pyarray(py);
-    *cache = Some(py_arr.clone().unbind());
-    Ok(py_arr)
-}
-
-/// [`take_cached_matrix`] for an optional flat buffer: `None` stays `None`.
-fn take_cached_matrix_opt<'py>(
-    py: Python<'py>,
-    cache: &mut Option<Py<PyArray2<f64>>>,
-    flat: &mut Option<Vec<f64>>,
-    nrows: usize,
-    ncols: usize,
-) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
-    flat.as_mut().map_or_else(
-        || Ok(None),
-        |flat| take_cached_matrix(py, cache, flat, nrows, ncols).map(Some),
-    )
-}
-
-/// The `dy0/dp` seed as a flat slice; a missing seed is the empty (all-zero) one.
-///
-/// A seed without `sensitivities` is rejected rather than silently ignored.
-fn y0_sens_slice<'a>(
-    y0_sens: Option<&'a PyReadonlyArray1<'_, f64>>,
-    sensitivities: bool,
-) -> PyResult<&'a [f64]> {
-    match y0_sens {
-        Some(_) if !sensitivities => Err(seed_without_sensitivities()),
-        Some(arr) => Ok(arr.as_slice()?),
-        None => Ok(&[]),
-    }
-}
-
-fn seed_without_sensitivities() -> PyErr {
-    PyValueError::new_err("y0_sens was given but sensitivities=False")
-}
-
-/// Per-parameter flat sensitivity blocks as a list of 1-D numpy arrays.
-fn sens_blocks<'py>(blocks: &[Vec<f64>], py: Python<'py>) -> Vec<Bound<'py, PyArray1<f64>>> {
-    blocks
-        .iter()
-        .map(|blk| PyArray1::from_slice(py, blk))
-        .collect()
+/// One 1-D array per parameter block, in a tuple.
+fn blocks(py: Python<'_>, blocks: Vec<Vec<f64>>) -> PyResult<Py<PyTuple>> {
+    let arrays = blocks.into_iter().map(|block| arrays::vector(py, block));
+    Ok(PyTuple::new(py, arrays)?.unbind())
 }
 
 /// Absolute tolerance: one value shared by every state, or one per state.
-///
-/// `PerState` comes first because a length-1 array would also extract as `Uniform`.
-#[derive(Debug, FromPyObject)]
+#[derive(Debug)]
 pub enum PyAtol<'py> {
-    PerState(PyReadonlyArray1<'py, f64>),
+    PerState(RealVector<'py>),
     Uniform(f64),
+}
+
+impl<'py> FromPyObject<'_, 'py> for PyAtol<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        let py = obj.py();
+        if obj.is_instance_of::<PyFloat>() || obj.is_instance_of::<PyInt>() {
+            return obj.extract().map(Self::Uniform);
+        }
+        match obj.extract() {
+            Ok(per_state) => Ok(Self::PerState(per_state)),
+            // A NumPy scalar reads as a 0-D array, which a vector refuses.
+            Err(refused) if refused.is_instance_of::<InvalidInputError>(py) => {
+                obj.extract().map(Self::Uniform).map_err(|_| {
+                    let neither = InvalidInputError::new_err(format!(
+                        "expected a real number or a 1-D array of real numbers, got {}",
+                        arrays::describe(&obj)
+                    ));
+                    neither.set_cause(py, Some(refused));
+                    neither
+                })
+            },
+            Err(other) => Err(other),
+        }
+    }
 }
 
 impl PyAtol<'_> {
     /// Widen to the per-state vector the core takes.
     fn into_vec(self, n_states: usize) -> Vec<f64> {
         match self {
-            Self::PerState(atol) => atol.as_array().to_vec(),
+            Self::PerState(atol) => atol.values().into_owned(),
             Self::Uniform(atol) => vec![atol; n_states],
         }
     }
 }
 
 /// Prepare-once/execute-many solver for repeated integrations of one model.
+///
+/// Frozen, and safe to solve with from several threads at once.
 #[derive(Debug)]
 #[pyclass(frozen, module = "pybamm.rust")]
 pub struct PreparedSolver {
@@ -357,7 +258,7 @@ impl PreparedSolver {
         options: Option<PySolverOptions>,
         store_yp: bool,
         sensitivity_error_control: bool,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let compiled = Arc::clone(&model.compiled);
         let atol_vec = atol.into_vec(compiled.n_states());
         let options = options.map_or_else(SolverOptions::default, SolverOptions::from);
@@ -370,7 +271,7 @@ impl PreparedSolver {
             store_yp,
             options,
         };
-        let prepared = core_solve::PreparedSolver::new(compiled, config).map_err(core_err_to_py)?;
+        let prepared = core_solve::PreparedSolver::new(compiled, config)?;
 
         Ok(Self { inner: prepared })
     }
@@ -384,49 +285,66 @@ impl PreparedSolver {
     fn solve(
         &self,
         py: Python<'_>,
-        t_eval: PyReadonlyArray1<'_, f64>,
-        t_stop: PyReadonlyArray1<'_, f64>,
-        y0: PyReadonlyArray1<'_, f64>,
-        inputs: PyReadonlyArray1<'_, f64>,
+        t_eval: RealVector<'_>,
+        t_stop: RealVector<'_>,
+        y0: RealVector<'_>,
+        inputs: RealVector<'_>,
         outputs: bool,
         sensitivities: bool,
-        y0_sens: Option<PyReadonlyArray1<'_, f64>>,
-    ) -> PyResult<SolveOutcome> {
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
-        let set = core_solve::InputSet::new(y0.as_slice()?, inputs.as_slice()?)
-            .with_sens_seed(y0_sens_slice(y0_sens.as_ref(), sensitivities)?);
+        y0_sens: Option<RealVector<'_>>,
+    ) -> BindingResult<SolveOutcome> {
+        let (t_eval, t_stop) = (t_eval.values(), t_stop.values());
+        let (y0, inputs) = (y0.values(), inputs.values());
+        if y0_sens.is_some() && !sensitivities {
+            return Err(seed_without_sensitivities());
+        }
+        let seed = y0_sens.as_ref().map(RealVector::values).unwrap_or_default();
+        // The solve runs on this thread, polling between steps.
+        let watch = SignalWatch::new(py, Polling::BetweenSteps)?;
+        let request =
+            solve_request(&t_eval, &t_stop, outputs, sensitivities).with_interrupt(&watch);
+        let set = core_solve::InputSet::new(&y0, &inputs).with_sens_seed(&seed);
 
         let inner = &self.inner;
-        let outcome = py
-            .detach(|| inner.solve(request, set))
-            .map_err(core_err_to_py)?;
-
-        Ok(SolveOutcome::from(outcome))
+        let outcome = py.detach(|| inner.solve(request, set));
+        watch.finish()?;
+        Ok(SolveOutcome::new(py, outcome?)?)
     }
 
     /// Solve every input set in `y0`/`inputs`, `num_threads` at a time.
     ///
-    /// Arrays are C-contiguous with one row per set; returns one result per row, or the
-    /// unraised exception for a failed set.
+    /// Arrays hold one row per set, in any memory order; returns one result per row, or
+    /// the unraised exception for a failed set.
     #[pyo3(signature = (t_eval, t_stop, y0, inputs, num_threads, *, outputs=false, sensitivities=false, y0_sens=None))]
     #[allow(clippy::too_many_arguments)]
     fn solve_batch(
         &self,
         py: Python<'_>,
-        t_eval: PyReadonlyArray1<'_, f64>,
-        t_stop: PyReadonlyArray1<'_, f64>,
-        y0: PyReadonlyArray2<'_, f64>,
-        inputs: PyReadonlyArray2<'_, f64>,
+        t_eval: RealVector<'_>,
+        t_stop: RealVector<'_>,
+        y0: RealMatrix<'_>,
+        inputs: RealMatrix<'_>,
         num_threads: usize,
         outputs: bool,
         sensitivities: bool,
-        y0_sens: Option<PyReadonlyArray2<'_, f64>>,
-    ) -> PyResult<Vec<Py<PyAny>>> {
+        y0_sens: Option<RealMatrix<'_>>,
+    ) -> BindingResult<Vec<Py<PyAny>>> {
         check_num_threads(num_threads)?;
-        let request = solve_request(&t_eval, &t_stop, outputs, sensitivities)?;
-        let y0_rows = batch_rows(&y0)?;
-        let inputs_rows = batch_rows(&inputs)?;
-        let seed_rows = batch_sens_rows(y0_sens.as_ref(), sensitivities, y0_rows.len())?;
+        if y0_sens.is_some() && !sensitivities {
+            return Err(seed_without_sensitivities());
+        }
+        let (t_eval, t_stop) = (t_eval.values(), t_stop.values());
+        let watch = SignalWatch::new(py, Polling::BetweenWaits)?;
+        let request =
+            solve_request(&t_eval, &t_stop, outputs, sensitivities).with_interrupt(&watch);
+        let (y0_values, inputs_values) = (y0.rows(), inputs.rows());
+        let y0_rows = rows(&y0_values, y0.shape());
+        let inputs_rows = rows(&inputs_values, inputs.shape());
+        let seed_values = y0_sens.as_ref().map(RealMatrix::rows);
+        let seed_rows = match (&y0_sens, &seed_values) {
+            (Some(seeds), Some(values)) => rows(values, seeds.shape()),
+            _ => vec![&[][..]; y0_rows.len()],
+        };
         let seeds_given = y0_sens.is_some().then_some(seed_rows.len());
         check_batch_widths(y0_rows.len(), inputs_rows.len(), seeds_given)?;
         let sets: Vec<core_solve::InputSet<'_>> = y0_rows
@@ -439,16 +357,19 @@ impl PreparedSolver {
         let inner = &self.inner;
         let outcomes = py.detach(|| {
             let pool = pool_for(num_threads)?;
-            Ok::<_, PyErr>(pool.install(|| inner.solve_batch(request, &sets)))
+            watch
+                .run_on(&pool, || inner.solve_batch(request, &sets))
+                .ok_or_else(worker_lost)
         })?;
-        batch_entries(py, outcomes)
+        watch.finish()?;
+        Ok(batch_entries(py, outcomes)?)
     }
 }
 
 /// Refuse batch arguments that disagree on how many input sets there are.
 fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyResult<()> {
     if y0 != inputs {
-        return Err(PyValueError::new_err(format!(
+        return Err(InvalidInputError::new_err(format!(
             "a batch needs one entry per input set, but got {y0} initial state(s) and {inputs} \
              input vector(s)"
         )));
@@ -456,7 +377,7 @@ fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyRes
     if let Some(got) = y0_sens
         && got != y0
     {
-        return Err(PyValueError::new_err(format!(
+        return Err(InvalidInputError::new_err(format!(
             "a batch of {y0} input set(s) needs {y0} dy0/dp seed(s), but got {got}"
         )));
     }
@@ -466,51 +387,43 @@ fn check_batch_widths(y0: usize, inputs: usize, y0_sens: Option<usize>) -> PyRes
 /// Refuse `num_threads = 0`, which a rayon pool would read as one worker per CPU.
 fn check_num_threads(num_threads: usize) -> PyResult<()> {
     if num_threads == 0 {
-        return Err(PyValueError::new_err(
+        return Err(InvalidInputError::new_err(
             "num_threads must be at least 1, got 0",
         ));
     }
     Ok(())
 }
 
+fn seed_without_sensitivities() -> BindingError {
+    InvalidInputError::new_err("y0_sens was given but sensitivities=False").into()
+}
+
 /// Build the shared half of a solve from the arguments Python sent.
-fn solve_request<'a>(
-    t_eval: &'a PyReadonlyArray1<'_, f64>,
-    t_stop: &'a PyReadonlyArray1<'_, f64>,
+const fn solve_request<'a>(
+    t_eval: &'a [f64],
+    t_stop: &'a [f64],
     outputs: bool,
     sensitivities: bool,
-) -> PyResult<core_solve::SolveRequest<'a>> {
-    Ok(core_solve::SolveRequest {
-        t_eval: t_eval.as_slice()?,
-        t_stop: t_stop.as_slice()?,
+) -> core_solve::SolveRequest<'a> {
+    core_solve::SolveRequest {
+        t_eval,
+        t_stop,
         outputs,
         sensitivities,
         interrupt: None,
-    })
-}
-
-/// One borrowed row per input set of a C-contiguous `(n_sets, width)` array.
-fn batch_rows<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<Vec<&'a [f64]>> {
-    let shape = array.shape();
-    let (n_sets, width) = (shape[0], shape[1]);
-    // `as_slice` enforces C-contiguity, which makes the row split sound.
-    let flat = array.as_slice()?;
-    Ok((0..n_sets)
-        .map(|i| &flat[i * width..(i + 1) * width])
-        .collect())
-}
-
-/// The per-set `dy0/dp` seeds, or `n_sets` empty (all-zero) seeds when omitted.
-fn batch_sens_rows<'a>(
-    y0_sens: Option<&'a PyReadonlyArray2<'_, f64>>,
-    sensitivities: bool,
-    n_sets: usize,
-) -> PyResult<Vec<&'a [f64]>> {
-    match y0_sens {
-        Some(_) if !sensitivities => Err(seed_without_sensitivities()),
-        Some(array) => batch_rows(array),
-        None => Ok(vec![&[][..]; n_sets]),
     }
+}
+
+/// The error for a pool job that ended without a result, which only a panic can cause.
+fn worker_lost() -> PyErr {
+    IntegrationError::new_err("the solve's worker stopped without a result")
+}
+
+/// One slice per input set of `values`, a `(n_sets, width)` matrix's rows end to end.
+fn rows(values: &[f64], (n_sets, width): (usize, usize)) -> Vec<&[f64]> {
+    (0..n_sets)
+        .map(|i| &values[i * width..(i + 1) * width])
+        .collect()
 }
 
 /// Convert per-set core outcomes into the Python list `solve_batch` returns.
@@ -521,8 +434,10 @@ fn batch_entries(
     outcomes
         .into_iter()
         .map(|outcome| match outcome {
-            Ok(value) => Ok(Py::new(py, SolveOutcome::from(value))?.into_any()),
-            Err(error) => Ok(core_err_to_py(error).into_value(py).into_any()),
+            Ok(value) => Ok(Py::new(py, SolveOutcome::new(py, value)?)?.into_any()),
+            Err(error) => Ok(PyErr::from(BindingError::from(error))
+                .into_value(py)
+                .into_any()),
         })
         .collect()
 }

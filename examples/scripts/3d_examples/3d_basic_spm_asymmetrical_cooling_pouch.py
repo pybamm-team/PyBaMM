@@ -33,20 +33,17 @@ var_pts = {
     "x_p": 20,
     "r_n": 30,
     "r_p": 30,
-    "x": None,
-    "y": None,
-    "z": None,
+    # Finite-volume cells through the thickness (x) and across the face (y, z)
+    "x": 3,
+    "y": 15,
+    "z": 15,
 }
-
-submesh_types = model_3d.default_submesh_types
-submesh_types["cell"] = pybamm.ScikitFemGenerator3D("pouch", h="0.01")  # very fine mesh
 
 sim = pybamm.Simulation(
     model_3d,
     parameter_values=parameter_values,
     var_pts=var_pts,
     experiment=experiment,
-    submesh_types=submesh_types,
 )
 print("Solving... (this may take a minute)")
 solution = sim.solve()

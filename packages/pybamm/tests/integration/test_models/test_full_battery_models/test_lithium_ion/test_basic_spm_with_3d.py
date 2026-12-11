@@ -3,7 +3,72 @@ import numpy as np
 import pybamm
 
 
+def _final_rise_along(solution, centroids, axis):
+    """
+    Final cell temperature at the outermost centroid along ``axis`` (through the
+    middle of the other axes), high end minus low end.
+    """
+    low, high = centroids.min(axis=0), centroids.max(axis=0)
+    middle = (low + high) / 2
+    temperature = solution["Cell temperature [K]"]
+    t_end = solution.t[-1]
+    ends = []
+    for end in (low, high):
+        x, y, z = np.where(np.arange(3) == axis, end, middle)
+        ends.append(float(np.squeeze(temperature(t_end, x=x, y=y, z=z))))
+    return ends[1] - ends[0]
+
+
 class TestBasicSPMWith3DThermal:
+    def test_spm_3d_finite_volume_spatially_varying_ambient_pouch(self):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            options={"cell geometry": "pouch", "dimensionality": 3}
+        )
+        parameter_values = pybamm.ParameterValues("Marquis2019")
+        L_y = parameter_values["Electrode width [m]"]
+        L_z = parameter_values["Electrode height [m]"]
+
+        def ambient_temperature(y, z, t):
+            return 298.15 + 15 * y / L_y + 10 * z / L_z
+
+        parameter_values.update(
+            {
+                "Ambient temperature [K]": ambient_temperature,
+                **{
+                    f"{face} face heat transfer coefficient [W.m-2.K-1]": 10
+                    for face in ("Left", "Right", "Front", "Back", "Bottom", "Top")
+                },
+            }
+        )
+        submesh_types = dict(model.default_submesh_types)
+        submesh_types["cell"] = pybamm.UnstructuredMeshGenerator()
+        spatial_methods = dict(model.default_spatial_methods)
+        spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
+        var_pts = dict(model.default_var_pts)
+        var_pts.update({"x": 4, "y": 6, "z": 6})
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=parameter_values,
+            experiment=pybamm.Experiment(
+                ["Discharge at 1C for 30 minutes", "Rest for 10 minutes"]
+            ),
+            submesh_types=submesh_types,
+            spatial_methods=spatial_methods,
+            var_pts=var_pts,
+        )
+        solution = sim.solve()
+
+        centroids = sim.mesh["cell"].cell_centroids
+        low, high = centroids.min(axis=0), centroids.max(axis=0)
+
+        # The cell follows the ambient gradient, damped by in-plane conduction
+        for axis, ambient_rise in (
+            (1, 15 * (high[1] - low[1]) / L_y),
+            (2, 10 * (high[2] - low[2]) / L_z),
+        ):
+            rise = _final_rise_along(solution, centroids, axis)
+            assert 0.5 * ambient_rise < rise < ambient_rise
+
     def test_spm_3d_vs_lumped_pouch(self):
         models = {
             "Lumped": pybamm.lithium_ion.SPM(options={"thermal": "lumped"}),
@@ -27,9 +92,9 @@ class TestBasicSPMWith3DThermal:
             "x_p": 20,
             "r_n": 30,
             "r_p": 30,
-            "x": None,
-            "y": None,
-            "z": None,
+            "x": 3,
+            "y": 10,
+            "z": 10,
         }
 
         all_solutions = {}
@@ -155,21 +220,9 @@ class TestBasicSPMWith3DThermal:
                 lumped_final_voltage, three_d_final_voltage, rtol=0.01
             )
 
-    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_pouch(self, monkeypatch):
-        from pybamm.meshes.unstructured_submesh import UnstructuredMeshGenerator
-
+    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_pouch(self):
         options = {"cell geometry": "pouch", "dimensionality": 3}
-        # The cooling BC's spatially varying T_amb does not discretise on this
-        # mesh yet; use a time-only T_amb (Marquis2019's is uniform anyway).
-        with monkeypatch.context() as patch:
-            patch.setattr(
-                pybamm.ThermalParameters,
-                "T_amb",
-                lambda self, y, z, t: pybamm.FunctionParameter(
-                    "Ambient temperature [K]", {"Time [s]": t}
-                ),
-            )
-            finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+        finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
         finite_element = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
 
         # Cool only y_min ("Back") and z_max ("Top"), so a face placed on the
@@ -187,50 +240,43 @@ class TestBasicSPMWith3DThermal:
         )
         experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
 
-        submesh_types = dict(finite_volume.default_submesh_types)
-        submesh_types["cell"] = UnstructuredMeshGenerator()
-        spatial_methods = dict(finite_volume.default_spatial_methods)
-        spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
-        var_pts = dict(finite_volume.default_var_pts)
-        var_pts.update({"x": 4, "y": 6, "z": 6})
-
+        # The default is finite volumes; opt back in to scikit-fem explicitly
+        var_pts = finite_volume.default_var_pts | {"x": 4, "y": 6, "z": 6}
         finite_volume_sim = pybamm.Simulation(
             finite_volume,
             parameter_values=parameter_values,
             experiment=experiment,
-            submesh_types=submesh_types,
-            spatial_methods=spatial_methods,
             var_pts=var_pts,
         )
         finite_volume_sim.solve()
+        assert isinstance(finite_volume_sim.mesh["cell"], pybamm.UnstructuredSubMesh)
         finite_element_sim = pybamm.Simulation(
             finite_element,
             parameter_values=parameter_values,
             experiment=experiment,
+            submesh_types=finite_element.default_submesh_types
+            | {"cell": pybamm.ScikitFemGenerator3D("pouch", h="0.1")},
+            spatial_methods=finite_element.default_spatial_methods
+            | {"cell": pybamm.ScikitFiniteElement3D()},
             var_pts=var_pts | {"x": None, "y": None, "z": None},
         )
         finite_element_sim.solve()
 
         # Probe both fields at the outermost finite-volume cell centroids
         centroids = finite_volume_sim.mesh["cell"].cell_centroids
-        low, high = centroids.min(axis=0), centroids.max(axis=0)
-        middle = (low + high) / 2
         ambient = parameter_values["Ambient temperature [K]"]
 
         def summary(sim):
             solution = sim.solution
             t_end = solution.t[-1]
-            temperature = solution["Cell temperature [K]"]
-
-            def at(axis, end):
-                point = middle.copy()
-                point[axis] = end[axis]
-                x, y, z = point
-                return float(np.squeeze(temperature(t_end, x=x, y=y, z=z)))
-
             rise = solution["Volume-averaged cell temperature [K]"](t_end) - ambient
             # far end minus cooled end along y and z
-            return t_end, rise, at(1, high) - at(1, low), at(2, low) - at(2, high)
+            return (
+                t_end,
+                rise,
+                _final_rise_along(solution, centroids, 1),
+                -_final_rise_along(solution, centroids, 2),
+            )
 
         fv_t_end, fv_rise, fv_dy, fv_dz = summary(finite_volume_sim)
         fe_t_end, fe_rise, fe_dy, fe_dz = summary(finite_element_sim)

@@ -290,10 +290,16 @@ class DiffsolSolver(pybamm.BaseSolver):
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
         except NotImplementedError as error:
+            from pybamm.rust import UnsupportedExpressionError
+
             # Restored, so the model can go to the solver the error points at
             model.convert_to_format = original_format
-            # The lowering's advice to use a CasADi model needs a solver that takes one
-            raise NotImplementedError(
+            error_type = (
+                UnsupportedExpressionError
+                if isinstance(error, UnsupportedExpressionError)
+                else NotImplementedError
+            )
+            raise error_type(
                 f"{error} DiffsolSolver solves Rust models only, so use "
                 "pybamm.IDAKLUSolver for this model."
             ) from error
@@ -320,21 +326,29 @@ class DiffsolSolver(pybamm.BaseSolver):
         compiled : :class:`pybamm.rust.CompiledModel`
             The model's ``CompiledModel``.
         """
-        from pybamm.rust import PreparedSolver
+        from pybamm.rust import InvalidInputError, PreparedSolver
 
+        try:
+            rtol = float(self.rtol)
+        except (TypeError, ValueError) as error:
+            raise pybamm.SolverError(
+                f"rtol must be a number, got {self.rtol!r}"
+            ) from error
+        atol = self._check_atol_type(getattr(model, "atol", self.atol), model)
+        options = self._integrator_options()
         try:
             prepared_solver = PreparedSolver(
                 compiled,
-                float(self.rtol),
-                self._check_atol_type(getattr(model, "atol", self.atol), model),
+                rtol,
+                atol,
                 self._sens_atol_factor,
-                self._integrator_options(),
+                options,
                 # Outputs-only solves store no state trajectory to Hermite between.
                 self._hermite_interpolation and not self.output_variables,
                 sensitivity_error_control=self._options["sensitivity_error_control"],
             )
-        except ValueError as error:
-            # The binding rejects an invalid tolerance or option with ValueError
+        except InvalidInputError as error:
+            # An invalid tolerance or option
             raise pybamm.SolverError(str(error)) from error
         self._prepared_solver = prepared_solver
         # Time-integral outputs lower to their integrand; the sum runs in the assembly
@@ -439,6 +453,8 @@ class DiffsolSolver(pybamm.BaseSolver):
 
         ``t_stop`` entries not also in ``t_eval`` are integrated through.
         """
+        from pybamm.rust import IntegrationError, InvalidInputError
+
         y0_np = _as_flat_float64(y0)
         y0_sens = None
         if model.calculate_sensitivities and y0S is not None:
@@ -455,15 +471,16 @@ class DiffsolSolver(pybamm.BaseSolver):
                 y0_sens=y0_sens,
                 **self._payload_flags(model),
             )
-        except RuntimeError as error:
-            # Integration failures cross the FFI boundary as RuntimeError
+        except IntegrationError as error:
             return error
-        except ValueError as error:
+        except InvalidInputError as error:
             # An invalid request, such as sensitivities the model was compiled without
             raise pybamm.SolverError(str(error)) from error
 
     def _solve_batch(self, model, t_eval, t_stop, inputs_list, y0S_list):
         """Integrate every input set concurrently; failed sets return their error."""
+        from pybamm.rust import IntegrationError, InvalidInputError
+
         y0 = np.vstack([_as_flat_float64(y0) for y0 in model.y0_list])
         inputs = np.vstack([flatten_inputs(d) for d in inputs_list])
         y0_sens = None
@@ -481,8 +498,8 @@ class DiffsolSolver(pybamm.BaseSolver):
                 y0_sens=y0_sens,
                 **self._payload_flags(model),
             )
-        # The arrays built here pass every check the binding makes before the sets
-        except ValueError as error:  # pragma: no cover
+        except (IntegrationError, InvalidInputError) as error:  # pragma: no cover
+            # A failed set comes back in the list; these stop the batch before any set runs
             raise pybamm.SolverError(str(error)) from error
 
     @staticmethod
@@ -568,10 +585,8 @@ class DiffsolSolver(pybamm.BaseSolver):
             yS_out = {}
             if model.calculate_sensitivities:
                 sensitivity_names = model.calculate_sensitivities
-                # Bind yS once — the getter rebuilds the list on every access.
-                yS_list = result.yS
                 yS_out = {
-                    name: np.asarray(yS_list[i]).reshape(-1, 1)
+                    name: np.asarray(result.yS[i]).reshape(-1, 1)
                     for i, name in enumerate(sensitivity_names)
                 }
                 yS_out["all"] = np.hstack([yS_out[name] for name in sensitivity_names])
@@ -591,7 +606,6 @@ class DiffsolSolver(pybamm.BaseSolver):
         # Names the event, so BaseSolver need not re-evaluate them all at y_event
         sol.closest_event_idx = result.event_index
 
-        # Bind statistics once — the getter clones the struct on every access.
         statistics = result.statistics
         # Measured in Rust, as batched sets' wall clocks overlap
         sol.integration_time = statistics.integration_time_secs

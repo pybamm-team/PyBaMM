@@ -265,26 +265,25 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         -------
         dict or None
             ``{child: boundary conditions}``, or ``None`` when no child mesh
-            has an ``iface_*`` bucket, which selects the 1D-stack routine.
+            has interface data for another child or an ``iface_*`` bucket.
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
-        # Skip if no graph-discovered interfaces — caller falls back to the
-        # default 1D-stack pairwise logic.
-        has_iface = False
-        for c in children:
-            primary = c.domain[0]
-            sm = self.mesh[primary]
-            if isinstance(sm, UnstructuredSubMesh) and any(
-                k.startswith("iface_") for k in sm.boundary_faces
-            ):
-                has_iface = True
-                break
-        if not has_iface:
+        name_to_child = {c.domain[0]: c for c in children}
+        # Without interfaces to traverse, leave it to the caller
+        child_meshes = [
+            self.mesh[name]
+            for name in name_to_child
+            if isinstance(self.mesh[name], UnstructuredSubMesh)
+        ]
+        if not any(
+            name_to_child.keys() & submesh.interface_data.keys()
+            or any(tag.startswith("iface_") for tag in submesh.boundary_faces)
+            for submesh in child_meshes
+        ):
             return None
 
         bcs_out = {}
-        name_to_child = {c.domain[0]: c for c in children}
         # Face tag carrying each child's interface with each neighboring child
         interface_tags = {}
         for child in children:
@@ -1230,16 +1229,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     def _least_squares_matrices(self, submesh, bcs, interface=None):
         """Cached matrix part of the least-squares gradient for one BC layout.
 
-        Each cell has the same number of faces ``m``, so the per-cell normal
-        equations are solved in a batch.  Rows are unit-direction equations
-        ``e · grad(u) = b``: ``e`` towards the neighbour centroid with
-        ``b = (u_j - u_i) / dist`` (internal faces, and interface faces
-        towards the other mesh's cell), towards the face centroid with
-        ``b = (u_b - u_i) / dist`` (Dirichlet), or the outward normal with
-        ``b`` the prescribed derivative (Neumann).  Boundary faces without a
-        condition take ``b = 0``, matching the operators' zero-flux treatment
-        of such faces.  Cells whose directions do not span the space get the
-        minimum-norm fit via the pseudo-inverse.
+        Each face of a cell gives one row ``e · grad(u) = b`` along a unit
+        direction ``e``: towards the neighbour centroid (internal and
+        interface faces), towards the face centroid (Dirichlet), or the
+        outward normal (Neumann). A face without a condition is zero-flux,
+        or has no row if it lies on another interface in an interface fit.
 
         Parameters
         ----------
@@ -1247,20 +1241,17 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         bcs : dict
             ``{side: (value, type)}`` boundary conditions.
         interface : dict, optional
-            Cross-mesh rows: ``faces`` (this mesh's interface faces),
-            ``other_cells`` and ``other_centroids`` (the paired cells of the
-            other mesh), ``n_other`` and a hashable ``key`` for caching.
+            Cross-mesh rows: ``faces``, ``other_cells``, ``other_centroids``,
+            ``n_other`` and a hashable ``key`` for caching.
 
         Returns
         -------
         tuple
-            ``(G, coeff, slot, length, G_cross)``: ``G[k]`` maps cell values
-            to gradient component ``k`` and ``G_cross[k]`` (``None`` without
-            an interface) maps the other mesh's values; ``coeff`` of shape
-            ``(n, d, m)`` holds ``grad_k(cell) = sum_m coeff[cell, k, m]
-            b_m``; ``slot[f]`` and ``length[f]`` are the row position within
-            the owner cell and the row distance of face ``f``, used to place
-            boundary values.
+            ``(G, coeff, slot, length, G_cross)``. ``G[k]`` and
+            ``G_cross[k]`` map this and the other mesh's cell values to
+            gradient component ``k``; ``coeff[cell, k, m]`` weights row
+            ``m``; ``slot[f]`` and ``length[f]`` are the row position and
+            row distance of face ``f``.
         """
         cache = self._operator_cache(submesh)
         signature = tuple(sorted((side, bc_type) for side, (_, bc_type) in bcs.items()))

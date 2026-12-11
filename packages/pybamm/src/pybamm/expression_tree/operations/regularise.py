@@ -4,6 +4,8 @@ Class to regularise sqrt and power operations in a PyBaMM expression tree.
 
 from __future__ import annotations
 
+import numpy as np
+
 import pybamm
 
 
@@ -36,8 +38,51 @@ class RegulariseSqrtAndPower:
         scales: dict[pybamm.Symbol, pybamm.Symbol],
         inputs: dict[str, pybamm.Symbol],
     ):
-        self.scales = scales
+        # Numbers become Scalars, so that equal scales also hash equally
+        self.scales = {
+            symbol: pybamm.Scalar(scale)
+            if isinstance(scale, float | int | np.number)
+            else scale
+            for symbol, scale in scales.items()
+        }
         self.symbol_to_name = {symbol: name for name, symbol in inputs.items()}
+
+    # Equal by value, so that a FunctionParameter's id (which includes its
+    # post_processor) is the same for equally regularised parameters
+    def __eq__(self, other):
+        return (
+            type(other) is type(self)
+            and self.scales == other.scales
+            and self.symbol_to_name == other.symbol_to_name
+        )
+
+    def __hash__(self):
+        return hash(
+            (
+                type(self),
+                frozenset(self.scales.items()),
+                frozenset(self.symbol_to_name.items()),
+            )
+        )
+
+    # Both travel in children: the input symbols, then each (symbol, scale) pair.
+    _serialise_derived_params = frozenset({"scales", "inputs"})
+
+    def to_json(self):
+        pairs = [item for pair in self.scales.items() for item in pair]
+        return {
+            "input_names": list(self.symbol_to_name.values()),
+            "children": [*self.symbol_to_name, *pairs],
+        }
+
+    @classmethod
+    def _from_json(cls, snippet):
+        names = snippet["input_names"]
+        children = snippet["children"]
+        inputs = dict(zip(names, children[: len(names)], strict=True))
+        pairs = children[len(names) :]
+        scales = dict(zip(pairs[::2], pairs[1::2], strict=True))
+        return cls(scales, inputs)
 
     def __call__(
         self,
