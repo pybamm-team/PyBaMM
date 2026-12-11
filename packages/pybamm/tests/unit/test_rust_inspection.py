@@ -51,6 +51,12 @@ def _input_model():
     return model
 
 
+def _reloaded(model, path):
+    """``model`` saved to ``path`` and loaded back."""
+    model.save_model(str(path))
+    return pybamm.load_model(f"{path}.json")
+
+
 def _by_kind(view, values):
     return {row[1]: value for row, value in zip(view.nodes(), values, strict=True)}
 
@@ -384,6 +390,49 @@ class TestGraphView:
         view = model_views(_input_model(), inputs={"k": 2.0}, stages=("jvp_p",))
         assert "zeros[3]" in view["jvp_p"].folded_constants().values()
         assert "zeros[3]" in view["jvp_p"].to_dot()
+
+    def test_a_loaded_model_is_viewed_on_its_residual(self, tmp_path):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -2 * y}
+        model.initial_conditions = {y: 1}
+        model.variables = {"y": y, "rate": -2 * y}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        loaded = _reloaded(model, tmp_path / "decay")
+
+        for name_variables in (True, False):
+            views = model_views(
+                loaded, stages=("built", "jvp_y"), name_variables=name_variables
+            )
+            for view in views.values():
+                assert list(view.roots) == ["residual"]
+            built = views["built"]
+            np.testing.assert_array_equal(
+                built.nodes[built.roots["residual"]].values, [-2.0]
+            )
+
+    def test_a_loaded_model_names_the_variables_it_was_saved_with(self, tmp_path):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        sim.build()
+        in_memory = model_views(sim.built_model, stages=("built",))["built"]
+        loaded = model_views(
+            _reloaded(sim.built_model, tmp_path / "spm"), stages=("built",)
+        )["built"]
+
+        assert list(loaded.roots) == ["residual"]
+        np.testing.assert_array_equal(
+            loaded.nodes[loaded.roots["residual"]].values,
+            in_memory.nodes[in_memory.roots["residual"]].values,
+        )
+
+        def names(view):
+            return {name for node in view.nodes.values() for name in node.names}
+
+        # A loaded model keeps no state slices, so only its variables are named.
+        states = {variable.name for variable in sim.built_model.y_slices}
+        assert names(loaded)
+        assert names(loaded) == names(in_memory) - states
 
     def test_render_needs_graphviz(self, spm_views, monkeypatch, tmp_path):
         monkeypatch.setattr(shutil, "which", lambda name: None)

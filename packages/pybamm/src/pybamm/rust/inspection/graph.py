@@ -132,7 +132,8 @@ def model_views(
     Returns
     -------
     dict
-        A :class:`GraphView` per stage, each with one root per equation.
+        A :class:`GraphView` per stage, each with one root per equation, or the residual
+        alone for a loaded model, which keeps no equation or state of its own.
 
     Raises
     ------
@@ -156,16 +157,13 @@ def model_views(
     else:
         lowering = RustModelLowering(model, ordered)
     residual = lowering.lower(residual_symbol(model))
+    equations, states = _equations_and_states(model)
     roots: dict[str, Expr] = {
-        f"rhs: {variable.name}": lowering.lower(equation)
-        for variable, equation in model.rhs.items()
-    } | {
-        f"algebraic: {variable.name}": lowering.lower(equation)
-        for variable, equation in model.algebraic.items()
+        label: lowering.lower(equation) for label, equation in equations.items()
     }
     if residual.id not in {expr.id for expr in roots.values()}:
         roots = {"residual": residual} | roots
-    named = _named_nodes(model, lowering, name_variables)
+    named = _named_nodes(model, lowering, states, name_variables)
 
     if y is None:
         y = model.concatenated_initial_conditions.evaluate(t, inputs=ordered)
@@ -602,8 +600,34 @@ def _ordered_inputs(
     return ordered
 
 
+def _equations_and_states(
+    model: pybamm.BaseModel,
+) -> tuple[dict[str, pybamm.Symbol], dict[tuple[int, int], str]]:
+    """The model's discretised equations by label, and its state names by slice of ``y``.
+
+    Both are empty for a loaded model, which keeps only its concatenated equations.
+    """
+    if model.y_slices is None:
+        return {}, {}
+    equations = {
+        f"rhs: {variable.name}": equation for variable, equation in model.rhs.items()
+    } | {
+        f"algebraic: {variable.name}": equation
+        for variable, equation in model.algebraic.items()
+    }
+    states = {
+        (s.start, s.stop): variable.name
+        for variable, slices in model.y_slices.items()
+        for s in slices
+    }
+    return equations, states
+
+
 def _named_nodes(
-    model: pybamm.BaseModel, lowering: RustModelLowering, name_variables: bool
+    model: pybamm.BaseModel,
+    lowering: RustModelLowering,
+    states: Mapping[tuple[int, int], str],
+    name_variables: bool,
 ) -> list[tuple[Expr, list[str]]]:
     """The lowered nodes the model names: states, interpolants and, optionally, variables.
 
@@ -613,11 +637,6 @@ def _named_nodes(
     """
     from pybamm.solvers.rust_lowering import residual_symbol
 
-    by_slice = {
-        (s.start, s.stop): variable.name
-        for variable, slices in model.y_slices.items()
-        for s in slices
-    }
     named: dict[int, tuple[Expr, list[str]]] = {}
     owners: dict[str, list[int]] = {}
 
@@ -633,13 +652,15 @@ def _named_nodes(
 
     for symbol in residual_symbol(model).pre_order(unique=True):
         if isinstance(symbol, pybamm.StateVector):
-            found = [by_slice.get((s.start, s.stop)) for s in symbol.y_slices]
+            found = [states.get((s.start, s.stop)) for s in symbol.y_slices]
             if all(found):
                 add(lowering.lowered(symbol), " + ".join(found))
         elif isinstance(symbol, pybamm.Interpolant):
             add(lowering.lowered(symbol), symbol.name)
     if name_variables:
-        for name in model.variables:
+        # A loaded model keeps only the variables it was saved with, already processed
+        names = dict.fromkeys([*model.variables, *model.get_processed_variables_dict()])
+        for name in names:
             symbol = model.get_processed_variable_or_event(name)
             # A constant is a node any expression may share, so it names no variable
             if not symbol.is_constant():
