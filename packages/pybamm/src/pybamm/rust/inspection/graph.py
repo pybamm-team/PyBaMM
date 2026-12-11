@@ -121,6 +121,7 @@ def model_views(
         State at which the values are read; the initial conditions by default.
     stages : iterable of str, optional
         Stages to view, of ``"built"``, ``"simplified"``, ``"jvp_y"`` and ``"jvp_p"``.
+        A ``"jvp_y"`` or ``"jvp_p"`` stage is the full residual JVP.
     name_variables : bool, optional
         Whether to name the nodes that compute model variables, which processes every
         variable of the model.
