@@ -50,7 +50,7 @@ def annular_cylinder_mesh(r_inner, r_outer, height, n_r, n_theta, n_z):
     submesh = pybamm.UnstructuredSubMesh(vertices, elements)
 
     # Tag the exterior faces by position: flat ends first, then inner/outer wall
-    faces = np.arange(submesh._boundary_face_start, len(submesh.face_owner))
+    faces = np.arange(submesh.n_internal_faces, len(submesh.face_owner))
     centroids = submesh.face_centroids[faces]
     radius = np.hypot(centroids[:, 0], centroids[:, 1])
     is_end = np.abs(submesh.face_normals[faces, 2]) > 0.5
@@ -189,7 +189,7 @@ ax3.plot(
 )
 ax3.set_xlabel("x [m]")
 ax3.set_ylabel("y [m]")
-ax3.set_title("Cell Values at Mid-Height")
+ax3.set_title(f"Cell Values at z={mid_plane_z:.3f}m")
 ax3.set_aspect("equal")
 fig.colorbar(pcm3, ax=ax3, label="Temperature [°C]")
 

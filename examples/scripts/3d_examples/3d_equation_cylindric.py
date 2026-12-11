@@ -51,7 +51,7 @@ def annular_cylinder_mesh(r_inner, r_outer, height, n_r, n_theta, n_z):
     submesh = pybamm.UnstructuredSubMesh(vertices, elements)
 
     # Tag the exterior faces by position: flat ends first, then inner/outer wall
-    faces = np.arange(submesh._boundary_face_start, len(submesh.face_owner))
+    faces = np.arange(submesh.n_internal_faces, len(submesh.face_owner))
     centroids = submesh.face_centroids[faces]
     radius = np.hypot(centroids[:, 0], centroids[:, 1])
     is_end = np.abs(submesh.face_normals[faces, 2]) > 0.5
@@ -191,17 +191,20 @@ ax3.plot(
 )
 ax3.set_xlabel("x [m]")
 ax3.set_ylabel("y [m]")
-ax3.set_title("Cell Values at Mid-Height (Direct)")
+ax3.set_title(f"Cell Values at z={mid_plane_z:.3f}m (Direct)")
 ax3.set_aspect("equal")
 fig.colorbar(pcm3, ax=ax3, label="Temperature [°C]")
 
 # Plot 4: Radial temperature profile vs. analytical solution
-r_line = np.linspace(R_inner, R_outer, 100)
+# Sample between the innermost and outermost cell centres, not across the core
+r_centres = np.hypot(nodes[:, 0], nodes[:, 1])
+r_cells = np.linspace(r_centres.min(), r_centres.max(), 100)
 radial_points = np.column_stack(
-    [r_line, np.zeros_like(r_line), np.full_like(r_line, H / 2)]
+    [r_cells, np.zeros_like(r_cells), np.full_like(r_cells, H / 2)]
 )
-T_radial = griddata(nodes, T_solution, radial_points, method="linear")
-ax4.plot(r_line, T_radial, "b-", linewidth=3, label="Finite volume solution")
+T_radial = interpolate(nodes, T_solution, radial_points)
+ax4.plot(r_cells, T_radial, "b-", linewidth=3, label="Finite volume solution")
+r_line = np.linspace(R_inner, R_outer, 100)
 A = -100 / np.log(R_outer / R_inner)
 B = 100 - A * np.log(R_inner)
 T_analytical = A * np.log(r_line) + B
