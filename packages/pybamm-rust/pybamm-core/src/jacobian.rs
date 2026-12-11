@@ -756,7 +756,7 @@ impl JacobianData {
     }
 
     /// Scratch length covering the parent tape and every dense-row value tape, which share it.
-    fn max_scratch_len(&self) -> usize {
+    pub fn max_scratch_len(&self) -> usize {
         self.jvp_expr
             .scratch_len()
             .max(self.assembly_jvp_expr.scratch_len())
