@@ -1116,6 +1116,31 @@ class TestGetInitialSOC:
         V = parameter_values.evaluate(param.p.prim.U(y, T) - param.n.prim.U(x, T))
         assert V == pytest.approx(4)
 
+    @pytest.mark.parametrize("msmr", [False, True])
+    def test_repeated_voltage_solves_do_not_grow_parameter_cache(self, msmr, options):
+        if msmr:
+            parameter_values = pybamm.ParameterValues("MSMR_Example")
+        else:
+            parameter_values = pybamm.ParameterValues("Chen2020")
+            options = None
+        name = "Negative electrode active material volume fraction"
+        eps_n = parameter_values[name]
+        parameter_values[name] = pybamm.InputParameter("eps_n")
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values,
+            param=pybamm.LithiumIonParameters(options),
+            options=options,
+        )
+
+        cache_sizes = []
+        for scale in [1, 0.95, 0.9]:
+            Un, Up = esoh_solver.get_initial_ocps(
+                "3.9 V", inputs={"eps_n": eps_n * scale}
+            )
+            assert Up - Un == pytest.approx(3.9, abs=1e-5)
+            cache_sizes.append(len(parameter_values._processor.cache))
+        assert cache_sizes[1] == cache_sizes[2]
+
     def test_min_max_stoich(self):
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
