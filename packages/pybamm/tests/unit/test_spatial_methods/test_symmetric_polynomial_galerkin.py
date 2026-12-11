@@ -2,6 +2,8 @@
 # Tests for the symmetric polynomial Galerkin spatial method
 #
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -376,6 +378,34 @@ class TestSymmetricPolynomialGalerkin:
             assert solution[flux](t=1500, r=0) == 0
         for symbolic, numeric in zip(*results, strict=True):
             np.testing.assert_allclose(symbolic, numeric, rtol=1e-10)
+
+    def test_subclass_with_input_particle_radius(self):
+        class Subclass(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
+            pass
+
+        name = "Positive particle radius [m]"
+        t = np.linspace(0, 3000, 7)
+        voltages = []
+        for submesh_type in [Subclass, pybamm.SymmetricPolynomialGalerkin1DSubMesh]:
+            parameter_values = pybamm.ParameterValues("Chen2020")
+            radius = parameter_values[name]
+            parameter_values.update({name: "[input]"})
+            model = pybamm.lithium_ion.SPMe()
+            submesh_types = dict(model.default_submesh_types)
+            submesh_types["positive particle"] = submesh_type
+            sim = pybamm.Simulation(
+                model, parameter_values=parameter_values, submesh_types=submesh_types
+            )
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                solution = sim.solve([0, 3000], inputs={name: radius})
+            deprecations = [
+                w for w in caught if issubclass(w.category, DeprecationWarning)
+            ]
+            assert len(deprecations) == (submesh_type is Subclass)
+            assert isinstance(sim.mesh["positive particle"], submesh_type)
+            voltages.append(solution["Voltage [V]"](t))
+        np.testing.assert_array_equal(voltages[0], voltages[1])
 
     @staticmethod
     def input_radius_submesh():

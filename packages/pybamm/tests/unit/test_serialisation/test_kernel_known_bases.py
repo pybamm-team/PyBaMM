@@ -127,6 +127,45 @@ def test_mesh_round_trip_through_kernel():
             assert np.array_equal(restored[k[0]].edges, v.edges), k
 
 
+def test_symbolic_mesh_round_trip_through_kernel():
+    import numpy as np
+
+    model = pybamm.lithium_ion.SPM()
+    parameter_values = model.default_parameter_values
+    parameter_values.update(
+        {
+            "Negative particle radius [m]": "[input]",
+            "Negative electrode thickness [m]": "[input]",
+        }
+    )
+    electrodes = ["negative electrode", "separator", "positive electrode"]
+    submesh_types = {
+        **model.default_submesh_types,
+        **dict.fromkeys(electrodes, pybamm.SymbolicUniform1DSubMesh),
+    }
+    sim = pybamm.Simulation(
+        model, parameter_values=parameter_values, submesh_types=submesh_types
+    )
+    sim.build()
+    mesh = sim.mesh
+    restored = sk.decode(json.loads(json.dumps(sk.encode(mesh))))
+    symbolic = 0
+    for k, v in mesh.items():
+        if len(k) == 1 and "ghost cell" not in k[0]:
+            loaded = restored[k[0]]
+            assert type(loaded) is type(v), k
+            np.testing.assert_array_equal(loaded.nodes, v.nodes)
+            if isinstance(v, pybamm.SymbolicSubMesh1D):
+                assert loaded.length == v.length, k
+                assert loaded.min == v.min, k
+                symbolic += 1
+    assert symbolic == 4
+    assert isinstance(
+        restored["negative particle"],
+        pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh,
+    )
+
+
 def test_relocate_legacy_moves_expression_into_children():
     from pybamm.expression_tree.operations.serialise import _relocate_legacy_model_tree
 

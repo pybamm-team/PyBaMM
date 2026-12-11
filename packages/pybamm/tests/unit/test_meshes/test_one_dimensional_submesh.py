@@ -1,7 +1,29 @@
+import copy
+import json
+import pickle
+import warnings
+
 import numpy as np
 import pytest
 
 import pybamm
+from pybamm.expression_tree.operations.serialise_kernel import decode, encode
+from tests import pickle_with_state
+
+
+class CustomSPGSubMesh(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
+    """A custom submesh that adds a method to the polynomial Galerkin submesh."""
+
+    def describe(self):
+        return f"{self.npts} points"
+
+
+class CustomSPGSubMeshWithLabel(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
+    """A custom polynomial Galerkin submesh that takes another argument."""
+
+    def __init__(self, lims, npts, label="x"):
+        super().__init__(lims, npts)
+        self.label = label
 
 
 @pytest.fixture()
@@ -17,6 +39,15 @@ def x():
     return pybamm.SpatialVariable(
         "x", domain=["negative electrode"], coord_sys="cartesian"
     )
+
+
+def old_state(submesh, **extra):
+    """
+    The state of ``submesh`` as an earlier version held it: npts under its own name,
+    and symbolic limits as ``extra`` attributes.
+    """
+    state = {key: value for key, value in vars(submesh).items() if key != "_npts"}
+    return {**state, "npts": submesh.npts, **extra}
 
 
 @pytest.fixture()
@@ -85,6 +116,92 @@ class TestSubMesh1D:
         # check tabs work
         new_mesh = pybamm.Uniform1DSubMesh._from_json(mesh_json)
         assert mesh.tabs == new_mesh.tabs
+
+    def test_no_tabs(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 10), None)
+        assert mesh.tabs is None
+        assert "tabs" not in mesh.to_json()
+        assert pybamm.Uniform1DSubMesh._from_json(mesh.to_json()).tabs is None
+
+
+class TestSymbolicSubMesh1D:
+    @staticmethod
+    def submesh():
+        edges = np.linspace(0, 1, 5)
+        return pybamm.SymbolicSubMesh1D(
+            edges, "cartesian", pybamm.InputParameter("L"), 2.0
+        )
+
+    def test_points(self):
+        submesh = self.submesh()
+        assert isinstance(submesh, pybamm.SubMesh1D)
+        assert submesh.npts == 4
+        np.testing.assert_array_equal(submesh.nodes, [0.125, 0.375, 0.625, 0.875])
+        assert submesh.length == pybamm.InputParameter("L")
+        assert submesh.min == 2.0
+
+    def test_at_inputs(self):
+        submesh = self.submesh()
+        physical = submesh.at_inputs({"L": 4.0})
+        assert type(physical) is pybamm.SubMesh1D
+        assert not hasattr(physical, "length")
+        assert not hasattr(physical, "min")
+        np.testing.assert_array_equal(physical.edges, [2, 3, 4, 5, 6])
+        np.testing.assert_array_equal(physical.nodes, [2.5, 3.5, 4.5, 5.5])
+        np.testing.assert_array_equal(physical.d_edges, [1, 1, 1, 1])
+        np.testing.assert_array_equal(physical.d_nodes, [1, 1, 1])
+        assert physical.npts == 4
+        assert physical.at_inputs({"L": 1.0}) is physical
+        np.testing.assert_array_equal(submesh.edges, np.linspace(0, 1, 5))
+
+    def test_ghost_cells(self):
+        submesh = self.submesh()
+        left = submesh.create_ghost_cell("left")
+        right = submesh.create_ghost_cell("right")
+        for ghost in [left, right]:
+            assert type(ghost) is pybamm.SymbolicSubMesh1D
+            assert ghost.length == submesh.length
+            assert ghost.min == submesh.min
+        np.testing.assert_array_equal(left.edges, [-0.25, 0])
+        np.testing.assert_array_equal(right.edges, [1, 1.25])
+
+    def test_json_round_trip(self):
+        submesh = self.submesh()
+        loaded = pybamm.SymbolicSubMesh1D._from_json(submesh.to_json())
+        assert type(loaded) is pybamm.SymbolicSubMesh1D
+        assert loaded.length == submesh.length
+        assert loaded.min == submesh.min
+        assert loaded.tabs is None
+        for name in ["edges", "nodes", "d_edges", "d_nodes"]:
+            np.testing.assert_array_equal(getattr(loaded, name), getattr(submesh, name))
+
+    def test_old_pickle_with_length_loads_as_symbolic(self):
+        # Combined submeshes and ghost cells were SubMesh1D, with a length if symbolic
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        state = old_state(submesh, length=pybamm.InputParameter("L"), min=2.0)
+        loaded = pickle.loads(pickle_with_state(pybamm.SubMesh1D, state))
+        assert type(loaded) is pybamm.SymbolicSubMesh1D
+        assert loaded.length == pybamm.InputParameter("L")
+        assert loaded.min == 2.0
+        assert loaded.npts == 4
+        np.testing.assert_array_equal(loaded.edges, submesh.edges)
+
+    def test_old_pickle_without_length_loads_as_numeric(self):
+        # at_inputs kept the class of a symbolic uniform submesh, without a length
+        submesh = self.submesh().at_inputs({"L": 4.0})
+        state = old_state(submesh, min=2.0)
+        data = pickle_with_state(pybamm.SymbolicUniform1DSubMesh, state)
+        loaded = pickle.loads(data)
+        assert type(loaded) is pybamm.SubMesh1D
+        assert loaded.npts == 4
+        np.testing.assert_array_equal(loaded.edges, submesh.edges)
+
+    def test_pickle_round_trip(self):
+        submesh = self.submesh()
+        loaded = pickle.loads(pickle.dumps(submesh))
+        assert type(loaded) is pybamm.SymbolicSubMesh1D
+        assert loaded.length == submesh.length
+        assert loaded.npts == submesh.npts
 
 
 class TestUniform1DSubMesh:
@@ -174,6 +291,26 @@ class TestSymbolicUniform1DSubMesh:
         ) - pybamm.InputParameter("min")
         assert mesh["negative electrode"].min == pybamm.InputParameter("min")
 
+    def test_is_symbolic(self, x):
+        geometry = {"negative electrode": {x: {"min": 0, "max": 2}}}
+        submesh_types = {"negative electrode": pybamm.SymbolicUniform1DSubMesh}
+        mesh = pybamm.Mesh(geometry, submesh_types, {x: 4})
+        for domain in ["negative electrode", "negative electrode_left ghost cell"]:
+            assert isinstance(mesh[domain], pybamm.SymbolicSubMesh1D)
+
+    def test_json_round_trip(self, x):
+        geometry = {
+            "negative electrode": {x: {"min": 1, "max": pybamm.InputParameter("L")}}
+        }
+        submesh_types = {"negative electrode": pybamm.SymbolicUniform1DSubMesh}
+        submesh = pybamm.Mesh(geometry, submesh_types, {x: 4})["negative electrode"]
+        loaded = pybamm.SymbolicUniform1DSubMesh._from_json(submesh.to_json())
+        assert type(loaded) is pybamm.SymbolicUniform1DSubMesh
+        assert loaded.length == submesh.length
+        assert loaded.min == submesh.min
+        for name in ["edges", "nodes", "d_edges", "d_nodes"]:
+            np.testing.assert_array_equal(getattr(loaded, name), getattr(submesh, name))
+
 
 class TestExponential1DSubMesh:
     @pytest.mark.parametrize("odd_even", [20, 21])
@@ -231,6 +368,15 @@ class TestExponential1DSubMesh:
         else:  # right
             # spacing should decrease from left to right
             assert np.all(np.diff(np.diff(mesh["negative particle"].edges)) < 0)
+
+    def test_invalid_side(self, r, geometry):
+        submesh_types = {
+            "negative particle": pybamm.MeshGenerator(
+                pybamm.Exponential1DSubMesh, {"side": "middle"}
+            )
+        }
+        with pytest.raises(pybamm.GeometryError, match=r"Invalid side 'middle'"):
+            pybamm.Mesh(geometry, submesh_types, {r: 20})
 
     @pytest.mark.parametrize("side", ["left", "right", "symmetric"])
     def test_mesh_creation_non_zero_min(self, r, side):
@@ -448,6 +594,122 @@ class TestSymmetricPolynomialGalerkin1DSubMesh:
         assert pybamm.SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(5)[0] is x
         assert not x.flags.writeable
         assert not w.flags.writeable
+
+    def test_input_radius_gives_symbolic_submesh(self, r):
+        mesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh
+        radius = pybamm.InputParameter("R")
+        submesh = mesh({r: {"min": 0, "max": radius}}, {"r": 6})
+        assert type(submesh) is pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh
+        assert isinstance(submesh, mesh)
+        assert submesh.length == radius
+        assert submesh.min == 0
+        assert submesh.edges[-1] == submesh.nodes[-1] == 1
+
+        numeric = mesh({r: {"min": 0, "max": 2}}, {"r": 6})
+        assert type(numeric) is mesh
+        physical = submesh.at_inputs({"R": 2.0})
+        assert type(physical) is mesh
+        for name in ["edges", "nodes", "d_edges", "d_nodes"]:
+            np.testing.assert_array_equal(
+                getattr(physical, name), getattr(numeric, name)
+            )
+        ghost = submesh.create_ghost_cell("right")
+        assert type(ghost) is pybamm.SymbolicSubMesh1D
+        assert ghost.length == radius
+
+    def test_symbolic_class_with_numerical_radius(self, r):
+        lims = {r: {"min": 0, "max": 2}}
+        submesh = pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh(lims, {"r": 6})
+        assert submesh.length == 2
+        assert submesh.edges[-1] == 1
+
+    def test_subclass_with_input_radius_is_deprecated(self, r):
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        with pytest.warns(DeprecationWarning, match=r"CustomSPGSubMesh has a radius"):
+            submesh = CustomSPGSubMesh(lims, {"r": 6})
+        expected = pybamm.SymmetricPolynomialGalerkin1DSubMesh(lims, {"r": 6})
+        assert isinstance(submesh, CustomSPGSubMesh)
+        assert isinstance(submesh, pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh)
+        assert type(submesh).__name__ == "CustomSPGSubMesh"
+        assert submesh.describe() == "6 points"
+        assert submesh.length == expected.length
+        for name in ["edges", "nodes", "d_edges", "d_nodes"]:
+            np.testing.assert_array_equal(
+                getattr(submesh, name), getattr(expected, name)
+            )
+        physical = submesh.at_inputs({"R": 2.0})
+        assert type(physical) is CustomSPGSubMesh
+        np.testing.assert_array_equal(
+            physical.nodes, expected.at_inputs({"R": 2.0}).nodes
+        )
+
+    def test_subclass_with_input_radius_pickles(self, r):
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        with pytest.warns(DeprecationWarning, match=r"CustomSPGSubMesh has a radius"):
+            submesh = CustomSPGSubMesh(lims, {"r": 6})
+        loaded = pickle.loads(pickle.dumps(submesh))
+        copied = copy.copy(submesh)
+        json_loaded = decode(json.loads(json.dumps(encode(submesh))))
+        for other in [loaded, copied, json_loaded]:
+            assert type(other) is type(submesh)
+            assert other.length == submesh.length
+            np.testing.assert_array_equal(other.nodes, submesh.nodes)
+
+    @pytest.mark.parametrize("radius", [1.0, pybamm.InputParameter("R")])
+    def test_subclass_with_more_arguments(self, r, radius):
+        geometry = {"negative particle": {r: {"min": 0, "max": radius}}}
+        generator = pybamm.MeshGenerator(CustomSPGSubMeshWithLabel, {"label": "y"})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            mesh = pybamm.Mesh(geometry, {"negative particle": generator}, {r: 6})
+            positional = CustomSPGSubMeshWithLabel(
+                {r: {"min": 0, "max": radius}}, {"r": 6}, "z"
+            )
+        assert mesh["negative particle"].label == "y"
+        assert positional.label == "z"
+        assert positional.npts == 6
+
+    def test_subclass_calling_the_initialiser_by_name(self, r):
+        class Subclass(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
+            def __init__(self, lims, npts):
+                pybamm.SymmetricPolynomialGalerkin1DSubMesh.__init__(self, lims, npts)
+
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        with pytest.warns(DeprecationWarning, match=r"Subclass has a radius"):
+            submesh = Subclass(lims, {"r": 6})
+        assert isinstance(submesh, pybamm.SymbolicSubMesh1D)
+        assert submesh.length == pybamm.InputParameter("R")
+        assert submesh.edges[-1] == 1
+
+    def test_old_json_with_length_loads_as_symbolic(self, r):
+        # Files from before the symbolic class store an input radius as "length"
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        submesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh(lims, {"r": 6})
+        snippet = {
+            key: value for key, value in submesh.to_json().items() if key != "tabs"
+        }
+        loaded = pybamm.SymmetricPolynomialGalerkin1DSubMesh._from_json(snippet)
+        assert type(loaded) is pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh
+        assert loaded.length == submesh.length
+        np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
+
+    def test_old_pickle_with_length_loads_as_symbolic(self, r):
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        submesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh(lims, {"r": 6})
+        state = old_state(submesh)
+        data = pickle_with_state(pybamm.SymmetricPolynomialGalerkin1DSubMesh, state)
+        loaded = pickle.loads(data)
+        assert type(loaded) is pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh
+        assert loaded.length == submesh.length
+        assert loaded.npts == 6
+        np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
+
+    def test_copy_keeps_class(self, r):
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        submesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh(lims, {"r": 6})
+        for copied in [copy.copy(submesh), pickle.loads(pickle.dumps(submesh))]:
+            assert type(copied) is type(submesh)
+            assert copied.length == submesh.length
 
     def test_to_json_round_trip(self, r):
         geometry = {"negative particle": {r: {"min": 0, "max": 2}}}

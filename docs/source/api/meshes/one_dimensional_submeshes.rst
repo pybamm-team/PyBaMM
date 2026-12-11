@@ -7,6 +7,9 @@
 .. autoclass:: pybamm.Uniform1DSubMesh
     :members:
 
+.. autoclass:: pybamm.SymbolicSubMesh1D
+    :members:
+
 .. autoclass:: pybamm.SymbolicUniform1DSubMesh
     :members:
 
@@ -20,4 +23,7 @@
     :members:
 
 .. autoclass:: pybamm.SymmetricPolynomialGalerkin1DSubMesh
+    :members:
+
+.. autoclass:: pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh
     :members:

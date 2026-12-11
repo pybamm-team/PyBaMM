@@ -40,7 +40,6 @@ _SUBMESH_EXEMPT: set[type] = {
     pybamm.SpectralVolume1DSubMesh,  # cannot serialise (no _from_json)
     pybamm.SubMesh1D,  # cannot serialise (no _from_json)
     pybamm.SubMesh2D,  # cannot serialise (no _from_json)
-    pybamm.SymbolicUniform1DSubMesh,  # cannot serialise (no _from_json)
     pybamm.Uniform2DSubMesh,  # cannot serialise (no _from_json)
     pybamm.UserSupplied1DSubMesh,  # cannot serialise (no _from_json)
     pybamm.UserSupplied2DSubMesh,  # cannot serialise (no _from_json)

@@ -269,9 +269,8 @@ class Mesh(dict):
             raise pybamm.GeometryError(
                 "Geometry limits depend on input parameters, but the submesh types "
                 f"need numerical limits: {'; '.join(unsupported)}. Use "
-                "pybamm.SymbolicUniform1DSubMesh for these domains, or set "
-                "supports_symbolic_limits = True on a custom SubMesh that accepts "
-                "symbolic limits."
+                "pybamm.SymbolicUniform1DSubMesh for these domains, or a custom "
+                "submesh that subclasses pybamm.SymbolicSubMesh1D."
             )
 
     def __getitem__(self, domains):
@@ -322,10 +321,26 @@ class Mesh(dict):
         domains : str or iterable of str
             The domain or domains.
         value : :class:`pybamm.SubMesh`
-            The submesh.
+            The submesh. A 1D submesh that sets ``length`` without being a
+            :class:`pybamm.SymbolicSubMesh1D` is deprecated; its class becomes a
+            subclass of its own class and :class:`pybamm.SymbolicSubMesh1D`.
         """
         if isinstance(domains, str):
             domains = (domains,)
+        # The length check comes first, as most submeshes have none
+        if (
+            "length" in vars(value)
+            and not isinstance(value, pybamm.SymbolicSubMesh1D)
+            and isinstance(value, pybamm.SubMesh1D)
+        ):
+            warnings.warn(
+                f"{type(value).__name__} sets length but does not subclass "
+                "pybamm.SymbolicSubMesh1D. Setting length on another submesh is "
+                "deprecated; subclass pybamm.SymbolicSubMesh1D instead.",
+                DeprecationWarning,
+                stacklevel=pybamm.util.user_stacklevel(),
+            )
+            value.__class__ = value._symbolic_class()
         super().__setitem__(domains, value)
 
     def combine_submeshes(self, *submeshnames):
@@ -388,9 +403,9 @@ class Mesh(dict):
             elif self[submeshnames[i]].edges[-1] == self[submeshnames[i + 1]].edges[0]:
                 # submeshes are aligned, all good
                 pass
-            elif hasattr(self[submeshnames[i]], "min") or hasattr(
-                self[submeshnames[i + 1]], "min"
-            ):
+            elif isinstance(
+                self[submeshnames[i]], pybamm.SymbolicSubMesh1D
+            ) or isinstance(self[submeshnames[i + 1]], pybamm.SymbolicSubMesh1D):
                 # we have to give benefit of the doubt if either is symbolic because we won't know length until we have processed parameters.
                 pass
             else:
@@ -404,17 +419,28 @@ class Mesh(dict):
                     "trying to combine two meshes in different coordinate systems"
                 )
 
-        coord_sys = self[submeshnames[0]].coord_sys
-        if isinstance(self[submeshnames[0]], pybamm.UnstructuredSubMesh):
+        first = self[submeshnames[0]]
+        coord_sys = first.coord_sys
+        if isinstance(first, pybamm.UnstructuredSubMesh):
             return pybamm.UnstructuredSubMesh.combine(
                 [self[name] for name in submeshnames]
             )
-        elif self[submeshnames[0]].dimension == 1:
+        elif first.dimension == 1:
             combined_submesh_edges = np.concatenate(
-                [self[submeshnames[0]].edges]
+                [first.edges]
                 + [self[submeshname].edges[1:] for submeshname in submeshnames[1:]]
             )
-            submesh = pybamm.SubMesh1D(combined_submesh_edges, coord_sys)
+            if isinstance(first, pybamm.SymbolicSubMesh1D):
+                # Ghost cells take the length of the submesh they extend
+                if any("ghost" in submeshname for submeshname in submeshnames):
+                    length = first.length
+                else:
+                    length = sum(self[name].length for name in submeshnames)
+                submesh = pybamm.SymbolicSubMesh1D(
+                    combined_submesh_edges, coord_sys, length, first.min
+                )
+            else:
+                submesh = pybamm.SubMesh1D(combined_submesh_edges, coord_sys)
         elif self[submeshnames[0]].dimension == 2:
             # If it's an lr concatenation, then we only need to concatenate the edges_lr
             if "left" in submeshnames[0] or "right" in submeshnames[-1]:
@@ -452,46 +478,37 @@ class Mesh(dict):
                 combined_submesh_edges_lr, combined_submesh_edges_tb, coord_sys
             )
 
-        if getattr(self[submeshnames[0]], "length", None) is not None:
-            # Assume that the ghost cells have the same length as the first submesh
-            if any("ghost" in submeshname for submeshname in submeshnames):
-                submesh_min = self[submeshnames[0]].min
-                submesh_length = self[submeshnames[0]].length
-            # If not ghost cells, then the length is the sum of the lengths of the submeshes
-            else:
-                submesh_min = self[submeshnames[0]].min
-                submesh_length = sum(
-                    [self[submeshname].length for submeshname in submeshnames]
-                )
-            submesh.length = submesh_length
-            submesh.min = submesh_min
         # add in internal boundaries
         for i, submeshname in enumerate(submeshnames[1:]):
             i = i + 1
-            if getattr(self[submeshname], "length", None) is not None:
-                min = self[submeshname].min
-            else:
-                min = 0
+            part = self[submeshname]
+            offset = part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
             if submesh.dimension == 1:
-                submesh.internal_boundaries.append(self[submeshname].edges[0] + min)
+                submesh.internal_boundaries.append(part.edges[0] + offset)
             elif (
                 "left" in submeshname
                 or "left" in submeshnames[i - 1]
                 or "right" in submeshname
             ):
-                submesh.internal_boundaries.append(self[submeshname].edges_lr[0] + min)
+                submesh.internal_boundaries.append(
+                    self[submeshname].edges_lr[0] + offset
+                )
             elif (
                 "top" in submeshname
                 or "top" in submeshnames[i - 1]
                 or "bottom" in submeshname
             ):
-                submesh.internal_boundaries.append(self[submeshname].edges_tb[0] + min)
+                submesh.internal_boundaries.append(
+                    self[submeshname].edges_tb[0] + offset
+                )
             else:
                 warnings.warn(
                     "Could not determine how to combine submeshes. Assuming left-right concatenation.",
                     stacklevel=2,
                 )
-                submesh.internal_boundaries.append(self[submeshname].edges_lr[0] + min)
+                submesh.internal_boundaries.append(
+                    self[submeshname].edges_lr[0] + offset
+                )
         return submesh
 
     def _compute_unstructured_interfaces(self):
@@ -670,7 +687,8 @@ class SubMesh:
     Base submesh class.
     Contains the position of the nodes, the number of mesh points, and
     (optionally) information about the tab locations. Subclasses that accept limits
-    depending on input parameters set ``supports_symbolic_limits = True``.
+    depending on input parameters set ``supports_symbolic_limits = True``, as
+    :class:`pybamm.SymbolicSubMesh1D` does.
     """
 
     supports_symbolic_limits = False
