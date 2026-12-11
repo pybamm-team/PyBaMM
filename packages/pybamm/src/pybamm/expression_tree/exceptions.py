@@ -53,3 +53,12 @@ class DiscretisationError(Exception):
 
 class InvalidModelJSONError(Exception):
     """Raised when a model JSON file is invalid or cannot be parsed."""
+
+
+class NotSetUpError(AttributeError):
+    """
+    Raised when state that a later step sets is read before that step has run.
+
+    It subclasses :class:`AttributeError`, so ``hasattr`` and ``getattr`` with a
+    default treat the state as absent.
+    """

@@ -674,8 +674,8 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
-    # Set by each subclass
-    npts: int
+    # Set by each subclass, through npts
+    _npts: int | None = None
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
@@ -684,6 +684,31 @@ class SubMesh:
 
     def __init__(self):
         pass
+
+    @property
+    def npts(self) -> int:
+        """
+        The number of points, where values are stored.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the subclass has not set it.
+        """
+        if self._npts is None:
+            raise pybamm.NotSetUpError(f"{type(self).__name__} has not set npts")
+        return self._npts
+
+    @npts.setter
+    def npts(self, value: int) -> None:
+        self._npts = value
+
+    def __setstate__(self, state: dict) -> None:
+        # Submeshes pickled before npts was a property hold it under its own name
+        if "npts" in state:
+            state = dict(state)
+            state["_npts"] = state.pop("npts")
+        vars(self).update(state)
 
     @property
     def n_edges(self) -> int:

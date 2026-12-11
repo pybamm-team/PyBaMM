@@ -56,6 +56,7 @@ from .shared import (
     get_present_optional_import_deps,
     no_internet_connection,
     assert_domain_equal,
+    pickle_with_state,
     get_symbolic_length_discretisation_for_testing,
     assert_constant_matrix_factors,
     assert_symbolic_mesh_matches_numeric,

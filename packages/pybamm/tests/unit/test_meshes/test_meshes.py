@@ -2,12 +2,14 @@
 # Test for the Finite Volume Mesh class
 #
 
+import pickle
 import re
 
 import numpy as np
 import pytest
 
 import pybamm
+from tests import pickle_with_state
 
 
 def get_param():
@@ -699,6 +701,26 @@ class TestMesh:
         electrode_thicknesses = {"negative electrode": 100e-6}
         with pytest.raises(ValueError):
             compute_var_pts_from_thicknesses(electrode_thicknesses, -1e-6)
+
+
+class TestSubMesh:
+    def test_npts_not_set(self):
+        class NoPoints(pybamm.SubMesh):
+            pass
+
+        with pytest.raises(pybamm.NotSetUpError, match=r"NoPoints has not set npts"):
+            NoPoints().npts
+        assert not hasattr(NoPoints(), "npts")
+
+    def test_old_pickle_keeps_npts(self):
+        # Pickles from before npts was a property hold it under its own name
+        submesh = pybamm.SubMesh0D({"x": {"position": 0.5}})
+        state = {key: value for key, value in vars(submesh).items() if key != "_npts"}
+        data = pickle_with_state(pybamm.SubMesh0D, {**state, "npts": 1})
+        loaded = pickle.loads(data)
+        assert loaded.npts == 1
+        assert "npts" not in vars(loaded)
+        np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
 
 
 class TestMeshGenerator:
