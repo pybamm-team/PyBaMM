@@ -3,7 +3,9 @@
 #
 
 import contextlib
+import pickle
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -296,6 +298,85 @@ class TestElectrodeSOHHysteresis:
         # the equilibrium branch is 100 mV away, so it cannot also satisfy the limits
         assert ocv(x_100, y_100, None, None) == pytest.approx(V_max - 0.1, abs=1e-6)
         assert ocv(x_0, y_0, None, None) == pytest.approx(V_min + 0.1, abs=1e-6)
+
+    def test_tabulated_ocp_branch_stoichiometry_limits(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        # Plain equilibrium data spans [0.05, 0.95] for both electrodes.
+        sto_eq = np.linspace(0.05, 0.95, 20)
+        # Charge uses Negative lithiation [0.10, 0.85] and Positive delithiation [0.20, 0.90].
+        sto_n_lith = np.linspace(0.10, 0.85, 20)
+        sto_p_delith = np.linspace(0.20, 0.90, 20)
+        # Discharge uses Negative delithiation [0.15, 0.80] and Positive lithiation [0.25, 0.88].
+        sto_n_delith = np.linspace(0.15, 0.80, 20)
+        sto_p_lith = np.linspace(0.25, 0.88, 20)
+
+        U_n = parameter_values["Negative electrode OCP [V]"]
+        U_p = parameter_values["Positive electrode OCP [V]"]
+
+        parameter_values.update(
+            {
+                "Negative electrode OCP [V]": ("n_eq", (sto_eq, U_n(sto_eq))),
+                "Positive electrode OCP [V]": ("p_eq", (sto_eq, U_p(sto_eq))),
+                "Negative electrode lithiation OCP [V]": (
+                    "n_lith",
+                    (sto_n_lith, U_n(sto_n_lith) - 0.05),
+                ),
+                "Negative electrode delithiation OCP [V]": (
+                    "n_delith",
+                    (sto_n_delith, U_n(sto_n_delith) + 0.05),
+                ),
+                "Positive electrode lithiation OCP [V]": (
+                    "p_lith",
+                    (sto_p_lith, U_p(sto_p_lith) - 0.05),
+                ),
+                "Positive electrode delithiation OCP [V]": (
+                    "p_delith",
+                    (sto_p_delith, U_p(sto_p_delith) + 0.05),
+                ),
+            }
+        )
+
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, options=self.options
+        )
+
+        np.testing.assert_allclose(
+            esoh_solver._get_lims_ocp("charge"),
+            (0.10 + 1e-6, 0.85 - 1e-6, 0.20 + 1e-6, 0.90 - 1e-6),
+        )
+        np.testing.assert_allclose(
+            esoh_solver._get_lims_ocp("discharge"),
+            (0.15 + 1e-6, 0.80 - 1e-6, 0.25 + 1e-6, 0.88 - 1e-6),
+        )
+        np.testing.assert_allclose(
+            esoh_solver._get_lims_ocp(None),
+            (0.05 + 1e-6, 0.95 - 1e-6, 0.05 + 1e-6, 0.95 - 1e-6),
+        )
+
+        # Equal Q_n = Q_p = 1.0: Q_Li_min is 0.30 on charge vs 0.40 on discharge.
+        charge_lims = esoh_solver._get_lims(
+            {"Q_n": 1.0, "Q_p": 1.0, "Q_Li": 0.35}, direction="charge"
+        )
+        np.testing.assert_allclose(
+            charge_lims, (0.10 + 1e-6, 0.15 - 1e-6, 0.20 + 1e-6, 0.25 - 1e-6)
+        )
+        with pytest.raises(ValueError, match=r"outside the range of possible values"):
+            esoh_solver._get_lims(
+                {"Q_n": 1.0, "Q_p": 1.0, "Q_Li": 0.35}, direction="discharge"
+            )
+
+        unpickled = pickle.loads(pickle.dumps(esoh_solver))
+        np.testing.assert_allclose(
+            unpickled._get_lims_ocp("discharge"),
+            esoh_solver._get_lims_ocp("discharge"),
+        )
+
+        # Without hysteresis options, _get_lims_ocp falls back to plain OCP data.
+        no_hyst_solver = pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
+        np.testing.assert_allclose(
+            no_hyst_solver._get_lims_ocp("charge"),
+            (0.05 + 1e-6, 0.95 - 1e-6, 0.05 + 1e-6, 0.95 - 1e-6),
+        )
 
 
 class TestElectrodeSOHComposite:
