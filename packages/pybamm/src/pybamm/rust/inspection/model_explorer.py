@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import math
 import tempfile
@@ -10,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+import pybamm
 from pybamm.rust.inspection._style import CATEGORY_STYLES, format_number
 from pybamm.rust.inspection.graph import GraphNode, GraphView
 from pybamm.rust.inspection.tape import TapeInstruction, TapeView, window_text
@@ -123,7 +123,7 @@ def show_model_explorer(
         If Model Explorer is not installed.
     """
     try:
-        model_explorer = importlib.import_module("model_explorer")
+        model_explorer = pybamm.import_optional_dependency("model_explorer")
     except ModuleNotFoundError as error:
         raise ModuleNotFoundError(
             "Showing a graph needs Google's Model Explorer: "
