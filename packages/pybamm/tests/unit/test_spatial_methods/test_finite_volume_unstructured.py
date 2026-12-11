@@ -2286,6 +2286,86 @@ class TestAnisotropicDivDGrad:
             atol=1e-12,
         )
 
+    @pytest.mark.parametrize("rank", [1, 2])
+    @pytest.mark.parametrize("kind", ["scalar", "input"])
+    def test_scalar_components_match_broadcast(self, rank, kind):
+        mesh = _make_hex_mesh(3, 4, 2)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        div_symbol = pybamm.Variable("div", domain="test")
+        c = mesh.cell_centroids
+        values = _cell_vector(c[:, 0] ** 2 + c[:, 1] * c[:, 2])
+        bcs = _box_bcs(variable, mesh)
+        k_values = {"k_0": 1.0, "k_1": 4.0, "k_2": 9.0, "k_off": 0.5}
+        if kind == "scalar":
+            k = {name: pybamm.Scalar(v) for name, v in k_values.items()}
+        else:
+            k = {name: pybamm.InputParameter(name) for name in k_values}
+
+        def coefficient(lift):
+            diagonal = [lift(k[f"k_{i}"]) for i in range(3)]
+            if rank == 1:
+                return pybamm.VectorField(*diagonal)
+            off = lift(k["k_off"])
+            return pybamm.TensorField(
+                [[diagonal[i] if i == j else off for j in range(3)] for i in range(3)]
+            )
+
+        bare = method.div_D_grad(
+            div_symbol, variable, coefficient(lambda s: s), values, bcs
+        )
+        # What the discretisation makes of PrimaryBroadcast(s, "test").
+        ones = _cell_vector(np.ones(mesh.npts))
+        broadcast = method.div_D_grad(
+            div_symbol,
+            variable,
+            coefficient(lambda s: ones * s),
+            values,
+            bcs,
+        )
+        np.testing.assert_allclose(
+            bare.evaluate(inputs=k_values),
+            broadcast.evaluate(inputs=k_values),
+            atol=1e-12,
+        )
+
+    def test_parameter_components_through_discretisation(self):
+        x, y, z = (
+            pybamm.SpatialVariable(name, domain=["cell"], coord_sys="cartesian")
+            for name in ("x", "y", "z")
+        )
+        geometry = {"cell": {var: {"min": 0, "max": 1} for var in (x, y, z)}}
+        mesh = pybamm.Mesh(
+            geometry,
+            {"cell": pybamm.UnstructuredMeshGenerator()},
+            {"x": 3, "y": 3, "z": 3},
+        )
+        parameter_values = pybamm.ParameterValues({"k_x": 1.0, "k_y": 2.0, "k_z": 3.0})
+
+        def rhs(lift):
+            T = pybamm.Variable("T", domain="cell")
+            k = [lift(pybamm.Parameter(f"k_{axis}")) for axis in "xyz"]
+            model = pybamm.BaseModel()
+            model.rhs = {T: pybamm.div(pybamm.VectorField(*k) * pybamm.grad(T))}
+            model.initial_conditions = {T: x**2 + y * z}
+            model.boundary_conditions = {
+                T: {
+                    side: (pybamm.Scalar(0), "Neumann")
+                    for side in mesh["cell"].boundary_faces
+                }
+            }
+            parameter_values.process_model(model)
+            disc = pybamm.Discretisation(mesh, {"cell": FiniteVolumeUnstructured()})
+            disc.process_model(model)
+            y0 = model.concatenated_initial_conditions.evaluate()
+            return model.concatenated_rhs.evaluate(0, y0)
+
+        np.testing.assert_allclose(
+            rhs(lambda s: s),
+            rhs(lambda s: pybamm.PrimaryBroadcast(s, "cell")),
+            atol=1e-12,
+        )
+
     def test_wrong_shape_raises(self):
         mesh = _make_2d_mesh(2, 2)
         method = _method_with_mesh(mesh)

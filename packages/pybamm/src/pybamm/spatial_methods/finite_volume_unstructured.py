@@ -909,6 +909,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 shape=(len(faces), n),
             )
             E_f = pybamm.Matrix(lift(E))
+
+            def on_faces(comp):
+                # A single value applies to every face, as if broadcast.
+                if self._is_scalar_value(comp):
+                    return comp
+                return E_f @ comp
+
             dim = submesh.dimension
             terms = []
             if disc_D.rank == 1:
@@ -920,7 +927,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 for i, comp in enumerate(disc_D.components):
                     if not _is_zero(comp):
                         terms.append(
-                            pybamm.Vector(tile(normals[:, i] ** 2)) * (E_f @ comp)
+                            pybamm.Vector(tile(normals[:, i] ** 2)) * on_faces(comp)
                         )
             else:
                 rows = disc_D.components
@@ -933,7 +940,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                         weight = normals[:, i] * normals[:, j]
                         if np.any(weight) and not _is_zero(rows[i][j]):
                             terms.append(
-                                pybamm.Vector(tile(weight)) * (E_f @ rows[i][j])
+                                pybamm.Vector(tile(weight)) * on_faces(rows[i][j])
                             )
             if not terms:
                 raise pybamm.DiscretisationError("anisotropic coefficient is zero")
