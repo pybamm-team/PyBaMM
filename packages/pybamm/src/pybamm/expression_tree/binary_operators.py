@@ -1092,7 +1092,10 @@ class NotEqualHeaviside(_Heaviside):
 
 
 class Modulo(BinaryOperator):
-    """Calculates the remainder of an integer division."""
+    """
+    Calculates the remainder of a truncated division, ``fmod(left, right)``, which
+    takes the sign of ``left`` (unlike Python's ``%``, which takes that of ``right``).
+    """
 
     __slots__ = ()
 
@@ -1112,8 +1115,13 @@ class Modulo(BinaryOperator):
         # derivative if variable is in the right term (rare, check separately to avoid
         # unecessarily big tree)
         if any(variable == x for x in right.pre_order()):
-            diff += -pybamm.Floor(left / right) * right.diff(variable)
+            diff += -self._truncated_quotient(left, right) * right.diff(variable)
         return diff
+
+    @staticmethod
+    def _truncated_quotient(left: pybamm.Symbol, right: pybamm.Symbol):
+        """``trunc(left / right)``, the quotient that ``fmod`` leaves a remainder of."""
+        return (left - Modulo(left, right)) / right
 
     def _binary_jac(self, left_jac, right_jac):
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
@@ -1122,9 +1130,9 @@ class Modulo(BinaryOperator):
         if right.evaluates_to_constant_number():
             return left_jac
         elif left.evaluates_to_constant_number():
-            return -right_jac * pybamm.Floor(left / right)
+            return -right_jac * self._truncated_quotient(left, right)
         else:
-            return left_jac - right_jac * pybamm.Floor(left / right)
+            return left_jac - right_jac * self._truncated_quotient(left, right)
 
     def __str__(self):
         """See :meth:`pybamm.Symbol.__str__()`."""
@@ -1132,6 +1140,15 @@ class Modulo(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
+        # fmod, as in the CasADi and Rust conversions the solvers use
+        return np.fmod(left, right)
+
+    def _binary_new_copy(self, left: ChildSymbol, right: ChildSymbol):
+        """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
+        return left % right
+
+    def _sympy_operator(self, left, right):
+        """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left % right
 
     def _to_rust(

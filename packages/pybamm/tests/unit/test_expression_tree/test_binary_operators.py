@@ -2,6 +2,7 @@
 # Tests for the Binary Operator classes
 #
 
+import casadi
 import numpy as np
 import pytest
 import sympy
@@ -368,6 +369,40 @@ class TestBinaryOperators:
         assert mod.evaluate(y=np.array([4.3]))[0, 0] == pytest.approx(1.3)
         assert mod.evaluate(y=np.array([2.2]))[0, 0] == pytest.approx(2.2)
         assert str(mod) == "y[0:1] mod 3.0"
+
+    @pytest.mark.parametrize(
+        ("left", "right"), [(-1.0, 3.0), (-4.3, 3.0), (4.3, -3.0), (-4.3, -3.0)]
+    )
+    def test_modulo_negative_operands_match_across_backends(self, left, right):
+        a = pybamm.StateVector(slice(0, 1))
+        b = pybamm.StateVector(slice(1, 2))
+        mod = pybamm.Modulo(a, b)
+        y_value = np.array([[left], [right]])
+        expected = np.fmod(left, right)
+
+        np.testing.assert_allclose(mod.evaluate(y=y_value), expected, rtol=1e-14)
+        np.testing.assert_allclose(
+            pybamm.EvaluatorPython(mod)(0, y_value), expected, rtol=1e-14
+        )
+        t_casadi = casadi.MX.sym("t")
+        y_casadi = casadi.MX.sym("y", 2)
+        casadi_function = casadi.Function(
+            "f", [t_casadi, y_casadi], [mod.to_casadi(t_casadi, y_casadi)]
+        )
+        np.testing.assert_allclose(
+            casadi_function(0, y_value).full(), expected, rtol=1e-14
+        )
+        # Folding constants must give what the solver computes from states
+        folded = pybamm.Scalar(left) % pybamm.Scalar(right)
+        np.testing.assert_allclose(folded.evaluate(), expected, rtol=1e-14)
+
+        # d fmod(a, b) / db = -trunc(a / b)
+        quotient = np.trunc(left / right)
+        np.testing.assert_allclose(
+            mod.diff(b).evaluate(y=y_value), -quotient, rtol=1e-14
+        )
+        jacobian = mod.jac(pybamm.StateVector(slice(0, 2))).evaluate(y=y_value)
+        np.testing.assert_allclose(jacobian.toarray(), [[1.0, -quotient]], rtol=1e-14)
 
     def test_modulo_t_discon(self):
         # Only the resets over t_eval and one beyond each end, however far from t = 0
