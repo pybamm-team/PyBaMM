@@ -633,14 +633,10 @@ class TestRoundtripNestedStructures:
         Q_Li = pv.evaluate(param.Q_Li_particles_init)
         inputs = {"Q_Li": Q_Li, "Q_n": Q_n, "Q_p": Q_p}
 
-        sol_orig = pybamm.lithium_ion.ElectrodeSOHSolver(
-            pv, direction=None, param=param
-        ).solve(inputs)
+        sol_orig = pybamm.lithium_ion.ElectrodeSOHSolver(pv, param=param).solve(inputs)
 
         pv2 = _roundtrip(pv)
-        sol_rt = pybamm.lithium_ion.ElectrodeSOHSolver(
-            pv2, direction=None, param=param
-        ).solve(inputs)
+        sol_rt = pybamm.lithium_ion.ElectrodeSOHSolver(pv2, param=param).solve(inputs)
 
         for key in sol_orig:
             np.testing.assert_array_equal(

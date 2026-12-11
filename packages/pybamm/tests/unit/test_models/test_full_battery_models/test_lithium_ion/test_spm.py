@@ -122,6 +122,51 @@ class TestSPM(BaseUnitTestLithiumIon):
         self.model = pybamm.lithium_ion.Basic3DThermalSPM
         self.check_well_posedness(options)
 
+    @staticmethod
+    def _pouch_3d_simulation(**kwargs):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            {"cell geometry": "pouch", "dimensionality": 3}
+        )
+        parameter_values = pybamm.ParameterValues("Marquis2019")
+        parameter_values.update(
+            {
+                f"{face} face heat transfer coefficient [W.m-2.K-1]": 10
+                for face in ["Left", "Right", "Front", "Back", "Bottom", "Top"]
+            }
+        )
+        return pybamm.Simulation(model, parameter_values=parameter_values, **kwargs)
+
+    def test_basic_spm_with_3d_thermal_pouch_none_cell_counts(self):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            {"cell geometry": "pouch", "dimensionality": 3}
+        )
+        sim = self._pouch_3d_simulation(
+            var_pts=model.default_var_pts | {"x": None, "y": None, "z": None}
+        )
+        with pytest.raises(pybamm.GeometryError, match=r"ScikitFemGenerator3D"):
+            sim.build()
+
+    @pytest.mark.parametrize("override", ["submesh", "method"])
+    def test_basic_spm_with_3d_thermal_pouch_mismatched_cell(self, override):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            {"cell geometry": "pouch", "dimensionality": 3}
+        )
+        if override == "submesh":
+            kwargs = {
+                "submesh_types": model.default_submesh_types
+                | {"cell": pybamm.ScikitFemGenerator3D("pouch", h="0.1")}
+            }
+        else:
+            kwargs = {
+                "spatial_methods": model.default_spatial_methods
+                | {"cell": pybamm.ScikitFiniteElement3D()}
+            }
+        sim = self._pouch_3d_simulation(**kwargs)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Set submesh_types and spatial_methods"
+        ):
+            sim.build()
+
     def test_basic_spm_with_3d_thermal_incompatible_options(self):
         options = {"cell geometry": "cylindrical", "dimensionality": 2}
         self.model = pybamm.lithium_ion.Basic3DThermalSPM
