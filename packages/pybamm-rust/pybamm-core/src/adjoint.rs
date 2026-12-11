@@ -217,7 +217,7 @@ fn inert_instructions(ir: &TypedIr) -> Vec<bool> {
 }
 
 /// The state ranges `ir`'s `LoadStateVector`s read, ascending with overlaps merged.
-fn merged_state_reads(ir: &TypedIr) -> Vec<Range<usize>> {
+pub fn merged_state_reads(ir: &TypedIr) -> Vec<Range<usize>> {
     let mut reads: Vec<Range<usize>> = ir
         .instructions()
         .iter()
