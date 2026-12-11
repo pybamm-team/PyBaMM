@@ -484,13 +484,15 @@ impl TypedIr {
     ///
     /// On a graph [`validate`] refuses; check caller-built graphs with it first.
     pub fn from_dag(dag: DagRef<'_>) -> Self {
-        Self::privatise_then(dag, IRBuilder::build)
+        Self::privatise_then(dag, |arena, root| {
+            IRBuilder::build(arena, root, Origins::Skip).0
+        })
     }
 
     /// [`from_dag`](Self::from_dag) without branch privatisation.
     #[cfg(test)]
     pub(crate) fn from_dag_raw(dag: DagRef<'_>) -> Self {
-        IRBuilder::build(dag.arena(), dag.root())
+        IRBuilder::build(dag.arena(), dag.root(), Origins::Skip).0
     }
 
     /// Run [`privatise_conditionals`] on `dag`, then lower the result with `build`.
@@ -568,7 +570,10 @@ impl TypedIr {
 
     /// Compile with a primal/tangent split, so only the tangent section reruns per colour.
     pub(crate) fn from_dag_split_eval(dag: DagRef<'_>) -> (Self, SplitEvalInfo) {
-        Self::privatise_then(dag, IRBuilder::build_split_eval)
+        Self::privatise_then(dag, |arena, root| {
+            let (ir, split, _) = IRBuilder::build_split_eval(arena, root, Origins::Skip);
+            (ir, split)
+        })
     }
 
     /// Compile with a no-reuse (SSA) slot layout, so the scratch is the reverse-AD value tape.
@@ -583,17 +588,17 @@ impl TypedIr {
         let lowered = privatised.as_ref().map_or(dag, Dag::as_ref);
         let (arena, root) = (lowered.arena(), lowered.root());
         let (ir, split, origins) = if split {
-            let (ir, info, origins) = IRBuilder::build_split_eval_traced(arena, root);
+            let (ir, info, origins) = IRBuilder::build_split_eval(arena, root, Origins::Record);
             (ir, Some(info), origins)
         } else {
-            let (ir, origins) = IRBuilder::build_traced(arena, root);
+            let (ir, origins) = IRBuilder::build(arena, root, Origins::Record);
             (ir, None, origins)
         };
         TracedIr {
             ir,
             split,
             // Privatising renumbers the graph, so its ids would name the wrong nodes.
-            origins: privatised.is_none().then_some(origins),
+            origins: origins.filter(|_| privatised.is_none()),
         }
     }
 }
@@ -609,6 +614,13 @@ pub(crate) struct TracedIr {
     pub(crate) origins: Option<Vec<NodeId>>,
 }
 
+/// Whether lowering records the node behind each instruction, which only inspection reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origins {
+    Skip,
+    Record,
+}
+
 /// Builder for constructing `TypedIr` from an expression DAG.
 struct IRBuilder {
     instructions: Vec<Instruction>,
@@ -617,13 +629,13 @@ struct IRBuilder {
     slots: Vec<Slot>,
     /// The pool entry of each `SparseMatrix` node, shared by every product that reads it.
     csr_of_matrix: NodeMap<CsrIdx>,
-    /// The node behind each instruction, in step with `instructions`.
-    origins: Vec<NodeId>,
+    /// The node behind each instruction, in step with `instructions`, when recorded.
+    origins: Option<Vec<NodeId>>,
 }
 
 impl IRBuilder {
     /// A builder over the `(offset, len)` windows slot assignment produced.
-    fn new(slots: Vec<(usize, usize)>, n_nodes: usize) -> Self {
+    fn new(slots: Vec<(usize, usize)>, n_nodes: usize, origins: Origins) -> Self {
         let arena_len = slots.len();
         Self {
             instructions: Vec::with_capacity(n_nodes),
@@ -633,39 +645,36 @@ impl IRBuilder {
                 .map(|(offset, len)| Slot::from_usize(offset, len))
                 .collect(),
             csr_of_matrix: NodeMap::new(arena_len),
-            origins: Vec::with_capacity(n_nodes),
+            origins: (origins == Origins::Record).then(|| Vec::with_capacity(n_nodes)),
         }
     }
 
-    /// Lower the DAG at `root` into one tape whose slots are recycled after their last use.
-    fn build(arena: &Arena, root: NodeId) -> TypedIr {
-        Self::build_traced(arena, root).0
-    }
-
-    /// [`Self::build`], with the node behind each instruction.
-    fn build_traced(arena: &Arena, root: NodeId) -> (TypedIr, Vec<NodeId>) {
-        Self::build_scheduled(arena, root, |sizes, order| {
+    /// Lower the DAG at `root` into one tape whose slots are recycled after their last use,
+    /// with the node behind each instruction if `origins` records them.
+    fn build(arena: &Arena, root: NodeId, origins: Origins) -> (TypedIr, Option<Vec<NodeId>>) {
+        Self::build_scheduled(arena, root, origins, |sizes, order| {
             assign_slots(arena, sizes, order, &[root])
         })
     }
 
     /// Like [`Self::build`] but never recycles a slot (see [`assign_slots_pinned`]).
     fn build_pinned(arena: &Arena, root: NodeId) -> TypedIr {
-        Self::build_scheduled(arena, root, assign_slots_pinned).0
+        Self::build_scheduled(arena, root, Origins::Skip, assign_slots_pinned).0
     }
 
     /// Lower in one region schedule, with slots from `assign(sizes, order)`.
     fn build_scheduled(
         arena: &Arena,
         root: NodeId,
+        origins: Origins,
         assign: impl FnOnce(&[usize], &[NodeId]) -> (Vec<(usize, usize)>, usize),
-    ) -> (TypedIr, Vec<NodeId>) {
+    ) -> (TypedIr, Option<Vec<NodeId>>) {
         let base_order = arena.topological_order(root);
         let schedule = schedule_regions(arena, &base_order);
         let sizes = infer_sizes(arena, &schedule.order);
         let (slots, buffer_size) = assign(&sizes, &schedule.order);
 
-        let mut builder = Self::new(slots, schedule.order.len());
+        let mut builder = Self::new(slots, schedule.order.len(), origins);
         builder.emit_scheduled(arena, &schedule.order, &schedule.groups);
         builder.assert_block_slots_private(buffer_size);
         builder.finish(root, buffer_size)
@@ -675,17 +684,13 @@ impl IRBuilder {
     ///
     /// Nodes that read no seed form the primal section. Its slots sit below
     /// [`SplitEvalInfo::primal_buffer_size`], where the tangent section never writes, so one
-    /// primal pass serves any number of tangent sweeps.
-    fn build_split_eval(arena: &Arena, root: NodeId) -> (TypedIr, SplitEvalInfo) {
-        let (ir, split, _) = Self::build_split_eval_traced(arena, root);
-        (ir, split)
-    }
-
-    /// [`Self::build_split_eval`], with the node behind each instruction.
-    fn build_split_eval_traced(
+    /// primal pass serves any number of tangent sweeps. With it comes the node behind each
+    /// instruction if `origins` records them.
+    fn build_split_eval(
         arena: &Arena,
         root: NodeId,
-    ) -> (TypedIr, SplitEvalInfo, Vec<NodeId>) {
+        origins: Origins,
+    ) -> (TypedIr, SplitEvalInfo, Option<Vec<NodeId>>) {
         let eval_order = arena.topological_order(root);
         let sizes = infer_sizes(arena, &eval_order);
         let is_tangent = classify_tangent_nodes(arena, &eval_order);
@@ -735,7 +740,7 @@ impl IRBuilder {
             slots[nid.index()] = tangent_slots[nid.index()];
         }
 
-        let mut builder = Self::new(slots, partitioned_order.len());
+        let mut builder = Self::new(slots, partitioned_order.len(), origins);
         builder.emit_scheduled(arena, &primal_schedule.order, &primal_schedule.groups);
         let primal_end = builder.instructions.len();
         builder.emit_scheduled(arena, &tangent_schedule.order, &tangent_schedule.groups);
@@ -749,8 +754,9 @@ impl IRBuilder {
         (ir, split, origins)
     }
 
-    /// The finished tape, whose result is `root`'s slot, and the node behind each instruction.
-    fn finish(self, root: NodeId, buffer_size: usize) -> (TypedIr, Vec<NodeId>) {
+    /// The finished tape, whose result is `root`'s slot, and the node behind each instruction
+    /// if recorded.
+    fn finish(self, root: NodeId, buffer_size: usize) -> (TypedIr, Option<Vec<NodeId>>) {
         let estimated_element_count = self
             .instructions
             .iter()
@@ -812,7 +818,7 @@ impl IRBuilder {
             blocks_idx.index() + group.branch_lens.len(),
             BlockSpan::new(0, 0),
         );
-        self.origins.push(group.cond);
+        self.record_origin(group.cond);
         self.instructions.push(Instruction::Dispatch {
             selector: selector_slot,
             blocks_idx,
@@ -1239,8 +1245,15 @@ impl IRBuilder {
             },
         };
 
-        self.origins.push(node_id);
+        self.record_origin(node_id);
         self.instructions.push(instr);
+    }
+
+    /// Record `node` as behind the next instruction, if recording.
+    fn record_origin(&mut self, node: NodeId) {
+        if let Some(origins) = &mut self.origins {
+            origins.push(node);
+        }
     }
 
     fn emit_binary(
@@ -1302,7 +1315,7 @@ impl IRBuilder {
         Self {
             instructions,
             consts,
-            ..Self::new(Vec::new(), 0)
+            ..Self::new(Vec::new(), 0, Origins::Skip)
         }
     }
 
@@ -1327,7 +1340,7 @@ impl IRBuilder {
         Self {
             instructions,
             consts,
-            ..Self::new(Vec::new(), 0)
+            ..Self::new(Vec::new(), 0, Origins::Skip)
         }
     }
 }
@@ -2135,6 +2148,28 @@ mod tests {
 
         assert_eq!(ir.output_len(), 3);
         assert_eq!(ir.instructions().len(), 3); // Scalar, StateVector, Mul
+    }
+
+    #[test]
+    fn only_a_recording_build_records_the_node_behind_each_instruction() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 3 });
+        let two = arena.alloc(Node::Scalar(2.0));
+        let expr = arena.alloc(Node::Mul(two, y));
+        let tangent = tangent_wrt(&mut arena, expr, Wrt::States);
+
+        let (ir, origins) = IRBuilder::build(&arena, expr, Origins::Record);
+        let origins = origins.expect("recorded");
+        assert_eq!(origins.len(), ir.instructions().len());
+        assert_eq!(origins.last(), Some(&expr));
+        let (ir, _, origins) = IRBuilder::build_split_eval(&arena, tangent, Origins::Record);
+        assert_eq!(origins.map(|o| o.len()), Some(ir.instructions().len()));
+
+        assert_eq!(IRBuilder::build(&arena, expr, Origins::Skip).1, None);
+        assert_eq!(
+            IRBuilder::build_split_eval(&arena, tangent, Origins::Skip).2,
+            None
+        );
     }
 
     #[test]
