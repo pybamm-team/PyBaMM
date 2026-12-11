@@ -178,16 +178,16 @@ def _graph_node(view: GraphView, node: GraphNode, folded: Mapping[int, str]) -> 
         attrs["detail"] = node.detail
     if node.names:
         attrs["names"] = "\n".join(node.names)
-    for index, child in enumerate(node.children):
-        if child in folded:
-            attrs[f"operand {index}"] = folded[child]
+    constants, others = node.split_operands(folded)
+    for position, text in constants.items():
+        attrs[f"operand {position}"] = text
     attrs |= _value_attrs(node)
     return _node(
         node.id,
         view.label(node),
         view.namespaces[node.id],
         attrs,
-        [child for child in node.children if child not in folded],
+        others,
         node.category,
     )
 
@@ -214,7 +214,7 @@ def _tape_node(tape: TapeView, instruction: TapeInstruction) -> dict:
         instruction.op,
         tape.namespace(instruction),
         attrs,
-        list(instruction.deps),
+        list(enumerate(instruction.deps)),
         instruction.category,
     )
 
@@ -224,10 +224,10 @@ def _node(
     label: str,
     namespace: tuple[str, ...],
     attrs: Mapping[str, str],
-    sources: list[int],
+    sources: list[tuple[int, int]],
     category: str,
 ) -> dict:
-    """A Model Explorer node, its inputs in order."""
+    """A Model Explorer node, fed by each ``(input position, source)`` of ``sources``."""
     border, fill = CATEGORY_STYLES[category]
     return {
         "id": str(node_id),
@@ -240,7 +240,7 @@ def _node(
                 "sourceNodeOutputId": "0",
                 "targetNodeInputId": str(position),
             }
-            for position, source in enumerate(sources)
+            for position, source in sources
         ],
         "style": {"backgroundColor": fill, "borderColor": border},
     }

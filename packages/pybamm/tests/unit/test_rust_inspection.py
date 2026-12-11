@@ -57,6 +57,20 @@ def _reloaded(model, path):
     return pybamm.load_model(f"{path}.json")
 
 
+def _binary_nodes():
+    """``2 / y``, ``y / 2``, ``y * 2``, ``y - y`` and ``y == 2`` over one state, as graph
+    nodes."""
+    return [
+        GraphNode(0, "StateVector", "y[0:1]", 1, ()),
+        GraphNode(1, "Scalar", "2", 1, ()),
+        GraphNode(2, "Div", "", 1, (1, 0)),
+        GraphNode(3, "Div", "", 1, (0, 1)),
+        GraphNode(4, "Mul", "", 1, (0, 1)),
+        GraphNode(5, "Sub", "", 1, (0, 0)),
+        GraphNode(6, "Equality", "", 1, (0, 1)),
+    ]
+
+
 def _by_kind(view, values):
     return {row[1]: value for row, value in zip(view.nodes(), values, strict=True)}
 
@@ -434,6 +448,31 @@ class TestGraphView:
         assert names(loaded)
         assert names(loaded) == names(in_memory) - states
 
+    def test_dot_numbers_the_operands_of_an_ordered_node(self):
+        roots = {"2/y": 2, "y/2": 3, "y*2": 4, "y-y": 5, "y==2": 6}
+        view = GraphView(_binary_nodes(), roots)
+        source = view.to_dot()
+        labels = {
+            node_id: line
+            for node_id in (2, 3, 4)
+            for line in source.splitlines()
+            if line.lstrip().startswith(f'"node/{node_id}" [')
+        }
+        assert "0: 2" in labels[2]
+        assert "1: 2" in labels[3]
+        assert ">2<" in labels[4]
+        assert '"node/0" -> "node/2" [headlabel="1"];' in source
+        assert '"node/0" -> "node/3" [headlabel="0"];' in source
+        assert '"node/0" -> "node/4";' in source
+        assert '"node/0" -> "node/5" [headlabel="0,1"];' in source
+        assert '"node/0" -> "node/6";' in source
+
+    def test_a_collapsed_node_numbers_no_edge(self):
+        view = GraphView(_binary_nodes()[:4], {"2/y": 2, "y/2": 3})
+        source = view.to_dot(collapse_depth=0)
+        assert '"group/2|y"' in source
+        assert "headlabel" not in source
+
     def test_render_needs_graphviz(self, spm_views, monkeypatch, tmp_path):
         monkeypatch.setattr(shutil, "which", lambda name: None)
         with pytest.raises(FileNotFoundError, match="Graphviz"):
@@ -441,6 +480,12 @@ class TestGraphView:
 
 
 class TestGraphNode:
+    def test_split_operands_keeps_each_operand_position(self):
+        node = GraphNode(4, "Concat", "", 3, (1, 0, 1, 2))
+        constants, others = node.split_operands({1: "zeros[1]"})
+        assert constants == {0: "zeros[1]", 2: "zeros[1]"}
+        assert others == [(1, 0), (3, 2)]
+
     @pytest.mark.parametrize("values", [None, np.empty(0)], ids=["none", "empty"])
     def test_a_node_without_values_has_no_value_summary(self, values):
         node = GraphNode(
@@ -550,6 +595,28 @@ class TestModelExplorer:
             for graph_id, data in json.loads(path.read_text()).items():
                 ids = {node["id"] for node in graphs[graph_id]}
                 assert set(data["results"]) <= ids
+
+    def test_edges_keep_their_operand_positions(self, tmp_path):
+        view = GraphView(_binary_nodes(), {"2/y": 2, "y/2": 3})
+        graph_path, _ = write_model_explorer({"divisions": view}, tmp_path)
+        (graph,) = json.loads(graph_path.read_text())["graphs"]
+        nodes = {node["id"]: node for node in graph["nodes"]}
+
+        def operands(node_id):
+            node = nodes[node_id]
+            folded = {
+                attr["key"]: attr["value"]
+                for attr in node["attrs"]
+                if attr["key"].startswith("operand")
+            }
+            edges = {
+                edge["targetNodeInputId"]: edge["sourceNodeId"]
+                for edge in node["incomingEdges"]
+            }
+            return folded, edges
+
+        assert operands("2") == ({"operand 0": "2"}, {"1": "0"})
+        assert operands("3") == ({"operand 1": "2"}, {"0": "0"})
 
     def test_show_opens_on_the_first_view(self, spm_views, monkeypatch, tmp_path):
         launched = {}
