@@ -2,6 +2,9 @@
 //!
 //! Bindings own the boundary checks, so core code can assume valid lengths and
 //! indices; classes carry `module = "pybamm.rust"` so pickle can import them.
+//!
+//! The module supports free-threaded Python: every class is frozen, and the state a call
+//! mutates sits behind a lock that waits detached from the interpreter.
 
 use pyo3::prelude::*;
 
@@ -15,27 +18,30 @@ mod jacobian;
 mod model;
 #[cfg(feature = "diffsol")]
 mod rayon_pool;
+mod release;
 mod scratch_pool;
+#[cfg(feature = "diffsol")]
+mod signal_watch;
 #[cfg(feature = "diffsol")]
 mod solver;
 
-#[pymodule]
-#[pyo3(name = "_core")]
-fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<expr::ExprGraph>()?;
-    m.add_class::<expr::Expr>()?;
-    m.add_class::<compiled_function::CompiledFunction>()?;
-    m.add_class::<jacobian::CompiledJacobian>()?;
-    m.add_class::<model::CompiledModel>()?;
-
+/// The `pybamm.rust._core` extension module.
+#[pymodule(gil_used = false)]
+mod _core {
+    #[pymodule_export]
+    use crate::compiled_function::CompiledFunction;
+    #[pymodule_export]
+    use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
+    #[pymodule_export]
+    use crate::expr::{Expr, ExprGraph};
+    #[pymodule_export]
+    use crate::jacobian::CompiledJacobian;
+    #[pymodule_export]
+    use crate::model::CompiledModel;
     #[cfg(feature = "diffsol")]
-    {
-        m.add_class::<solver::PreparedSolver>()?;
-        m.add_class::<solver::SolverStatistics>()?;
-        m.add_class::<solver::SolveOutcome>()?;
-        m.add_function(wrap_pyfunction!(solver::default_solver_options, m)?)?;
-        m.add_function(wrap_pyfunction!(rayon_pool::pool_ids, m)?)?;
-    }
-
-    Ok(())
+    #[pymodule_export]
+    use crate::rayon_pool::pool_ids;
+    #[cfg(feature = "diffsol")]
+    #[pymodule_export]
+    use crate::solver::{PreparedSolver, SolveOutcome, SolverStatistics, default_solver_options};
 }
