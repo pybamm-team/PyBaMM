@@ -4,18 +4,13 @@ from .base_lithium_ion_model import BaseModel
 
 
 class Basic3DThermalSPM(BaseModel):
-    """Single Particle Model (SPM) model of a lithium-ion battery, from
-    :footcite:t:`Marquis2019`.
+    """Single Particle Model (SPM) of a lithium-ion battery, from
+    :footcite:t:`Marquis2019`, with temperature on a separate 3D cell domain.
 
-    This class differs from the :class:`pybamm.lithium_ion.SPM` model class in that it
-    shows the whole model in a single class. This comes at the cost of flexibility in
-    combining different physical effects, and in general the main SPM class should be
-    used instead.
-
-    The model is based on the SPM, but with a separate cell domain for the temperature
-    variable. This allows for a more detailed treatment of the thermal effects in the
-    cell, as the temperature can vary independently of the other variables in the
-    model.
+    The whole model is written in one class; use :class:`pybamm.lithium_ion.SPM`
+    for general use. With the default :class:`pybamm.ScikitFiniteElement3D` method,
+    the cooling condition averages ``T`` and the ambient temperature over each face;
+    use :class:`pybamm.FiniteVolumeUnstructured` to resolve them across the face.
 
     Parameters
     ----------
@@ -293,8 +288,9 @@ class Basic3DThermalSPM(BaseModel):
             # Evaluate T and lambda_eff at the boundary
             T_boundary = pybamm.boundary_value(T, face)
             lambda_eff_boundary = pybamm.boundary_value(self.param.lambda_eff(T), face)
-            # T_amb is already evaluated at the boundary coordinates
-            q_face = -h_coeff * (T_boundary - T_amb)
+            # T_amb varies over the cell; take it on the face to match T_boundary
+            T_amb_boundary = pybamm.boundary_value(T_amb, face)
+            q_face = -h_coeff * (T_boundary - T_amb_boundary)
             self.boundary_conditions[T][face] = (
                 q_face / lambda_eff_boundary,
                 "Neumann",

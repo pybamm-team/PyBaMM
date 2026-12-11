@@ -2801,7 +2801,9 @@ class TestIDAKLUSolver:
         restored = pickle.loads(pickle.dumps(rust_model))
         assert restored.upsampling_len == 1
         # Past the graph, the rebuild arguments name the same roots, upsampling's included
-        assert restored.__reduce__()[1][1:] == rust_model.__reduce__()[1][1:]
+        np.testing.assert_equal(
+            restored.__reduce__()[1][1:], rust_model.__reduce__()[1][1:]
+        )
 
     def test_simulation_period(self):
         model = pybamm.lithium_ion.DFN()
