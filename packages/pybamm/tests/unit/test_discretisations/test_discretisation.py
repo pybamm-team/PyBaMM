@@ -1112,6 +1112,12 @@ class TestDiscretise:
         conc = disc.concatenate(a, b, c)
         assert isinstance(conc, pybamm.NumpyConcatenation)
 
+    def test_numpy_concatenation_without_a_domain(self):
+        a, b = pybamm.InputParameter("a"), pybamm.InputParameter("b")
+        conc = pybamm.numpy_concatenation(a, 2 * b)
+        disc = get_discretisation_for_testing()
+        assert disc.process_symbol(conc) == conc
+
     def test_concatenation_of_scalars(self):
         whole_cell = ["negative electrode", "separator", "positive electrode"]
         a = pybamm.PrimaryBroadcast(5, ["negative electrode"])

@@ -39,6 +39,25 @@ class RegulariseSqrtAndPower:
         self.scales = scales
         self.symbol_to_name = {symbol: name for name, symbol in inputs.items()}
 
+    # Both travel in children: the input symbols, then each (symbol, scale) pair.
+    _serialise_derived_params = frozenset({"scales", "inputs"})
+
+    def to_json(self):
+        pairs = [item for pair in self.scales.items() for item in pair]
+        return {
+            "input_names": list(self.symbol_to_name.values()),
+            "children": [*self.symbol_to_name, *pairs],
+        }
+
+    @classmethod
+    def _from_json(cls, snippet):
+        names = snippet["input_names"]
+        children = snippet["children"]
+        inputs = dict(zip(names, children[: len(names)], strict=True))
+        pairs = children[len(names) :]
+        scales = dict(zip(pairs[::2], pairs[1::2], strict=True))
+        return cls(scales, inputs)
+
     def __call__(
         self,
         symbol: pybamm.Symbol,

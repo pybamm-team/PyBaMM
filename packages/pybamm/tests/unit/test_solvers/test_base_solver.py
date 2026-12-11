@@ -9,10 +9,13 @@ import re
 import casadi
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.models.base_model import ModelSolutionObservability
+from tests import assert_sub_solutions_meet
 
 
 class TestBaseSolver:
@@ -866,6 +869,70 @@ class TestBaseSolver:
         np.testing.assert_array_equal(stacked.full(), expected.full())
         assert pybamm.solvers.base_solver.stack_inputs({}).shape == (0, 1)
 
+    @pytest.mark.parametrize("convert_to_format", ["rust", "casadi"])
+    def test_shared_time_switches_set_up_as_a_full_traversal_does(
+        self, monkeypatch, convert_to_format
+    ):
+        full_pre_order = pybamm.Symbol.pre_order
+
+        def solve(every_occurrence):
+            model = pybamm.BaseModel()
+            u = pybamm.Variable("u")
+            # Each switch recurs: an input-set step, a fixed step and a period
+            step = pybamm.t > pybamm.InputParameter("t_switch")
+            fixed = pybamm.t > 0.5
+            wave = pybamm.t % pybamm.InputParameter("period")
+            model.rhs = {u: -u * (1 + step + fixed + wave) + step * fixed + wave}
+            model.initial_conditions = {u: 1}
+            model.variables = {"u": u}
+            model.convert_to_format = convert_to_format
+            pybamm.Discretisation().process_model(model)
+            with monkeypatch.context() as patch:
+                if every_occurrence:
+                    patch.setattr(
+                        pybamm.Symbol,
+                        "pre_order",
+                        lambda self, unique=False: full_pre_order(self),
+                    )
+                solution = pybamm.IDAKLUSolver().solve(
+                    model, [0, 3], inputs={"t_switch": 1.0, "period": 0.7}
+                )
+            return model, solution
+
+        (model, solution), (full, full_solution) = solve(False), solve(True)
+        # The full traversal meets the period more than once, to the same effect
+        assert len(model.discontinuity_periods_eval) == 1
+        assert len(full.discontinuity_periods_eval) > 1
+        assert len(model.t_discon_constant_symbols) == 1
+        assert len(full.t_discon_constant_symbols) > 1
+        assert [(e.name, e.expression) for e in model.events] == [
+            (e.name, e.expression) for e in full.events
+        ]
+        assert len(solution.sub_solutions) == len(full_solution.sub_solutions)
+        np.testing.assert_array_equal(solution.t, full_solution.t)
+        np.testing.assert_array_equal(solution.y, full_solution.y)
+
+    @pytest.mark.parametrize(
+        ("inputs", "expected"),
+        [
+            ({"a": 2.0, "b": np.float64(-1.0), "c": 4}, [2.0, -1.0, 4.0]),
+            (
+                {"a": np.array([[1.0, 2.0], [3.0, 4.0]]), "b": np.eye(2)},
+                [1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 1.0],
+            ),
+            (
+                {"a": 2.0, "b": np.array([4.0, 5.0]), "c": casadi.DM([6.0, 7.0])},
+                [2.0, 4.0, 5.0, 6.0, 7.0],
+            ),
+            ({}, []),
+        ],
+        ids=["scalars", "one-shape", "mixed-shapes", "empty"],
+    )
+    def test_flatten_inputs_concatenates_in_key_order(self, inputs, expected):
+        flat = pybamm.solvers.base_solver.flatten_inputs(inputs)
+        assert flat.dtype == np.float64
+        np.testing.assert_array_equal(flat, expected)
+
     def test_rhs_jacobian_only_for_solvers_that_use_it(self):
         model = pybamm.lithium_ion.SPM()
         sim = pybamm.Simulation(model)
@@ -920,6 +987,20 @@ def _switched_decay(algebraic=False):
         model.algebraic = {z: z - 2 * y - k * switch}
         model.initial_conditions[z] = 2.0
         model.variables["z"] = z
+    return model
+
+
+def _event_jump(jump):
+    """y' = -y and z = jump(t, x), with a DISCONTINUITY event at x."""
+    model = pybamm.BaseModel()
+    y = pybamm.Variable("y")
+    z = pybamm.Variable("z")
+    x = pybamm.InputParameter("x")
+    model.rhs = {y: -y}
+    model.algebraic = {z: z - jump(pybamm.t, x)}
+    model.initial_conditions = {y: 1.0, z: 0.0}
+    model.variables = {"z": z}
+    model.events = [pybamm.Event("jump", x, pybamm.EventType.DISCONTINUITY)]
     return model
 
 
@@ -1119,7 +1200,8 @@ class TestBaseSolverSensitivityRestarts:
         )
 
         before, after = solution.sub_solutions
-        assert before.t[-1] < t_switch < after.t[0]
+        np.testing.assert_array_equal(before.t[-1], t_switch)
+        np.testing.assert_array_equal(after.t[0], np.nextafter(t_switch, np.inf))
         t = solution.t
         # Starting from y(-1) = 1 shifts the solution from y(0) = 1 by one
         exact, dexact_dk = _switched_decay_solution(t + 1, inputs["k"], t_switch + 1)
@@ -1134,7 +1216,7 @@ class TestBaseSolverSensitivityRestarts:
         ids=["below", "at", "above"],
     )
     def test_input_dependent_discontinuity_next_to_t_eval_point(self, t_point):
-        # A t_eval point within one float of the switch is replaced, not repeated
+        # A t_eval point next to the switch is kept or replaced, never repeated
         model = _switched_decay()
         inputs = {"k": 0.5, "t_switch": 1.0}
         solver = self._solver()
@@ -1148,7 +1230,78 @@ class TestBaseSolverSensitivityRestarts:
 
         assert np.all(np.diff(t_eval) > 0)
         assert start_indices[1] == end_indices[0]
-        assert t_eval[end_indices[0] - 1] < 1.0 < t_eval[start_indices[1]]
+        np.testing.assert_array_equal(t_eval[end_indices[0] - 1], 1.0)
+        np.testing.assert_array_equal(
+            t_eval[start_indices[1]], np.nextafter(1.0, np.inf)
+        )
+
+    @pytest.mark.parametrize(
+        "switch, ends_at_switch",
+        [
+            (lambda t, x: t > x, True),
+            (lambda t, x: t <= x, True),
+            (lambda t, x: t < x, False),
+            (lambda t, x: t >= x, False),
+        ],
+        ids=["t > x", "t <= x", "t < x", "t >= x"],
+    )
+    def test_input_dependent_discontinuity_stops_and_restarts_one_float_apart(
+        self, switch, ends_at_switch
+    ):
+        # The switch time goes to the segment whose value the switch takes there
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = pybamm.InputParameter("x")
+        model.rhs = {y: -y + switch(pybamm.t, x)}
+        model.initial_conditions = {y: 1.0}
+        inputs = {"x": 0.1 + 0.2}
+        solver = self._solver()
+        solver.set_up(model, [inputs])
+
+        start_indices, end_indices, t_eval = (
+            solver._get_discontinuity_start_end_indices(
+                model, model.y0_list[0], inputs, np.array([0.0, 1.0])
+            )
+        )
+
+        stop = t_eval[end_indices[0] - 1]
+        restart = t_eval[start_indices[1]]
+        np.testing.assert_array_equal(restart, np.nextafter(stop, np.inf))
+        np.testing.assert_array_equal(stop if ends_at_switch else restart, inputs["x"])
+
+    @pytest.mark.parametrize(
+        "jump", [lambda t, x: (t - x) > 0, lambda t, x: (t - x) >= 0], ids=[">", ">="]
+    )
+    def test_discontinuity_event_restarts_either_side_of_its_time(self, jump):
+        # An event does not say which side its time is on, so z is right at both
+        model = _event_jump(jump)
+        inputs = {"x": 0.1 + 0.2}
+
+        solution = self._solver().solve(model, [0, 1], inputs=inputs)
+
+        assert len(model.discontinuity_events_eval) == 1
+        floats = [np.nextafter(inputs["x"], -np.inf), inputs["x"]]
+        floats.append(np.nextafter(inputs["x"], np.inf))
+        np.testing.assert_array_equal(
+            [sub.t[-1] for sub in solution.sub_solutions[:-1]], floats[:1]
+        )
+        np.testing.assert_array_equal(solution.sub_solutions[-1].t[:2], floats[1:])
+        t = solution.t
+        np.testing.assert_array_equal(solution["z"](t), jump(t, inputs["x"]))
+
+    def test_discontinuity_event_ends_a_segment_without_restarts_inside_it(self):
+        # CasadiSolver cannot restart inside a segment, and fails on a jump in z there
+        inputs = {"x": 0.1 + 0.2}
+        solution = pybamm.CasadiSolver().solve(
+            _event_jump(lambda t, x: (t - x) > 0), [0, 1], inputs=inputs
+        )
+
+        np.testing.assert_array_equal(
+            [sub.t[-1] for sub in solution.sub_solutions[:-1]], [inputs["x"]]
+        )
+        assert_sub_solutions_meet(solution)
+        t = solution.t
+        np.testing.assert_allclose(solution["z"](t), t > inputs["x"], atol=1e-8)
 
     def test_input_dependent_discontinuity_within_one_float_of_t_eval_end(self):
         # There is no time to restart in, so the switch is integrated across
@@ -1170,9 +1323,9 @@ class TestBaseSolverSensitivityRestarts:
             solution["y"].sensitivities["k"].ravel(), dexact_dk, rtol=1e-6, atol=1e-8
         )
 
-    def test_input_dependent_discontinuity_one_float_after_t_eval_start(self):
-        # There is no time to stop in before z jumps, so the solve starts after it
-        t_switch = np.nextafter(1.0, np.inf)
+    def test_input_dependent_discontinuity_at_t_eval_start(self):
+        # The solve starts at the switch and restarts at the float after it
+        t_switch = 1.0
         inputs = {"k": 0.5, "t_switch": t_switch}
         solution = self._solver().solve(
             _switched_decay(algebraic=True),
@@ -1183,19 +1336,118 @@ class TestBaseSolverSensitivityRestarts:
         )
 
         np.testing.assert_array_equal(
-            solution.t, [np.nextafter(t_switch, np.inf), 2.0, 3.0]
+            solution.t, [t_switch, np.nextafter(t_switch, np.inf), 2.0, 3.0]
         )
         t = solution.t
+        switched = t > t_switch
         exact, dexact_dk = _switched_decay_solution(t - 1.0, inputs["k"], 0.0)
         np.testing.assert_allclose(
-            solution["z"](t), 2 * exact + inputs["k"], rtol=1e-7, atol=1e-9
+            solution["z"](t), 2 * exact + inputs["k"] * switched, rtol=1e-7, atol=1e-9
         )
         np.testing.assert_allclose(
             solution["z"].sensitivities["k"].ravel(),
-            2 * dexact_dk + 1,
+            2 * dexact_dk + switched,
             rtol=1e-6,
             atol=1e-8,
         )
+
+    @pytest.mark.parametrize(
+        "solver, algebraic",
+        [
+            (pybamm.CasadiSolver, False),
+            (pybamm.ScipySolver, False),
+            (pybamm.CasadiSolver, True),
+        ],
+        ids=["casadi ode", "scipy ode", "casadi dae"],
+    )
+    def test_input_dependent_discontinuity_at_t_eval_start_without_restarts(
+        self, solver, algebraic
+    ):
+        # Only a jump in an algebraic state makes these solvers start after the switch
+        t_switch = 1.0
+        solution = solver(rtol=1e-8, atol=1e-10).solve(
+            _switched_decay(algebraic=algebraic),
+            [1.0, 3.0],
+            inputs={"k": 0.5, "t_switch": t_switch},
+        )
+
+        after = np.nextafter(t_switch, np.inf)
+        start = [after] if algebraic else [t_switch, after]
+        np.testing.assert_array_equal(solution.t[: len(start)], start)
+        t = solution.t
+        exact, _ = _switched_decay_solution(t - 1.0, 0.5, 0.0)
+        np.testing.assert_allclose(solution["y"](t), exact, rtol=1e-6, atol=1e-8)
+
+    def test_events_are_checked_at_a_switch_at_t_eval_start(self):
+        # The solve starts at the switch time, where this event is not positive
+        model = _switched_decay()
+        t_switch = pybamm.InputParameter("t_switch")
+        model.events = [pybamm.Event("at the switch", (pybamm.t - t_switch) ** 2)]
+
+        with pytest.raises(pybamm.SolverError, match="non-positive at initial"):
+            self._solver().solve(model, [1.0, 3.0], inputs={"k": 0.5, "t_switch": 1.0})
+
+    def test_step_starts_at_switch(self):
+        # The second step starts at the float after the first ends, the switch time
+        model = _switched_decay(algebraic=True)
+        t_switch = np.nextafter(1.0, np.inf)
+        inputs = {"k": 0.5, "t_switch": t_switch}
+        solver = self._solver()
+        solution = solver.step(None, model, 1.0, inputs=inputs)
+
+        solution = solver.step(solution, model, 1.0, inputs=inputs)
+
+        assert_sub_solutions_meet(solution)
+        np.testing.assert_array_equal(
+            solution.sub_solutions[-1].t[:2], [t_switch, np.nextafter(t_switch, np.inf)]
+        )
+        t = solution.t
+        exact, _ = _switched_decay_solution(t, inputs["k"], t_switch)
+        switched = t > t_switch
+        np.testing.assert_allclose(
+            solution["z"](t), 2 * exact + inputs["k"] * switched, rtol=1e-7, atol=1e-9
+        )
+
+    def test_one_float_pulse_has_its_value(self):
+        # t >= x and t > x at the same x make z = 1 only at x
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        x = pybamm.InputParameter("x")
+        model.rhs = {y: -y}
+        model.algebraic = {z: z - ((pybamm.t >= x) - (pybamm.t > x))}
+        model.initial_conditions = {y: 1.0, z: 0.0}
+        model.variables = {"z": z}
+        inputs = {"x": 0.1 + 0.2}
+
+        solution = self._solver().solve(model, [0, 1], inputs=inputs)
+
+        assert_sub_solutions_meet(solution)
+        pulse = solution.t == inputs["x"]
+        assert pulse.sum() == 1
+        np.testing.assert_array_equal(solution["z"](solution.t), pulse)
+
+    @pytest.mark.parametrize("t_start", [0.0, 1.0])
+    def test_less_than_switches_one_float_apart(self, t_start):
+        # t < x starts a segment at x, here one float after another switch or the start
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        first, second = pybamm.InputParameter("first"), pybamm.InputParameter("second")
+        model.rhs = {y: -y}
+        model.algebraic = {z: z - (pybamm.t < first) - (pybamm.t < second)}
+        model.initial_conditions = {y: 1.0, z: 2.0}
+        model.variables = {"z": z}
+        inputs = {"first": 1.0, "second": np.nextafter(1.0, np.inf)}
+
+        solution = self._solver().solve(model, [t_start, 3.0], inputs=inputs)
+
+        assert_sub_solutions_meet(solution)
+        t = solution.t
+        assert t[0] == t_start
+        assert np.isin(list(inputs.values()), t).all()
+        expected = (t < inputs["first"]).astype(float) + (t < inputs["second"])
+        np.testing.assert_array_equal(solution["z"](t), expected)
 
     @pytest.mark.parametrize("discontinuity", ["switch", "modulo"])
     def test_input_dependent_discontinuity_times_match_casadi(self, discontinuity):
@@ -1226,8 +1478,9 @@ class TestBaseSolverSensitivityRestarts:
             restarts = t_eval[start_indices[1:]]
             time_value = float(time_casadi(value))
             if discontinuity == "switch":
-                np.testing.assert_array_less(stops, time_value)
-                np.testing.assert_array_less(time_value, restarts)
+                # `t > time` keeps its old value at the switch time
+                np.testing.assert_array_equal(stops, time_value)
+                np.testing.assert_array_equal(restarts, np.nextafter(stops, np.inf))
             else:
                 drops = np.fmod(stops, time_value) - np.fmod(restarts, time_value)
                 assert np.all(drops > time_value / 2)
@@ -1267,9 +1520,20 @@ class TestBaseSolverSensitivityRestarts:
             model, [0, 3], inputs=inputs, calculate_sensitivities=["k"]
         )
 
-        before, after = solution.sub_solutions
-        assert before.t[-1] < 1.0 and after.t[0] > t_second
+        # Each segment ends at a switch and the next starts one float after it; one
+        # float apart, the second switch is the start, restarted at the float after
+        ends = [1.0, t_second][:floats_apart]
+        starts = [np.nextafter(t, np.inf) for t in ends]
+        subs = solution.sub_solutions
+        np.testing.assert_array_equal([sub.t[-1] for sub in subs[:-1]], ends)
+        np.testing.assert_array_equal([sub.t[0] for sub in subs[1:]], starts)
         t = solution.t
+        # Every float from the first switch to the one after the second
+        floats = [1.0]
+        while floats[-1] <= t_second:
+            floats.append(np.nextafter(floats[-1], np.inf))
+        start = np.searchsorted(t, 1.0)
+        np.testing.assert_array_equal(t[start : start + len(floats)], floats)
         exact, dexact_dk = _switched_decay_solution(t, inputs["k"], 1.0)
         np.testing.assert_allclose(
             solution["z"](t),
@@ -1344,8 +1608,9 @@ class TestBaseSolverSensitivityRestarts:
         step, _ = self._steps_after_event(c=2.0, t_switch=1.5)
 
         assert len(step.sub_solutions) == 2
-        after = np.searchsorted(step.t, 1.5)
-        assert step.t[after - 1] == pytest.approx(1.5) == step.t[after]
+        after = np.searchsorted(step.t, 1.5, side="right")
+        np.testing.assert_array_equal(step.t[after - 1], 1.5)
+        np.testing.assert_array_equal(step.t[after], np.nextafter(1.5, np.inf))
         sensitivities = step["y"].sensitivities["k"].ravel()
         np.testing.assert_allclose(
             sensitivities[after], sensitivities[after - 1], rtol=1e-8
@@ -1378,18 +1643,21 @@ class TestBaseSolverSensitivityRestarts:
                 atol=1e-9,
             )
 
-    def test_set_up_adds_discontinuity_events_once(self):
-        # Changing the sensitivities sets the solver up again on the same model
-        model = _switched_decay()
+    def test_set_up_leaves_events_and_splits_once_per_switch(self):
+        # Changing the sensitivities sets the solver up again on the same model,
+        # whose switch appears in both the rhs and the algebraic equations
+        model = _switched_decay(algebraic=True)
         solver = self._solver()
         for calculate_sensitivities in [False, True, ["k"], False]:
-            solver.solve(
+            solution = solver.solve(
                 model,
                 [0, 3],
                 inputs={"k": 0.5, "t_switch": 1.0},
                 calculate_sensitivities=calculate_sensitivities,
             )
-            assert len(model.events) == 1
+            assert model.events == []
+            assert len(model.discontinuity_events_eval) == 1
+            assert len(solution.sub_solutions) == 2
 
     def test_modulo_with_input_period(self):
         model = _modulo_ramp()
@@ -1493,7 +1761,7 @@ class TestBaseSolverSensitivityRestarts:
 
     def test_step_one_float_before_modulo_reset(self):
         # The first step ends two floats before the reset at t = 0.5, so the second
-        # starts one float before it, where fmod has not reset
+        # starts one float before it, where fmod has not reset, and restarts at it
         model = _modulo_algebraic()
         inputs = {"P": 0.1}
         reset = np.nextafter(0.5, np.inf)
@@ -1503,7 +1771,10 @@ class TestBaseSolverSensitivityRestarts:
 
         solution = solver.step(solution, model, 0.1, inputs=inputs)
 
-        assert solution.sub_solutions[-1].t[0] == reset
+        np.testing.assert_array_equal(
+            solution.sub_solutions[-1].t[:2], [np.nextafter(reset, -np.inf), reset]
+        )
+        assert_sub_solutions_meet(solution)
         t = solution.t
         np.testing.assert_allclose(
             solution["z"](t), np.fmod(t, 0.1), rtol=1e-5, atol=1e-5
@@ -1771,3 +2042,69 @@ class TestBaseSolverSensitivityRestarts:
                 )
 
         assert model.calculate_sensitivities == ["b"]
+
+
+_SWITCHES = {
+    "t > x": (lambda t, x: t > x, True),
+    "t <= x": (lambda t, x: t <= x, True),
+    "t < x": (lambda t, x: t < x, False),
+    "t >= x": (lambda t, x: t >= x, False),
+}
+
+
+class TestSegmentBoundaries:
+    """Wherever a solve is split, the next part starts at the float after."""
+
+    @settings(max_examples=10, deadline=None)
+    @given(x=st.floats(min_value=1e-3, max_value=1e6))
+    @pytest.mark.parametrize("kind", ["constant", "input"])
+    @pytest.mark.parametrize("form", list(_SWITCHES))
+    def test_a_switch_time_has_the_float_next_to_it(self, form, kind, x):
+        switch, ends_at_switch = _SWITCHES[form]
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        time = pybamm.Scalar(x) if kind == "constant" else pybamm.InputParameter("x")
+        model.rhs = {y: -y + switch(pybamm.t, time)}
+        model.algebraic = {z: z - switch(pybamm.t, time)}
+        model.initial_conditions = {y: 1.0, z: 0.0}
+        model.variables = {"y": y, "z": z}
+
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 2 * x], inputs={"x": x})
+
+        t = solution.t
+        (at,) = np.flatnonzero(t == x)
+        if ends_at_switch:
+            np.testing.assert_array_equal(t[at + 1], np.nextafter(x, np.inf))
+        else:
+            np.testing.assert_array_equal(t[at - 1], np.nextafter(x, -np.inf))
+        assert_sub_solutions_meet(solution)
+        np.testing.assert_array_equal(solution["z"](t), switch(t, x))
+
+    @settings(max_examples=10, deadline=None)
+    @given(period=st.floats(min_value=1e-3, max_value=1e6))
+    def test_modulo_resets_meet(self, period):
+        solution = pybamm.IDAKLUSolver().solve(
+            _modulo_ramp(),
+            [0, 3.5 * period],
+            # Scaled so that y stays of order one
+            inputs={"a": period**-2, "P": period},
+        )
+
+        assert len(solution.sub_solutions) == 4
+        assert_sub_solutions_meet(solution)
+
+    @settings(max_examples=10, deadline=None)
+    @given(
+        dt=st.lists(st.floats(min_value=1e-3, max_value=1e6), min_size=2, max_size=4)
+    )
+    def test_steps_meet(self, dt):
+        model = _switched_decay()
+        solver = pybamm.IDAKLUSolver()
+        inputs = {"k": 0.5, "t_switch": np.inf}
+        solution = None
+        for step_dt in dt:
+            solution = solver.step(solution, model, step_dt, inputs=inputs)
+
+        assert len(solution.sub_solutions) == len(dt)
+        assert_sub_solutions_meet(solution)
