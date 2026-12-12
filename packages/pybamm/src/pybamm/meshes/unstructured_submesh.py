@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import numpy as np
 import numpy.typing as npt
@@ -1032,15 +1032,15 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
         x_edges = np.linspace(lim_x["min"], lim_x["max"], nx + 1)
         z_edges = np.linspace(lim_z["min"], lim_z["max"], nz + 1)
-        located_tabs: list[dict[str, Any]] = []
+        located_tabs: list[_LocatedTab] = []
         if tabs:
             # tab ends become cell edges, so the mesh can have more cells than npts
             located_tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
             x_edges = _snap_edges(
-                x_edges, [t["ends"] for t in located_tabs if t["along"] == 0]
+                x_edges, [t.ends for t in located_tabs if t.along == 0]
             )
             z_edges = _snap_edges(
-                z_edges, [t["ends"] for t in located_tabs if t["along"] == 1]
+                z_edges, [t.ends for t in located_tabs if t.along == 1]
             )
 
         etype = self._element_type or ElementType.TRIANGLE
@@ -1858,11 +1858,22 @@ def _match_facets_to_boundary_faces(
     return np.array(sorted(matched), dtype=int)
 
 
+class _LocatedTab(NamedTuple):
+    """A tab as a segment of one side of the box."""
+
+    tag: str
+    normal: int
+    position: float
+    along: int
+    ends: npt.NDArray[np.float64]
+    tol: float
+
+
 def _locate_tabs(
     tabs: dict[str, dict[str, float]],
     spatial_vars: list[pybamm.SpatialVariable],
     edges: list[npt.NDArray[np.float64]],
-) -> list[dict[str, Any]]:
+) -> list[_LocatedTab]:
     """Return each tab as its name, the box side it sits on and its end points.
 
     Each tab is a segment of the box boundary centred on
@@ -1891,14 +1902,14 @@ def _locate_tabs(
             upper[along],
         )
         located.append(
-            {
-                "tag": f"{name} tab",
-                "normal": normal,
-                "position": (upper if on_upper[normal] else lower)[normal],
-                "along": along,
-                "ends": ends,
-                "tol": tol,
-            }
+            _LocatedTab(
+                tag=f"{name} tab",
+                normal=normal,
+                position=(upper if on_upper[normal] else lower)[normal],
+                along=along,
+                ends=ends,
+                tol=tol,
+            )
         )
     return located
 
@@ -1927,30 +1938,30 @@ def _snap_edges(
     return np.unique(np.concatenate([edges, inserted]))
 
 
-def _tag_tabs(submesh: UnstructuredSubMesh, tabs: list[dict[str, Any]]) -> None:
+def _tag_tabs(submesh: UnstructuredSubMesh, tabs: list[_LocatedTab]) -> None:
     """Move the boundary faces under each tab into a ``"<name> tab"`` bucket."""
     centroids = submesh.face_centroids
     for tab in tabs:
-        start, end = tab["ends"]
-        tol = tab["tol"]
+        start, end = tab.ends
+        tol = tab.tol
         for side, indices in list(submesh.boundary_faces.items()):
             c = centroids[indices]
             in_tab = (
-                (np.abs(c[:, tab["normal"]] - tab["position"]) < tol)
-                & (c[:, tab["along"]] > start)
-                & (c[:, tab["along"]] < end)
+                (np.abs(c[:, tab.normal] - tab.position) < tol)
+                & (c[:, tab.along] > start)
+                & (c[:, tab.along] < end)
             )
             if in_tab.any():
-                submesh.boundary_faces[tab["tag"]] = np.concatenate(
-                    [submesh.boundary_faces.get(tab["tag"], []), indices[in_tab]]
+                submesh.boundary_faces[tab.tag] = np.concatenate(
+                    [submesh.boundary_faces.get(tab.tag, []), indices[in_tab]]
                 ).astype(int)
                 if in_tab.all():
                     # an empty side would silently drop any BC given on it
                     del submesh.boundary_faces[side]
                 else:
                     submesh.boundary_faces[side] = indices[~in_tab]
-        if tab["tag"] not in submesh.boundary_faces:
-            raise pybamm.GeometryError(f"no boundary faces under the {tab['tag']}")
+        if tab.tag not in submesh.boundary_faces:
+            raise pybamm.GeometryError(f"no boundary faces under the {tab.tag}")
 
 
 # ======================================================================
