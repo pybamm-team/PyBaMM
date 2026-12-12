@@ -557,6 +557,18 @@ class TestQuickPlot:
         with pytest.raises(TypeError, match=r"QuickPlot requires at least 1"):
             pybamm.QuickPlot([])
 
+    def test_unsolved_simulation_failure(self):
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        with pytest.raises(ValueError, match=r"has not been solved yet"):
+            pybamm.QuickPlot(sim)
+        with pytest.raises(ValueError, match=r"has not been solved yet"):
+            pybamm.dynamic_plot(sim, show_plot=False)
+
+    def test_invalid_list_entry_failure(self):
+        sol = pybamm.Simulation(pybamm.lithium_ion.SPM()).solve([0, 100])
+        with pytest.raises(TypeError, match=r"not int"):
+            pybamm.QuickPlot([sol, 1])
+
     def test_extrapolation_time_clipping(self):
         # Guard: time extrapolation should clip to valid range (PR #4991)
         model = pybamm.lithium_ion.SPMe()
