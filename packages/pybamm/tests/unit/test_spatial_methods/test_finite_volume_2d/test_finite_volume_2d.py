@@ -1377,6 +1377,24 @@ class TestFiniteVolume2D:
         ):
             fin_vol.process_binary_operators(bin_op, left, right, disc_left, disc_var)
 
+    @pytest.mark.parametrize("wrong_side", ["left", "right"])
+    def test_internal_neumann_condition_wrong_mesh_kind(self, mesh_2d, wrong_side):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        left_mesh = mesh_2d["negative electrode"]
+        right_mesh = mesh_2d["negative electrode"]
+        one_dimensional_mesh = get_mesh_for_testing()["negative electrode"]
+        if wrong_side == "left":
+            left_mesh = one_dimensional_mesh
+        else:
+            right_mesh = one_dimensional_mesh
+        symbol = pybamm.Vector(np.ones(left_mesh.npts), domain=["negative electrode"])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=rf"needs the {wrong_side} mesh.*SubMesh2D.*Uniform1DSubMesh",
+        ):
+            fin_vol.internal_neumann_condition(symbol, symbol, left_mesh, right_mesh)
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")

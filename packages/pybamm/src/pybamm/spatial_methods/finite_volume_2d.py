@@ -563,6 +563,16 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         right_mesh : list
             The mesh on the right subdomain
         """
+        if not isinstance(left_mesh, pybamm.SubMesh2D):
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs the left mesh to have a "
+                f"SubMesh2D, but found a {type(left_mesh).__name__}"
+            )
+        if not isinstance(right_mesh, pybamm.SubMesh2D):
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs the right mesh to have a "
+                f"SubMesh2D, but found a {type(right_mesh).__name__}"
+            )
 
         left_npts = left_mesh.npts
         left_npts_lr = left_mesh.npts_lr
