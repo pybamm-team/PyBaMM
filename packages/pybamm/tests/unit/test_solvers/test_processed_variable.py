@@ -1920,15 +1920,43 @@ class TestProcessedVariable:
         )
 
     def test_as_computed_spatial_time_integral(self):
+        from pybamm.solvers.processed_variable import ProcessedVariable1D
+
         model = pybamm.lithium_ion.SPM()
-        name = "Time-integrated electrolyte concentration [mol.m-3.s]"
-        model.variables[name] = pybamm.ExplicitTimeIntegral(
-            model.variables["Electrolyte concentration [mol.m-3]"], pybamm.Scalar(0)
-        )
         solution = pybamm.Simulation(model).solve([0, 600])
+        base_pv = solution["Electrolyte concentration [mol.m-3]"]
+        spatial_pv = ProcessedVariable1D(
+            "Time-integrated electrolyte concentration [mol.m-3.s]",
+            base_pv.base_variables,
+            base_pv._observer,
+            solution,
+            time_integral=object(),
+        )
 
         with pytest.raises(NotImplementedError, match=r"spatially varying"):
-            solution[name].as_computed()
+            spatial_pv.as_computed()
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_spatial_time_integral_rejected(self, convert_to_format):
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = convert_to_format
+        int_name = "Time-integrated electrolyte concentration [mol.m-3.s]"
+        sum_name = "Time-summed electrolyte concentration [mol.m-3]"
+        c_e = model.variables["Electrolyte concentration [mol.m-3]"]
+        dt_data = pybamm.DiscreteTimeData(
+            np.array([0.0, 300.0, 600.0]), np.ones(3), "dt_weights"
+        )
+        model.variables[int_name] = pybamm.ExplicitTimeIntegral(c_e, pybamm.Scalar(0))
+        model.variables[sum_name] = pybamm.DiscreteTimeSum(c_e * dt_data)
+        solution = pybamm.Simulation(model).solve(np.array([0.0, 300.0, 600.0]))
+
+        for name in (int_name, sum_name):
+            with pytest.raises(NotImplementedError, match=r"spatially varying"):
+                _ = solution[name]
+
+        solver = pybamm.IDAKLUSolver(output_variables=[int_name])
+        with pytest.raises(NotImplementedError, match=r"spatially varying"):
+            pybamm.Simulation(model, solver=solver).solve([0, 600])
 
     def test_processed_variable_unstructured_3d_pouch(self):
         from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D

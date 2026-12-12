@@ -583,13 +583,22 @@ class BaseSolver:
         # whose sum node is evaluated in the solver and summed afterwards
         self._time_integral_vars = {}
         for key in self.output_variables:
+            var_pybamm = model.get_processed_variable_or_event(key)
+            pybamm.solvers.processed_variable.check_spatial_time_integral(
+                key, var_pybamm, None
+            )
             processed_time_integral = (
                 pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
-                    model.get_processed_variable_or_event(key),
+                    var_pybamm,
                     model.len_rhs_and_alg,
                 )
             )
             if processed_time_integral is not None:
+                pybamm.solvers.processed_variable.check_spatial_time_integral(
+                    key,
+                    processed_time_integral.sum_node.child,
+                    processed_time_integral,
+                )
                 self._time_integral_vars[key] = processed_time_integral
 
         (
