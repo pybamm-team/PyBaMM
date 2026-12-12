@@ -539,7 +539,10 @@ class Index(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
-        return child[self.slice]
+        if is_sparse(child):
+            return child[self.slice]
+        # a number is a one-entry array
+        return np.atleast_1d(child)[self.slice]
 
     def _casadi_evaluate(self, child):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
@@ -547,6 +550,10 @@ class Index(UnaryOperator):
 
     def _sympy_operator(self, child):
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        if isinstance(child, float):
+            import sympy
+
+            return sympy.Array([child])[self.slice]
         return child[self.slice]
 
     def _rust_node(self, graph, child):

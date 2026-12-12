@@ -966,3 +966,10 @@ class TestUnaryOperators:
         np.testing.assert_array_equal(
             pybamm.Transpose(pybamm.Vector([1, 2])).evaluate(), np.array([[1.0, 2.0]])
         )
+
+    def test_index_evaluates_a_scalar(self):
+        # A number has a single entry, so an Index of one is a one-entry array
+        index = pybamm.Index(pybamm.InputParameter("a"), 0)
+        np.testing.assert_array_equal(index.evaluate(inputs={"a": 2.0}), [2.0])
+        assert index.shape_for_testing == (1,)
+        assert pybamm.Index(pybamm.Scalar(2), 0).to_equation() == sympy.Array([2.0])
