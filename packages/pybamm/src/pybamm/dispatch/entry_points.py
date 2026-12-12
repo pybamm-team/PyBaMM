@@ -152,8 +152,8 @@ class EntryPoint(Mapping):
         return len(self._all_entries)
 
     def get_docstring(self, key):
-        """Return the docstring for the ``key`` parameter set or model"""
-        return textwrap.dedent(self._load_entry_point(key).__doc__)
+        """Return the docstring for the ``key`` parameter set or model, or ``""``"""
+        return textwrap.dedent(self._load_entry_point(key).__doc__ or "")
 
     def __getattribute__(self, name):
         return super().__getattribute__(name)

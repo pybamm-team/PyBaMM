@@ -120,6 +120,14 @@ class TestBrokenEntryPoint:
         with pytest.raises(AttributeError, match=r"does_not_exist"):
             pybamm.dispatch.models["Broken"]
 
+    def test_docstring_of_entry_without_one(self, monkeypatch):
+        def undocumented():
+            return {}
+
+        undocumented.__doc__ = None
+        monkeypatch.setitem(pybamm.parameter_sets._all_entries, "Bare", undocumented)
+        assert pybamm.parameter_sets.get_docstring("Bare") == ""
+
 
 class TestModelEntryPoints:
     def test_all_registered(self):
