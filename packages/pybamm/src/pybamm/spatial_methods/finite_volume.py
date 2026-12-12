@@ -2008,6 +2008,47 @@ class FiniteVolume(pybamm.SpatialMethod):
                 ),
             )
 
+        def face_widths(
+            d_edges: pybamm.Symbol,
+        ) -> tuple[pybamm.Symbol, pybamm.Symbol]:
+            """The widths of the cells on the left and right of each interior face."""
+            n_faces = d_edges.size - 1
+            left_index_matrix = diags(
+                [1.0], [0], shape=(n_faces, d_edges.size), dtype=None
+            )
+            right_index_matrix = diags(
+                [1.0], [1], shape=(n_faces, d_edges.size), dtype=None
+            )
+            return (
+                pybamm.Matrix(left_index_matrix) @ d_edges,
+                pybamm.Matrix(right_index_matrix) @ d_edges,
+            )
+
+        def interior_node_values(
+            array: pybamm.Symbol, n: int, second_dim_repeats: int
+        ) -> tuple[pybamm.Symbol, pybamm.Symbol]:
+            """The node values on the left and right of each interior face."""
+            sub_matrix_left = hstack(
+                [eye(n - 1, dtype=np.float64), csr_matrix((n - 1, 1))]
+            )
+            sub_matrix_right = hstack(
+                [csr_matrix((n - 1, 1)), eye(n - 1, dtype=np.float64)]
+            )
+            return (
+                pybamm.Matrix(self._block_diagonal(sub_matrix_left, second_dim_repeats))
+                @ array,
+                pybamm.Matrix(
+                    self._block_diagonal(sub_matrix_right, second_dim_repeats)
+                )
+                @ array,
+            )
+
+        def interior_pad_matrix(n: int) -> csr_matrix:
+            """Pad a length-``n - 1`` interior vector with exterior zeros."""
+            return csr_matrix(
+                vstack([csr_matrix((1, n - 1)), eye(n - 1), csr_matrix((1, n - 1))])
+            )
+
         def arithmetic_mean(
             array: pybamm.Symbol, series: bool = False
         ) -> pybamm.Symbol:
@@ -2018,8 +2059,43 @@ class FiniteVolume(pybamm.SpatialMethod):
 
             # Create 1D matrix using submesh
             n = submesh.npts
+            # Second dimension length
+            second_dim_repeats = self._get_auxiliary_domain_repeats(
+                discretised_symbol.domains
+            )
 
-            if shift_key == "node to edge":
+            if (
+                shift_key == "node to edge"
+                and isinstance(submesh, pybamm.SymbolicSubMesh1D)
+                and submesh.parts is not None
+            ):
+                # A combined symbolic submesh's d_edges are normalised per part, so
+                # weight by the physical widths
+                d_edges = self._get_d_edges_symbolic_mesh(
+                    discretised_symbol.domains["primary"]
+                )
+                left_dx, right_dx = face_widths(d_edges)
+                weight = left_dx / (left_dx + right_dx)
+                if series:
+                    weight = 1 - weight
+                weight = self._repeat_vector(weight, second_dim_repeats)
+                left_values, right_values = interior_node_values(
+                    array, n, second_dim_repeats
+                )
+                interior = weight * right_values + (1 - weight) * left_values
+                sub_matrix_left, sub_matrix_right = exterior_edge_rows(submesh)
+                sub_matrix = vstack(
+                    [sub_matrix_left, csr_matrix((n - 1, n)), sub_matrix_right]
+                )
+                exterior = (
+                    pybamm.Matrix(self._block_diagonal(sub_matrix, second_dim_repeats))
+                    @ array
+                )
+                pad = pybamm.Matrix(
+                    self._block_diagonal(interior_pad_matrix(n), second_dim_repeats)
+                )
+                return exterior + pad @ interior
+            elif shift_key == "node to edge":
                 # Interior edges sit between unevenly spaced nodes on a
                 # non-uniform mesh, so weight by the true distances.
                 d_edges = submesh.d_edges
@@ -2037,10 +2113,6 @@ class FiniteVolume(pybamm.SpatialMethod):
                 sub_matrix = diags([0.5, 0.5], [0, 1], shape=(n, n + 1), dtype=None)
             else:
                 raise ValueError(f"shift key '{shift_key}' not recognised")
-            # Second dimension length
-            second_dim_repeats = self._get_auxiliary_domain_repeats(
-                discretised_symbol.domains
-            )
 
             # Generate full matrix from the submatrix
             matrix = self._block_diagonal(sub_matrix, second_dim_repeats)
@@ -2100,36 +2172,16 @@ class FiniteVolume(pybamm.SpatialMethod):
                     edges_sub_matrix, second_dim_repeats
                 )
 
-                # Matrix to extract the node values running from the first node
-                # to the penultimate node in the primary dimension (D_1 in the
-                # definiton of the harmonic mean)
-                sub_matrix_D1 = hstack(
-                    [eye(n - 1, dtype=np.float64), csr_matrix((n - 1, 1))]
-                )
-                matrix_D1 = self._block_diagonal(sub_matrix_D1, second_dim_repeats)
-                D1 = pybamm.Matrix(matrix_D1) @ array
-
-                # Matrix to extract the node values running from the second node
-                # to the final node in the primary dimension  (D_2 in the
-                # definiton of the harmonic mean)
-                sub_matrix_D2 = hstack(
-                    [csr_matrix((n - 1, 1)), eye(n - 1, dtype=np.float64)]
-                )
-                matrix_D2 = self._block_diagonal(sub_matrix_D2, second_dim_repeats)
-                D2 = pybamm.Matrix(matrix_D2) @ array
+                # D_1 and D_2 of the harmonic mean: the node values from the first to
+                # the penultimate node, and from the second to the last
+                D1, D2 = interior_node_values(array, n, second_dim_repeats)
                 # Compute weight beta
                 if isinstance(submesh, pybamm.SymbolicSubMesh1D):
-                    d_edges = self._get_d_edges_symbolic_mesh(
-                        discretised_symbol.domains["primary"]
+                    left_dx, right_dx = face_widths(
+                        self._get_d_edges_symbolic_mesh(
+                            discretised_symbol.domains["primary"]
+                        )
                     )
-                    left_index_matrix = diags(
-                        [1.0], [0], shape=(d_edges.size - 1, d_edges.size), dtype=None
-                    )
-                    left_dx = pybamm.Matrix(left_index_matrix) @ d_edges
-                    right_index_matrix = diags(
-                        [1.0], [1], shape=(d_edges.size - 1, d_edges.size), dtype=None
-                    )
-                    right_dx = pybamm.Matrix(right_index_matrix) @ d_edges
                 else:
                     dx = submesh.d_edges
                     left_dx = pybamm.Vector(dx[:-1])
@@ -2143,12 +2195,9 @@ class FiniteVolume(pybamm.SpatialMethod):
 
                 # Matrix to pad zeros at the beginning and end of the array where
                 # the exterior edge values will be added
-                sub_matrix = vstack(
-                    [csr_matrix((1, n - 1)), eye(n - 1), csr_matrix((1, n - 1))]
+                matrix = self._block_diagonal(
+                    interior_pad_matrix(n), second_dim_repeats
                 )
-
-                # Generate full matrix from the submatrix
-                matrix = self._block_diagonal(sub_matrix, second_dim_repeats)
 
                 return (
                     pybamm.Matrix(edges_matrix) @ array + pybamm.Matrix(matrix) @ D_eff

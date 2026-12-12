@@ -9,6 +9,7 @@ from scipy.sparse import eye, kron
 
 import pybamm
 from tests import (
+    assert_constant_matrix_factors,
     assert_symbolic_mesh_matches_numeric,
     get_1p1d_mesh_for_testing,
     get_mesh_for_testing,
@@ -199,6 +200,62 @@ class TestFiniteVolume:
         diffusivity_d_har = fin_vol.edge_to_node(d, method="harmonic")
         np.testing.assert_array_equal(
             diffusivity_d_har.evaluate(None, y_test), np.ones((n, 1))
+        )
+
+    @pytest.mark.parametrize("method", ["arithmetic", "series"])
+    def test_node_to_edge_combined_symbolic_submesh(self, method):
+        # Each part's edges are normalised by its own length, so the faces beside
+        # the join need the physical widths
+        def node_to_edge(length, submesh):
+            x_left = pybamm.SpatialVariable("x_left", ["left"], coord_sys="cartesian")
+            x_right = pybamm.SpatialVariable(
+                "x_right", ["right"], coord_sys="cartesian"
+            )
+            geometry = {
+                "left": {x_left: {"min": pybamm.Scalar(0), "max": length}},
+                "right": {x_right: {"min": length, "max": 2 * length}},
+            }
+            mesh = pybamm.Mesh(
+                geometry, {"left": submesh, "right": submesh}, {x_left: 5, x_right: 5}
+            )
+            spatial_methods = {
+                "left": pybamm.FiniteVolume(),
+                "right": pybamm.FiniteVolume(),
+            }
+            disc = pybamm.Discretisation(mesh, spatial_methods)
+            variable = pybamm.concatenation(
+                pybamm.Variable("a", "left"), pybamm.Variable("b", "right")
+            )
+            disc.set_variable_slices([variable])
+            return spatial_methods["left"].node_to_edge(
+                disc.process_symbol(variable), method=method
+            )
+
+        symbolic = node_to_edge(
+            pybamm.InputParameter("L"), pybamm.SymbolicUniform1DSubMesh
+        )
+        numeric = node_to_edge(pybamm.Scalar(2), pybamm.Uniform1DSubMesh)
+        y = np.linspace(0, 1, 10)[:, np.newaxis] ** 2
+        # A scalar InputParameter's Jacobian does not broadcast yet, so compare values
+        assert_symbolic_mesh_matches_numeric(
+            symbolic, numeric, y, {"L": 2}, check_jacobian=False
+        )
+
+    @pytest.mark.parametrize("method", ["arithmetic", "series"])
+    def test_node_to_edge_symbolic_submesh_keeps_constant_matrix(self, method):
+        # One domain's own d_edges give the right weights, so it keeps the constant
+        # matrix form and its Jacobian
+        mesh = get_mesh_for_testing_symbolic()
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(mesh)
+        n = mesh["domain"].npts
+        c = pybamm.StateVector(slice(0, n), domain=["domain"])
+
+        shifted = fin_vol.node_to_edge(c, method=method)
+        assert_constant_matrix_factors(shifted)
+        assert isinstance(shifted, pybamm.MatrixMultiplication)
+        np.testing.assert_array_equal(
+            shifted.evaluate(None, np.ones(n)), np.ones((n + 1, 1))
         )
 
     def test_concatenation(self):
