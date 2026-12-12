@@ -177,6 +177,20 @@ class TestSpatialMethod:
         with pytest.raises(NotImplementedError, match=r"Cannot process 2D symbol"):
             spatial_method.boundary_value_or_flux(symbol, child)
 
+    def test_broadcast_unknown_type(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        domains = {
+            "primary": ["negative electrode"],
+            "secondary": [],
+            "tertiary": [],
+        }
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Unknown broadcast type 'sideways'"
+        ):
+            spatial_method.broadcast(pybamm.Scalar(1), domains, "sideways")
+
     @pytest.mark.parametrize("child_type", ["interpolant", "time derivative"])
     def test_broadcast_does_not_mutate_child(self, child_type):
         # Broadcasting onto a one-point current collector can simplify back to the

@@ -170,6 +170,11 @@ class SpatialMethod:
             out = pybamm.Matrix(matrix) @ symbol
         elif broadcast_type.startswith("full"):
             out = symbol * pybamm.Vector(np.ones(full_domain_size), domains=domains)
+        else:
+            raise pybamm.DiscretisationError(
+                f"Unknown broadcast type '{broadcast_type}'; expected one starting "
+                "with 'primary', 'secondary', 'tertiary' or 'full'"
+            )
 
         out = out.with_domains(domains)
         return out
