@@ -512,6 +512,21 @@ class TestScikitFiniteElement:
         ):
             spatial_method.boundary_integral_vector(["current collector"], "right")
 
+    def test_boundary_value_or_flux_unknown_side(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        child = pybamm.Vector(np.ones(mesh["current collector"].npts))
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot take the boundary value or flux on side 'right'; "
+            r"expected 'negative tab' or 'positive tab'",
+        ):
+            spatial_method.boundary_value_or_flux(
+                pybamm.BoundaryValue(var, "right"), child
+            )
+
     def test_pure_neumann_poisson(self):
         # grad^2 u = 1, du/dz = 1 at z = 1, du/dn = 0 elsewhere, u has zero average
         u = pybamm.Variable("u", domain="current collector")

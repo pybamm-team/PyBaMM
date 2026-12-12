@@ -422,6 +422,11 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
                 region = "negative tab"
             elif symbol.side == "positive tab":
                 region = "positive tab"
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary value or flux on side "
+                    f"'{symbol.side}'; expected 'negative tab' or 'positive tab'"
+                )
             domain = symbol.children[0].domain
             integration_vector = self.boundary_integral_vector(domain, region=region)
 
