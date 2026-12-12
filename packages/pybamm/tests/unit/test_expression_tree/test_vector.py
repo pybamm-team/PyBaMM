@@ -1,9 +1,12 @@
 #
 # Tests for the Vector class
 #
+import pickle
+
 import numpy as np
 import pytest
 from scipy.sparse import (
+    bsr_matrix,
     coo_matrix,
     csc_matrix,
     csr_matrix,
@@ -68,3 +71,14 @@ class TestVector:
 
         single = pybamm.kronecker_product(left, pybamm.Vector(np.array([3.0])))
         assert single.entries[0, 0] == pytest.approx(6.0)
+
+    def test_unpickle_sparse_entries_of_another_format(self, monkeypatch):
+        vect = pybamm.Vector(csr_matrix(np.array([[1.0], [0.0], [2.0]])))
+        # A Vector pickled when it kept the sparse format it was given
+        old = pybamm.Vector(np.zeros(3))
+        monkeypatch.setattr(old, "_entries", bsr_matrix(vect.entries))
+        monkeypatch.setattr(old, "_entries_string", ("stale",))
+        loaded = pickle.loads(pickle.dumps(old))
+        assert isinstance(loaded.entries, csr_matrix)
+        np.testing.assert_array_equal(loaded.entries.toarray(), [[1.0], [0.0], [2.0]])
+        assert loaded == vect

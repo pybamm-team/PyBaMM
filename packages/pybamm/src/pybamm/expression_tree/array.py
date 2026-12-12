@@ -3,7 +3,7 @@
 #
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -103,6 +103,14 @@ class Array(pybamm.Symbol):
             name=snippet["name"],
             domains=snippet["domains"],
         )
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        entries = self._entries
+        if is_sparse(entries) and not isinstance(entries, csr_matrix):
+            # A pickle written while an array kept the sparse format it was given
+            object.__setattr__(self, "_entries", csr_matrix(entries))
+            object.__setattr__(self, "_entries_string", self._make_entries_string(None))
 
     @property
     def entries(self):
