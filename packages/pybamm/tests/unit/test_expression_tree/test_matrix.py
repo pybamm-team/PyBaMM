@@ -3,6 +3,7 @@
 #
 import numpy as np
 import pytest
+import sympy
 from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, dia_matrix, lil_matrix
 
 import pybamm
@@ -33,6 +34,10 @@ class TestMatrix:
         mat = pybamm.Matrix(sparse_format(self.A))
         assert isinstance(mat.entries, csr_matrix)
         np.testing.assert_array_equal(mat.entries.toarray(), self.A)
+
+    def test_sparse_to_equation(self):
+        mat = pybamm.Matrix(csr_matrix([[1.0, 0.0], [0.0, 2.0]]))
+        assert mat.to_equation() == sympy.Array([[1.0, 0.0], [0.0, 2.0]])
 
     def test_matrix_evaluate(self):
         np.testing.assert_array_equal(self.mat.evaluate(), self.A)

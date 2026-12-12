@@ -256,8 +256,10 @@ class Array(pybamm.Symbol):
         """Returns the value returned by the node when evaluated."""
         import sympy
 
-        entries_list = self.entries.tolist()
-        return sympy.Array(entries_list)
+        entries = self.entries
+        if is_sparse(entries):
+            entries = entries.toarray()
+        return sympy.Array(entries.tolist())
 
     def to_json(self):
         """
