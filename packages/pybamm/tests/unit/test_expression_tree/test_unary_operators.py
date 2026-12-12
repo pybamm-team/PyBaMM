@@ -3,6 +3,7 @@
 #
 import numpy as np
 import pytest
+import scipy.sparse
 import sympy
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -160,6 +161,22 @@ class TestUnaryOperators:
         }
 
         assert pybamm.sign(c) == pybamm.Sign._from_json(sign_json)
+
+    @pytest.mark.parametrize(
+        "sparse_format",
+        [
+            scipy.sparse.lil_matrix,
+            scipy.sparse.dok_matrix,
+            scipy.sparse.lil_array,
+            scipy.sparse.dok_array,
+        ],
+    )
+    def test_sign_of_a_sparse_format_without_sign(self, sparse_format):
+        entries = np.array([[-2.0, 0.0], [0.0, 3.0]])
+        child = sparse_format(entries)
+        result = pybamm.Sign(pybamm.Scalar(0))._unary_evaluate(child)
+        assert isinstance(result, scipy.sparse.csr_matrix)
+        np.testing.assert_array_equal(result.toarray(), np.sign(entries))
 
     @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
     @given(

@@ -321,7 +321,8 @@ class Sign(UnaryOperator):
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         if is_sparse(child):
-            return csr_matrix.sign(child)
+            # lil and dok keep no data array, so have no sign()
+            return csr_matrix(child).sign()
         else:
             with np.errstate(invalid="ignore"):
                 return np.sign(child)
