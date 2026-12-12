@@ -2,6 +2,7 @@
 # Tests for the base model class
 #
 
+import pickle
 import random
 import warnings
 
@@ -16,7 +17,7 @@ from tests import (
     get_discretisation_for_testing,
     get_mesh_for_testing,
 )
-from tests.shared import SpatialMethodForTesting
+from tests.shared import SpatialMethodForTesting, pickle_with_state
 
 
 class TestDiscretise:
@@ -94,6 +95,27 @@ class TestDiscretise:
                 pybamm.DiscretisationError, match=r"has no primary domain"
             ):
                 disc.process_symbol(symbol)
+
+    def test_bounds_and_y_slices_explicit_not_set(self):
+        disc = pybamm.Discretisation()
+        with pytest.raises(pybamm.NotSetUpError, match=r"until set_variable_slices"):
+            disc.bounds
+        with pytest.raises(pybamm.NotSetUpError, match=r"until set_variable_slices"):
+            disc.y_slices_explicit
+
+    def test_old_pickle_keeps_bounds_and_y_slices_explicit(self):
+        # Pickles from before they were properties hold them under their own names
+        disc = pybamm.Discretisation()
+        var = pybamm.Variable("var")
+        bounds = (np.array([-1.0]), np.array([1.0]))
+        slices = {var: [slice(0, 1)]}
+        state = {**vars(disc), "bounds": bounds, "y_slices_explicit": slices}
+        loaded = pickle.loads(pickle_with_state(pybamm.Discretisation, state))
+        np.testing.assert_array_equal(loaded.bounds[0], bounds[0])
+        np.testing.assert_array_equal(loaded.bounds[1], bounds[1])
+        assert loaded.y_slices_explicit == slices
+        assert "bounds" not in vars(loaded)
+        assert "y_slices_explicit" not in vars(loaded)
 
     def test_add_internal_boundary_conditions(self):
         model = pybamm.BaseModel()

@@ -7,6 +7,7 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Callable
 
 import numpy as np
+import numpy.typing as npt
 from scipy.sparse import block_diag, csr_matrix
 
 import pybamm
@@ -58,6 +59,10 @@ class Discretisation:
         If True, resolve CoupledVariables in rhs, algebraic, initial_conditions,
         boundary_conditions and events before processing. Default is True.
     """
+
+    # Set by set_variable_slices, not the constructor
+    _bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None
+    _y_slices_explicit: dict[pybamm.Symbol, list[slice]] | None = None
 
     def __init__(
         self,
@@ -157,6 +162,34 @@ class Discretisation:
             raise TypeError(f"y_slices should be dict, not {type(value)}")
 
         self._y_slices = value
+
+    @property
+    def y_slices_explicit(self) -> dict[pybamm.Symbol, list[slice]]:
+        """The explicit y slices, which set_variable_slices sets."""
+        if self._y_slices_explicit is None:
+            raise pybamm.NotSetUpError(
+                "This discretisation has no explicit y slices until "
+                "set_variable_slices is called"
+            )
+        return self._y_slices_explicit
+
+    @property
+    def bounds(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """The variable bounds, which set_variable_slices sets."""
+        if self._bounds is None:
+            raise pybamm.NotSetUpError(
+                "This discretisation has no bounds until set_variable_slices is called"
+            )
+        return self._bounds
+
+    def __setstate__(self, state):
+        # Discretisations pickled before these were properties hold them under their
+        # own names
+        state = dict(state)
+        for name in ("bounds", "y_slices_explicit"):
+            if name in state:
+                state[f"_{name}"] = state.pop(name)
+        vars(self).update(state)
 
     @property
     def spatial_methods(self):
@@ -528,10 +561,10 @@ class Discretisation:
         # Convert y_slices back to normal dictionary
         self.y_slices = dict(y_slices)
         # Also keep a record of what the y_slices are, to be stored in the model
-        self.y_slices_explicit = dict(y_slices_explicit)
+        self._y_slices_explicit = dict(y_slices_explicit)
 
         # Also keep a record of bounds
-        self.bounds = (np.array(lower_bounds), np.array(upper_bounds))
+        self._bounds = (np.array(lower_bounds), np.array(upper_bounds))
 
         # reset discretised_symbols
         self._discretised_symbols = {}
