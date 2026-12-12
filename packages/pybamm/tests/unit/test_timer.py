@@ -51,6 +51,11 @@ class TestTimer:
 
         assert repr(pybamm.TimerTime(1.5)) == "pybamm.TimerTime(1.5)"
 
+    def test_timer_time_equality(self):
+        assert pybamm.TimerTime(1) == pybamm.TimerTime(1)
+        assert pybamm.TimerTime(1) != pybamm.TimerTime(2)
+        assert pybamm.TimerTime(1) != 1
+
     def test_timer_operations(self):
         assert (pybamm.TimerTime(1) + 2).value == 3
         assert (1 + pybamm.TimerTime(1)).value == 2

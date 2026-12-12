@@ -354,6 +354,8 @@ class TimerTime:
             return TimerTime(other / self.value)
 
     def __eq__(self, other):
+        if not isinstance(other, TimerTime):
+            return NotImplemented
         return self.value == other.value
 
 
