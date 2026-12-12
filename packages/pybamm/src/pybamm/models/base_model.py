@@ -65,6 +65,16 @@ _BUILTIN_MODULE_NAMES = (
     "sodium_ion",
 )
 
+# Public names that became properties reading a private field
+_RENAMED_STATE = {
+    "bounds": "_bounds",
+    "bcs": "_bcs",
+    "len_rhs": "_len_rhs",
+    "len_alg": "_len_alg",
+    "schema_version": "_schema_version",
+    "y0_list": "_y0_list",
+}
+
 
 def _switch_row_jacobian(expression, y, switch_rows, switch_columns):
     """Jacobian of a model's switching-control rows.
@@ -114,11 +124,18 @@ class BaseModel:
         The discretised boundary conditions, set on discretisation.
     """
 
-    bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
-    bcs: BoundaryConditions
-
     _DEFAULT_CONVERT_TO_FORMAT = "casadi"
     _VALID_CONVERT_TO_FORMATS = ("python", "casadi", "jax", "rust")
+
+    # Class-level defaults, so models pickled before a later step set them read as unset
+    _y0_list: list[Any] | None = None
+    _len_rhs: int | None = None
+    _len_alg: int | None = None
+    _schema_version: str | None = None
+    _bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None
+    _bcs: BoundaryConditions | None = None
+    _variables_and_events: dict[str, pybamm.Symbol] | None = None
+    _convert_to_format: str = _DEFAULT_CONVERT_TO_FORMAT
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -136,12 +153,8 @@ class BaseModel:
 
     # Set by discretisation, deserialisation and BaseSolver.set_up. Evaluators are CasADi
     # functions, pybamm.EvaluatorPython/EvaluatorJax or RustEvaluators, by convert_to_format.
-    len_rhs: int
-    len_alg: int
-    schema_version: str
     calculate_sensitivities: list[str]
-    y0_list: list[Any]
-    y0S_list: list[Any] | None
+    y0S_list: list[Any] | None = None
     initial_conditions_eval: Callable[..., Any]
     jacp_initial_conditions_eval: Callable[..., Any] | None
     rhs_eval: Callable[..., Any] | None
@@ -176,60 +189,60 @@ class BaseModel:
         self.calculate_sensitivities = []
 
         # Initialise empty model
-        self.submodels = {}
-        self._rhs = {}
-        self._algebraic = {}
-        self._initial_conditions = {}
-        self._boundary_conditions = {}
-        self._variables_by_submodel = {}
-        self._variables = pybamm.FuzzyDict({})
-        self._variables_processed = {}
-        self._coupled_variables = {}
-        self._summary_variables = []
-        self._events = []
-        self._events_dict = None
+        self.submodels: dict[str, BaseModel] = {}
+        self._rhs: dict[pybamm.Symbol, pybamm.Symbol] = {}
+        self._algebraic: dict[pybamm.Symbol, pybamm.Symbol] = {}
+        self._initial_conditions: dict[pybamm.Symbol, pybamm.Symbol] = {}
+        self._boundary_conditions: dict[pybamm.Symbol, dict[str, Any]] = {}
+        self._variables_by_submodel: dict[str, dict[str, pybamm.Symbol]] = {}
+        self._variables: pybamm.FuzzyDict = pybamm.FuzzyDict({})
+        self._variables_processed: dict[str, pybamm.Symbol] = {}
+        self._coupled_variables: dict[str, pybamm.Symbol] = {}
+        self._summary_variables: list[str] = []
+        self._events: list[pybamm.Event] = []
+        self._events_dict: dict[str, pybamm.Symbol] | None = None
         self._concatenated_rhs = None
         self._concatenated_algebraic = None
         self._concatenated_initial_conditions = None
-        self._mass_matrix = None
-        self._mass_matrix_inv = None
-        self._jacobian = None
-        self._jacobian_algebraic = None
-        self._parameters = None
-        self._input_parameters = None
-        self._required_input_parameters = None
-        self._fixed_input_parameters = {}
-        self._parameter_info = None
-        self._is_standard_form_dae = None
+        self._mass_matrix: pybamm.Matrix | None = None
+        self._mass_matrix_inv: pybamm.Matrix | None = None
+        self._jacobian: pybamm.Symbol | None = None
+        self._jacobian_algebraic: pybamm.Symbol | None = None
+        self._parameters: list[pybamm.Symbol] | None = None
+        self._input_parameters: list[pybamm.Symbol] | None = None
+        self._required_input_parameters: list[pybamm.Symbol] | None = None
+        self._fixed_input_parameters: set[pybamm.Symbol] = set()
+        self._parameter_info: dict[str, Any] | None = None
+        self._is_standard_form_dae: bool | None = None
         # Built on first read by pybamm.solvers.observation.ObserverCache
         self._observer_cache = None
         self._rust_lowering = None
         self._geometry = pybamm.Geometry({})
-        self._symbol_processor = SymbolProcessor()
+        self._symbol_processor: SymbolProcessor = SymbolProcessor()
         self._solution_observable = ModelSolutionObservability.ENABLED
 
         # Default behaviour is to use the jacobian
-        self.use_jacobian = True
+        self.use_jacobian: bool = True
         self.convert_to_format = self._DEFAULT_CONVERT_TO_FORMAT
 
         # Model is not initially discretised or parameterised
-        self.is_discretised = False
-        self.is_parameterised = False
-        self.y_slices = None
-        self.state_scales = {}
+        self.is_discretised: bool = False
+        self.is_parameterised: bool = False
+        self.y_slices: dict[pybamm.Symbol, list[slice]] | None = None
+        self.state_scales: dict[pybamm.Symbol, tuple[pybamm.Symbol, pybamm.Symbol]] = {}
         self.len_rhs_and_alg = None
 
         # Names of variables whose algebraic equation is a switching control residual --
         # a pybamm.Conditional over per-step control laws, set by the unified-experiment
         # setup. A structural attribute (like y_slices) that build_casadi_jacobian
         # consumes to give those rows a sparse treatment; empty for ordinary models.
-        self.switching_control_variables = set()
+        self.switching_control_variables: set[str] = set()
 
         # Non-lithium ion models shouldn't calculate eSOH parameters
-        self._calc_esoh = False
+        self._calc_esoh: bool = False
 
         # Root solver
-        self._algebraic_root_solver = None
+        self._algebraic_root_solver: Any | None = None
 
     @classmethod
     def deserialise(cls, properties: dict):
@@ -327,6 +340,8 @@ class BaseModel:
             state = {**state, "_convert_to_format": "python"}
         # Models pickled before a solver recorded sensitivities had none
         state = {"calculate_sensitivities": [], **state}
+        # State now behind a property: earlier versions pickled the public name
+        state = {_RENAMED_STATE.get(key, key): value for key, value in state.items()}
         # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
         self._rust_lowering = None
@@ -361,6 +376,111 @@ class BaseModel:
         """Whether the converted evaluators take the inputs stacked into one
         vector (a CasADi column, or a flat array for "rust") rather than as a dict."""
         return self._convert_to_format in ("casadi", "rust")
+
+    @property
+    def len_rhs(self) -> int:
+        """
+        The number of differential states.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._len_rhs is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no len_rhs until it is discretised"
+            )
+        return self._len_rhs
+
+    @len_rhs.setter
+    def len_rhs(self, value: int) -> None:
+        self._len_rhs = value
+
+    @property
+    def len_alg(self) -> int:
+        """
+        The number of algebraic states.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._len_alg is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no len_alg until it is discretised"
+            )
+        return self._len_alg
+
+    @len_alg.setter
+    def len_alg(self, value: int) -> None:
+        self._len_alg = value
+
+    @property
+    def schema_version(self) -> str:
+        """
+        The schema version of the file the model was loaded from.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If serialisation did not set it.
+        """
+        if self._schema_version is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no schema_version: only a serialised "
+                "model has one"
+            )
+        return self._schema_version
+
+    @schema_version.setter
+    def schema_version(self, value: str) -> None:
+        self._schema_version = value
+
+    @property
+    def bounds(
+        self,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """
+        The lower and upper bounds of the state vector.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._bounds is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no bounds until it is discretised"
+            )
+        return self._bounds
+
+    @bounds.setter
+    def bounds(
+        self, value: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    ) -> None:
+        self._bounds = value
+
+    @property
+    def bcs(self) -> BoundaryConditions:
+        """
+        The discretised boundary conditions.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._bcs is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no bcs until it is discretised"
+            )
+        return self._bcs
+
+    @bcs.setter
+    def bcs(self, value: BoundaryConditions) -> None:
+        self._bcs = value
 
     @property
     def rhs(self):
@@ -628,14 +748,12 @@ class BaseModel:
         return list(self._variables.keys())
 
     @property
-    def variables_and_events(self):
+    def variables_and_events(self) -> dict[str, pybamm.Symbol]:
         """Returns a dictionary containing both models variables and events."""
-        try:
-            return self._variables_and_events
-        except AttributeError:
-            self._variables_and_events = self.variables.copy()
+        if self._variables_and_events is None:
+            self._variables_and_events = pybamm.FuzzyDict(self.variables)
             self._variables_and_events.update(self.events_dict)
-            return self._variables_and_events
+        return self._variables_and_events
 
     @property
     def symbol_processor(self) -> SymbolProcessor:
@@ -1013,11 +1131,33 @@ class BaseModel:
         self._algebraic_root_solver = algebraic_root_solver
 
     @property
-    def y0(self):
-        if not hasattr(self, "y0_list") or self.y0_list is None:
+    def y0_list(self) -> list[Any]:
+        """
+        The initial state for each set of inputs, in the solver's format.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If no solver has set the initial states.
+        """
+        if self._y0_list is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no y0_list until a solver sets it up"
+            )
+        return self._y0_list
+
+    @y0_list.setter
+    def y0_list(self, y0_list: list[Any]) -> None:
+        self._y0_list = y0_list
+
+    @property
+    def y0(self) -> Any:
+        try:
+            y0_list = self.y0_list
+        except pybamm.NotSetUpError:
             return None
-        elif len(self.y0_list) == 1:
-            return self.y0_list[0]
+        if len(y0_list) == 1:
+            return y0_list[0]
         else:
             raise ValueError(
                 "Model contains multiple initial states. Access using y0_list instead."

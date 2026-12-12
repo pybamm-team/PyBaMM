@@ -1900,6 +1900,36 @@ class TestBaseModel:
         model.update_processed_variables({"x": pybamm.Scalar(1)})
         assert model.is_processed is True
 
+    def test_get_processed_variable_or_event_suggests_names(self):
+        model = pybamm.BaseModel()
+        model.variables = {"Voltage [V]": pybamm.Scalar(1)}
+        with pytest.raises(KeyError, match=r"Best matches are \['Voltage \[V\]'"):
+            model.get_processed_variable_or_event("Voltag [V]")
+
+    def test_y0_list_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        assert not hasattr(model, "y0_list")
+        with pytest.raises(pybamm.NotSetUpError, match="has no y0_list"):
+            model.y0_list
+
+        y0_list = [np.array([1.0, 2.0])]
+        model.y0_list = y0_list
+        assert model.y0_list is y0_list
+
+    def test_set_later_state_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in ("len_rhs", "len_alg", "bounds", "bcs", "schema_version"):
+            with pytest.raises(pybamm.NotSetUpError, match=f"has no {name}"):
+                getattr(model, name)
+
+    def test_y0_list_legacy_state_loads(self):
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("_y0_list", None)
+        state["y0_list"] = [np.array([3.0])]
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        np.testing.assert_array_equal(legacy.y0_list[0], np.array([3.0]))
+
     def test_calculate_sensitivities_defaults_to_empty_from_legacy_state(self):
         model = pybamm.BaseModel()
         assert model.calculate_sensitivities == []
