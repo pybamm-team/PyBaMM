@@ -155,15 +155,22 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         # create submesh_pts from var_pts; the points of a 3D finite-element domain
         # may be None, as its mesh size sets them
         submesh_pts: dict[str, int | dict[str, int | None]] = {}
+        generators: dict[str, pybamm.MeshGenerator] = {}
         for domain in geometry:
+            generator = submesh_types[domain]
             # create mesh generator if just class is passed (will throw an error
             # later if the mesh needed parameters)
-            if not isinstance(
-                submesh_types[domain], pybamm.MeshGenerator
-            ) and issubclass(submesh_types[domain], pybamm.SubMesh):
-                submesh_types[domain] = pybamm.MeshGenerator(submesh_types[domain])
+            if isinstance(generator, type) and issubclass(generator, pybamm.SubMesh):
+                generator = pybamm.MeshGenerator(generator)
+                submesh_types[domain] = generator
+            elif not isinstance(generator, pybamm.MeshGenerator):
+                raise pybamm.GeometryError(
+                    f"The submesh type of domain '{domain}', {generator!r}, is neither "
+                    "a pybamm.SubMesh class nor a pybamm.MeshGenerator"
+                )
+            generators[domain] = generator
             # Zero dimensional submesh case (only one point)
-            if issubclass(submesh_types[domain].submesh_type, pybamm.SubMesh0D):
+            if issubclass(generator.submesh_type, pybamm.SubMesh0D):
                 submesh_pts[domain] = 1
             # other cases
             else:
@@ -239,13 +246,13 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                         geometry[domain][spatial_variable][lim] = sym_eval
 
         self._check_symbolic_limits_supported(
-            input_dependent_domains, submesh_types, geometry
+            input_dependent_domains, generators, geometry
         )
 
         # Create submeshes
         self.base_domains = []
         for domain in geometry:
-            self[domain] = submesh_types[domain](geometry[domain], submesh_pts[domain])
+            self[domain] = generators[domain](geometry[domain], submesh_pts[domain])
             self.base_domains.append(domain)
         for domain, submesh in prebuilt_submeshes.items():
             self[domain] = self._copy_prebuilt_submesh(submesh)
@@ -280,7 +287,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
     @staticmethod
     def _check_symbolic_limits_supported(
         input_dependent_domains: dict[str, set[str]],
-        submesh_types: SubmeshTypes,
+        generators: dict[str, MeshGenerator],
         geometry: dict[str, dict[str, GeometryValue]],
     ) -> None:
         """
@@ -291,10 +298,10 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         """
 
         def supports_symbolic_limits(domain: str) -> bool:
-            return submesh_types[domain].submesh_type.supports_symbolic_limits
+            return generators[domain].submesh_type.supports_symbolic_limits
 
         unsupported = [
-            f"'{domain}' ({submesh_types[domain].submesh_type.__name__}) depends on "
+            f"'{domain}' ({generators[domain].submesh_type.__name__}) depends on "
             f"{sorted(input_names)}"
             for domain, input_names in input_dependent_domains.items()
             if not supports_symbolic_limits(domain)

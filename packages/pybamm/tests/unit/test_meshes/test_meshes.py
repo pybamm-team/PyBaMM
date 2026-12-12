@@ -405,6 +405,15 @@ class TestMesh:
         ):
             mesh.combine_submeshes("block")
 
+    @pytest.mark.parametrize("submesh_type", ["Uniform1DSubMesh", dict])
+    def test_submesh_type_neither_submesh_class_nor_generator(self, submesh_type):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"domain 'negative electrode'.*neither a pybamm.SubMesh class",
+        ):
+            pybamm.Mesh(geometry, {"negative electrode": submesh_type}, {"x_n": 10})
+
     def test_combine_submeshes_of_kinds_that_do_not_combine(self, submesh_types):
         class Sheet(pybamm.SubMesh):
             def __init__(self):
