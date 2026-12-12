@@ -1,14 +1,17 @@
 #
 # Function to create battery geometries
 #
+from __future__ import annotations
+
 import pybamm
+from pybamm.type_definitions import GeometryValue
 
 
 def battery_geometry(
-    include_particles=True,
-    options=None,
-    form_factor="pouch",
-):
+    include_particles: bool = True,
+    options: pybamm.BatteryModelOptions | None = None,
+    form_factor: str = "pouch",
+) -> pybamm.Geometry:
     """
     A convenience function to create battery geometries.
 
@@ -38,7 +41,7 @@ def battery_geometry(
     L_n_L_s.print_name = "L_n + L_s"
 
     # Set up electrode/separator/electrode geometry
-    geometry = {
+    geometry: dict[str, dict[str, GeometryValue]] = {
         "negative electrode": {"x_n": {"min": 0, "max": L_n}},
         "separator": {"x_s": {"min": L_n, "max": L_n_L_s}},
         "positive electrode": {"x_p": {"min": L_n_L_s, "max": geo.L_x}},
@@ -48,7 +51,7 @@ def battery_geometry(
     if include_particles is True:
         for domain in ["negative", "positive"]:
             if options.electrode_types[domain] == "porous":
-                geo_domain = geo.domain_params[domain]
+                geo_domain = geo.n if domain == "negative" else geo.p
                 d = domain[0]
                 geometry.update(
                     {

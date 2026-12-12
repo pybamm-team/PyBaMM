@@ -1,12 +1,19 @@
 #
 # Geometry class for storing the geometry of the model
 #
+from __future__ import annotations
+
 import numbers
+from typing import TYPE_CHECKING
 
 import pybamm
+from pybamm.type_definitions import GeometryValue
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Mapping
 
 
-class Geometry(dict):
+class Geometry(dict[str, dict[str, GeometryValue]]):
     """
     A geometry class to store the details features of the cell geometry.
 
@@ -28,27 +35,29 @@ class Geometry(dict):
 
     """
 
-    def __init__(self, geometry):
+    def __init__(self, geometry: dict[str, dict[str, GeometryValue]]) -> None:
         super().__init__(**geometry)
-        self._parameters = None
+        self._parameters: list[pybamm.Symbol] | None = None
 
-    def print_parameter_info(self):
+    def print_parameter_info(self) -> None:
         "Prints all the parameters' information"
         for param in self.parameters:
             print(param.name + " (Parameter)")
 
     @property
-    def parameters(self):
+    def parameters(self) -> list[pybamm.Symbol]:
         """Returns all the parameters in the geometry"""
         if self._parameters is None:
             self._parameters = self._find_parameters()
         return self._parameters
 
-    def _find_parameters(self):
+    def _find_parameters(self) -> list[pybamm.Symbol]:
         """Find all the parameters in the model"""
         unpacker = pybamm.SymbolUnpacker((pybamm.Parameter, pybamm.InputParameter))
 
-        def NestedDictValues(d):
+        def NestedDictValues(
+            d: Mapping[str, GeometryValue],
+        ) -> Generator[pybamm.Symbol, None, None]:
             """Get all the values from a nested dict"""
             for v in d.values():
                 if isinstance(v, dict):

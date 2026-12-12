@@ -6,14 +6,24 @@ from __future__ import annotations
 import copy
 import warnings
 from collections.abc import Iterable
+from typing import Any, Self
 
 import numpy as np
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.type_definitions import (
+    GeometryValue,
+    MeshKey,
+    SubMeshPts,
+    SubmeshTypes,
+    VarPts,
+)
 
 
-def compute_var_pts_from_thicknesses(electrode_thicknesses, grid_size):
+def compute_var_pts_from_thicknesses(
+    electrode_thicknesses: dict[str, float], grid_size: float
+) -> dict[str, dict[str, int]]:
     """
     Compute a ``var_pts`` dictionary using electrode thicknesses and a target cell size (dx).
 
@@ -38,7 +48,7 @@ def compute_var_pts_from_thicknesses(electrode_thicknesses, grid_size):
     if not isinstance(grid_size, (int | float)) or grid_size <= 0:
         raise ValueError("grid_size must be a positive number")
 
-    var_pts = {}
+    var_pts: dict[str, dict[str, int]] = {}
     for domain, thickness in electrode_thicknesses.items():
         npts = max(round(thickness / grid_size), 2)
         var_pts[domain] = {f"x_{domain[0]}": npts}
@@ -46,7 +56,7 @@ def compute_var_pts_from_thicknesses(electrode_thicknesses, grid_size):
     return var_pts
 
 
-class Mesh(dict):
+class Mesh(dict[MeshKey, "SubMesh"]):
     """
     Mesh contains a list of submeshes on each subdomain.
 
@@ -67,11 +77,20 @@ class Mesh(dict):
 
     """
 
-    def __init__(self, geometry, submesh_types, var_pts):
+    _geometry: dict[str, dict[str, GeometryValue]]
+    submesh_pts: SubMeshPts
+    base_domains: list[str]
+
+    def __init__(
+        self,
+        geometry: dict[str, dict[str, GeometryValue]],
+        submesh_types: SubmeshTypes,
+        var_pts: VarPts,
+    ) -> None:
         super().__init__()
 
         # A prebuilt submesh already has its extent, so it takes no geometry
-        prebuilt_submeshes = {}
+        prebuilt_submeshes: dict[str, pybamm.UnstructuredSubMesh] = {}
         for domain, submesh in submesh_types.items():
             if not isinstance(submesh, pybamm.SubMesh):
                 continue
@@ -103,7 +122,7 @@ class Mesh(dict):
             self._geometry = geometry
 
         # A string key that is not a standard spatial variable names a custom one
-        var_name_pts = {}
+        var_name_pts: dict[str, int | None] = {}
         for key, pts in var_pts.items():
             if isinstance(key, str):
                 standard = getattr(pybamm.standard_spatial_vars, key, None)
@@ -258,8 +277,8 @@ class Mesh(dict):
     @staticmethod
     def _check_symbolic_limits_supported(
         input_dependent_domains: dict[str, set[str]],
-        submesh_types: dict,
-        geometry: dict,
+        submesh_types: SubmeshTypes,
+        geometry: dict[str, dict[str, GeometryValue]],
     ) -> None:
         """
         Raise a GeometryError if a submesh needs numerical limits but has inputs. The
@@ -298,13 +317,15 @@ class Mesh(dict):
         raise pybamm.GeometryError(message)
 
     @staticmethod
-    def _meeting_domains(geometry: dict, domains: Iterable[str]) -> list[str]:
+    def _meeting_domains(
+        geometry: dict[str, dict[str, GeometryValue]], domains: Iterable[str]
+    ) -> list[str]:
         """
         The domains of ``geometry`` that are among ``domains``, or are 1D and meet one
         of them directly or through others: one ends where the other starts, in the
         same coordinate system. The domains are in the order of ``geometry``.
         """
-        intervals = {}
+        intervals: dict[str, tuple[str | None, GeometryValue, GeometryValue]] = {}
         for domain, domain_geometry in geometry.items():
             limits = [
                 (variable, lims)
@@ -319,7 +340,7 @@ class Mesh(dict):
             coord_sys = getattr(variable, "coord_sys", None)
             intervals[domain] = (coord_sys, lims["min"], lims["max"])
 
-        def same_limit(first, second) -> bool:
+        def same_limit(first: GeometryValue, second: GeometryValue) -> bool:
             # A limit that depends on inputs only equals another symbol
             first_symbolic = isinstance(first, pybamm.Symbol)
             if first_symbolic != isinstance(second, pybamm.Symbol):
@@ -340,7 +361,7 @@ class Mesh(dict):
                     pending.append(other)
         return [domain for domain in geometry if domain in found]
 
-    def __getitem__(self, domains):
+    def __getitem__(self, domains: str | Iterable[str]) -> pybamm.SubMesh:
         """
         Get the submesh of a domain, or of several adjacent domains combined.
 
@@ -379,7 +400,7 @@ class Mesh(dict):
             self[domains] = value
             return value
 
-    def __setitem__(self, domains, value):
+    def __setitem__(self, domains: MeshKey, value: pybamm.SubMesh) -> None:
         """
         Set the submesh of a domain or of several domains.
 
@@ -410,7 +431,7 @@ class Mesh(dict):
             value.__class__ = value._symbolic_class()
         super().__setitem__(domains, value)
 
-    def combine_submeshes(self, *submeshnames):
+    def combine_submeshes(self, *submeshnames: str) -> pybamm.SubMesh:
         """Combine submeshes into a new submesh, using self.submeshclass
         Raises pybamm.DomainError if submeshes to be combined do not match up (edges are
         not aligned).
@@ -596,7 +617,7 @@ class Mesh(dict):
                 )
         return submesh
 
-    def _compute_unstructured_interfaces(self):
+    def _compute_unstructured_interfaces(self) -> None:
         """
         For adjacent domains backed by :class:`UnstructuredSubMesh`, compute
         and store interface coupling data.
@@ -653,7 +674,7 @@ class Mesh(dict):
                         f"{right_name!r}: {error}"
                     )
 
-    def add_ghost_meshes(self):
+    def add_ghost_meshes(self) -> None:
         """
         Create meshes for potential ghost nodes on either side of each submesh, using
         self.submeshclass
@@ -700,14 +721,14 @@ class Mesh(dict):
     _serialise_derived_params = frozenset({"geometry", "submesh_types", "var_pts"})
 
     @property
-    def geometry(self):
+    def geometry(self) -> dict[str, dict[str, GeometryValue]]:
         return self._geometry
 
     @geometry.setter
-    def geometry(self, geometry):
+    def geometry(self, geometry: dict[str, dict[str, GeometryValue]]) -> None:
         self._geometry = geometry
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         # Non-ghost single-domain sub-meshes travel through children (each is a
         # kernel-serialisable SubMesh); their domain keys ride alongside so
         # _from_json can re-key them.
@@ -720,7 +741,7 @@ class Mesh(dict):
         }
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         instance = cls.__new__(cls)
         super(Mesh, instance).__init__()
         instance.submesh_pts = snippet["submesh_pts"]
@@ -734,7 +755,7 @@ class Mesh(dict):
         instance._relink_paired_interfaces()
         return instance
 
-    def _relink_paired_interfaces(self):
+    def _relink_paired_interfaces(self) -> None:
         """Rebuild interfaces that graph auto-pairing found before the mesh was saved.
 
         Auto-pairing (``FiniteVolumeUnstructured``) tags matched faces
@@ -786,7 +807,7 @@ class SubMesh:
     # is handled by the kernel guard's missing-defaulted grace.
     _serialise_derived_params = frozenset({"lims", "npts", "position"})
 
-    def __init__(self):
+    def __init__(self) -> None:
         pass
 
     @property
@@ -807,7 +828,7 @@ class SubMesh:
     def npts(self, value: int) -> None:
         self._npts = value
 
-    def __setstate__(self, state: dict) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         # Submeshes pickled before npts was a property hold it under its own name
         if "npts" in state:
             state = dict(state)
@@ -820,12 +841,12 @@ class SubMesh:
         return self.npts + 1
 
     @classmethod
-    def to_config(cls) -> dict:
+    def to_config(cls) -> dict[str, Any]:
         """Serialise this SubMesh class to a JSON-serialisable dict (for submesh_types)."""
         return Serialise.serialise_submesh_item(cls)
 
     @classmethod
-    def from_config(cls, data: dict):
+    def from_config(cls, data: dict[str, Any]) -> type[Self]:
         """Deserialise a SubMesh class from a dict (class only, not instance)."""
         return Serialise.deserialise_submesh_item(data, return_class_only=True)
 
@@ -843,17 +864,25 @@ class MeshGenerator:
         Contains any parameters required by the submesh.
     """
 
-    def __init__(self, submesh_type, submesh_params=None):
+    def __init__(
+        self,
+        submesh_type: type[pybamm.SubMesh],
+        submesh_params: dict[str, Any] | None = None,
+    ) -> None:
         self.submesh_type = submesh_type
         self.submesh_params = submesh_params or {}
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: dict[str, GeometryValue],
+        npts: int | dict[str, int | None] | None,
+    ) -> pybamm.SubMesh:
         return self.submesh_type(lims, npts, **self.submesh_params)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Generator for {self.submesh_type.__name__}"
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Return the constructor arguments that rebuild this generator.
 
@@ -882,7 +911,7 @@ class MeshGenerator:
         return {}
 
     @classmethod
-    def from_generator_params(cls, params: dict) -> MeshGenerator:
+    def from_generator_params(cls, params: dict[str, Any]) -> Self:
         """
         Rebuild a generator from the output of :meth:`generator_params`.
 
@@ -898,11 +927,11 @@ class MeshGenerator:
         """
         return cls(**params)
 
-    def to_config(self) -> dict:
+    def to_config(self) -> dict[str, Any]:
         """Serialise this MeshGenerator to a JSON-serialisable dict (for submesh_types)."""
         return Serialise.serialise_submesh_item(self)
 
     @staticmethod
-    def from_config(data: dict):
+    def from_config(data: dict[str, Any]) -> MeshGenerator:
         """Deserialise a MeshGenerator from a dict."""
         return Serialise.deserialise_submesh_item(data, return_class_only=False)

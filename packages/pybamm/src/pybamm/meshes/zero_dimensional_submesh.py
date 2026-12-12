@@ -1,7 +1,12 @@
 #
 # Zero dimensional submesh
 #
+from __future__ import annotations
+
+from typing import Any, Self
+
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
 
@@ -23,7 +28,11 @@ class SubMesh0D(SubMesh):
         but ignored by this mesh class
     """
 
-    def __init__(self, position, npts=None):
+    def __init__(
+        self,
+        position: dict[str, Any],
+        npts: int | dict[str, int | None] | None = None,
+    ) -> None:
         # Remove tabs
         position.pop("tabs", None)
 
@@ -34,13 +43,13 @@ class SubMesh0D(SubMesh):
         # extract the position
         position = next(iter(position.values()))
         spatial_position = position["position"]
-        self.nodes = np.array([spatial_position])
-        self.edges = np.array([spatial_position])
-        self.coord_sys = None
+        self.nodes: npt.NDArray[np.float64] = np.array([spatial_position])
+        self.edges: npt.NDArray[np.float64] = np.array([spatial_position])
+        self.coord_sys: str | None = None
         self.npts = 1
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         instance = cls.__new__(cls)
 
         instance.nodes = np.array(snippet["spatial_position"])
@@ -50,11 +59,11 @@ class SubMesh0D(SubMesh):
 
         return instance
 
-    def add_ghost_meshes(self):
+    def add_ghost_meshes(self) -> None:
         # No ghost meshes to be added to this class
         pass
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         json_dict = {
             "spatial_position": self.nodes.tolist(),
         }

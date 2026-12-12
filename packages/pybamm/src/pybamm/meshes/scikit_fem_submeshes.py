@@ -1,9 +1,15 @@
 #
 # scikit-fem meshes for use in PyBaMM
 #
+from __future__ import annotations
+
+from typing import Any, Self
+
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
+from pybamm.type_definitions import GeometryValue, Numeric
 from pybamm.util import import_optional_dependency
 
 from .meshes import SubMesh
@@ -27,10 +33,17 @@ class ScikitSubMesh2D(SubMesh):
         the tabs
     """
 
-    def __init__(self, edges, coord_sys, tabs):
+    def __init__(
+        self,
+        edges: dict[str, npt.NDArray[np.float64]],
+        coord_sys: str,
+        tabs: dict[str, Any] | None,
+    ) -> None:
         skfem = import_optional_dependency("skfem")
         self.edges = edges
-        self.nodes = dict.fromkeys(["y", "z"])
+        self.nodes: dict[str, npt.NDArray[np.float64] | None] = dict.fromkeys(
+            ["y", "z"]
+        )
         for var in self.nodes:
             self.nodes[var] = (self.edges[var][1:] + self.edges[var][:-1]) / 2
         self.npts = len(self.edges["y"]) * len(self.edges["z"])
@@ -52,18 +65,16 @@ class ScikitSubMesh2D(SubMesh):
 
         # get degrees of freedom and facets which correspond to tabs, and
         # create facet basis for sub regions
-        self.negative_tab_dofs = self.basis.get_dofs(
-            lambda x: self.on_boundary(x[0], x[1], tabs["negative"])
-        ).all()
-        self.positive_tab_dofs = self.basis.get_dofs(
-            lambda x: self.on_boundary(x[0], x[1], tabs["positive"])
-        ).all()
-        self.negative_tab_facets = self.fem_mesh.facets_satisfying(
-            lambda x: self.on_boundary(x[0], x[1], tabs["negative"])
-        )
-        self.positive_tab_facets = self.fem_mesh.facets_satisfying(
-            lambda x: self.on_boundary(x[0], x[1], tabs["positive"])
-        )
+        def on_negative_tab(x: npt.NDArray[np.float64]) -> list[bool | np.bool_]:
+            return self.on_boundary(x[0], x[1], tabs["negative"])
+
+        def on_positive_tab(x: npt.NDArray[np.float64]) -> list[bool | np.bool_]:
+            return self.on_boundary(x[0], x[1], tabs["positive"])
+
+        self.negative_tab_dofs = self.basis.get_dofs(on_negative_tab).all()
+        self.positive_tab_dofs = self.basis.get_dofs(on_positive_tab).all()
+        self.negative_tab_facets = self.fem_mesh.facets_satisfying(on_negative_tab)
+        self.positive_tab_facets = self.fem_mesh.facets_satisfying(on_positive_tab)
         self.negative_tab_basis = skfem.FacetBasis(
             self.fem_mesh, self.element, facets=self.negative_tab_facets
         )
@@ -71,7 +82,9 @@ class ScikitSubMesh2D(SubMesh):
             self.fem_mesh, self.element, facets=self.positive_tab_facets
         )
 
-    def read_lims(self, lims):
+    def read_lims(
+        self, lims: dict[str, dict[str, GeometryValue]]
+    ) -> tuple[list[pybamm.SpatialVariable], dict[str, Any] | None]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
@@ -83,8 +96,9 @@ class ScikitSubMesh2D(SubMesh):
                 f"lims should contain exactly two variables, not {len(lims)}"
             )
 
-        # get spatial variables
-        spatial_vars = list(lims.keys())
+        # get spatial variables; each string key is replaced by its SpatialVariable
+        # below, so no single element type describes the list before that loop runs
+        spatial_vars: list[Any] = list(lims.keys())
 
         for i, var in enumerate(spatial_vars):
             if isinstance(var, str):
@@ -98,7 +112,12 @@ class ScikitSubMesh2D(SubMesh):
             )
         return spatial_vars, tabs
 
-    def on_boundary(self, y, z, tab):
+    def on_boundary(
+        self,
+        y: npt.NDArray[np.float64],
+        z: npt.NDArray[np.float64],
+        tab: dict[str, Any],
+    ) -> list[bool | np.bool_]:
         """
         A method to get the degrees of freedom corresponding to the subdomains
         for the tabs.
@@ -107,10 +126,12 @@ class ScikitSubMesh2D(SubMesh):
         l_y = self.edges["y"][-1]
         l_z = self.edges["z"][-1]
 
-        def near(x, point, tol=3e-16):
+        def near(x: Numeric, point: Numeric, tol: float = 3e-16) -> bool | np.bool_:
             return abs(x - point) < tol
 
-        def between(x, interval, tol=3e-16):
+        def between(
+            x: Numeric, interval: list[Numeric], tol: float = 3e-16
+        ) -> bool | np.bool_:
             return x > interval[0] - tol and x < interval[1] + tol
 
         # Tab on top
@@ -148,8 +169,8 @@ class ScikitSubMesh2D(SubMesh):
         else:
             raise pybamm.GeometryError("tab location not valid")
 
-    def to_json(self):
-        json_dict = {
+    def to_json(self) -> dict[str, Any]:
+        json_dict: dict[str, Any] = {
             "edges": {k: v.tolist() for k, v in self.edges.items()},
             "coord_sys": self.coord_sys,
             "tabs": self.tabs,
@@ -175,12 +196,14 @@ class ScikitUniform2DSubMesh(ScikitSubMesh2D):
         spatial variable
     """
 
-    def __init__(self, lims, npts):
+    def __init__(
+        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
+    ) -> None:
         spatial_vars, tabs = self.read_lims(lims)
         coord_sys = spatial_vars[0].coord_sys
 
         # compute edges
-        edges = {}
+        edges: dict[str, npt.NDArray[np.float64]] = {}
         for var in spatial_vars:
             if var.name not in ["y", "z"]:
                 raise pybamm.DomainError(
@@ -194,7 +217,7 @@ class ScikitUniform2DSubMesh(ScikitSubMesh2D):
         super().__init__(edges, coord_sys, tabs)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         instance = cls.__new__(cls)
 
         edges = {k: np.array(v) for k, v in snippet["edges"].items()}
@@ -239,7 +262,13 @@ class ScikitExponential2DSubMesh(ScikitSubMesh2D):
         The factor (alpha) which appears in the exponential. Default is 2.3.
     """
 
-    def __init__(self, lims, npts, side="top", stretch=2.3):
+    def __init__(
+        self,
+        lims: dict[str, dict[str, GeometryValue]],
+        npts: dict[str, int],
+        side: str = "top",
+        stretch: float = 2.3,
+    ) -> None:
         # check side is top
         if side != "top":
             raise pybamm.GeometryError(
@@ -250,7 +279,7 @@ class ScikitExponential2DSubMesh(ScikitSubMesh2D):
         coord_sys = spatial_vars[0].coord_sys
 
         # compute edges
-        edges = {}
+        edges: dict[str, npt.NDArray[np.float64]] = {}
         for var in spatial_vars:
             if var.name not in ["y", "z"]:
                 raise pybamm.DomainError(
@@ -299,12 +328,14 @@ class ScikitChebyshev2DSubMesh(ScikitSubMesh2D):
         spatial variable
     """
 
-    def __init__(self, lims, npts):
+    def __init__(
+        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
+    ) -> None:
         spatial_vars, tabs = self.read_lims(lims)
         coord_sys = spatial_vars[0].coord_sys
 
         # compute edges
-        edges = {}
+        edges: dict[str, npt.NDArray[np.float64]] = {}
         for var in spatial_vars:
             if var.name not in ["y", "z"]:
                 raise pybamm.DomainError(
@@ -349,7 +380,13 @@ class UserSupplied2DSubMesh(ScikitSubMesh2D):
         of the mesh.
     """
 
-    def __init__(self, lims, npts, y_edges=None, z_edges=None):
+    def __init__(
+        self,
+        lims: dict[str, dict[str, GeometryValue]],
+        npts: dict[str, int],
+        y_edges: npt.NDArray[np.float64] | None = None,
+        z_edges: npt.NDArray[np.float64] | None = None,
+    ) -> None:
         # raise error if no edges passed
         if y_edges is None:
             raise pybamm.GeometryError("User mesh requires parameter 'y_edges'")
@@ -360,7 +397,7 @@ class UserSupplied2DSubMesh(ScikitSubMesh2D):
         coord_sys = spatial_vars[0].coord_sys
 
         # check and store edges
-        edges = {"y": y_edges, "z": z_edges}
+        edges: dict[str, npt.NDArray[np.float64]] = {"y": y_edges, "z": z_edges}
         for var in spatial_vars:
             # check that npts equals number of user-supplied edges
             if npts[var.name] != len(edges[var.name]):

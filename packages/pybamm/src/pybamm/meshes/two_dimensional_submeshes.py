@@ -1,9 +1,15 @@
 #
 # Two-dimensional submeshes
 #
+from __future__ import annotations
+
+from typing import Any
+
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
+from pybamm.type_definitions import GeometryValue
 
 from .meshes import SubMesh
 
@@ -31,7 +37,13 @@ class SubMesh2D(SubMesh):
         the tabs
     """
 
-    def __init__(self, edges_lr, edges_tb, coord_sys, tabs=None):
+    def __init__(
+        self,
+        edges_lr: npt.NDArray[np.float64],
+        edges_tb: npt.NDArray[np.float64],
+        coord_sys: str,
+        tabs: dict[str, Any] | None = None,
+    ) -> None:
         self.edges_lr = edges_lr
         self.edges_tb = edges_tb
         self.nodes_lr = (self.edges_lr[1:] + self.edges_lr[:-1]) / 2
@@ -44,13 +56,21 @@ class SubMesh2D(SubMesh):
         self.npts_tb = self.nodes_tb.size
         self.npts = self.npts_lr * self.npts_tb
         self.coord_sys = coord_sys
-        self.internal_boundaries = []
+        self.internal_boundaries: list[float] = []
         self.dimension = 2
 
         # Add tab locations in terms of "left" and "right"
         self.tabs = tabs
 
-    def read_lims(self, lims):
+    def read_lims(
+        self, lims: dict[str, dict[str, GeometryValue]]
+    ) -> tuple[
+        pybamm.SpatialVariable,
+        dict[str, GeometryValue],
+        pybamm.SpatialVariable,
+        dict[str, GeometryValue],
+        dict[str, Any] | None,
+    ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
@@ -71,8 +91,8 @@ class SubMesh2D(SubMesh):
 
         return spatial_var_lr, spatial_lims_lr, spatial_var_tb, spatial_lims_tb, tabs
 
-    def to_json(self):
-        json_dict = {
+    def to_json(self) -> dict[str, Any]:
+        json_dict: dict[str, Any] = {
             "edges_lr": self.edges_lr.tolist(),
             "edges_tb": self.edges_tb.tolist(),
             "coord_sys": self.coord_sys,
@@ -83,7 +103,7 @@ class SubMesh2D(SubMesh):
 
         return json_dict
 
-    def create_ghost_cell(self, side):
+    def create_ghost_cell(self, side: str) -> SubMesh2D:
         if side == "left":
             gs_edges_lr = np.array(
                 [2 * self.edges_lr[0] - self.edges_lr[1], self.edges_lr[0]]
@@ -115,7 +135,9 @@ class Uniform2DSubMesh(SubMesh2D):
     A 2D submesh with uniform spacing in both dimensions
     """
 
-    def __init__(self, lims, npts):
+    def __init__(
+        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
+    ) -> None:
         spatial_var_lr, spatial_lims_lr, spatial_var_tb, spatial_lims_tb, tabs = (
             self.read_lims(lims)
         )
@@ -136,7 +158,15 @@ class Uniform2DSubMesh(SubMesh2D):
 
         super().__init__(edges_lr, edges_tb, coord_sys, tabs=tabs)
 
-    def read_lims(self, lims):
+    def read_lims(
+        self, lims: dict[str, dict[str, GeometryValue]]
+    ) -> tuple[
+        pybamm.SpatialVariable,
+        dict[str, GeometryValue],
+        pybamm.SpatialVariable,
+        dict[str, GeometryValue],
+        dict[str, Any] | None,
+    ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims

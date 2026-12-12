@@ -1,8 +1,13 @@
+from __future__ import annotations
+
 import os
+from typing import Any, Self
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
+from pybamm.type_definitions import GeometryValue
 from pybamm.util import import_optional_dependency
 
 
@@ -24,7 +29,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
             increases computation time. Default is 0.3.
     """
 
-    def __init__(self, geom_type, **gen_params):
+    def __init__(self, geom_type: str, **gen_params: Any) -> None:
         supported_geometries = ["pouch", "cylinder"]
         if geom_type not in supported_geometries:
             raise pybamm.GeometryError(
@@ -34,7 +39,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         self.geom_type = geom_type
         self.gen_params = gen_params
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Return the constructor arguments that rebuild this generator.
 
@@ -45,7 +50,13 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         """
         return {"geom_type": self.geom_type, **self.gen_params}
 
-    def _make_pouch_mesh(self, x_lim, y_lim, z_lim, h):
+    def _make_pouch_mesh(
+        self,
+        x_lim: tuple[float, float],
+        y_lim: tuple[float, float],
+        z_lim: tuple[float, float],
+        h: float,
+    ) -> Any:
         """
         Create a structured pouch mesh.
 
@@ -91,7 +102,9 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         subdomains = {"default": np.arange(mesh.nelements)}
         return mesh.with_boundaries(boundaries).with_subdomains(subdomains)
 
-    def _make_cylindrical_mesh(self, r_lim, z_lim, h):
+    def _make_cylindrical_mesh(
+        self, r_lim: tuple[float, float], z_lim: tuple[float, float], h: float
+    ) -> Any:
         """
         Create a cylindrical annulus mesh.
 
@@ -192,7 +205,11 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
 
         return mesh.with_boundaries(boundaries)
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        npts: int | dict[str, int | None] | None,
+    ) -> pybamm.SubMesh:
         """
         Main entry point called by PyBaMM's Discretisation.
 
@@ -210,7 +227,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         """
         h = float(self.gen_params.get("h", 0.3))
 
-        lims_dict = {}
+        lims_dict: dict[str, tuple[float, float]] = {}
         for var, lim in lims.items():
             if isinstance(var, pybamm.SpatialVariable):
                 lims_dict[var.name] = (lim["min"], lim["max"])
@@ -293,13 +310,13 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
 
     def __init__(
         self,
-        file_path,
-        boundary_mapping,
-        domain_mapping,
-        domain_tag_name=None,
-        boundary_tag_name=None,
-        coord_sys=None,
-    ):
+        file_path: str,
+        boundary_mapping: dict[str, int],
+        domain_mapping: dict[str, int],
+        domain_tag_name: str | None = None,
+        boundary_tag_name: str | None = None,
+        coord_sys: str | None = None,
+    ) -> None:
         super().__init__(ScikitFemSubMesh3D)
         self.file_path = file_path
         self.boundary_mapping = boundary_mapping
@@ -315,7 +332,7 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
             else:
                 self.coord_sys = "cartesian"
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Refuse to serialise: the mesh lives in an external file.
 
@@ -329,7 +346,11 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
             "is not stored with the serialised model, so it cannot be serialised."
         )
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        npts: int | dict[str, int | None] | None,
+    ) -> pybamm.SubMesh:
         skfem_mesh = ScikitFemSubMesh3D.load_mesh_from_file(
             self.file_path,
             self.boundary_mapping,
@@ -360,7 +381,14 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         Information about tabs (unused in 3D)
     """
 
-    def __init__(self, skfem_mesh, nodes, elements, coord_sys, tabs=None):
+    def __init__(
+        self,
+        skfem_mesh: Any,
+        nodes: npt.NDArray[np.float64],
+        elements: npt.NDArray[np.int64],
+        coord_sys: str,
+        tabs: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__()
         skfem = import_optional_dependency("skfem")
 
@@ -400,7 +428,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         self.element_centroids = self._compute_element_centroids()
         self.internal_boundaries = []
 
-    def _compute_element_volumes(self):
+    def _compute_element_volumes(self) -> npt.NDArray[np.float64]:
         """Compute volumes of all tetrahedral elements."""
         vertices = self.nodes[self.elements]
         v1 = vertices[:, 1] - vertices[:, 0]
@@ -408,11 +436,11 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         v3 = vertices[:, 3] - vertices[:, 0]
         return np.abs(np.einsum("ij,ij->i", np.cross(v1, v2), v3)) / 6
 
-    def _compute_element_centroids(self):
+    def _compute_element_centroids(self) -> npt.NDArray[np.float64]:
         """Compute centroids of all tetrahedral elements."""
         return np.mean(self.nodes[self.elements], axis=1)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """Convert mesh to JSON format."""
         return {
             "mesh_type": self.__class__.__name__,
@@ -424,7 +452,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         }
 
     @classmethod
-    def _from_json(cls, json_dict):
+    def _from_json(cls, json_dict: dict[str, Any]) -> Self:
         """Create mesh from JSON format."""
         skfem = import_optional_dependency("skfem")
         nodes = np.array(json_dict["nodes"])
@@ -434,12 +462,12 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
 
     @staticmethod
     def load_mesh_from_file(
-        file_path,
-        boundary_mapping,
-        domain_mapping,
-        domain_tag_name=None,
-        boundary_tag_name=None,
-    ):
+        file_path: str,
+        boundary_mapping: dict[str, int],
+        domain_mapping: dict[str, int],
+        domain_tag_name: str | None = None,
+        boundary_tag_name: str | None = None,
+    ) -> Any:
         """
         Loads a generic mesh file and converts it to a scikit-fem Mesh object.
 
@@ -485,8 +513,11 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
             )
 
         def find_tag_name(
-            user_provided_name, default_candidates, available_data, context=""
-        ):
+            user_provided_name: str | None,
+            default_candidates: list[str],
+            available_data: dict[str, npt.NDArray[np.float64]],
+            context: str = "",
+        ) -> str:
             """
             Enhanced tag name finder that works with most mesh formats.
             """
@@ -599,7 +630,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
 
                 # Combine all triangle cell data
                 all_tri_cells = []
-                all_tri_data = []
+                all_tri_data: list[tuple[str, list[int]]] = []
 
                 for idx in tri_cell_indices:
                     block_cells = m.cells[idx].data
