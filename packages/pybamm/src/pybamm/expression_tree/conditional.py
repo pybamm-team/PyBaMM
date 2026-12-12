@@ -79,10 +79,12 @@ class Conditional(pybamm.Symbol):
 
     @staticmethod
     def _coerce_selector_value(value):
-        if isinstance(value, numbers.Number):
+        if isinstance(value, numbers.Real):
             return float(value)
 
         value = np.asarray(value)
+        if value.dtype.kind == "c":
+            raise TypeError("Conditional selector must evaluate to a real number")
         if value.size != 1:
             raise ValueError("Conditional selector must evaluate to a scalar")
         return float(value.reshape(-1)[0])
