@@ -4,7 +4,7 @@ TensorField class for representing tensor fields in PyBaMM.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, overload
 
 import pybamm
 
@@ -95,6 +95,14 @@ class TensorField(pybamm.Symbol):
             list(children[row * n_columns : (row + 1) * n_columns])
             for row in range(self._shape[0])
         ]
+
+    @overload
+    def __getitem__(self, idx: tuple[int, int]) -> pybamm.Symbol: ...
+
+    @overload
+    def __getitem__(
+        self, idx: int | tuple[int, ...]
+    ) -> pybamm.Symbol | list[pybamm.Symbol]: ...
 
     def __getitem__(
         self, idx: int | slice | tuple[int, ...]

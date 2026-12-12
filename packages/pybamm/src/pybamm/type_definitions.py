@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -36,6 +36,9 @@ RustSymbols: TypeAlias = "dict[int | tuple[int, str], pybamm.rust.Expr]"
 DomainType: TypeAlias = Sequence[str] | str | None
 AuxiliaryDomainType: TypeAlias = dict[str, str | Sequence[str]] | None
 DomainsType: TypeAlias = Mapping[str, Sequence[str] | str] | None
+IntegrationDimension: TypeAlias = Literal[
+    "primary", "secondary", "tertiary", "quaternary"
+]
 
 
 class OptionValues(Protocol):

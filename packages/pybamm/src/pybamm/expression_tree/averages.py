@@ -62,9 +62,7 @@ class _BaseAverage(pybamm.Integral):
         self,
         child: pybamm.Symbol,
         name: str,
-        integration_variable: (
-            list[pybamm.IndependentVariable] | pybamm.IndependentVariable
-        ),
+        integration_variable: (list[pybamm.SpatialVariable] | pybamm.SpatialVariable),
     ) -> None:
         super().__init__(child, integration_variable, name=name)
 
@@ -224,7 +222,7 @@ class ZAverage(_BaseAverage):
     DOMAINS: ClassVar[tuple[str, ...]] = ("current collector",)
 
     def __init__(self, child: pybamm.Symbol) -> None:
-        integration_variable: list[pybamm.IndependentVariable] = [
+        integration_variable: list[pybamm.SpatialVariable] = [
             pybamm.standard_spatial_vars.z
         ]
         super().__init__(child, "z-average", integration_variable)
@@ -274,7 +272,7 @@ class YZAverage(_BaseAverage):
     def __init__(self, child: pybamm.Symbol) -> None:
         y = pybamm.standard_spatial_vars.y
         z = pybamm.standard_spatial_vars.z
-        integration_variable: list[pybamm.IndependentVariable] = [y, z]
+        integration_variable: list[pybamm.SpatialVariable] = [y, z]
         super().__init__(child, "yz-average", integration_variable)
 
     def _unary_new_copy(
@@ -314,7 +312,7 @@ class RAverage(_BaseAverage):
     __slots__ = ()
 
     def __init__(self, child: pybamm.Symbol) -> None:
-        integration_variable: list[pybamm.IndependentVariable] = [
+        integration_variable: list[pybamm.SpatialVariable] = [
             pybamm.SpatialVariable("r", child._domains["primary"])
         ]
         super().__init__(child, "r-average", integration_variable)
@@ -375,7 +373,7 @@ class SizeAverage(_BaseAverage):
 
     __slots__ = ("f_a_dist",)
     _leaf_fields = ("f_a_dist",)
-    f_a_dist: pybamm.Symbol | None
+    f_a_dist: pybamm.Symbol
 
     DOMAINS: ClassVar[tuple[list[str], ...]] = (
         ["negative particle size"],
@@ -386,9 +384,9 @@ class SizeAverage(_BaseAverage):
         ["positive secondary particle size"],
     )
 
-    def __init__(self, child: pybamm.Symbol, f_a_dist: pybamm.Symbol | None) -> None:
+    def __init__(self, child: pybamm.Symbol, f_a_dist: pybamm.Symbol) -> None:
         R = pybamm.SpatialVariable("R", domains=child._domains, coord_sys="cartesian")
-        integration_variable: list[pybamm.IndependentVariable] = [R]
+        integration_variable: list[pybamm.SpatialVariable] = [R]
         super().__init__(child, "size-average", integration_variable)
         self.f_a_dist = f_a_dist
 
@@ -420,7 +418,7 @@ class SizeAverage(_BaseAverage):
         return any(list(domain) in cls.DOMAINS for domain in symbol._domains.values())
 
     @classmethod
-    def _get_f_a_dist(cls, symbol: pybamm.Symbol) -> pybamm.Symbol | None:
+    def _get_f_a_dist(cls, symbol: pybamm.Symbol) -> pybamm.Symbol:
         """Compute area-weighted distribution for the symbol's domain."""
         geo = pybamm.geometric_parameters
         name = "R"
@@ -448,7 +446,9 @@ class SizeAverage(_BaseAverage):
             return geo.p.prim.f_a_dist(R)
         if ["positive secondary particle size"] in domains.values():
             return geo.p.sec.f_a_dist(R)
-        return None  # pragma: no cover
+        raise pybamm.DomainError(  # pragma: no cover
+            f"'{symbol}' has no particle-size domain to average over"
+        )
 
     @classmethod
     def from_symbol(
