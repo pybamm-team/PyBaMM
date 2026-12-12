@@ -2286,6 +2286,17 @@ class TestAnisotropicDivDGrad:
             atol=1e-12,
         )
 
+        repeated_scalar = method.div_D_grad(
+            repeated_div,
+            repeated_u,
+            pybamm.VectorField(pybamm.Scalar(2.0), pybamm.Scalar(9.0)),
+            tiled(cell_values),
+            {repeated_u: bcs[variable]},
+        )
+        np.testing.assert_allclose(
+            repeated_scalar.evaluate(), repeated.evaluate(), atol=1e-12
+        )
+
     @pytest.mark.parametrize("rank", [1, 2])
     @pytest.mark.parametrize("kind", ["scalar", "input"])
     def test_scalar_components_match_broadcast(self, rank, kind):
