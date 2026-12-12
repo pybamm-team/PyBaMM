@@ -67,6 +67,10 @@ class Discretisation:
         remove_independent_variables_from_rhs=False,
         resolve_coupled_variables=True,
     ):
+        if mesh is not None and spatial_methods is None:
+            raise pybamm.DiscretisationError(
+                "spatial_methods must be given with a mesh, not None"
+            )
         self._mesh = mesh
         if mesh is None:
             self._spatial_methods = {}

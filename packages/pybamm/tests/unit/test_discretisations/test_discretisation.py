@@ -48,6 +48,13 @@ class TestDiscretise:
         disc = pybamm.Discretisation(None, None)
         assert disc._spatial_methods == {}
 
+    def test_mesh_without_spatial_methods(self):
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"spatial_methods must be given with a mesh",
+        ):
+            pybamm.Discretisation(get_mesh_for_testing(), None)
+
     def test_add_internal_boundary_conditions(self):
         model = pybamm.BaseModel()
         c_e_n = pybamm.Variable("c_e_n", ["negative electrode"])
