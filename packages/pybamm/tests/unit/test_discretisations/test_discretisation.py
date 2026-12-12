@@ -55,6 +55,29 @@ class TestDiscretise:
         ):
             pybamm.Discretisation(get_mesh_for_testing(), None)
 
+    def test_process_model_without_mesh_needs_mesh_for_bcs(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        c = pybamm.Variable("c", domain=["negative electrode"])
+        model.rhs = {a: pybamm.Scalar(1)}
+        model.initial_conditions = {a: pybamm.Scalar(0)}
+        model.boundary_conditions = {c: {"left": (pybamm.Scalar(0), "Neumann")}}
+        model.variables = {"a": a}
+        with pytest.raises(pybamm.DiscretisationError, match=r"has no mesh"):
+            pybamm.Discretisation().process_model(model)
+
+    def test_process_symbol_with_domain_without_mesh(self):
+        with pytest.raises(pybamm.DiscretisationError, match=r"has no mesh"):
+            pybamm.Discretisation().process_symbol(
+                pybamm.Vector([1], domain="negative electrode")
+            )
+
+    def test_check_tab_conditions_without_mesh(self):
+        symbol = pybamm.Variable("a", domain=["current collector"])
+        bcs = {"negative tab": (pybamm.Scalar(0), "Neumann")}
+        with pytest.raises(pybamm.DiscretisationError, match=r"has no mesh"):
+            pybamm.Discretisation().check_tab_conditions(symbol, bcs)
+
     def test_add_internal_boundary_conditions(self):
         model = pybamm.BaseModel()
         c_e_n = pybamm.Variable("c_e_n", ["negative electrode"])

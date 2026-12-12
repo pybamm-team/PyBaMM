@@ -139,6 +139,14 @@ class Discretisation:
     def mesh(self):
         return self._mesh
 
+    def _require_mesh(self) -> "pybamm.Mesh":
+        """The mesh this discretisation needs for the operation."""
+        if self._mesh is None:
+            raise pybamm.DiscretisationError(
+                "This discretisation has no mesh, but the operation needs one"
+            )
+        return self._mesh
+
     @property
     def y_slices(self):
         return self._y_slices
@@ -715,15 +723,16 @@ class Discretisation:
             # check if the boundary condition at the origin for sphere domains is other
             # than no flux
             for subdomain in key.domain:
+                mesh = self._require_mesh()
                 if (
-                    self.mesh[subdomain].coord_sys
+                    mesh[subdomain].coord_sys
                     in ["spherical polar", "cylindrical polar"]
-                    and next(iter(self.mesh.geometry[subdomain].values()))["min"] == 0
+                    and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
                     and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
                 ):
                     raise pybamm.ModelError(
                         "Boundary condition at r = 0 must be a homogeneous "
-                        f"Neumann condition for {self.mesh[subdomain].coord_sys} coordinates"
+                        f"Neumann condition for {mesh[subdomain].coord_sys} coordinates"
                     )
 
             # Handle legacy tab boundary conditions ("negative tab", etc.)
@@ -764,7 +773,7 @@ class Discretisation:
         """
         # Check symbol domain
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._require_mesh()[domain]
 
         if domain != "current collector":
             raise pybamm.ModelError(
@@ -1069,9 +1078,10 @@ class Discretisation:
         discretised_symbol.test_shape()
         # a discretised node keeps its symbol's domains, and processed variables read
         # the meshes of those domains off the result
-        return discretised_symbol.with_domains(symbol).with_meshes(
-            self.mesh, symbol._domains
-        )
+        discretised_symbol = discretised_symbol.with_domains(symbol)
+        if not any(symbol._domains.values()):
+            return discretised_symbol
+        return discretised_symbol.with_meshes(self._require_mesh(), symbol._domains)
 
     def _spatial_method_of(self, symbol):
         """The spatial method of a symbol's primary domain (None if it has none)."""
@@ -1097,7 +1107,7 @@ class Discretisation:
         if isinstance(spatial_method, pybamm.FiniteVolume2D):
             n_components = 2
         elif isinstance(spatial_method, pybamm.FiniteVolumeUnstructured):
-            n_components = self.mesh[symbol.domain[0]].dimension
+            n_components = self._require_mesh()[symbol.domain[0]].dimension
         else:
             n_components = None
         if n_components is not None:
@@ -1262,7 +1272,7 @@ class Discretisation:
         # if boundary operator applied on "negative tab" or "positive tab" *and*
         # the mesh is 1D then change side to "left" or "right" as appropriate
         if symbol.side in ["negative tab", "positive tab"]:
-            mesh = self.mesh[symbol.children[0].domain[0]]
+            mesh = self._require_mesh()[symbol.children[0].domain[0]]
             if isinstance(mesh, pybamm.SubMesh1D):
                 symbol = symbol._replace(side=mesh.tabs[symbol.side])
         spatial_method = self._child_spatial_method(symbol)
