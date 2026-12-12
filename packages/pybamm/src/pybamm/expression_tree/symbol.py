@@ -1602,7 +1602,7 @@ class Symbol:
         Size of an object, found by evaluating it with appropriate t and y
         """
         if self._cached_size is None:
-            self._cached_size = np.prod(self.shape)
+            self._cached_size = int(np.prod(self.shape))
         return self._cached_size
 
     @property

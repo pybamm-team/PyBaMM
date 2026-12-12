@@ -539,6 +539,10 @@ class TestSymbol:
         state = pybamm.StateVector(slice(10, 25))
         assert state.shape == (15, 1)
 
+        # a count, also for a scalar, whose shape has no dimensions
+        for symbol in [scal, state, pybamm.Vector(np.ones(3))]:
+            assert type(symbol.size) is int
+
         # test with big object
         state = 2 * pybamm.StateVector(slice(100000))
         assert state.shape == (100000, 1)
