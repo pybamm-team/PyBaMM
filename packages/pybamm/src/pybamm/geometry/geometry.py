@@ -6,13 +6,60 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pybamm
-from pybamm.type_definitions import GeometryValue
+from pybamm.type_definitions import DomainGeometry
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from pybamm.type_definitions import GeometryLimit, GeometryLimits
 
 
-class Geometry(dict[str, dict[str, GeometryValue]]):
+def spatial_limits(
+    variable: str | pybamm.SpatialVariable,
+    limits: dict[str, GeometryLimit | GeometryLimits],
+) -> dict[str, GeometryLimit]:
+    """
+    Return the limits of a spatial variable, such as its ``"min"`` and ``"max"``.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If a limit is a dict, not a number, an array or a symbol.
+    """
+    checked = {
+        key: value for key, value in limits.items() if not isinstance(value, dict)
+    }
+    if len(checked) < len(limits):
+        name = variable if isinstance(variable, str) else variable.name
+        nested = sorted(key for key in limits if key not in checked)
+        raise pybamm.GeometryError(
+            f"The limits {nested} of '{name}' are dicts, but a limit is a number, an "
+            "array or a symbol"
+        )
+    return checked
+
+
+def tab_positions(
+    tabs: dict[str, GeometryLimit | GeometryLimits],
+) -> dict[str, GeometryLimits]:
+    """
+    Return the positions of each tab, such as its ``"z_centre"`` and ``"width"``.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If a tab is not a dict of positions.
+    """
+    checked = {
+        tab: position for tab, position in tabs.items() if isinstance(position, dict)
+    }
+    if len(checked) < len(tabs):
+        flat = sorted(tab for tab in tabs if tab not in checked)
+        raise pybamm.GeometryError(
+            f"The tabs {flat} are not dicts, but each tab is a dict of positions"
+        )
+    return checked
+
+
+class Geometry(dict[str, DomainGeometry]):
     """
     A geometry class to store the details features of the cell geometry.
 
@@ -34,7 +81,7 @@ class Geometry(dict[str, dict[str, GeometryValue]]):
 
     """
 
-    def __init__(self, geometry: dict[str, dict[str, GeometryValue]]) -> None:
+    def __init__(self, geometry: dict[str, DomainGeometry]) -> None:
         super().__init__(**geometry)
         self._parameters: list[pybamm.Symbol] | None = None
 
@@ -53,18 +100,11 @@ class Geometry(dict[str, dict[str, GeometryValue]]):
     def _find_parameters(self) -> list[pybamm.Symbol]:
         """Find all the parameters in the model"""
         unpacker = pybamm.SymbolUnpacker((pybamm.Parameter, pybamm.InputParameter))
-
-        def NestedDictValues(
-            d: Mapping[str, GeometryValue],
-        ) -> Generator[pybamm.Symbol, None, None]:
-            """Get all the values from a nested dict"""
-            for v in d.values():
-                if isinstance(v, dict):
-                    yield from NestedDictValues(v)
-                elif isinstance(v, pybamm.Symbol):
-                    yield v
-                else:
-                    yield pybamm.Scalar(v)
-
-        all_parameters = unpacker.unpack_list_of_symbols(list(NestedDictValues(self)))
-        return list(all_parameters)
+        symbols: list[pybamm.Symbol] = []
+        for domain_geometry in self.values():
+            for entry in domain_geometry.values():
+                for value in entry.values():
+                    # A tab holds its positions; numbers hold no parameters
+                    values = value.values() if isinstance(value, dict) else [value]
+                    symbols.extend(v for v in values if isinstance(v, pybamm.Symbol))
+        return list(unpacker.unpack_list_of_symbols(symbols))

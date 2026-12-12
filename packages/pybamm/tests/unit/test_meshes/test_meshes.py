@@ -405,6 +405,27 @@ class TestMesh:
         ):
             mesh.combine_submeshes("block")
 
+    def test_limit_that_is_a_dict(self, submesh_types):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": {"value": 1}}}}
+        with pytest.raises(
+            pybamm.GeometryError, match=r"The limits \['max'\] of 'x_n' are dicts"
+        ):
+            pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+
+    def test_tab_that_is_not_a_dict(self):
+        geometry = {
+            "current collector": {
+                "z": {"min": 0, "max": 1},
+                "tabs": {"negative": 0.5, "positive": {"z_centre": 1}},
+            }
+        }
+        with pytest.raises(
+            pybamm.GeometryError, match=r"The tabs \['negative'\] are not dicts"
+        ):
+            pybamm.Mesh(
+                geometry, {"current collector": pybamm.Uniform1DSubMesh}, {"z": 10}
+            )
+
     @pytest.mark.parametrize("submesh_type", ["Uniform1DSubMesh", dict])
     def test_submesh_type_neither_submesh_class_nor_generator(self, submesh_type):
         geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}

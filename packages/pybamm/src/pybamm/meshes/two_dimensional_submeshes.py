@@ -9,7 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import GeometryValue
+from pybamm.geometry.geometry import spatial_limits, tab_positions
+from pybamm.type_definitions import DomainGeometry, GeometryLimit, GeometryLimits
 
 from .meshes import SubMesh
 
@@ -63,18 +64,18 @@ class SubMesh2D(SubMesh):
         self.tabs = tabs
 
     def read_lims(
-        self, lims: dict[str, dict[str, GeometryValue]]
+        self, lims: DomainGeometry
     ) -> tuple[
         pybamm.SpatialVariable,
-        dict[str, GeometryValue],
+        dict[str, GeometryLimit],
         pybamm.SpatialVariable,
-        dict[str, GeometryValue],
-        dict[str, Any] | None,
+        dict[str, GeometryLimit],
+        dict[str, GeometryLimits] | None,
     ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
-        tabs = lims.pop("tabs", None)
+        raw_tabs = lims.pop("tabs", None)
 
         # check that only one variable passed in
         if len(lims) != 2:
@@ -89,7 +90,14 @@ class SubMesh2D(SubMesh):
         if isinstance(spatial_var_tb, str):
             spatial_var_tb = getattr(pybamm.standard_spatial_vars, spatial_var_tb)
 
-        return spatial_var_lr, spatial_lims_lr, spatial_var_tb, spatial_lims_tb, tabs
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        return (
+            spatial_var_lr,
+            spatial_limits(spatial_var_lr, spatial_lims_lr),
+            spatial_var_tb,
+            spatial_limits(spatial_var_tb, spatial_lims_tb),
+            tabs,
+        )
 
     def to_json(self) -> dict[str, Any]:
         json_dict: dict[str, Any] = {
@@ -135,9 +143,7 @@ class Uniform2DSubMesh(SubMesh2D):
     A 2D submesh with uniform spacing in both dimensions
     """
 
-    def __init__(
-        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
-    ) -> None:
+    def __init__(self, lims: DomainGeometry, npts: dict[str, int]) -> None:
         spatial_var_lr, spatial_lims_lr, spatial_var_tb, spatial_lims_tb, tabs = (
             self.read_lims(lims)
         )
@@ -159,18 +165,18 @@ class Uniform2DSubMesh(SubMesh2D):
         super().__init__(edges_lr, edges_tb, coord_sys, tabs=tabs)
 
     def read_lims(
-        self, lims: dict[str, dict[str, GeometryValue]]
+        self, lims: DomainGeometry
     ) -> tuple[
         pybamm.SpatialVariable,
-        dict[str, GeometryValue],
+        dict[str, GeometryLimit],
         pybamm.SpatialVariable,
-        dict[str, GeometryValue],
-        dict[str, Any] | None,
+        dict[str, GeometryLimit],
+        dict[str, GeometryLimits] | None,
     ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
-        tabs = lims.pop("tabs", None)
+        raw_tabs = lims.pop("tabs", None)
 
         # check that only one variable passed in
         if len(lims) != 2:
@@ -183,4 +189,11 @@ class Uniform2DSubMesh(SubMesh2D):
         if isinstance(spatial_var2, str):
             spatial_var2 = getattr(pybamm.standard_spatial_vars, spatial_var2)
 
-        return spatial_var1, spatial_lims1, spatial_var2, spatial_lims2, tabs
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        return (
+            spatial_var1,
+            spatial_limits(spatial_var1, spatial_lims1),
+            spatial_var2,
+            spatial_limits(spatial_var2, spatial_lims2),
+            tabs,
+        )

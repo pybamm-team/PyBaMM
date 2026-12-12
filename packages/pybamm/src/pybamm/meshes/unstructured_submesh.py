@@ -9,7 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import GeometryValue
+from pybamm.geometry.geometry import spatial_limits, tab_positions
+from pybamm.type_definitions import DomainGeometry, GeometryLimit, GeometryLimits
 
 from .meshes import MeshGenerator, SubMesh
 
@@ -958,7 +959,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     def __call__(
         self,
-        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
     ) -> pybamm.SubMesh:
         spatial_vars, spatial_lims = self._parse_lims(lims)
@@ -970,9 +971,11 @@ class UnstructuredMeshGenerator(MeshGenerator):
                     "finite volumes; to use scikit-fem instead, set "
                     "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
                 )
+        raw_tabs = lims.get("tabs")
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
         dim = len(spatial_vars)
         if dim == 2:
-            return self._generate_2d(spatial_vars, spatial_lims, npts, lims.get("tabs"))
+            return self._generate_2d(spatial_vars, spatial_lims, npts, tabs)
         elif dim == 3:
             return self._generate_3d(spatial_vars, spatial_lims, npts)
         else:
@@ -998,17 +1001,17 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     @staticmethod
     def _parse_lims(
-        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
-    ) -> tuple[list[pybamm.SpatialVariable], list[dict[str, GeometryValue]]]:
+        lims: DomainGeometry,
+    ) -> tuple[list[pybamm.SpatialVariable], list[dict[str, GeometryLimit]]]:
         spatial_vars: list[pybamm.SpatialVariable] = []
-        spatial_lims: list[dict[str, GeometryValue]] = []
+        spatial_lims: list[dict[str, GeometryLimit]] = []
         for var, var_lims in lims.items():
             if var == "tabs":
                 continue
             if isinstance(var, str):
                 var = getattr(pybamm.standard_spatial_vars, var)
             spatial_vars.append(var)
-            spatial_lims.append(var_lims)
+            spatial_lims.append(spatial_limits(var, var_lims))
         return spatial_vars, spatial_lims
 
     # ------------------------------------------------------------------
@@ -1018,9 +1021,9 @@ class UnstructuredMeshGenerator(MeshGenerator):
     def _generate_2d(
         self,
         spatial_vars: list[pybamm.SpatialVariable],
-        spatial_lims: list[dict[str, GeometryValue]],
+        spatial_lims: list[dict[str, GeometryLimit]],
         npts: dict[str, int],
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | None = None,
     ) -> pybamm.UnstructuredSubMesh:
         var_x, var_z = spatial_vars
         lim_x, lim_z = spatial_lims
@@ -1066,7 +1069,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
     def _generate_3d(
         self,
         spatial_vars: list[pybamm.SpatialVariable],
-        spatial_lims: list[dict[str, GeometryValue]],
+        spatial_lims: list[dict[str, GeometryLimit]],
         npts: dict[str, int],
     ) -> pybamm.UnstructuredSubMesh:
         var_x, var_y, var_z = spatial_vars
@@ -1163,7 +1166,7 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
     def __call__(
         self,
-        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
     ) -> pybamm.SubMesh:
         meshio = pybamm.import_optional_dependency("meshio")
@@ -1265,7 +1268,7 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
     @staticmethod
     def _domain_name_from_lims(
-        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        lims: DomainGeometry,
     ) -> str | None:
         for var in lims:
             if var == "tabs":
@@ -1434,7 +1437,7 @@ class TaggedSubMeshGenerator(MeshGenerator):
 
     def __call__(
         self,
-        lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
     ) -> pybamm.SubMesh:
         m = self._read(self._mesh_path)
@@ -1856,7 +1859,7 @@ def _match_facets_to_boundary_faces(
 
 
 def _locate_tabs(
-    tabs: dict[str, Any],
+    tabs: dict[str, GeometryLimits],
     spatial_vars: list[pybamm.SpatialVariable],
     edges: list[npt.NDArray[np.float64]],
 ) -> list[dict[str, Any]]:

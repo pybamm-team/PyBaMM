@@ -24,7 +24,12 @@ Numeric: TypeAlias = int | float | np.number
 SparseMatrix: TypeAlias = "_spbase[Any, Any]"
 
 # Quoted: this module is imported before the pybamm classes exist
-GeometryValue: TypeAlias = "int | float | pybamm.Symbol | dict[str, GeometryValue]"
+# A spatial variable's limits, or a tab's positions; "tabs" maps each tab to its own
+GeometryLimit: TypeAlias = "Numeric | npt.NDArray[Any] | pybamm.Symbol"
+GeometryLimits: TypeAlias = "dict[str, GeometryLimit]"
+DomainGeometry: TypeAlias = (
+    "dict[str | pybamm.SpatialVariable, dict[str, GeometryLimit | GeometryLimits]]"
+)
 MeshKey: TypeAlias = str | tuple[str, ...]
 SubmeshType: TypeAlias = (
     "type[pybamm.SubMesh] | pybamm.MeshGenerator | pybamm.UnstructuredSubMesh"

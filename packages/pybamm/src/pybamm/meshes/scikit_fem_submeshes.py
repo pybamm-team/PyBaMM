@@ -9,7 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import GeometryValue, Numeric
+from pybamm.geometry.geometry import spatial_limits, tab_positions
+from pybamm.type_definitions import DomainGeometry, GeometryLimits, Numeric
 from pybamm.util import import_optional_dependency
 
 from .meshes import SubMesh
@@ -37,7 +38,7 @@ class ScikitSubMesh2D(SubMesh):
         self,
         edges: dict[str, npt.NDArray[np.float64]],
         coord_sys: str | None,
-        tabs: dict[str, Any] | None,
+        tabs: dict[str, GeometryLimits] | None,
     ) -> None:
         skfem = import_optional_dependency("skfem")
         self.edges = edges
@@ -84,12 +85,12 @@ class ScikitSubMesh2D(SubMesh):
         )
 
     def read_lims(
-        self, lims: dict[str, dict[str, GeometryValue]]
-    ) -> tuple[list[pybamm.SpatialVariable], dict[str, Any] | None]:
+        self, lims: DomainGeometry
+    ) -> tuple[list[pybamm.SpatialVariable], dict[str, GeometryLimits] | None]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
-        tabs = lims.pop("tabs", None)
+        raw_tabs = lims.pop("tabs", None)
 
         # check that two variables have been passed in
         if len(lims) != 2:
@@ -97,13 +98,11 @@ class ScikitSubMesh2D(SubMesh):
                 f"lims should contain exactly two variables, not {len(lims)}"
             )
 
-        # get spatial variables; each string key is replaced by its SpatialVariable
-        # below, so no single element type describes the list before that loop runs
-        spatial_vars: list[Any] = list(lims.keys())
-
-        for i, var in enumerate(spatial_vars):
-            if isinstance(var, str):
-                spatial_vars[i] = getattr(pybamm.standard_spatial_vars, var)
+        # get spatial variables; each string key becomes its SpatialVariable
+        spatial_vars: list[pybamm.SpatialVariable] = [
+            getattr(pybamm.standard_spatial_vars, var) if isinstance(var, str) else var
+            for var in lims
+        ]
 
         # check coordinate system agrees
         if spatial_vars[0].coord_sys != spatial_vars[1].coord_sys:
@@ -111,13 +110,14 @@ class ScikitSubMesh2D(SubMesh):
                 "spatial variables should have the same coordinate system, "
                 f"but have coordinate systems {spatial_vars[0].coord_sys} and {spatial_vars[1].coord_sys}"
             )
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
         return spatial_vars, tabs
 
     def on_boundary(
         self,
         y: npt.NDArray[np.float64],
         z: npt.NDArray[np.float64],
-        tab: dict[str, Any],
+        tab: GeometryLimits,
     ) -> list[bool | np.bool_]:
         """
         A method to get the degrees of freedom corresponding to the subdomains
@@ -197,9 +197,7 @@ class ScikitUniform2DSubMesh(ScikitSubMesh2D):
         spatial variable
     """
 
-    def __init__(
-        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
-    ) -> None:
+    def __init__(self, lims: DomainGeometry, npts: dict[str, int]) -> None:
         spatial_vars, tabs = self.read_lims(lims)
         coord_sys = spatial_vars[0].coord_sys
 
@@ -211,8 +209,9 @@ class ScikitUniform2DSubMesh(ScikitSubMesh2D):
                     f"spatial variable must be y or z not {var.name}"
                 )
             else:
+                var_lims = spatial_limits(var, lims[var.name])
                 edges[var.name] = np.linspace(
-                    lims[var.name]["min"], lims[var.name]["max"], npts[var.name]
+                    var_lims["min"], var_lims["max"], npts[var.name]
                 )
 
         super().__init__(edges, coord_sys, tabs)
@@ -265,7 +264,7 @@ class ScikitExponential2DSubMesh(ScikitSubMesh2D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         side: str = "top",
         stretch: float = 2.3,
@@ -287,13 +286,15 @@ class ScikitExponential2DSubMesh(ScikitSubMesh2D):
                     f"spatial variable must be y or z not {var.name}"
                 )
             elif var.name == "y":
+                var_lims = spatial_limits(var, lims[var.name])
                 edges[var.name] = np.linspace(
-                    lims[var.name]["min"], lims[var.name]["max"], npts[var.name]
+                    var_lims["min"], var_lims["max"], npts[var.name]
                 )
             elif var.name == "z":
                 ii = np.array(range(npts[var.name]))
-                a = lims[var.name]["min"]
-                b = lims[var.name]["max"]
+                var_lims = spatial_limits(var, lims[var.name])
+                a = var_lims["min"]
+                b = var_lims["max"]
                 edges[var.name] = (b - a) * (
                     np.exp(-stretch * ii / (npts[var.name] - 1)) - 1
                 ) / (np.exp(-stretch) - 1) + a
@@ -329,9 +330,7 @@ class ScikitChebyshev2DSubMesh(ScikitSubMesh2D):
         spatial variable
     """
 
-    def __init__(
-        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
-    ) -> None:
+    def __init__(self, lims: DomainGeometry, npts: dict[str, int]) -> None:
         spatial_vars, tabs = self.read_lims(lims)
         coord_sys = spatial_vars[0].coord_sys
 
@@ -346,8 +345,9 @@ class ScikitChebyshev2DSubMesh(ScikitSubMesh2D):
                 # Create N Chebyshev nodes in the interval (a,b)
                 N = npts[var.name] - 2
                 ii = np.array(range(1, N + 1))
-                a = lims[var.name]["min"]
-                b = lims[var.name]["max"]
+                var_lims = spatial_limits(var, lims[var.name])
+                a = var_lims["min"]
+                b = var_lims["max"]
                 x_cheb = (a + b) / 2 + (b - a) / 2 * np.cos(
                     (2 * ii - 1) * np.pi / 2 / N
                 )
@@ -383,7 +383,7 @@ class UserSupplied2DSubMesh(ScikitSubMesh2D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         y_edges: npt.NDArray[np.float64] | None = None,
         z_edges: npt.NDArray[np.float64] | None = None,
@@ -409,18 +409,19 @@ class UserSupplied2DSubMesh(ScikitSubMesh2D):
                 )
 
             # check end points of edges agree with spatial_lims
-            if edges[var.name][0] != lims[var.name]["min"]:
+            var_lims = spatial_limits(var, lims[var.name])
+            if edges[var.name][0] != var_lims["min"]:
                 raise pybamm.GeometryError(
                     """First entry of edges is {}, but should be equal to {}
                      for variable {} in domain {}.""".format(
-                        edges[var.name][0], lims[var.name]["min"], var.name, var.domain
+                        edges[var.name][0], var_lims["min"], var.name, var.domain
                     )
                 )
-            if edges[var.name][-1] != lims[var.name]["max"]:
+            if edges[var.name][-1] != var_lims["max"]:
                 raise pybamm.GeometryError(
                     """Last entry of edges is {}, but should be equal to {}
                     for variable {} in domain {}.""".format(
-                        edges[var.name][-1], lims[var.name]["max"], var.name, var.domain
+                        edges[var.name][-1], var_lims["max"], var.name, var.domain
                     )
                 )
 

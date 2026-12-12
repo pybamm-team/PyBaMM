@@ -12,8 +12,14 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
+from pybamm.geometry.geometry import spatial_limits, tab_positions
 from pybamm.solvers.grid_interpolation import Basis
-from pybamm.type_definitions import GeometryValue, Numeric
+from pybamm.type_definitions import (
+    DomainGeometry,
+    GeometryLimit,
+    GeometryLimits,
+    Numeric,
+)
 
 from .meshes import SubMesh
 
@@ -102,16 +108,16 @@ class SubMesh1D(SubMesh):
         return self
 
     def read_lims(
-        self, lims: dict[str, dict[str, GeometryValue]]
+        self, lims: DomainGeometry
     ) -> tuple[
         pybamm.SpatialVariable,
-        dict[str, GeometryValue],
-        dict[str, Any] | None,
+        dict[str, GeometryLimit],
+        dict[str, GeometryLimits] | None,
     ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
-        tabs = lims.pop("tabs", None)
+        raw_tabs = lims.pop("tabs", None)
 
         # check that only one variable passed in
         if len(lims) != 1:
@@ -122,7 +128,8 @@ class SubMesh1D(SubMesh):
         if isinstance(spatial_var, str):
             spatial_var = getattr(pybamm.standard_spatial_vars, spatial_var)
 
-        return spatial_var, spatial_lims, tabs
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        return spatial_var, spatial_limits(spatial_var, spatial_lims), tabs
 
     def to_json(self) -> dict[str, Any]:
         json_dict = {
@@ -199,8 +206,8 @@ class SymbolicSubMesh1D(SubMesh1D):
         self,
         edges: npt.NDArray[np.float64],
         coord_sys: str | None,
-        length: pybamm.Symbol | Numeric,
-        min: pybamm.Symbol | Numeric,
+        length: GeometryLimit,
+        min: GeometryLimit,
         tabs: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(edges, coord_sys, tabs=tabs)
@@ -213,7 +220,7 @@ class SymbolicSubMesh1D(SubMesh1D):
         the length and shifted by the minimum, evaluated at ``inputs``.
         """
 
-        def evaluate(value: pybamm.Symbol | Numeric) -> float:
+        def evaluate(value: GeometryLimit) -> float:
             if isinstance(value, pybamm.Symbol):
                 evaluated = value.evaluate(inputs=inputs)
             else:
@@ -282,7 +289,7 @@ class SymbolicUniform1DSubMesh(SymbolicSubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         tabs: dict[str, Any] | None = None,
     ) -> None:
@@ -314,9 +321,7 @@ class Uniform1DSubMesh(SubMesh1D):
         is npts, and the number of edges is npts+1.
     """
 
-    def __init__(
-        self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
-    ) -> None:
+    def __init__(self, lims: DomainGeometry, npts: dict[str, int]) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         var_npts = npts[spatial_var.name]
 
@@ -394,7 +399,7 @@ class Exponential1DSubMesh(SubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         side: str = "symmetric",
         stretch: float | None = None,
@@ -480,7 +485,7 @@ class Chebyshev1DSubMesh(SubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         tabs: dict[str, Any] | None = None,
     ) -> None:
@@ -521,7 +526,7 @@ class UserSupplied1DSubMesh(SubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         edges: npt.NDArray[np.float64] | None = None,
     ) -> None:
@@ -585,7 +590,7 @@ class SpectralVolume1DSubMesh(SubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
         edges: npt.NDArray[np.float64] | None = None,
         order: int = 2,
@@ -692,7 +697,7 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
     ) -> None:
         if isinstance(self, SymbolicSymmetricPolynomialGalerkin1DSubMesh):
@@ -711,9 +716,9 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
 
     def _read_sphere(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
-    ) -> tuple[GeometryValue, int, str, dict[str, Any] | None]:
+    ) -> tuple[GeometryLimit, int, str, dict[str, GeometryLimits] | None]:
         """
         The radius, the number of Gauss points, the coordinate system and the tabs
         given by ``lims`` and ``npts``.
@@ -878,7 +883,7 @@ class SymbolicSymmetricPolynomialGalerkin1DSubMesh(
 
     def __init__(
         self,
-        lims: dict[str, dict[str, GeometryValue]],
+        lims: DomainGeometry,
         npts: dict[str, int],
     ) -> None:
         radius, n_interior, coord_sys, tabs = self._read_sphere(lims, npts)
@@ -1002,7 +1007,7 @@ def _symmetric_polynomial_edge_matrix(
     return x[..., None] * legendre @ series
 
 
-def _limit_to_json(limit: pybamm.Symbol | Numeric) -> Any:
+def _limit_to_json(limit: GeometryLimit) -> Any:
     from pybamm.expression_tree.operations.serialise import convert_symbol_to_json
 
     if isinstance(limit, pybamm.Symbol):

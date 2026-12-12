@@ -9,6 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
+from pybamm.geometry.geometry import spatial_limits
+from pybamm.type_definitions import DomainGeometry
 
 from .meshes import SubMesh
 
@@ -30,7 +32,7 @@ class SubMesh0D(SubMesh):
 
     def __init__(
         self,
-        position: dict[str, Any],
+        position: DomainGeometry,
         npts: int | dict[str, int | None] | None = None,
     ) -> None:
         # Remove tabs
@@ -41,8 +43,8 @@ class SubMesh0D(SubMesh):
             raise pybamm.GeometryError("position should only contain a single variable")
 
         # extract the position
-        point = next(iter(position.values()))
-        spatial_position = point["position"]
+        variable, entry = next(iter(position.items()))
+        spatial_position = spatial_limits(variable, entry)["position"]
         self.nodes: npt.NDArray[np.float64] = np.array([spatial_position])
         self.edges: npt.NDArray[np.float64] = np.array([spatial_position])
         self.coord_sys: str | None = None

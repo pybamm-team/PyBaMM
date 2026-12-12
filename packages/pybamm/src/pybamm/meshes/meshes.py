@@ -12,8 +12,10 @@ import numpy as np
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.geometry.geometry import spatial_limits, tab_positions
 from pybamm.type_definitions import (
-    GeometryValue,
+    DomainGeometry,
+    GeometryLimit,
     MeshKey,
     SubMeshPts,
     SubmeshTypes,
@@ -80,13 +82,13 @@ class Mesh(dict[MeshKey, "SubMesh"]):
 
     """
 
-    _geometry: dict[str, dict[str, GeometryValue]]
+    _geometry: dict[str, DomainGeometry]
     submesh_pts: SubMeshPts
     base_domains: list[str]
 
     def __init__(
         self,
-        geometry: dict[str, dict[str, GeometryValue]],
+        geometry: dict[str, DomainGeometry],
         submesh_types: SubmeshTypes,
         var_pts: VarPts,
     ) -> None:
@@ -202,12 +204,12 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         self.submesh_pts = submesh_pts
 
         # evaluate any expressions in geometry
-        input_dependent_domains = {}
+        input_dependent_domains: dict[str, set[str]] = {}
         for domain in geometry:
-            for spatial_variable, spatial_limits in geometry[domain].items():
+            for spatial_variable, entry in geometry[domain].items():
                 # process tab information if using 1 or 2D current collectors
                 if spatial_variable == "tabs":
-                    for tab, position_info in spatial_limits.items():
+                    for tab, position_info in tab_positions(entry).items():
                         for position_size, sym in position_info.items():
                             if isinstance(sym, pybamm.Symbol):
                                 try:
@@ -219,9 +221,9 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                                         f"{self._input_names(sym)}, which is not "
                                         "supported."
                                     ) from error
-                                geometry[domain]["tabs"][tab][position_size] = sym_eval
+                                position_info[position_size] = sym_eval
                 else:
-                    for lim, sym in spatial_limits.items():
+                    for lim, sym in spatial_limits(spatial_variable, entry).items():
                         # Other limits, such as numbers, are used as they are
                         if not isinstance(sym, pybamm.Symbol):
                             continue
@@ -243,7 +245,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                                 ) from error
                             else:
                                 raise
-                        geometry[domain][spatial_variable][lim] = sym_eval
+                        entry[lim] = sym_eval
 
         self._check_symbolic_limits_supported(
             input_dependent_domains, generators, geometry
@@ -288,7 +290,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
     def _check_symbolic_limits_supported(
         input_dependent_domains: dict[str, set[str]],
         generators: dict[str, MeshGenerator],
-        geometry: dict[str, dict[str, GeometryValue]],
+        geometry: dict[str, DomainGeometry],
     ) -> None:
         """
         Raise a GeometryError if a submesh needs numerical limits but has inputs. The
@@ -328,29 +330,30 @@ class Mesh(dict[MeshKey, "SubMesh"]):
 
     @staticmethod
     def _meeting_domains(
-        geometry: dict[str, dict[str, GeometryValue]], domains: Iterable[str]
+        geometry: dict[str, DomainGeometry], domains: Iterable[str]
     ) -> list[str]:
         """
         The domains of ``geometry`` that are among ``domains``, or are 1D and meet one
         of them directly or through others: one ends where the other starts, in the
         same coordinate system. The domains are in the order of ``geometry``.
         """
-        intervals: dict[str, tuple[str | None, GeometryValue, GeometryValue]] = {}
+        intervals: dict[str, tuple[str | None, GeometryLimit, GeometryLimit]] = {}
         for domain, domain_geometry in geometry.items():
             limits = [
-                (variable, lims)
-                for variable, lims in domain_geometry.items()
+                (variable, entry)
+                for variable, entry in domain_geometry.items()
                 if not (isinstance(variable, str) and variable == "tabs")
             ]
             if len(limits) != 1 or not {"min", "max"} <= set(limits[0][1]):
                 continue
-            variable, lims = limits[0]
+            variable, entry = limits[0]
+            lims = spatial_limits(variable, entry)
             if isinstance(variable, str):
                 variable = getattr(pybamm.standard_spatial_vars, variable, None)
             coord_sys = getattr(variable, "coord_sys", None)
             intervals[domain] = (coord_sys, lims["min"], lims["max"])
 
-        def same_limit(first: GeometryValue, second: GeometryValue) -> bool:
+        def same_limit(first: GeometryLimit, second: GeometryLimit) -> bool:
             # A limit that depends on inputs only equals another symbol
             first_symbolic = isinstance(first, pybamm.Symbol)
             if first_symbolic != isinstance(second, pybamm.Symbol):
@@ -744,11 +747,11 @@ class Mesh(dict[MeshKey, "SubMesh"]):
     _serialise_derived_params = frozenset({"geometry", "submesh_types", "var_pts"})
 
     @property
-    def geometry(self) -> dict[str, dict[str, GeometryValue]]:
+    def geometry(self) -> dict[str, DomainGeometry]:
         return self._geometry
 
     @geometry.setter
-    def geometry(self, geometry: dict[str, dict[str, GeometryValue]]) -> None:
+    def geometry(self, geometry: dict[str, DomainGeometry]) -> None:
         self._geometry = geometry
 
     def to_json(self) -> dict[str, Any]:
@@ -913,7 +916,7 @@ class MeshGenerator:
 
     def __call__(
         self,
-        lims: dict[str, GeometryValue],
+        lims: DomainGeometry,
         npts: int | dict[str, int | None] | None,
     ) -> pybamm.SubMesh:
         # Submesh classes take different arguments, so the call is checked at run time

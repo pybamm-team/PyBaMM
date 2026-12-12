@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import pybamm
-from pybamm.type_definitions import GeometryValue
+from pybamm.type_definitions import DomainGeometry
 
 
 def battery_geometry(
@@ -41,7 +41,7 @@ def battery_geometry(
     L_n_L_s.print_name = "L_n + L_s"
 
     # Set up electrode/separator/electrode geometry
-    geometry: dict[str, dict[str, GeometryValue]] = {
+    geometry: dict[str, DomainGeometry] = {
         "negative electrode": {"x_n": {"min": 0, "max": L_n}},
         "separator": {"x_s": {"min": L_n, "max": L_n_L_s}},
         "positive electrode": {"x_p": {"min": L_n_L_s, "max": geo.L_x}},
