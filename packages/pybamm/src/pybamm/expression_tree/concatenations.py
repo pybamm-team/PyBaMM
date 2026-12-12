@@ -648,6 +648,12 @@ class ConcatenationVariable(Concatenation):
         return cls(*snippet["children"], name=snippet["name"])
 
     def __init__(self, *children, name: str | None = None):
+        # The name and print name start from the first two children's
+        if len(children) < 2:
+            raise TypeError(
+                "ConcatenationVariable requires at least two children, but got "
+                f"{len(children)}"
+            )
         if name is None:
             # Name is the intersection of the children names (should usually make sense
             # if the children have been named consistently)
@@ -660,21 +666,20 @@ class ConcatenationVariable(Concatenation):
             elif len(name) > 1:
                 name = name[0].capitalize() + name[1:]
 
-        if len(children) > 0:
-            if all(child.scale == children[0].scale for child in children):
-                self._scale = children[0].scale
-            else:
-                raise ValueError("Cannot concatenate symbols with different scales")
-            if all(child.reference == children[0].reference for child in children):
-                self._reference = children[0].reference
-            else:
-                raise ValueError("Cannot concatenate symbols with different references")
-            if all(
-                child.bounds[0] == children[0].bounds[0] for child in children
-            ) and all(child.bounds[1] == children[0].bounds[1] for child in children):
-                self._bounds = children[0].bounds
-            else:
-                raise ValueError("Cannot concatenate symbols with different bounds")
+        if all(child.scale == children[0].scale for child in children):
+            self._scale = children[0].scale
+        else:
+            raise ValueError("Cannot concatenate symbols with different scales")
+        if all(child.reference == children[0].reference for child in children):
+            self._reference = children[0].reference
+        else:
+            raise ValueError("Cannot concatenate symbols with different references")
+        if all(child.bounds[0] == children[0].bounds[0] for child in children) and all(
+            child.bounds[1] == children[0].bounds[1] for child in children
+        ):
+            self._bounds = children[0].bounds
+        else:
+            raise ValueError("Cannot concatenate symbols with different bounds")
         super().__init__(*children, name=name)
 
         raw_print_names = [child._raw_print_name for child in children]

@@ -156,6 +156,15 @@ class TestConcatenations:
         conc = pybamm.concatenation(a, b)
         assert conc.bounds == (0, 1)
 
+    def test_concatenation_variable_needs_two_children(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable(a)
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable(a, name="a")
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable()
+
     def test_concatenation_variable_time_derivative(self):
         # the derivatives are not variables, so they make a plain concatenation
         a = pybamm.Variable("a", domain="negative electrode")
