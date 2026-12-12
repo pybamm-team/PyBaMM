@@ -41,7 +41,7 @@ class SubMesh1D(SubMesh):
     def __init__(
         self,
         edges: npt.NDArray[np.float64],
-        coord_sys: str,
+        coord_sys: str | None,
         tabs: dict[str, Any] | None = None,
     ) -> None:
         self.edges = edges
@@ -198,7 +198,7 @@ class SymbolicSubMesh1D(SubMesh1D):
     def __init__(
         self,
         edges: npt.NDArray[np.float64],
-        coord_sys: str,
+        coord_sys: str | None,
         length: pybamm.Symbol | Numeric,
         min: pybamm.Symbol | Numeric,
         tabs: dict[str, Any] | None = None,
@@ -733,7 +733,7 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
     def _set_edges(
         self,
         edges: npt.NDArray[np.float64],
-        coord_sys: str,
+        coord_sys: str | None,
         tabs: dict[str, Any] | None,
     ) -> None:
         """Set the edges, and the nodes they give."""

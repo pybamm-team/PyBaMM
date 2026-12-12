@@ -41,7 +41,7 @@ class SubMesh2D(SubMesh):
         self,
         edges_lr: npt.NDArray[np.float64],
         edges_tb: npt.NDArray[np.float64],
-        coord_sys: str,
+        coord_sys: str | None,
         tabs: dict[str, Any] | None = None,
     ) -> None:
         self.edges_lr = edges_lr

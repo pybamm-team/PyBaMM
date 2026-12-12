@@ -36,7 +36,7 @@ class ScikitSubMesh2D(SubMesh):
     def __init__(
         self,
         edges: dict[str, npt.NDArray[np.float64]],
-        coord_sys: str,
+        coord_sys: str | None,
         tabs: dict[str, Any] | None,
     ) -> None:
         skfem = import_optional_dependency("skfem")
