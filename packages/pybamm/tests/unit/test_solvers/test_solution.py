@@ -1527,8 +1527,8 @@ class TestSolution:
         assert len(time) == 10
 
     def test_discrete_data_sum_errors(self):
-        data_times = np.array([0.0])
-        data_values = np.array([1.0])
+        data_times = np.array([0.0, 1.0])
+        data_values = np.array([1.0, 2.0])
         data = pybamm.DiscreteTimeData(data_times, data_values, "test_data")
         dts = pybamm.DiscreteTimeSum(data)
 
@@ -1549,6 +1549,17 @@ class TestSolution:
         model.rhs = {c: -c}
         model.initial_conditions = {c: 1}
         model.variables["dts"] = dts * dts
+        solver = pybamm.IDAKLUSolver()
+        solution = solver.solve(model, t_eval=[0, 0.1])
+        assert isinstance(solution["dts"], pybamm.ProcessedVariable)
+
+        data2 = pybamm.DiscreteTimeData(data_times, np.array([3.0, 4.0]), "test_data2")
+        dts2 = pybamm.DiscreteTimeSum(data2)
+        model = pybamm.BaseModel(name="test_model2")
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {c: 1}
+        model.variables["dts"] = dts * dts2
         solver = pybamm.IDAKLUSolver()
         with pytest.raises(
             ValueError,
