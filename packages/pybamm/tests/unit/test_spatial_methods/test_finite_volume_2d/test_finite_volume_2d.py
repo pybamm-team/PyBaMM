@@ -1346,6 +1346,20 @@ class TestFiniteVolume2D:
                 symbol, discretised_gradient, {}, ["negative electrode"]
             )
 
+    def test_divergence_wrong_symbol_kind(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        symbol = pybamm.Variable("symbol", domain=["negative electrode"])
+        discretised_symbol = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"divergence.*VectorField.*rank-2 TensorField",
+        ):
+            fin_vol.divergence(symbol, discretised_symbol, {})
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")

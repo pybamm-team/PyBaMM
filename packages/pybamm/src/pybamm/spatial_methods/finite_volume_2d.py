@@ -272,9 +272,14 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
 
             return pybamm.VectorField(div_row0, div_row1)
-        else:
-            # Existing behavior for VectorField (rank-1)
+        elif isinstance(discretised_symbol, pybamm.VectorField):
             return self._divergence_of_vector(symbol, discretised_symbol)
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot take the divergence of a "
+                f"{type(discretised_symbol).__name__}; expected a VectorField or a "
+                "rank-2 TensorField"
+            )
 
     def _divergence_of_vector(self, symbol, discretised_symbol):
         """Divergence of a vector field (edge-evaluated), returning a scalar."""
