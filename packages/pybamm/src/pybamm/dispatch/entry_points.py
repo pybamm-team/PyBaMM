@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import importlib.metadata
 import textwrap
 from collections.abc import Callable, Mapping
 from importlib.util import find_spec
+from typing import Any, ClassVar, Self, final
 
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -38,6 +41,7 @@ def _entry_point_is_available(entry_point: importlib.metadata.EntryPoint) -> boo
     )
 
 
+@final
 class EntryPoint(Mapping):
     """
     A mapping interface for accessing PyBaMM models and parameter sets through entry points.
@@ -77,20 +81,25 @@ class EntryPoint(Mapping):
         Single Particle Model (SPM) of a lithium-ion battery...
     """
 
-    _instances = 0
+    # One registry per group, so each group reads its entry points once
+    _registry: ClassVar[dict[str, EntryPoint]] = {}
+    group: str
+    # Each entry point is replaced by what it loads, the first time it is loaded
+    _all_entries: dict[str, importlib.metadata.EntryPoint | Callable[..., Any]]
 
-    def __init__(self, group):
-        """Dict of entry points for parameter sets or models to lazily load as entry points"""
-        if not hasattr(
-            self, "initialized"
-        ):  # Ensure __init__ is called once per instance
-            self.initialized = True
-            EntryPoint._instances += 1
-            self._all_entries = {}
-            self.group = group
-            for entry_point in self.get_entries(self.group):
-                if _entry_point_is_available(entry_point):
-                    self._all_entries[entry_point.name] = entry_point
+    def __new__(cls, group: str) -> Self:
+        """Return the registry of entry points for ``group``, reading them once"""
+        registry = cls._registry.get(group)
+        if registry is None:
+            registry = super().__new__(cls)
+            registry.group = group
+            registry._all_entries = {
+                entry_point.name: entry_point
+                for entry_point in cls.get_entries(group)
+                if _entry_point_is_available(entry_point)
+            }
+            cls._registry[group] = registry
+        return registry
 
     @staticmethod
     def get_entries(group_name):
@@ -100,12 +109,6 @@ class EntryPoint(Mapping):
             importlib.metadata.entry_points(group=group_name),
             key=lambda entry: entry.name,
         )
-
-    def __new__(cls, group):
-        """Ensure only two instances of entry points exist, one for parameter sets and the other for models"""
-        if EntryPoint._instances < 2:
-            cls.instance = super().__new__(cls)
-        return cls.instance
 
     def _get_class(self, key) -> Callable:
         """Return the class without instantiating it"""

@@ -51,8 +51,7 @@ class TestParameterSets:
         mocker.patch.object(entry_points, "find_spec", return_value=bpx_spec)
         mocker.patch.object(importlib.metadata, "version", return_value=bpx_version)
         mocker.patch.object(importlib.metadata.EntryPoint, "load", return_value=dict)
-        mocker.patch.object(entry_points.EntryPoint, "_instances", 0)
-        mocker.patch.object(entry_points.EntryPoint, "instance")
+        mocker.patch.object(entry_points.EntryPoint, "_registry", {})
 
         registry = entry_points.EntryPoint(group)
 
@@ -103,6 +102,13 @@ class TestParameterSets:
         assert list(pybamm.parameter_sets.values()) == [{"a": 1}]
         with pytest.raises(ModuleNotFoundError, match="missing optional"):
             pybamm.parameter_sets["Unloadable"]
+
+
+class TestEntryPointRegistry:
+    def test_one_registry_per_group(self):
+        assert entry_points.EntryPoint("pybamm_parameter_sets") is pybamm.parameter_sets
+        assert entry_points.EntryPoint("pybamm_models") is pybamm.dispatch.models
+        assert "Chen2020" in entry_points.EntryPoint("pybamm_parameter_sets")
 
 
 class TestBrokenEntryPoint:
