@@ -95,6 +95,23 @@ class Discretisation:
                         f"{n_edges} edges. Set submesh_types for '{domain}' too, "
                         "for example to Uniform1DSubMesh."
                     )
+                # The 3D finite-volume and scikit-fem methods each need their own submesh
+                pairs = {
+                    pybamm.FiniteVolumeUnstructured: pybamm.ScikitFemSubMesh3D,
+                    pybamm.ScikitFiniteElement3D: pybamm.UnstructuredSubMesh,
+                }
+                for method_type, wrong_submesh in pairs.items():
+                    if isinstance(method, method_type) and isinstance(
+                        submesh, wrong_submesh
+                    ):
+                        raise pybamm.DiscretisationError(
+                            f"{type(method).__name__} cannot discretise the "
+                            f"{type(submesh).__name__} of '{domain}'. Set "
+                            f"submesh_types and spatial_methods for '{domain}' "
+                            "together: UnstructuredMeshGenerator with "
+                            "FiniteVolumeUnstructured(), or ScikitFemGenerator3D "
+                            "with ScikitFiniteElement3D()."
+                        )
                 # Check zero-dimensional methods are only applied to zero-dimensional
                 # meshes
                 if isinstance(

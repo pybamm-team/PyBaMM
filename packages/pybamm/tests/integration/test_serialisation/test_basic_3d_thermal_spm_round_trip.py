@@ -6,17 +6,27 @@ from pybamm.expression_tree.operations.serialise import Serialise
 
 
 class TestBasic3DThermalSPMRoundTrip:
-    @pytest.mark.parametrize("cell_geometry", ["pouch", "cylindrical"])
-    def test_basic_3d_thermal_spm_save_load_solve(self, cell_geometry, tmp_path):
+    @pytest.mark.parametrize(
+        ("cell_geometry", "generator", "cell_var_pts"),
+        [
+            ("pouch", pybamm.UnstructuredMeshGenerator, {"x": 2, "y": 3, "z": 3}),
+            (
+                "cylindrical",
+                pybamm.ScikitFemGenerator3D,
+                {"r_macro": None, "z": None},
+            ),
+        ],
+    )
+    def test_basic_3d_thermal_spm_save_load_solve(
+        self, cell_geometry, generator, cell_var_pts, tmp_path
+    ):
         model = pybamm.lithium_ion.Basic3DThermalSPM(
             options={"cell geometry": cell_geometry, "dimensionality": 3}
         )
         file_path = tmp_path / "model.json"
         Serialise.save_custom_model(model, filename=str(file_path))
         loaded = Serialise.load_custom_model(str(file_path))
-        assert type(loaded.default_submesh_types["cell"]) is (
-            pybamm.ScikitFemGenerator3D
-        )
+        assert type(loaded.default_submesh_types["cell"]) is generator
 
         parameter_values = pybamm.ParameterValues("NCA_Kim2011")
         parameter_values.update(
@@ -45,10 +55,7 @@ class TestBasic3DThermalSPMRoundTrip:
             "x_p": 5,
             "r_n": 5,
             "r_p": 5,
-            "x": None,
-            "y": None,
-            "z": None,
-            "r_macro": None,
+            **cell_var_pts,
         }
         solutions = [
             pybamm.Simulation(

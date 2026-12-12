@@ -2,6 +2,7 @@
 # Tests for the serialisation class
 #
 
+import copy
 import json
 import os
 import re
@@ -871,7 +872,7 @@ class TestSerialise:
         assert type(loaded) is pybamm.lithium_ion.Basic3DThermalSPM
         assert loaded.options["cell geometry"] == "pouch"
         assert type(loaded.default_submesh_types["cell"]) is (
-            pybamm.ScikitFemGenerator3D
+            pybamm.UnstructuredMeshGenerator
         )
 
     def test_load_reraises_when_base_class_needs_arguments(self):
@@ -1283,6 +1284,32 @@ class TestSerialise:
         processed = process(loaded)
         assert processed == process(func_param)
         assert any(isinstance(n, pybamm.RegPower) for n in processed.pre_order())
+
+    def test_function_parameter_numeric_scale_serialisation(self):
+        """A regulariser with a plain-number scale round-trips with an equal id.
+        JSON saved before numeric scales became Scalars, which holds the bare
+        number as a child, still loads to the same id."""
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"c": c, "c_max": c_max}
+        regulariser = pybamm.RegulariseSqrtAndPower(
+            {c: 2.0, c_max - c: c_max}, inputs=inputs
+        )
+        func_param = pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        json_dict = convert_symbol_to_json(func_param)
+        loaded = convert_symbol_from_json(json_dict)
+        assert loaded.id == func_param.id
+        assert loaded.post_processor == regulariser
+
+        # the regulariser is the last child; its children are the inputs, then
+        # (symbol, scale) pairs, so the first scale follows the first symbol
+        old_json = copy.deepcopy(json_dict)
+        reg_children = old_json["children"][-1]["children"]
+        scale_index = len(inputs) + 1
+        assert reg_children[scale_index]["value"] == pytest.approx(2.0)
+        reg_children[scale_index] = 2.0
+        assert convert_symbol_from_json(old_json).id == func_param.id
 
     def test_function_parameter_unserialisable_post_processor_raises(self):
         func_param = pybamm.FunctionParameter(
