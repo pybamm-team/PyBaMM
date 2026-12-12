@@ -103,6 +103,17 @@ def test_numeric_temperature_is_kelvin(temperature):
     assert step.temperature == 298
 
 
+@pytest.mark.parametrize("time", [float("nan"), np.float64("nan")])
+def test_nan_time_in_step(time):
+    # used to be accepted and fail later in the solver with a t_eval error
+    with pytest.raises(ValueError, match=r"time must be positive, got nan"):
+        pybamm.step.current(1, duration=time)
+    with pytest.raises(ValueError, match=r"time must be positive, got nan"):
+        pybamm.step.current(1, duration=60, period=time)
+    with pytest.raises(ValueError, match=r"time must be positive, got nan"):
+        pybamm.Experiment(["Rest for 1 minute"], period=time)
+
+
 @pytest.mark.parametrize("time", ["0 seconds", "-5 minutes"])
 def test_non_positive_string_time_in_step(time):
     with pytest.raises(ValueError, match=r"time must be positive"):
@@ -120,6 +131,16 @@ def test_non_positive_string_time_in_step(time):
             pybamm.experiment.step.base_step._convert_time_to_seconds,
             0,
             "time must be positive",
+        ),
+        (
+            pybamm.experiment.step.base_step._convert_time_to_seconds,
+            float("nan"),
+            "time must be positive, got nan",
+        ),
+        (
+            pybamm.experiment.step.base_step._convert_time_to_seconds,
+            np.nan,
+            "time must be positive, got nan",
         ),
         (
             pybamm.experiment.step.base_step._convert_time_to_seconds,

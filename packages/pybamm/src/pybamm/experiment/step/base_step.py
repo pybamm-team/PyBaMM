@@ -732,8 +732,9 @@ def _convert_time_to_seconds(time_and_units):
 
     # If the time is a number, assume it is in seconds
     if isinstance(time_and_units, numbers.Number):
-        if time_and_units <= 0:
-            raise ValueError("time must be positive")
+        # "not > 0" also rejects NaN, which "<= 0" lets through to the solver
+        if not time_and_units > 0:
+            raise ValueError(f"time must be positive, got {time_and_units}")
         return time_and_units
 
     # Split number and units
