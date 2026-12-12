@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 import numbers
 from collections.abc import Callable, Sequence
-from typing import cast
+from typing import Any, Self, cast
 
 import casadi
 import numpy as np
@@ -21,7 +21,12 @@ from pybamm.expression_tree.symbol import simplify_if_constant
 from pybamm.expression_tree.tracing import is_tracing
 
 # create type alias(s)
-from pybamm.type_definitions import ChildSymbol, ChildValue, Numeric
+from pybamm.type_definitions import (
+    ChildSymbol,
+    ChildValue,
+    Numeric,
+    SympyExpression,
+)
 from pybamm.util import is_sparse
 
 
@@ -98,7 +103,7 @@ def _sparse_column_entries(symbol: pybamm.Symbol) -> csr_matrix | None:
 
 
 def _sparse_column_product_to_rust(
-    product: BinaryOperator, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    product: BinaryOperator, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
 ) -> pybamm.rust.Expr | None:
     """
     Lower an element-wise product with a sparse constant column as a sparse matrix
@@ -137,7 +142,9 @@ def _sparse_column_product_to_rust(
 
 
 def _sparse_column_numerator_to_rust(
-    operator: BinaryOperator, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    operator: BinaryOperator,
+    graph: pybamm.rust.ExprGraph,
+    rust_symbols: dict[Any, Any],
 ) -> pybamm.rust.Expr | None:
     """
     Lower an operator that is zero wherever its left operand is, such as a quotient,
@@ -214,7 +221,7 @@ class BinaryOperator(pybamm.Symbol):
         return self._children[1]
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Use to instantiate when deserialising; discretisation has
         already occurred so pre-processing of binaries is not necessary."""
 
@@ -228,7 +235,7 @@ class BinaryOperator(pybamm.Symbol):
 
         return instance
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         # Possibly add brackets for clarity
         if isinstance(self.left, pybamm.BinaryOperator) and not (
@@ -252,7 +259,7 @@ class BinaryOperator(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
 
         if new_children and len(new_children) != 2:
@@ -273,7 +280,9 @@ class BinaryOperator(pybamm.Symbol):
         # new children determine the domains; a plain copy keeps this node's
         return out if new_children else out.with_domains(self)
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """
         Performs the overloaded binary operation on the two symbols `left` and `right`,
         to create a binary class instance after performing appropriate simplifying
@@ -289,30 +298,32 @@ class BinaryOperator(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         left = self.left.evaluate(t, y, y_dot, inputs)
         right = self.right.evaluate(t, y, y_dot, inputs)
         return self._binary_evaluate(left, right)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape()`."""
         left = self._children[0].evaluate_for_shape()
         right = self._children[1].evaluate_for_shape()
         return self._binary_evaluate(left, right)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """Calculate the Jacobian of a binary operator."""
         raise NotImplementedError
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """Perform binary operation on nodes 'left' and 'right'."""
         raise NotImplementedError(
             f"{self.__class__} does not implement _binary_evaluate."
         )
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """CasADi analog of :meth:`_binary_evaluate`. Override in subclasses that can
         be converted to CasADi."""
         raise NotImplementedError(
@@ -320,7 +331,14 @@ class BinaryOperator(pybamm.Symbol):
             "backend."
         )
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_left, converted_right = self._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -328,7 +346,7 @@ class BinaryOperator(pybamm.Symbol):
         return self._casadi_evaluate(converted_left, converted_right)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         left, right = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, left, right)
@@ -351,7 +369,7 @@ class BinaryOperator(pybamm.Symbol):
             dimension
         )
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         # memoised: simplification asks this of every subtree as it is built
         if self._cached_is_constant is None:
@@ -359,14 +377,16 @@ class BinaryOperator(pybamm.Symbol):
             self._cached_is_constant = left.is_constant() and right.is_constant()
         return self._cached_is_constant
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Apply the SymPy operator. Override in subclasses that have one."""
         raise NotImplementedError(
             f"{self.__class__} does not implement _sympy_operator for the SymPy "
             "backend."
         )
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -378,7 +398,7 @@ class BinaryOperator(pybamm.Symbol):
             eq2 = child2.to_equation()
             return self._sympy_operator(eq1, eq2)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a BinaryOperator object into JSON.
         """
@@ -387,7 +407,13 @@ class BinaryOperator(pybamm.Symbol):
 
         return json_dict
 
-    def _t_discon(self, expr, y0, inputs, t_eval):
+    def _t_discon(
+        self,
+        expr: pybamm.Symbol,
+        y0: npt.NDArray[np.float64] | None,
+        inputs: dict[str, Any] | str | None,
+        t_eval: npt.NDArray[np.float64],
+    ) -> list[ChildValue] | npt.NDArray[np.float64]:
         """Returns the discontinuity time-points for a function."""
         raise NotImplementedError(f"`_t_discon` not implemented for {self.name}")
 
@@ -403,11 +429,11 @@ class Power(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("**", left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.power(left, right)
 
@@ -423,7 +449,9 @@ class Power(BinaryOperator):
             diff += (base**exponent) * pybamm.log(base) * exponent.diff(variable)
         return diff
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # apply chain rule and power rule
         left, right = self.orphans
@@ -436,25 +464,30 @@ class Power(BinaryOperator):
                 right * left_jac + left * pybamm.log(left) * right_jac
             )
 
-    def _binary_evaluate(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
             return left**right
 
-    def _binary_new_copy(self, left: ChildSymbol, right: ChildSymbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left**right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left**right
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.pow(left, right)
 
@@ -470,7 +503,7 @@ class Addition(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("+", left, right)
 
@@ -478,7 +511,9 @@ class Addition(BinaryOperator):
         """See :meth:`pybamm.Symbol._diff()`."""
         return self.left.diff(variable) + self.right.diff(variable)
 
-    def _binary_jac(self, left_jac: ChildValue, right_jac: ChildValue):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         return left_jac + right_jac
 
@@ -486,19 +521,28 @@ class Addition(BinaryOperator):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         return left + right
 
-    def _binary_new_copy(self, left: ChildSymbol, right: ChildSymbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left + right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return left + right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left + right
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.add(left, right)
 
@@ -514,7 +558,7 @@ class Subtraction(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
 
         super().__init__("-", left, right)
@@ -523,7 +567,9 @@ class Subtraction(BinaryOperator):
         """See :meth:`pybamm.Symbol._diff()`."""
         return self.left.diff(variable) - self.right.diff(variable)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         return left_jac - right_jac
 
@@ -531,19 +577,28 @@ class Subtraction(BinaryOperator):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         return left - right
 
-    def _binary_new_copy(self, left: ChildSymbol, right: ChildSymbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left - right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return left - right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left - right
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.sub(left, right)
 
@@ -561,7 +616,7 @@ class Multiplication(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
 
         super().__init__("*", left, right)
@@ -572,7 +627,9 @@ class Multiplication(BinaryOperator):
         left, right = self.orphans
         return left.diff(variable) * right + left * right.diff(variable)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # apply product rule
         left, right = self.orphans
@@ -581,7 +638,7 @@ class Multiplication(BinaryOperator):
         else:
             return right * left_jac + left * right_jac
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
         if is_sparse(left):
@@ -592,20 +649,24 @@ class Multiplication(BinaryOperator):
         else:
             return left * right
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left * right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return left * right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left * right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         product = _sparse_column_product_to_rust(self, graph, rust_symbols)
@@ -613,7 +674,12 @@ class Multiplication(BinaryOperator):
             return super()._to_rust(graph, rust_symbols)
         return product
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.mul(left, right)
 
@@ -629,41 +695,43 @@ class KroneckerProduct(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("kronecker product", left, right)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         # We shouldn't need this
         raise NotImplementedError(
             "diff not implemented for symbol of type 'MatrixMultiplication'"
         )
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         raise NotImplementedError
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         if is_sparse(left) or is_sparse(right):
             return kron(left, right)
         else:
             return np.kron(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.kron(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         raise NotImplementedError
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return pybamm.kronecker_product(left, right)
 
@@ -689,7 +757,7 @@ class TensorProduct(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         left_rank = getattr(left, "rank", 0)
         right_rank = getattr(right, "rank", 0)
@@ -703,24 +771,28 @@ class TensorProduct(BinaryOperator):
         super().__init__("tensor_product", left, right)
 
     @property
-    def result_rank(self):
+    def result_rank(self) -> int:
         """Return the rank of the resulting tensor."""
         return self._result_rank
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         raise NotImplementedError("diff not implemented for TensorProduct")
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         raise NotImplementedError("Jacobian not implemented for TensorProduct")
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # Outer product: result[i,j] = left[i] * right[j]
         return np.outer(np.asarray(left).flatten(), np.asarray(right).flatten())
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         raise NotImplementedError("sympy not implemented for TensorProduct")
 
@@ -744,18 +816,20 @@ class MatrixMultiplication(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("@", left, right)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         # We shouldn't need this
         raise NotImplementedError(
             "diff not implemented for symbol of type 'MatrixMultiplication'"
         )
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # We only need the case where left is an array and right
         # is a (slice of a) state vector, e.g. for discretised spatial
@@ -773,28 +847,32 @@ class MatrixMultiplication(BinaryOperator):
                 f"not {left.__class__}"
             )
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         return left @ right
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left @ right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         left = self.left._to_rust_matmul_left(graph, rust_symbols)
         right = self.right._to_rust_inner(graph, rust_symbols)
         return graph.matmul(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         result = try_repeated_row_matmul(self._children[0], right)
         return result if result is not None else left @ right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
@@ -814,7 +892,7 @@ class Division(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("/", left, right)
 
@@ -824,7 +902,9 @@ class Division(BinaryOperator):
         top, bottom = self.orphans
         return (top.diff(variable) * bottom - top * bottom.diff(variable)) / bottom**2
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # apply quotient rule
         left, right = self.orphans
@@ -833,28 +913,32 @@ class Division(BinaryOperator):
         else:
             return (right * left_jac - left * right_jac) / right**2
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         if is_sparse(left):
             return csr_matrix(left.multiply(1 / right))
         else:
             return left / right
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left / right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         # casadi oversimplifies division of sparse matrices
         return left * (1 / right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left / right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         quotient = _sparse_column_numerator_to_rust(self, graph, rust_symbols)
@@ -862,7 +946,12 @@ class Division(BinaryOperator):
             return super()._to_rust(graph, rust_symbols)
         return quotient
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.div(left, right)
 
@@ -889,7 +978,7 @@ class Inner(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("inner product", left, right)
 
@@ -899,7 +988,9 @@ class Inner(BinaryOperator):
         left, right = self.orphans
         return left.diff(variable) * right + left * right.diff(variable)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # apply product rule
         left, right = self.orphans
@@ -910,15 +1001,17 @@ class Inner(BinaryOperator):
         else:
             return right * left_jac + left * right_jac
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return left * right
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left * right
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
         if is_sparse(left):
@@ -930,7 +1023,7 @@ class Inner(BinaryOperator):
             return left * right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         product = _sparse_column_product_to_rust(self, graph, rust_symbols)
@@ -938,15 +1031,18 @@ class Inner(BinaryOperator):
             return super()._to_rust(graph, rust_symbols)
         return product
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.mul(left, right)
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return pybamm.inner(left, right)
 
@@ -955,7 +1051,7 @@ class Inner(BinaryOperator):
         return False
 
 
-def inner(left_child, right_child):
+def inner(left_child: ChildSymbol, right_child: ChildSymbol) -> pybamm.Symbol:
     """Return inner product of two symbols."""
     left, right = _preprocess_binary(left_child, right_child)
     # simplify multiply by scalar zero, being careful about shape
@@ -989,47 +1085,54 @@ class Equality(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("==", left, right)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         # Equality should always be multiplied by something else so hopefully don't
         # need to worry about shape
         return pybamm.Scalar(0)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # Equality should always be multiplied by something else so hopefully don't
         # need to worry about shape
         return pybamm.Scalar(0)
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         result = np.asarray(left == right, dtype=float)
         return result.item() if result.ndim == 0 else result
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.equality(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.eq(left, right)
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """
         Overwrites `pybamm.BinaryOperator._binary_new_copy()` to return a new instance of
         `pybamm.Equality` rather than using `binary_evaluate` to return a value.
         """
         return pybamm.Equality(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
@@ -1059,19 +1162,21 @@ class _Heaviside(BinaryOperator):
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__(name, left, right)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         # Heaviside should always be multiplied by something else so hopefully don't
         # need to worry about shape
         return pybamm.Scalar(0)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # Heaviside should always be multiplied by something else so hopefully don't
         # need to worry about shape
         return pybamm.Scalar(0)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns an array of NaNs of the correct shape.
         See :meth:`pybamm.Symbol.evaluate_for_shape()`.
@@ -1082,14 +1187,20 @@ class _Heaviside(BinaryOperator):
         # an array of NaNs
         return self._binary_evaluate(left, right) * np.nan
 
-    def _t_discon(self, expr, y0, inputs, t_eval):
+    def _t_discon(
+        self,
+        expr: pybamm.Symbol,
+        y0: npt.NDArray[np.float64] | None,
+        inputs: dict[str, Any] | str | None,
+        t_eval: npt.NDArray[np.float64],
+    ) -> list[ChildValue]:
         """Returns the discontinuity time-points for the heaviside function."""
         value = expr.evaluate(0, y0, inputs=inputs)
         t_discon = [value]
         t_discon.append(self._t_discon_next(value))
         return t_discon
 
-    def _t_discon_next(self, value: float):
+    def _t_discon_next(self, value: ChildValue) -> ChildValue:
         raise NotImplementedError(
             "_t_discon_next method should be implemented in subclasses of _Heaviside"
         )  # pragma: no cover
@@ -1104,7 +1215,7 @@ class EqualHeaviside(_Heaviside):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         """See :meth:`pybamm.BinaryOperator.__init__()`."""
         super().__init__("<=", left, right)
 
@@ -1112,29 +1223,38 @@ class EqualHeaviside(_Heaviside):
         """See :meth:`pybamm.Symbol.__str__()`."""
         return f"{self.left!s} <= {self.right!s}"
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
             return left <= right
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left <= right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.le(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left <= right
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.equal_heaviside(left, right)
 
-    def _t_discon_next(self, value: float):
+    def _t_discon_next(self, value: ChildValue) -> ChildValue:
         if self.left == pybamm.t:
             # t <= x
             # Stop at t = x and right after t = x
@@ -1154,36 +1274,45 @@ class NotEqualHeaviside(_Heaviside):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         super().__init__("<", left, right)
 
     def __str__(self):
         """See :meth:`pybamm.Symbol.__str__()`."""
         return f"{self.left!s} < {self.right!s}"
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
             return left < right
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left < right
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.lt(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         return left < right
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.not_equal_heaviside(left, right)
 
-    def _t_discon_next(self, value: float):
+    def _t_discon_next(self, value: ChildValue) -> ChildValue:
         if self.left == pybamm.t:
             # t < x
             # Stop at t = x and right before t = x
@@ -1211,7 +1340,7 @@ class Modulo(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         super().__init__("%", left, right)
 
     def _diff(self, variable: pybamm.Symbol):
@@ -1226,7 +1355,9 @@ class Modulo(BinaryOperator):
             diff += -_truncated_quotient(left, right) * right.diff(variable)
         return diff
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         # apply chain rule and power rule
         left, right = self.orphans
@@ -1241,16 +1372,18 @@ class Modulo(BinaryOperator):
         """See :meth:`pybamm.Symbol.__str__()`."""
         return f"{self.left!s} mod {self.right!s}"
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         return np.fmod(left, right)
 
-    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+    def _binary_new_copy(
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left % right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         remainder = _sparse_column_numerator_to_rust(self, graph, rust_symbols)
@@ -1258,22 +1391,35 @@ class Modulo(BinaryOperator):
             return super()._to_rust(graph, rust_symbols)
         return remainder
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.modulo(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.fmod(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
         quotient = left / right
         return left - right * sympy.sign(quotient) * sympy.floor(sympy.Abs(quotient))
 
-    def _t_discon(self, expr, y0, inputs, t_eval):
+    def _t_discon(
+        self,
+        expr: pybamm.Symbol,
+        y0: npt.NDArray[np.float64] | None,
+        inputs: dict[str, Any] | str | None,
+        t_eval: npt.NDArray[np.float64],
+    ) -> npt.NDArray[np.float64]:
         """Returns the discontinuity time-points of ``t mod expr`` over ``t_eval``."""
         period = float(np.ravel(expr.evaluate(0, y0, inputs=inputs))[0])
         return np.concatenate(self._t_stops_restarts(period, t_eval))
@@ -1352,7 +1498,7 @@ class Minimum(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         super().__init__("minimum", left, right)
 
     def __str__(self):
@@ -1366,33 +1512,40 @@ class Minimum(BinaryOperator):
             variable
         )
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         left, right = self.orphans
         return (left <= right) * left_jac + (left > right) * right_jac
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         return np.minimum(left, right)
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.minimum(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.fmin(left, right)
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return pybamm.minimum(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
@@ -1408,7 +1561,7 @@ class Maximum(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         super().__init__("maximum", left, right)
 
     def __str__(self):
@@ -1422,33 +1575,40 @@ class Maximum(BinaryOperator):
             variable
         )
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         left, right = self.orphans
         return (left >= right) * left_jac + (left < right) * right_jac
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         return np.maximum(left, right)
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.maximum(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.fmax(left, right)
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return pybamm.maximum(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
@@ -1464,7 +1624,7 @@ class Hypot(BinaryOperator):
         self,
         left: ChildSymbol,
         right: ChildSymbol,
-    ):
+    ) -> None:
         super().__init__("hypot", left, right)
 
     def __str__(self):
@@ -1477,33 +1637,40 @@ class Hypot(BinaryOperator):
         h = pybamm.hypot(left, right)
         return (left / h) * left.diff(variable) + (right / h) * right.diff(variable)
 
-    def _binary_jac(self, left_jac, right_jac):
+    def _binary_jac(
+        self, left_jac: pybamm.Symbol, right_jac: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_jac()`."""
         left, right = self.orphans
         h = pybamm.hypot(left, right)
         return (left / h) * left_jac + (right / h) * right_jac
 
-    def _binary_evaluate(self, left, right):
+    def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         return np.hypot(left, right)
 
-    def _rust_node(self, graph, left, right):
+    def _rust_node(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        left: pybamm.rust.Expr,
+        right: pybamm.rust.Expr,
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.hypot(left, right)
 
-    def _casadi_evaluate(self, left, right):
+    def _casadi_evaluate(self, left: casadi.MX, right: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.hypot(left, right)
 
     def _binary_new_copy(
-        self,
-        left: ChildSymbol,
-        right: ChildSymbol,
-    ):
+        self, left: pybamm.Symbol, right: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return pybamm.hypot(left, right)
 
-    def _sympy_operator(self, left, right):
+    def _sympy_operator(
+        self, left: SympyExpression, right: SympyExpression
+    ) -> SympyExpression:
         """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
         import sympy
 
@@ -1553,8 +1720,8 @@ def _simplify_elementwise_binary_broadcasts(
 def _simplified_binary_broadcast_concatenation(
     left: pybamm.Symbol,
     right: pybamm.Symbol,
-    operator: Callable,
-) -> pybamm.Broadcast | None:
+    operator: Callable[[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol],
+) -> pybamm.Symbol | None:
     """
     Check if there are concatenations or broadcasts that we can commute the operator
     with
@@ -1642,7 +1809,7 @@ def _power_distributes(
 def simplified_power(
     left: ChildSymbol,
     right: ChildSymbol,
-):
+) -> pybamm.Symbol:
     left, right = _simplify_elementwise_binary_broadcasts(left, right)
 
     # Check for Concatenations and Broadcasts
@@ -1690,7 +1857,7 @@ def simplified_power(
     return pybamm.simplify_if_constant(pybamm.Power(left, right))
 
 
-def add(left: ChildSymbol, right: ChildSymbol):
+def add(left: ChildSymbol, right: ChildSymbol) -> pybamm.Symbol:
     """
     Note
     ----
@@ -1783,7 +1950,7 @@ def add(left: ChildSymbol, right: ChildSymbol):
 def subtract(
     left: ChildSymbol,
     right: ChildSymbol,
-):
+) -> pybamm.Symbol:
     """
     Note
     ----
@@ -1869,7 +2036,7 @@ def subtract(
 def multiply(
     left: ChildSymbol,
     right: ChildSymbol,
-):
+) -> pybamm.Symbol:
     left, right = _simplify_elementwise_binary_broadcasts(left, right)
 
     # Move constant to always be on the left
@@ -2005,7 +2172,7 @@ def multiply(
 def divide(
     left: ChildSymbol,
     right: ChildSymbol,
-):
+) -> pybamm.Symbol:
     left, right = _simplify_elementwise_binary_broadcasts(left, right)
 
     # anything divided by zero raises error
@@ -2082,7 +2249,7 @@ def divide(
 def matmul(
     left_child: ChildSymbol,
     right_child: ChildSymbol,
-):
+) -> pybamm.Symbol:
     left, right = _preprocess_binary(left_child, right_child)
     if pybamm.is_matrix_zero(left) or pybamm.is_matrix_zero(right):
         return pybamm.zeros_like(MatrixMultiplication(left, right))
@@ -2142,7 +2309,7 @@ def matmul(
     return pybamm.simplify_if_constant(MatrixMultiplication(left, right))
 
 
-def kronecker_product(left: ChildSymbol, right: ChildSymbol):
+def kronecker_product(left: ChildSymbol, right: ChildSymbol) -> pybamm.Symbol:
     return pybamm.simplify_if_constant(KroneckerProduct(left, right))
 
 
@@ -2176,7 +2343,7 @@ def minimum(
 def maximum(
     left: ChildSymbol,
     right: ChildSymbol,
-):
+) -> pybamm.Symbol:
     """
     Returns the larger of two objects, possibly with a smoothing approximation.
     Not to be confused with :meth:`pybamm.max`, which returns max function of child.
@@ -2200,7 +2367,7 @@ def maximum(
     return pybamm.simplify_if_constant(out)
 
 
-def _heaviside(left: ChildSymbol, right: ChildSymbol, equal):
+def _heaviside(left: ChildSymbol, right: ChildSymbol, equal: bool) -> pybamm.Symbol:
     """return a :class:`EqualHeaviside` object, or a smooth approximation."""
     # Check for Concatenations and Broadcasts
     left, right = _simplify_elementwise_binary_broadcasts(left, right)
@@ -2228,11 +2395,12 @@ def _heaviside(left: ChildSymbol, right: ChildSymbol, equal):
     k = pybamm.settings.heaviside_smoothing
     # Return exact approximation if that is the setting or the outcome is a constant
     # (i.e. no need for smoothing)
+    out: pybamm.Symbol
     if k == "exact" or (left.is_constant() and right.is_constant()):
         if equal is True:
-            out: pybamm.EqualHeaviside = pybamm.EqualHeaviside(left, right)
+            out = pybamm.EqualHeaviside(left, right)
         else:
-            out: pybamm.NotEqualHeaviside = pybamm.NotEqualHeaviside(left, right)  # type: ignore[no-redef]
+            out = pybamm.NotEqualHeaviside(left, right)
     else:
         out = pybamm.sigmoid(left, right, k)
     return pybamm.simplify_if_constant(out)
@@ -2242,7 +2410,7 @@ def softminus(
     left: pybamm.Symbol,
     right: pybamm.Symbol,
     k: float,
-):
+) -> pybamm.Symbol:
     """
     Softminus approximation to the minimum function. k is the smoothing parameter,
     set by `pybamm.settings.min_max_smoothing`. The recommended value is k=10.
@@ -2254,7 +2422,7 @@ def softplus(
     left: pybamm.Symbol,
     right: pybamm.Symbol,
     k: float,
-):
+) -> pybamm.Symbol:
     """
     Softplus approximation to the maximum function. k is the smoothing parameter,
     set by `pybamm.settings.min_max_smoothing`. The recommended value is k=10.
@@ -2262,7 +2430,7 @@ def softplus(
     return pybamm.log(pybamm.exp(k * left) + pybamm.exp(k * right)) / k
 
 
-def smooth_min(left, right, k):
+def smooth_min(left: pybamm.Symbol, right: pybamm.Symbol, k: float) -> pybamm.Symbol:
     """
     Smooth_min approximation to the minimum function. k is the smoothing parameter,
     set by `pybamm.settings.min_max_smoothing`. The recommended value is k=100.
@@ -2271,7 +2439,7 @@ def smooth_min(left, right, k):
     return ((left + right) - (pybamm.sqrt((left - right) ** 2 + sigma))) / 2
 
 
-def smooth_max(left, right, k):
+def smooth_max(left: pybamm.Symbol, right: pybamm.Symbol, k: float) -> pybamm.Symbol:
     """
     Smooth_max approximation to the maximum function. k is the smoothing parameter,
     set by `pybamm.settings.min_max_smoothing`. The recommended value is k=100.
@@ -2284,7 +2452,7 @@ def sigmoid(
     left: Numeric | pybamm.Symbol,
     right: Numeric | pybamm.Symbol,
     k: float,
-):
+) -> pybamm.Symbol:
     """
     Sigmoidal approximation to the heaviside function. k is the smoothing parameter,
     set by `pybamm.settings.heaviside_smoothing`. The recommended value is k=10.
@@ -2299,8 +2467,8 @@ def sigmoid(
 def source(
     left: Numeric | pybamm.Symbol,
     right: pybamm.Symbol,
-    boundary=False,
-):
+    boundary: bool = False,
+) -> pybamm.Symbol:
     """
     A convenience function for creating (part of) an expression tree representing
     a source term. This is necessary for spatial methods where the mass matrix

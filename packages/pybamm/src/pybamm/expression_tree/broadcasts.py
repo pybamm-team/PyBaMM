@@ -16,6 +16,7 @@ from pybamm.type_definitions import (
     DomainsType,
     DomainType,
     Numeric,
+    SympyExpression,
 )
 
 
@@ -57,7 +58,7 @@ class Broadcast(pybamm.SpatialOperator):
     def broadcasts_to_nodes(self):
         return bool(self.broadcast_type.endswith("nodes"))
 
-    def _sympy_operator(self, child: pybamm.Symbol):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 

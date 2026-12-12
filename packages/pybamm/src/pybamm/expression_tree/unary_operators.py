@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
+from typing import Any, ClassVar, Self
 
 import casadi
 import numpy as np
@@ -12,7 +14,13 @@ from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
-from pybamm.type_definitions import DomainsType
+from pybamm.type_definitions import (
+    ChildValue,
+    DomainsType,
+    DomainType,
+    Numeric,
+    SympyExpression,
+)
 from pybamm.util import import_optional_dependency, is_sparse
 
 
@@ -38,9 +46,9 @@ class UnaryOperator(pybamm.Symbol):
     def __init__(
         self,
         name: str,
-        child: pybamm.Symbol,
+        child: pybamm.Symbol | Numeric,
         domains: DomainsType = None,
-    ):
+    ) -> None:
         if isinstance(child, float | int | np.number):
             child = pybamm.Scalar(child)
         domains = domains or child._domains
@@ -51,7 +59,7 @@ class UnaryOperator(pybamm.Symbol):
     def child(self) -> pybamm.Symbol:
         return self._children[0]
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """See :meth:`pybamm.Symbol.to_json()`; extra symbol fields go in children."""
         json_dict = super().to_json()
         leaves = self.leaves
@@ -60,7 +68,7 @@ class UnaryOperator(pybamm.Symbol):
         return json_dict
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Use to instantiate when deserialising"""
 
         instance = cls.__new__(cls)
@@ -72,7 +80,7 @@ class UnaryOperator(pybamm.Symbol):
 
         return instance
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         return f"{self.name}({self.child!s})"
 
@@ -80,7 +88,7 @@ class UnaryOperator(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         if new_children and len(new_children) > 1:
             raise ValueError(
@@ -92,21 +100,25 @@ class UnaryOperator(pybamm.Symbol):
         # new children determine the domains; a plain copy keeps this node's
         return new_symbol if new_children else new_symbol.with_domains(self)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """Make a new copy of the unary operator, with child `child`"""
+        # Concrete subclasses take (child), not the base's (name, child)
+        # pyrefly: ignore[missing-argument, bad-argument-type]
         return self.__class__(child)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """Calculate the jacobian of a unary operator."""
         raise NotImplementedError
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """Perform unary operation on a child."""
         raise NotImplementedError(
             f"{self.__class__} does not implement _unary_evaluate."
         )
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """CasADi analog of :meth:`_unary_evaluate`. Override in subclasses that can
         be converted to CasADi."""
         raise NotImplementedError(
@@ -114,7 +126,14 @@ class UnaryOperator(pybamm.Symbol):
             "backend."
         )
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_child = self._children_to_casadi(t, y, y_dot, inputs, casadi_symbols)[
             0
@@ -122,7 +141,7 @@ class UnaryOperator(pybamm.Symbol):
         return self._casadi_evaluate(converted_child)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         (child,) = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, child)
@@ -141,13 +160,13 @@ class UnaryOperator(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         child = self.child.evaluate(t, y, y_dot, inputs)
         return self._unary_evaluate(child)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Default behaviour: unary operator has same shape as child
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
@@ -158,18 +177,18 @@ class UnaryOperator(pybamm.Symbol):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return self.child.evaluates_on_edges(dimension)
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         return self.child.is_constant()
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Apply the SymPy operator. Override in subclasses that have one."""
         raise NotImplementedError(
             f"{self.__class__} does not implement _sympy_operator for the SymPy "
             "backend."
         )
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -187,39 +206,43 @@ class Negate(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("-", child)
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         return f"{self.name}{self.child!s}"
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return -self.child.diff(variable)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return -child_jac
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return -child
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.neg(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return -child
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return -child
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -239,36 +262,40 @@ class AbsoluteValue(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("abs", child)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         return sign(self.child) * self.child.diff(variable)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return sign(self.child) * child_jac
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.abs(child)
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.abs(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.fabs(child)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         # ``abs`` keeps a plain number a number; ``sympy.Abs`` would coerce it to Float
         return abs(child)
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -281,7 +308,7 @@ class AbsoluteValue(UnaryOperator):
             return AbsoluteValue(child)
 
 
-def absolute(child: pybamm.Symbol):
+def absolute(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns the absolute value of a symbol."""
     # enables performing np.abs(symbol)
     return AbsoluteValue(child)
@@ -294,23 +321,23 @@ class Transpose(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("transpose", child)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.transpose(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return child.T
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol._evaluate_for_shape()`."""
         return np.transpose(self._children[0].evaluate_for_shape())
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -324,24 +351,24 @@ class Sign(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("sign", child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.UnaryOperator._from_json()`."""
         return cls(snippet["children"][0])
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         return pybamm.Scalar(0)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return pybamm.Scalar(0)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         if is_sparse(child):
             # lil and dok keep no data array, so have no sign()
@@ -350,15 +377,19 @@ class Sign(UnaryOperator):
             with np.errstate(invalid="ignore"):
                 return np.sign(child)
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.sign(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.sign(child)
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -370,7 +401,7 @@ class Sign(UnaryOperator):
         else:
             return Sign(child)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -384,31 +415,33 @@ class Floor(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("floor", child)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         return pybamm.Scalar(0)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return pybamm.Scalar(0)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.floor(child)
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.floor(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.floor(child)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -422,31 +455,33 @@ class Ceiling(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         """See :meth:`pybamm.UnaryOperator.__init__()`."""
         super().__init__("ceil", child)
 
-    def diff(self, variable):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         return pybamm.Scalar(0)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return pybamm.Scalar(0)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return np.ceil(child)
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.ceiling(child)
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.ceil(child)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -477,8 +512,15 @@ class Index(UnaryOperator):
     # ``slice`` determines the index; ``index`` may be an int or the same slice
     _id_excluded_fields = ("index",)
 
-    def __init__(self, child, index, name=None, check_size=True):
-        self.index = index
+    def __init__(
+        self,
+        child: pybamm.Symbol,
+        index: int | slice,
+        name: str | None = None,
+        check_size: bool = True,
+    ) -> None:
+        self.index: int | slice = index
+        self.slice: slice
         if index == -1:
             self.slice = slice(-1, None)
             if name is None:
@@ -509,7 +551,7 @@ class Index(UnaryOperator):
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.UnaryOperator._from_json()`."""
         index = slice(
             snippet["index"]["start"],
@@ -524,7 +566,7 @@ class Index(UnaryOperator):
             check_size=snippet["check_size"],
         )
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
 
         # if child.jac returns a matrix of zeros, this subsequently gives a bug
@@ -537,18 +579,19 @@ class Index(UnaryOperator):
         else:
             return Index(child_jac, self.index)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         if is_sparse(child):
-            return child[self.slice]
+            # SciPy's stubs declare __getitem__ on the formats, not on _spbase
+            return child[self.slice]  # pyrefly: ignore[bad-index]
         # a number is a one-entry array
         return np.atleast_1d(child)[self.slice]
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return child[self.slice]
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         if isinstance(child, float):
             import sympy
@@ -556,7 +599,9 @@ class Index(UnaryOperator):
             return sympy.Array([child])[self.slice]
         return child[self.slice]
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         s = self.slice
         if s.step is not None and s.step != 1:
@@ -576,18 +621,20 @@ class Index(UnaryOperator):
         stop = max(0, min(stop, size))
         return graph.index(child, start, stop)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.index, check_size=False)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         return self._unary_evaluate(self._children[0].evaluate_for_shape())
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return False
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise an Index object into JSON.
         """
@@ -631,29 +678,29 @@ class SpatialOperator(UnaryOperator):
     def __init__(
         self,
         name: str,
-        child: pybamm.Symbol,
+        child: pybamm.Symbol | Numeric,
         domains: DomainsType = None,
-    ):
+    ) -> None:
         super().__init__(name, child, domains)
 
     # Names of __init__ args (besides the child) to serialise; subclasses set this.
-    _json_extra_fields: tuple[str, ...] = ()
+    _json_extra_fields: ClassVar[tuple[str, ...]] = ()
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Commutes with d/dt; overridden if not linear in the child's values alone
         if variable == pybamm.t:
             return self._unary_new_copy(self.child.diff(variable))
         return super()._diff(variable)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         json_dict = super().to_json()
         for field in self._json_extra_fields:
             json_dict[field] = getattr(self, field)
         return json_dict
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         kwargs = {f: snippet[f] for f in cls._json_extra_fields}
         return cls(snippet["children"][0], **kwargs)
 
@@ -665,7 +712,7 @@ class Gradient(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol) -> None:
         if child._domains["primary"] == []:
             raise pybamm.DomainError(
                 f"Cannot take gradient of '{child}' since its domain is empty. "
@@ -678,7 +725,7 @@ class Gradient(SpatialOperator):
             )
         super().__init__("grad", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Uses the child's boundary conditions, which its time derivative lacks
         raise NotImplementedError
@@ -687,7 +734,9 @@ class Gradient(SpatialOperator):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return True
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -699,14 +748,14 @@ class Gradient(SpatialOperator):
         else:
             return Gradient(child)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         sympy_Gradient = import_optional_dependency(
             "sympy.vector.operators", "Gradient"
         )
         return sympy_Gradient(child)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         return self._children[0].evaluate_for_shape()
 
 
@@ -721,7 +770,7 @@ class Divergence(SpatialOperator):
     __slots__ = ("no_simplification",)
     _json_extra_fields = ("no_simplification",)
 
-    def __init__(self, child, no_simplification=False):
+    def __init__(self, child: pybamm.Symbol, no_simplification: bool = False) -> None:
         if child._domains["primary"] == []:
             raise pybamm.DomainError(
                 f"Cannot take divergence of '{child}' since its domain is empty. "
@@ -737,17 +786,17 @@ class Divergence(SpatialOperator):
                 "divergence."
             )
         super().__init__("div", child)
-        self.no_simplification = no_simplification
+        self.no_simplification: bool = no_simplification
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Instantiate from JSON, defaulting the simplification flag for old data."""
         return cls(
             snippet["children"][0],
             no_simplification=snippet.get("no_simplification", False),
         )
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         """
         Set default value for no_simplification if not present in state.
         This is for backwards compatibility with old pickled objects.
@@ -759,7 +808,9 @@ class Divergence(SpatialOperator):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return False
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -771,7 +822,7 @@ class Divergence(SpatialOperator):
         else:
             return Divergence(child, no_simplification=self.no_simplification)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         sympy_Divergence = import_optional_dependency(
             "sympy.vector.operators", "Divergence"
@@ -787,10 +838,10 @@ class Laplacian(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("laplacian", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Uses the child's boundary conditions, which its time derivative lacks
         raise NotImplementedError
@@ -810,10 +861,10 @@ class GradientSquared(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("grad squared", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Not linear in the child, unlike the other spatial operators
         raise NotImplementedError
@@ -831,14 +882,14 @@ class Mass(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("mass", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return pybamm.Scalar(0)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         return pybamm.evaluate_for_shape_using_domain(self._domains, typ="matrix")
 
 
@@ -851,14 +902,14 @@ class BoundaryMass(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("boundary mass", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return pybamm.Scalar(0)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         return pybamm.evaluate_for_shape_using_domain(self._domains, typ="matrix")
 
 
@@ -888,13 +939,13 @@ class Integral(SpatialOperator):
 
     def __init__(
         self,
-        child,
+        child: pybamm.Symbol,
         integration_variable: (
             list[pybamm.IndependentVariable] | pybamm.IndependentVariable
         ),
         domains: DomainsType = None,
         name: str | None = None,
-    ):
+    ) -> None:
         given_domains, given_name = domains, name
         if not isinstance(integration_variable, list):
             integration_variable = [integration_variable]
@@ -902,17 +953,18 @@ class Integral(SpatialOperator):
             raise TypeError("integration_variable must not be empty")
 
         name = "integral"
+        dimension = ""
         for var in integration_variable:
             if isinstance(var, pybamm.SpatialVariable):
                 # Check that child and integration_variable domains agree
                 if var._domains["primary"] == child._domains["primary"]:
-                    self._integration_dimension = "primary"
+                    dimension = "primary"
                 elif var._domains["primary"] == child._domains["secondary"]:
-                    self._integration_dimension = "secondary"
+                    dimension = "secondary"
                 elif var._domains["primary"] == child._domains["tertiary"]:
-                    self._integration_dimension = "tertiary"
+                    dimension = "tertiary"
                 elif var._domains["primary"] == child._domains["quaternary"]:
-                    self._integration_dimension = "quaternary"
+                    dimension = "quaternary"
                 else:
                     raise pybamm.DomainError(
                         "integration_variable must be the same as child domain or "
@@ -924,6 +976,7 @@ class Integral(SpatialOperator):
                     f"not {type(var)}"
                 )
             name += f" d{var.name}"
+        self._integration_dimension = dimension
 
         if self._integration_dimension == "primary":
             # integral of a child takes the domain from auxiliary domain of the child
@@ -968,18 +1021,20 @@ class Integral(SpatialOperator):
         )
 
     @property
-    def integration_variable(self):
+    def integration_variable(self) -> list[pybamm.IndependentVariable]:
         return self._integration_variable
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["children"][1:])
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.integration_variable)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
@@ -987,7 +1042,7 @@ class Integral(SpatialOperator):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return False
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -1008,9 +1063,15 @@ class BaseIndefiniteIntegral(Integral):
 
     __slots__ = ()
     # word describing the integration direction in the symbol name
-    _direction = ""
+    _direction: ClassVar[str] = ""
 
-    def __init__(self, child, integration_variable):
+    def __init__(
+        self,
+        child: pybamm.Symbol,
+        integration_variable: (
+            list[pybamm.IndependentVariable] | pybamm.IndependentVariable
+        ),
+    ) -> None:
         if isinstance(integration_variable, list):
             if len(integration_variable) > 1:
                 raise NotImplementedError(
@@ -1024,10 +1085,10 @@ class BaseIndefiniteIntegral(Integral):
         # an indefinite integral keeps the child's domains
         super().__init__(child, integration_variable, domains=child._domains, name=name)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         return self._children[0].evaluate_for_shape()
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         # If child evaluates on edges, indefinite integral doesn't
         # If child doesn't evaluate on edges, indefinite integral does
         return not self.child.evaluates_on_edges(dimension)
@@ -1073,7 +1134,7 @@ class BackwardIndefiniteIntegral(BaseIndefiniteIntegral):
     """
 
     __slots__ = ()
-    _direction = "backward "
+    _direction: ClassVar[str] = "backward "
 
 
 class DefiniteIntegralVector(SpatialOperator):
@@ -1100,21 +1161,23 @@ class DefiniteIntegralVector(SpatialOperator):
 
     _json_extra_fields = ("vector_type",)
 
-    def __init__(self, child, vector_type="row"):
+    def __init__(self, child: pybamm.Symbol, vector_type: str = "row") -> None:
         name = "basis integral"
-        self.vector_type = vector_type
+        self.vector_type: str = vector_type
         # integrating removes the domain
         super().__init__(name, child, domains=_EMPTY_DOMAINS)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return pybamm.Scalar(0)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, vector_type=self.vector_type)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
@@ -1146,7 +1209,9 @@ class BoundaryIntegral(SpatialOperator):
 
     _json_extra_fields = ("region",)
 
-    def __init__(self, child, region="entire", name=None):
+    def __init__(
+        self, child: pybamm.Symbol, region: str = "entire", name: str | None = None
+    ) -> None:
         given_name = name
         name = "boundary integral over "
         if region == "entire":
@@ -1179,17 +1244,19 @@ class BoundaryIntegral(SpatialOperator):
             name += "r_min"
         elif region == "r_max":  # pragma: no cover
             name += "r_max"
-        self.region = region
+        self.region: str = region
         # boundary integral removes domains
         super().__init__(
             name if given_name is None else given_name, child, _EMPTY_DOMAINS
         )
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, region=self.region)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
@@ -1207,15 +1274,21 @@ class OneDimensionalIntegral(BoundaryIntegral):
 
     __slots__ = ("direction", "integration_domain")
 
-    def __init__(self, child, integration_domain, direction, region=None):
+    def __init__(
+        self,
+        child: pybamm.Symbol,
+        integration_domain: str,
+        direction: str,
+        region: str | None = None,
+    ) -> None:
         # boundary integral removes domains
-        self.direction = direction
-        self.integration_domain = integration_domain
+        self.direction: str = direction
+        self.integration_domain: str = integration_domain
         super().__init__(
             child, name=f"edge integral over {direction}{integration_domain}"
         )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -1225,7 +1298,7 @@ class OneDimensionalIntegral(BoundaryIntegral):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(
             snippet["children"][0],
             snippet["integration_domain"],
@@ -1233,7 +1306,9 @@ class OneDimensionalIntegral(BoundaryIntegral):
             region=snippet["region"],
         )
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(
             child,
@@ -1257,16 +1332,16 @@ class DeltaFunction(SpatialOperator):
 
     __slots__ = ("side",)
 
-    def __init__(self, child, side, domain):
-        self.side = side
+    def __init__(self, child: pybamm.Symbol, side: str, domain: DomainType) -> None:
+        self.side: str = side
         if domain is None:
             raise pybamm.DomainError("Delta function domain cannot be None")
-        domains = {"primary": domain}
+        domains: dict[str, Sequence[str] | str] = {"primary": domain}
         if child._domains["primary"] != []:
             domains["secondary"] = child._domains["primary"]
         super().__init__("delta_function", child, domains)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -1275,18 +1350,20 @@ class DeltaFunction(SpatialOperator):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["side"], snippet["domain"])
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return False
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.side, self._domains["primary"])
 
-    def evaluate_for_shape(self):
+    def evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         child_eval = self._children[0].evaluate_for_shape()
         vec = pybamm.evaluate_for_shape_using_domain(self._domains)
@@ -1294,7 +1371,7 @@ class DeltaFunction(SpatialOperator):
         return np.outer(child_eval, vec).reshape(-1, 1)
 
 
-def _add_superscript(latex, superscript):
+def _add_superscript(latex: str, superscript: str) -> str:
     """
     Add a superscript to a LaTeX expression, grouping the expression first if it
     already has a superscript, since e.g. ``a^{b}^{c}`` is invalid LaTeX.
@@ -1321,7 +1398,7 @@ class BoundaryOperator(SpatialOperator):
 
     __slots__ = ("side",)
 
-    def __init__(self, name, child, side):
+    def __init__(self, name: str, child: pybamm.Symbol, side: str) -> None:
         # side can only be "negative tab" or "positive tab" if domain is
         # "current collector"
         if (
@@ -1332,7 +1409,7 @@ class BoundaryOperator(SpatialOperator):
                 "Can only take boundary value on the tabs in the domain "
                 f"'current collector', but {child} has domain {child._domains['primary'][0]}"
             )
-        self.side = side
+        self.side: str = side
         # boundary value of a child takes the primary domain from secondary domain
         # of the child
         # tertiary auxiliary domain shift down to secondary, quarternary to tertiary
@@ -1343,11 +1420,15 @@ class BoundaryOperator(SpatialOperator):
         }
         super().__init__(name, child, domains)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
+        # Concrete subclasses take (child, side), not the base's (name, child, side)
+        # pyrefly: ignore[missing-argument, bad-argument-type]
         return self.__class__(child, self.side)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
@@ -1372,11 +1453,15 @@ class BoundaryValue(BoundaryOperator):
 
     _json_extra_fields = ("side", "order")
 
-    def __init__(self, child, side, order=None):
+    def __init__(
+        self, child: pybamm.Symbol, side: str, order: str | None = None
+    ) -> None:
         super().__init__("boundary value", child, side)
-        self.order = order
+        self.order: str | None = order
 
-    def _unary_new_copy(self, child, perform_simplifications: bool = True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a new copy of the operator with the child `child`.
 
@@ -1388,7 +1473,7 @@ class BoundaryValue(BoundaryOperator):
         else:
             return BoundaryValue(child, self.side, self.order)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -1428,10 +1513,10 @@ class BoundaryMeshSize(BoundaryOperator):
 
     _json_extra_fields = ("side",)
 
-    def __init__(self, child, side):
+    def __init__(self, child: pybamm.Symbol, side: str) -> None:
         super().__init__("boundary mesh size", child, side)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return pybamm.Scalar(0)
 
@@ -1440,35 +1525,41 @@ class ExplicitTimeIntegral(UnaryOperator):
     __slots__ = ("initial_condition",)
     _leaf_fields = ("initial_condition",)
 
-    def __init__(self, children, initial_condition):
+    def __init__(
+        self, children: pybamm.Symbol, initial_condition: pybamm.Symbol
+    ) -> None:
         super().__init__("explicit time integral", children)
-        self.initial_condition = initial_condition
+        self.initial_condition: pybamm.Symbol = initial_condition
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["children"][1])
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         return self.__class__(child, self.initial_condition)
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         # return result of evaluating the child, we'll only implement the sum once the model is solved (in pybamm.ProcessedVariable)
         return child
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return child
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         # Pass-through: the actual computation happens in ProcessedVariable
         return child
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         return False
 
 
@@ -1492,11 +1583,13 @@ class BoundaryGradient(BoundaryOperator):
 
     _json_extra_fields = ("side", "order")
 
-    def __init__(self, child, side, order=None):
+    def __init__(
+        self, child: pybamm.Symbol, side: str, order: str | None = None
+    ) -> None:
         super().__init__("boundary flux", child, side)
-        self.order = order
+        self.order: str | None = order
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         import sympy
 
@@ -1522,8 +1615,8 @@ class EvaluateAt(SpatialOperator):
     __slots__ = ("position",)
     _leaf_fields = ("position",)
 
-    def __init__(self, child, position):
-        self.position = pybamm.convert_to_symbol(position)
+    def __init__(self, child: pybamm.Symbol, position: pybamm.Symbol | float) -> None:
+        self.position: pybamm.Symbol = pybamm.convert_to_symbol(position)
 
         # "evaluate at" of a child takes the primary domain from secondary domain
         # of the child
@@ -1537,18 +1630,20 @@ class EvaluateAt(SpatialOperator):
         super().__init__("evaluate", child, domains)
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["children"][1])
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return pybamm.Scalar(0)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.position)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
@@ -1564,11 +1659,11 @@ class UpwindDownwind(SpatialOperator):
 
     __slots__ = ()
 
-    def __init__(self, name, child):
+    def __init__(self, name: str, child: pybamm.Symbol) -> None:
         self._perform_checks(child)
         super().__init__(name, child)
 
-    def _perform_checks(self, child):
+    def _perform_checks(self, child: pybamm.Symbol) -> None:
         if child._domains["primary"] == []:
             raise pybamm.DomainError(
                 f"Cannot upwind '{child}' since its domain is empty. "
@@ -1580,7 +1675,7 @@ class UpwindDownwind(SpatialOperator):
                 f"Cannot upwind '{child}' since it does not " + "evaluate on nodes."
             )
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Uses the child's boundary conditions, which its time derivative lacks
         raise NotImplementedError
@@ -1600,12 +1695,16 @@ class UpwindDownwind2D(UpwindDownwind):
 
     _json_extra_fields = ("lr_direction", "tb_direction")
 
-    def __init__(self, child, lr_direction, tb_direction):
+    def __init__(
+        self, child: pybamm.Symbol, lr_direction: str, tb_direction: str
+    ) -> None:
         super().__init__("upwind_downwind_2d", child)
-        self.lr_direction = lr_direction
-        self.tb_direction = tb_direction
+        self.lr_direction: str = lr_direction
+        self.tb_direction: str = tb_direction
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.lr_direction, self.tb_direction)
 
@@ -1627,7 +1726,7 @@ class NodeToEdge2D(SpatialOperator):
 
     _json_extra_fields = ("direction",)
 
-    def __init__(self, child, direction):
+    def __init__(self, child: pybamm.Symbol, direction: str) -> None:
         if direction not in ("lr", "tb"):
             raise ValueError(f"direction must be 'lr' or 'tb', got '{direction}'")
         if child._domains["primary"] == []:
@@ -1639,7 +1738,7 @@ class NodeToEdge2D(SpatialOperator):
                 f"Cannot convert '{child}' to edges since it already evaluates on edges"
             )
         super().__init__(f"node_to_edge_{direction}", child)
-        self.direction = direction
+        self.direction: str = direction
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         """
@@ -1648,7 +1747,9 @@ class NodeToEdge2D(SpatialOperator):
         """
         return True
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, self.direction)
 
@@ -1664,7 +1765,7 @@ class Magnitude(UnaryOperator):
 
     __slots__ = ("direction",)
 
-    def __init__(self, child, direction):
+    def __init__(self, child: pybamm.Symbol, direction: str) -> None:
         warnings.warn(
             "pybamm.Magnitude is deprecated and will be removed in 27.1. "
             "Use pybamm.Component(symbol, 0) for the lr/x component "
@@ -1673,9 +1774,9 @@ class Magnitude(UnaryOperator):
             stacklevel=2,
         )
         super().__init__("magnitude" + f"({direction})", child)
-        self.direction = direction
+        self.direction: str = direction
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -1683,17 +1784,19 @@ class Magnitude(UnaryOperator):
         }
 
     @classmethod
-    def _without_warning(cls, child, direction):
+    def _without_warning(cls, child: pybamm.Symbol, direction: str) -> Self:
         # Internal copies and loads must not re-warn users who never built one
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             return cls(child, direction)
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls._without_warning(snippet["children"][0], snippet["direction"])
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`UnaryOperator._unary_new_copy()`."""
         return self._without_warning(child, self.direction)
 
@@ -1712,11 +1815,11 @@ class Component(UnaryOperator):
 
     __slots__ = ("index",)
 
-    def __init__(self, child, index):
+    def __init__(self, child: pybamm.Symbol, index: int) -> None:
         super().__init__(f"component({index})", child)
-        self.index = index
+        self.index: int = index
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -1724,10 +1827,12 @@ class Component(UnaryOperator):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["index"])
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         return self.__class__(child, self.index)
 
 
@@ -1743,10 +1848,12 @@ class Norm(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("norm", child)
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         return self.__class__(child)
 
 
@@ -1757,7 +1864,7 @@ class Upwind(UpwindDownwind):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol) -> None:
         super().__init__("upwind", child)
 
 
@@ -1768,7 +1875,7 @@ class Downwind(UpwindDownwind):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol) -> None:
         super().__init__("downwind", child)
 
 
@@ -1777,34 +1884,36 @@ class NotConstant(UnaryOperator):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__("not_constant", child)
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         return self.child.diff(variable)
 
-    def _unary_jac(self, child_jac):
+    def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
         return child_jac
 
-    def _unary_evaluate(self, child):
+    def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
         return child
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return child
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 
-    def _rust_node(self, graph, child):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return child
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         # This symbol is not constant
         return False
@@ -1815,7 +1924,7 @@ class NotConstant(UnaryOperator):
 #
 
 
-def grad(symbol):
+def grad(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """
     convenience function for creating a :class:`Gradient`
 
@@ -1851,7 +1960,7 @@ def grad(symbol):
         return Gradient(symbol)
 
 
-def div(symbol, no_simplification=False):
+def div(symbol: pybamm.Symbol, no_simplification: bool = False) -> pybamm.Symbol:
     """
     convenience function for creating a :class:`Divergence`
 
@@ -1887,7 +1996,7 @@ def div(symbol, no_simplification=False):
     return Divergence(symbol, no_simplification=no_simplification)
 
 
-def laplacian(symbol):
+def laplacian(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """
     convenience function for creating a :class:`Laplacian`
 
@@ -1907,7 +2016,7 @@ def laplacian(symbol):
     return Laplacian(symbol)
 
 
-def grad_squared(symbol):
+def grad_squared(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """
     convenience function for creating a :class:`GradientSquared`
 
@@ -1928,12 +2037,12 @@ def grad_squared(symbol):
     return GradientSquared(symbol)
 
 
-def upwind(symbol):
+def upwind(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """convenience function for creating a :class:`Upwind`"""
     return Upwind(symbol)
 
 
-def downwind(symbol):
+def downwind(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """convenience function for creating a :class:`Downwind`"""
     return Downwind(symbol)
 
@@ -1943,7 +2052,7 @@ def downwind(symbol):
 #
 
 
-def surf(symbol):
+def surf(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """
     convenience function for creating a right :class:`BoundaryValue`, usually in the
     spherical geometry.
@@ -1962,7 +2071,9 @@ def surf(symbol):
     return boundary_value(symbol, "right")
 
 
-def boundary_value(symbol, side, order=None):
+def boundary_value(
+    symbol: pybamm.Symbol, side: str, order: str | None = None
+) -> pybamm.Symbol:
     """
     convenience function for creating a :class:`pybamm.BoundaryValue`
 
@@ -2004,7 +2115,9 @@ def boundary_value(symbol, side, order=None):
         return BoundaryValue(symbol, side, order)
 
 
-def boundary_gradient(symbol, side, order=None):
+def boundary_gradient(
+    symbol: pybamm.Symbol, side: str, order: str | None = None
+) -> pybamm.Symbol:
     # Gradient of a broadcast is zero
     if isinstance(symbol, pybamm.Broadcast):
         return 0 * symbol.reduce_one_dimension()
@@ -2012,7 +2125,7 @@ def boundary_gradient(symbol, side, order=None):
         return BoundaryGradient(symbol, side, order)
 
 
-def sign(symbol):
+def sign(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """Returns a :class:`Sign` object."""
     if isinstance(symbol, pybamm.Broadcast):
         # Move sign inside the broadcast
@@ -2025,7 +2138,7 @@ def sign(symbol):
     return pybamm.simplify_if_constant(Sign(symbol))
 
 
-def smooth_absolute_value(symbol, k):
+def smooth_absolute_value(symbol: pybamm.Symbol, k: float) -> pybamm.Symbol:
     """
     Smooth approximation to the absolute value function. k is the smoothing parameter,
     set by `pybamm.settings.abs_smoothing`. The recommended value is k=10.
