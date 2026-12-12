@@ -79,6 +79,30 @@ class TestSubMesh1D:
         with pytest.raises(pybamm.GeometryError):
             pybamm.SubMesh1D(edges, None, tabs=tabs)
 
+    @pytest.mark.parametrize(
+        ("tabs", "match"),
+        [
+            (
+                {
+                    "negative": {"z_centre": pybamm.Scalar(0)},
+                    "positive": {"z_centre": 1},
+                },
+                r"The position 'z_centre' of tab 'negative' is the symbol",
+            ),
+            (
+                {"negative": "left", "positive": {"z_centre": 1}},
+                r"Tab 'negative' is the side 'left'",
+            ),
+            (
+                {"negative tab": "left", "positive tab": 1},
+                r"The sides of the tabs \['positive tab'\] are not strings",
+            ),
+        ],
+    )
+    def test_malformed_tabs(self, tabs, match):
+        with pytest.raises(pybamm.GeometryError, match=match):
+            pybamm.SubMesh1D(np.linspace(0, 1, 5), None, tabs=tabs)
+
     def test_interpolation_defaults(self):
         edges = np.linspace(0, 1, 10)
         submesh = pybamm.SubMesh1D(edges, None)

@@ -8,7 +8,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.geometry.geometry import numeric_limit, spatial_limits
-from pybamm.type_definitions import DomainGeometry
+from pybamm.type_definitions import DomainGeometry, GeometryLimits
 from pybamm.util import import_optional_dependency
 
 
@@ -413,7 +413,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         nodes: npt.NDArray[np.float64],
         elements: npt.NDArray[np.int64],
         coord_sys: str,
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | None = None,
     ) -> None:
         super().__init__()
         skfem = import_optional_dependency("skfem")

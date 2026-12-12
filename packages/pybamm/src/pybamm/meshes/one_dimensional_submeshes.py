@@ -6,13 +6,14 @@ from __future__ import annotations
 import functools
 import itertools
 import warnings
+from collections.abc import Mapping
 from typing import Any, Self, TypeVar
 
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.geometry.geometry import spatial_limits, tab_positions
+from pybamm.geometry.geometry import numeric_limit, spatial_limits, tab_positions
 from pybamm.solvers.grid_interpolation import Basis
 from pybamm.type_definitions import (
     DomainGeometry,
@@ -48,7 +49,7 @@ class SubMesh1D(SubMesh):
         self,
         edges: npt.NDArray[np.float64],
         coord_sys: str | None,
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
     ) -> None:
         self.edges = edges
         self.nodes = (self.edges[1:] + self.edges[:-1]) / 2
@@ -68,7 +69,15 @@ class SubMesh1D(SubMesh):
                 return abs(x - point) < tol
 
             for tab in ["negative", "positive"]:
-                tab_location = tabs[tab]["z_centre"]
+                position = tabs[tab]
+                if isinstance(position, str):
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' is the side {position!r}, but must be a dict of "
+                        "positions"
+                    )
+                tab_location = numeric_limit(
+                    f"The position 'z_centre' of tab '{tab}'", position["z_centre"]
+                )
                 if near(tab_location, 0):
                     self.tabs[tab + " tab"] = "left"
                 elif near(tab_location, l_z):
@@ -80,7 +89,7 @@ class SubMesh1D(SubMesh):
                     )
         elif tabs:
             # tabs have already been calculated by a serialised model
-            self.tabs = tabs
+            self.tabs = _tab_sides(tabs)
 
     @property
     def n_edges(self) -> int:
@@ -208,7 +217,7 @@ class SymbolicSubMesh1D(SubMesh1D):
         coord_sys: str | None,
         length: GeometryLimit,
         min: GeometryLimit,
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
     ) -> None:
         super().__init__(edges, coord_sys, tabs=tabs)
         self.length = length
@@ -291,7 +300,7 @@ class SymbolicUniform1DSubMesh(SymbolicSubMesh1D):
         self,
         lims: DomainGeometry,
         npts: dict[str, int],
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | None = None,
     ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         coord_sys = spatial_var.coord_sys
@@ -487,7 +496,7 @@ class Chebyshev1DSubMesh(SubMesh1D):
         self,
         lims: DomainGeometry,
         npts: dict[str, int],
-        tabs: dict[str, Any] | None = None,
+        tabs: dict[str, GeometryLimits] | None = None,
     ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         var_npts = npts[spatial_var.name]
@@ -739,7 +748,7 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
         self,
         edges: npt.NDArray[np.float64],
         coord_sys: str | None,
-        tabs: dict[str, Any] | None,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None,
     ) -> None:
         """Set the edges, and the nodes they give."""
         SubMesh1D.__init__(self, edges, coord_sys=coord_sys, tabs=tabs)
@@ -1005,6 +1014,24 @@ def _symmetric_polynomial_edge_matrix(
     series = SymmetricPolynomialGalerkin1DSubMesh.edge_lagrange_series(n)
     legendre = np.polynomial.legendre.legvander(2 * x**2 - 1, 2 * n)
     return x[..., None] * legendre @ series
+
+
+def _tab_sides(tabs: Mapping[str, GeometryLimits | str]) -> dict[str, str]:
+    """
+    Return the side ("left" or "right") of each tab.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If a side is not a string.
+    """
+    sides = {tab: side for tab, side in tabs.items() if isinstance(side, str)}
+    if len(sides) < len(tabs):
+        names = sorted(tab for tab in tabs if tab not in sides)
+        raise pybamm.GeometryError(
+            f"The sides of the tabs {names} are not strings such as 'left' or 'right'"
+        )
+    return sides
 
 
 def _limit_to_json(limit: GeometryLimit) -> Any:
