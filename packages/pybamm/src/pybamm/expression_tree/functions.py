@@ -385,7 +385,8 @@ class SpecificFunction(Function):
 
 
 def simplified_function(
-    func_class: Callable[[pybamm.Symbol], pybamm.Symbol], child: pybamm.Symbol
+    func_class: Callable[[pybamm.Symbol | Numeric], pybamm.Symbol],
+    child: pybamm.Symbol | Numeric,
 ) -> pybamm.Symbol:
     """
     Simplifications implemented before applying the function.
@@ -872,7 +873,7 @@ class Log(SpecificFunction):
         return 1 / children[0]
 
 
-def log(child: pybamm.Symbol, base: str | int = "e") -> pybamm.Symbol:
+def log(child: pybamm.Symbol | Numeric, base: str | int = "e") -> pybamm.Symbol:
     """Returns logarithmic function of child (any base, default 'e')."""
     log_child = simplified_function(Log, child)
     if base == "e":
@@ -1093,7 +1094,7 @@ class Sqrt(SpecificFunction):
         return 1 / (2 * sqrt(children[0]))
 
 
-def sqrt(child: pybamm.Symbol) -> pybamm.Symbol:
+def sqrt(child: pybamm.Symbol | Numeric) -> pybamm.Symbol:
     """Returns square root function of child."""
     return simplified_function(Sqrt, child)
 
