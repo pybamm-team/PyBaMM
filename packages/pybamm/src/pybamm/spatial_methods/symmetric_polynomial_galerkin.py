@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import cache
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 from numpy.polynomial import legendre
 
 import pybamm
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    GeometryLimit,
+    IntegrationDimension,
+    SymbolDomains,
+)
 
 
-def _is_elementwise(symbol):
+def _is_elementwise(symbol: pybamm.Symbol) -> bool:
     """
     Whether ``symbol`` acts on each entry of its operands, so evaluating it at other
     points means evaluating its operands there. Every operand is then a scalar or the
@@ -87,11 +94,13 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         no options of its own.
     """
 
-    def __init__(self, options: dict | None = None):
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
         super().__init__(options)
         pybamm.citations.register("Thiagarajan2023")
 
-    def _operators(self, domain):
+    def _operators(
+        self, domain: Sequence[str] | str
+    ) -> tuple[GeometryLimit, _Operators]:
         submesh = self.mesh[domain]
         if not isinstance(submesh, pybamm.SymmetricPolynomialGalerkin1DSubMesh):
             raise pybamm.DiscretisationError(
@@ -105,20 +114,26 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
             radius = submesh.edges[-1]
         return radius, _operators(submesh.npts - 1)
 
-    def _stack(self, block, domains):
+    def _stack(self, block: npt.ArrayLike, domains: SymbolDomains) -> pybamm.Matrix:
         """``block`` for every particle in ``domains``, as one sparse matrix."""
         repeats = self._get_auxiliary_domain_repeats(domains)
         matrix = self._block_diagonal(np.atleast_2d(block), repeats)
         matrix.eliminate_zeros()
         return pybamm.Matrix(matrix)
 
-    def _apply(self, block, domains, child, scale=1.0):
+    def _apply(
+        self,
+        block: npt.ArrayLike,
+        domains: SymbolDomains,
+        child: pybamm.Symbol,
+        scale: GeometryLimit = 1.0,
+    ) -> pybamm.Symbol:
         """``block`` times ``scale`` for every particle in ``domains``, on ``child``."""
         if isinstance(scale, pybamm.Symbol):
             return scale * (self._stack(block, domains) @ child)
         return self._stack(scale * np.asarray(block), domains) @ child
 
-    def spatial_variable(self, symbol):
+    def spatial_variable(self, symbol: pybamm.SpatialVariable) -> pybamm.Symbol:
         """
         The radius at the nodes or the edges. See
         :meth:`pybamm.SpatialMethod.spatial_variable`.
@@ -133,20 +148,26 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         unit = pybamm.Vector(np.tile(points, repeats), domains=symbol.domains)
         return (submesh.length * unit).with_domains(symbol)
 
-    def _to_edges(self, discretised_symbol, domains):
+    def _to_edges(
+        self, discretised_symbol: pybamm.Symbol, domains: SymbolDomains
+    ) -> pybamm.Symbol:
         return self._evaluate_through(
             discretised_symbol,
             self._stack(self._operators(domains["primary"])[1].to_edges, domains),
         )
 
-    def _evaluate_through(self, discretised_symbol, matrix):
+    def _evaluate_through(
+        self, discretised_symbol: pybamm.Symbol, matrix: pybamm.Matrix
+    ) -> pybamm.Symbol:
         """
         ``discretised_symbol`` at the points that ``matrix`` maps the nodes to.
         Element-wise operations are rebuilt on their mapped operands, so a function of
         the state is evaluated at the mapped state rather than interpolated.
         """
 
-        def at_points(node, new_leaves):
+        def at_points(
+            node: pybamm.Symbol, new_leaves: tuple[pybamm.Symbol, ...]
+        ) -> pybamm.Symbol:
             if _is_elementwise(node):
                 return pybamm.rebuild(node, new_leaves)
             if node.size == 1:
@@ -163,7 +184,12 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
             at_points, discretised_symbol, is_leaf=lambda s: not _is_elementwise(s)
         )
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Gradient at the edges, from the polynomial through the nodal values. A
         Neumann condition at the surface sets the surface value of the gradient, and a
@@ -203,7 +229,12 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         boundary = self._apply(surface, domains, value, surface_scale)
         return interior + boundary.with_domains(interior)
 
-    def divergence(self, symbol, discretised_symbol, boundary_conditions):
+    def divergence(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Divergence of a radial flux at the edges, in the weak form. See
         :meth:`pybamm.SpatialMethod.divergence`.
@@ -214,7 +245,12 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
             operators.divergence, domains, discretised_symbol, 1 / radius
         )
 
-    def laplacian(self, symbol, discretised_symbol, boundary_conditions):
+    def laplacian(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Laplacian, implemented as div(grad(.)). See
         :meth:`pybamm.SpatialMethod.laplacian`.
@@ -223,8 +259,12 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         return self.divergence(symbol, gradient, boundary_conditions)
 
     def integral(
-        self, child, discretised_child, integration_dimension, integration_variable
-    ):
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.IndependentVariable],
+    ) -> pybamm.Symbol:
         """
         Integral over the sphere, by the Gauss rule on the edges for edge quantities
         and of the polynomial through the nodal values otherwise. See
@@ -243,7 +283,12 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
             4 / 3 * np.pi * weights, child.domains, discretised_child, radius**3
         )
 
-    def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
+    def boundary_value_or_flux(
+        self,
+        symbol: pybamm.BoundaryOperator,
+        discretised_child: pybamm.Symbol,
+        bcs: BoundaryConditions | None = None,
+    ) -> pybamm.Symbol:
         """
         Value of the polynomial through the nodal values at the centre or the
         surface. See :meth:`pybamm.SpatialMethod.boundary_value_or_flux`.
@@ -261,7 +306,14 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         out = self._evaluate_through(discretised_child, self._stack(row, child.domains))
         return out.with_domains(symbol)
 
-    def process_binary_operators(self, bin_op, left, right, disc_left, disc_right):
+    def process_binary_operators(
+        self,
+        bin_op: pybamm.BinaryOperator,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """
         Discretise binary operators. When one child evaluates on the edges and the
         other on the nodes, the other is evaluated at the edges. An inner product of

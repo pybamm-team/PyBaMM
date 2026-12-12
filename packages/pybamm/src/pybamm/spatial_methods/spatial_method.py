@@ -1,11 +1,22 @@
+from __future__ import annotations
+
 from collections.abc import Iterable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
+import numpy.typing as npt
 from scipy.sparse import coo_matrix, csr_matrix, eye, kron, vstack
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    IntegrationDimension,
+    IntegrationDirection,
+    SparseMatrix,
+    SymbolDomains,
+)
 
 SubMeshT = TypeVar("SubMeshT", bound="pybamm.SubMesh")
 
@@ -21,8 +32,9 @@ class SpatialMethod:
 
     __slots__ = ["_mesh", "options"]
 
-    def __init__(self, options=None):
-        self.options = {
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        # Raw options, before validation: nested dicts, bools and strings
+        self.options: dict[str, Any] = {
             "extrapolation": {
                 "order": {"gradient": "quadratic", "value": "linear"},
                 "use bcs": False,
@@ -37,15 +49,15 @@ class SpatialMethod:
                 else:
                     self.options[opt] = val
 
-        self._mesh = None
+        self._mesh: pybamm.Mesh | None = None
 
-    def build(self, mesh):
+    def build(self, mesh: pybamm.Mesh) -> None:
         # add npts_for_broadcast to mesh domains for this particular discretisation
         for dom in mesh:
             mesh[dom].npts_for_broadcast_to_nodes = mesh[dom].npts
         self._mesh = mesh
 
-    def _get_auxiliary_domain_repeats(self, domains):
+    def _get_auxiliary_domain_repeats(self, domains: SymbolDomains) -> int:
         """
         Helper method to read the 'domain' meshes
         """
@@ -56,7 +68,9 @@ class SpatialMethod:
         return mesh_pts
 
     @staticmethod
-    def _block_diagonal(block, repeats: int) -> csr_matrix:
+    def _block_diagonal(
+        block: SparseMatrix | npt.NDArray[np.float64], repeats: int
+    ) -> csr_matrix:
         """
         Place copies of a matrix along the diagonal.
 
@@ -122,7 +136,7 @@ class SpatialMethod:
             )
         return submesh
 
-    def spatial_variable(self, symbol):
+    def spatial_variable(self, symbol: pybamm.SpatialVariable) -> pybamm.Symbol:
         """
         Convert a :class:`pybamm.SpatialVariable` node to a linear algebra object that
         can be evaluated (here, a :class:`pybamm.Vector` on either the nodes or the
@@ -153,7 +167,9 @@ class SpatialMethod:
             entries = np.tile(symbol_mesh.nodes, repeats)
         return pybamm.Vector(entries, domains=symbol.domains)
 
-    def broadcast(self, symbol, domains, broadcast_type):
+    def broadcast(
+        self, symbol: pybamm.Symbol, domains: SymbolDomains, broadcast_type: str
+    ) -> pybamm.Symbol:
         """
         Broadcast symbol to a specified domain.
 
@@ -222,7 +238,12 @@ class SpatialMethod:
         out = out.with_domains(domains)
         return out
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Implements the gradient for a spatial method.
 
@@ -245,7 +266,12 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def divergence(self, symbol, discretised_symbol, boundary_conditions):
+    def divergence(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Implements the divergence for a spatial method.
 
@@ -267,7 +293,12 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def laplacian(self, symbol, discretised_symbol, boundary_conditions):
+    def laplacian(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Implements the Laplacian for a spatial method.
 
@@ -289,7 +320,12 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def gradient_squared(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient_squared(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Implements the inner product of the gradient with itself for a spatial method.
 
@@ -312,8 +348,12 @@ class SpatialMethod:
         raise NotImplementedError
 
     def integral(
-        self, child, discretised_child, integration_dimension, integration_variable
-    ):
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.IndependentVariable],
+    ) -> pybamm.Symbol:
         """
         Implements the integral for a spatial method.
 
@@ -336,7 +376,12 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def indefinite_integral(self, child, discretised_child, direction):
+    def indefinite_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        direction: IntegrationDirection,
+    ) -> pybamm.Symbol:
         """
         Implements the indefinite integral for a spatial method.
 
@@ -357,7 +402,12 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def boundary_integral(self, child, discretised_child, region):
+    def boundary_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        region: str | None,
+    ) -> pybamm.Symbol:
         """
         Implements the boundary integral for a spatial method.
 
@@ -382,7 +432,9 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def delta_function(self, symbol, discretised_symbol):
+    def delta_function(
+        self, symbol: pybamm.DeltaFunction, discretised_symbol: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """
         Implements the delta function on the approriate side for a spatial method.
 
@@ -396,8 +448,12 @@ class SpatialMethod:
         raise NotImplementedError
 
     def internal_neumann_condition(
-        self, left_symbol_disc, right_symbol_disc, left_mesh, right_mesh
-    ):
+        self,
+        left_symbol_disc: pybamm.Symbol,
+        right_symbol_disc: pybamm.Symbol,
+        left_mesh: pybamm.SubMesh,
+        right_mesh: pybamm.SubMesh,
+    ) -> pybamm.Symbol:
         """
         A method to find the internal Neumann conditions between two symbols
         on adjacent subdomains.
@@ -416,7 +472,13 @@ class SpatialMethod:
 
         raise NotImplementedError
 
-    def set_internal_bcs_for_concat(self, disc, var, children, outer_bcs):
+    def set_internal_bcs_for_concat(
+        self,
+        disc: pybamm.Discretisation,
+        var: pybamm.Concatenation,
+        children: list[pybamm.Symbol],
+        outer_bcs: BoundaryConditionsOf,
+    ) -> dict[pybamm.Symbol, BoundaryConditionsOf] | None:
         """
         Hook for spatial methods that own their internal-BC logic for
         concatenated variables (e.g. graph topologies on unstructured
@@ -440,9 +502,14 @@ class SpatialMethod:
             ``{child: {side: (value, type)}}`` to replace the default
             1D-stack pairwise routine, or ``None`` to use it.
         """
-        return
+        return None
 
-    def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
+    def boundary_value_or_flux(
+        self,
+        symbol: pybamm.BoundaryOperator,
+        discretised_child: pybamm.Symbol,
+        bcs: BoundaryConditions | None = None,
+    ) -> pybamm.Symbol:
         """
         Returns the boundary value or flux using the appropriate expression for the
         spatial method. To do this, we create a sparse vector 'bv_vector' that extracts
@@ -495,7 +562,12 @@ class SpatialMethod:
         out = out.without_domains()
         return out
 
-    def evaluate_at(self, symbol, discretised_child, position):
+    def evaluate_at(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        position: pybamm.Scalar,
+    ) -> pybamm.Symbol:
         """
         Returns the symbol evaluated at a given position in space.
 
@@ -515,7 +587,9 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
-    def mass_matrix(self, symbol, boundary_conditions):
+    def mass_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
         """
         Calculates the mass matrix for a spatial method.
 
@@ -553,7 +627,14 @@ class SpatialMethod:
         mass = self._block_diagonal(prim_mass, second_dim_repeats)
         return pybamm.Matrix(mass)
 
-    def process_binary_operators(self, bin_op, left, right, disc_left, disc_right):
+    def process_binary_operators(
+        self,
+        bin_op: pybamm.BinaryOperator,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Discretise binary operators in model equations. Default behaviour is to
         return a new binary operator with the discretised children.
 
@@ -579,7 +660,7 @@ class SpatialMethod:
         # Don't want to copy the domains, so use _binary_new_copy
         return bin_op._binary_new_copy(disc_left, disc_right)
 
-    def concatenation(self, disc_children):
+    def concatenation(self, disc_children: list[pybamm.Symbol]) -> pybamm.Symbol:
         """Discrete concatenation object.
 
         Parameters
@@ -594,11 +675,11 @@ class SpatialMethod:
         """
         return pybamm.domain_concatenation(disc_children, self.mesh)
 
-    def to_config(self) -> dict:
+    def to_config(self) -> dict[str, Any]:
         """Serialise this spatial method to a JSON-serialisable dict."""
         return Serialise.serialise_spatial_method_item(self)
 
     @staticmethod
-    def from_config(data: dict):
+    def from_config(data: dict[str, Any]) -> SpatialMethod:
         """Deserialise a spatial method from a dict."""
         return Serialise.deserialise_spatial_method_item(data)
