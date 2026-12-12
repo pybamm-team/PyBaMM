@@ -437,6 +437,12 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
 
         elif isinstance(symbol, pybamm.BoundaryGradient):
             raise NotImplementedError
+        else:
+            raise pybamm.DiscretisationError(
+                "Cannot take the boundary value or flux of boundary operator "
+                f"'{type(symbol).__name__}'; expected BoundaryValue or "
+                "BoundaryGradient"
+            )
 
         # Return boundary value with domain given by symbol
         boundary_value = boundary_val_vector @ discretised_child
