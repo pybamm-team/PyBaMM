@@ -53,6 +53,7 @@ class ModelSolutionObservability(StrEnum):
     REDISCRETISED_MODEL = (
         "the model was re-discretised with `Discretisation.process_model()`"
     )
+    LOADED_MODEL = "the model was loaded with `Serialise.load_custom_model()`"
 
     def __bool__(self) -> bool:
         return bool(self == ModelSolutionObservability.ENABLED)

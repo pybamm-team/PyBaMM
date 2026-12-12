@@ -1731,7 +1731,7 @@ class Serialise:
         )
 
         # Restore observable state
-        model._solution_observable = False
+        model._solution_observable = pybamm.ModelSolutionObservability.LOADED_MODEL
 
         # Restore the discretisation recipe onto the (possibly fallback) model so
         # it stays discretisable even when the defining subclass wasn't importable.
