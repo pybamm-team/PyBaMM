@@ -293,7 +293,7 @@ class Timer:
 class TimerTime:
     def __init__(self, value: float) -> None:
         """A string whose value prints in human-readable form"""
-        self.value = value
+        self.value: float = value
 
     def __str__(self) -> str:
         """

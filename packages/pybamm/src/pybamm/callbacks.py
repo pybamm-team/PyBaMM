@@ -132,11 +132,14 @@ def callback_loop_decorator(
     return wrapper
 
 
-# inspect.getmembers finds all the methods in the Callback class
-for name, func in inspect.getmembers(CallbackList, inspect.isfunction):
-    if name.startswith("on_"):
-        # Replaces each function with the decorated version
-        setattr(CallbackList, name, callback_loop_decorator(func))
+def _loop_callback_methods() -> None:
+    """Make each ``on_*`` method of CallbackList call it on every callback."""
+    for name, func in inspect.getmembers(CallbackList, inspect.isfunction):
+        if name.startswith("on_"):
+            setattr(CallbackList, name, callback_loop_decorator(func))
+
+
+_loop_callback_methods()
 
 ########################################################################################
 
@@ -152,7 +155,7 @@ class LoggingCallback(Callback):
     """
 
     def __init__(self, logfile: str | os.PathLike[str] | None = None) -> None:
-        self.logfile = logfile
+        self.logfile: str | os.PathLike[str] | None = logfile
         # logging.Logger gains PyBaMM's extra levels by setattr in pybamm.logger,
         # which the types cannot see; this logger is untyped at that boundary
         self.logger: Any

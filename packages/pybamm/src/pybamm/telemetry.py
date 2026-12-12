@@ -6,7 +6,7 @@ import pybamm
 
 class MockTelemetry:
     def __init__(self) -> None:
-        self.disabled = True
+        self.disabled: bool = True
 
     @staticmethod
     def capture(**kwargs: object) -> None:  # pragma: no cover
