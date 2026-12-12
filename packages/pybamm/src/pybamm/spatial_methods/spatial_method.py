@@ -441,6 +441,11 @@ class SpatialMethod:
             # as above, but now we want a single point with value 1 at (0, n-1)
             right_vector = csr_matrix(coo_matrix(([1.0], ([0], [n - 1])), shape=(1, n)))
             bv_vector = pybamm.Matrix(right_vector)
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot take the boundary value or flux on side '{symbol.side}'; "
+                "expected 'left' or 'right'"
+            )
 
         out = bv_vector @ discretised_child
         # boundary value removes domain

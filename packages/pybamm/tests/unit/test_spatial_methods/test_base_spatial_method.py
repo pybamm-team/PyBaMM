@@ -177,6 +177,15 @@ class TestSpatialMethod:
         with pytest.raises(NotImplementedError, match=r"Cannot process 2D symbol"):
             spatial_method.boundary_value_or_flux(symbol, child)
 
+    def test_boundary_value_unknown_side(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        child = pybamm.Variable("var", domain=["current collector"])
+        symbol = pybamm.BoundaryValue(child, "negative tab")
+        with pytest.raises(pybamm.DiscretisationError, match=r"side 'negative tab'"):
+            spatial_method.boundary_value_or_flux(symbol, child)
+
     def test_broadcast_unknown_type(self):
         mesh = get_mesh_for_testing()
         spatial_method = pybamm.SpatialMethod()
