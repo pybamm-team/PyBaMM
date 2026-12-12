@@ -705,8 +705,21 @@ class TestFiniteVolume:
         mesh = get_mesh_for_testing()
         disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
         delta = pybamm.DeltaFunction(pybamm.Scalar(1), "top", "negative electrode")
-        with pytest.raises(ValueError, match=r"Invalid side 'top'"):
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"delta function on side 'top'"
+        ):
             disc.process_symbol(delta)
+
+    def test_delta_function_unknown_side(self):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(mesh)
+        var = pybamm.Variable("var")
+        delta_fn = pybamm.DeltaFunction(var, "middle", "negative electrode")
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"delta function on side 'middle'"
+        ):
+            fin_vol.delta_function(delta_fn, var)
 
     def test_delta_function_symbolic(self):
         mesh = get_mesh_for_testing_symbolic()

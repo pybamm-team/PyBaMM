@@ -762,7 +762,10 @@ class FiniteVolume(pybamm.SpatialMethod):
             )
             sub_matrix = csr_matrix(([1.0], ([prim_pts - 1], [0])), shape=(prim_pts, 1))
         else:
-            raise ValueError(f"Invalid side '{symbol.side}' for DeltaFunction.")
+            raise pybamm.DiscretisationError(
+                f"Cannot apply a delta function on side '{symbol.side}'; "
+                "expected 'left' or 'right'"
+            )
 
         dx = pybamm.Matrix(dx_sub_matrix.entries.T) @ d_edges
         # Calculate domain width using the same measure as the cell widths
