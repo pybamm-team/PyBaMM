@@ -265,6 +265,11 @@ class Latexify:
                 init_eqns: list[SympyExpression] = []
                 if eqn_type != "algebraic":
                     init = self.model.initial_conditions.get(var, None)
+                    if init is None:
+                        raise pybamm.ModelError(
+                            f"Cannot latexify the model: variable '{var}' has an rhs "
+                            "equation but no initial condition"
+                        )
                     init_eqn = sympy.Eq(var_symbol, init.to_equation(), evaluate=False)
                     init_eqns.append(
                         sympy.Symbol(sympy.latex(init_eqn) + r"\quad \text{at}\; t=0")

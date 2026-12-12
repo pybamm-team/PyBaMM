@@ -159,6 +159,13 @@ class TestLatexify:
         # Should not raise KeyError
         model.latexify()
 
+    def test_latexify_without_initial_condition(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("u")
+        model.rhs = {var: -var}
+        with pytest.raises(pybamm.ModelError, match=r"'u' has an rhs equation but no"):
+            model.latexify()
+
     @pytest.mark.parametrize(
         ("z_range", "derivative", "geometry_range"),
         [
