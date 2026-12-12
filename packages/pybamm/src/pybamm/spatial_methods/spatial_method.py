@@ -72,6 +72,18 @@ class SpatialMethod:
 
     @property
     def mesh(self):
+        """
+        The mesh the method was built with.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the method has not been built.
+        """
+        if self._mesh is None:
+            raise pybamm.NotSetUpError(
+                f"{type(self).__name__} has no mesh until it is built"
+            )
         return self._mesh
 
     def spatial_variable(self, symbol):

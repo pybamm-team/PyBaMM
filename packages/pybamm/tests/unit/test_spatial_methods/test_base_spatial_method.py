@@ -43,6 +43,12 @@ class TestSpatialMethod:
         with pytest.raises(NotImplementedError):
             spatial_method.evaluate_at(None, None, None)
 
+    def test_mesh_before_build(self):
+        spatial_method = pybamm.SpatialMethod()
+        with pytest.raises(pybamm.NotSetUpError, match="no mesh until it is built"):
+            spatial_method.mesh
+        assert not hasattr(spatial_method, "mesh")
+
     def test_get_auxiliary_domain_repeats(self):
         # Test the method to read number of repeats from auxiliary domains
         mesh = get_size_distribution_mesh_for_testing()
