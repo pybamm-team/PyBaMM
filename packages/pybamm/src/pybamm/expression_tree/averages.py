@@ -54,9 +54,9 @@ class _BaseAverage(pybamm.Integral):
 
     @classmethod
     def _from_json(cls, snippet: dict[str, Any]) -> Self:
-        # every concrete average takes the child alone, not this base's three arguments
-        average: Callable[..., Self] = cls
-        return average(snippet["children"][0])
+        # Every concrete average takes the child alone, not this base's three arguments
+        # pyrefly: ignore[missing-argument]
+        return cls(snippet["children"][0])
 
     def __init__(
         self,
