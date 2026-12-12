@@ -1620,6 +1620,17 @@ class TestDiscretise:
         with pytest.raises(pybamm.ModelError, match=r"Boundary condition at r = 0"):
             disc.process_model(model)
 
+        # boundary conditions (symbolic Neumann, which cannot be checked for zero)
+        model.boundary_conditions = {
+            c: {
+                "left": (pybamm.InputParameter("a"), "Neumann"),
+                "right": (rbc, "Neumann"),
+            }
+        }
+        disc = pybamm.Discretisation(mesh, spatial_methods)
+        with pytest.raises(pybamm.ModelError, match=r"Boundary condition at r = 0"):
+            disc.process_model(model)
+
     def test_check_model_errors(self):
         disc = pybamm.Discretisation()
         model = pybamm.BaseModel()

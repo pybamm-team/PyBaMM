@@ -818,12 +818,16 @@ class Discretisation:
                 if (
                     coord_sys in ["spherical polar", "cylindrical polar"]
                     and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
-                    and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
                 ):
-                    raise pybamm.ModelError(
-                        "Boundary condition at r = 0 must be a homogeneous "
-                        f"Neumann condition for {coord_sys} coordinates"
+                    left_value, left_type = bcs["left"]
+                    is_zero = (
+                        isinstance(left_value, pybamm.Scalar) and left_value.value == 0
                     )
+                    if not is_zero or left_type != "Neumann":
+                        raise pybamm.ModelError(
+                            "Boundary condition at r = 0 must be a homogeneous "
+                            f"Neumann condition for {coord_sys} coordinates"
+                        )
 
             # Handle legacy tab boundary conditions ("negative tab", etc.)
             if LEGACY_TAB_SIDES & set(bcs.keys()):
