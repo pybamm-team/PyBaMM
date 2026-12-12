@@ -1360,6 +1360,23 @@ class TestFiniteVolume2D:
         ):
             fin_vol.divergence(symbol, discretised_symbol, {})
 
+    def test_process_binary_operators_non_vector_field(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"macroscale": fin_vol})
+        disc.set_variable_slices([var])
+        disc_var = disc.process_symbol(var)
+        left = pybamm.VectorField(var, var)
+        right = var
+        disc_left = pybamm.VectorField(disc_var, disc_var)
+        bin_op = pybamm.Multiplication(left, right)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"expected both operands to be a VectorField",
+        ):
+            fin_vol.process_binary_operators(bin_op, left, right, disc_left, disc_var)
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")

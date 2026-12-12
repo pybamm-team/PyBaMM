@@ -2035,9 +2035,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
     def _inner(self, left, right, disc_left, disc_right):
         # 1) Ensure both operands are vector fields; if not, treat scalar as same in both directions
-        if not hasattr(disc_left, "lr_field") or not hasattr(disc_left, "tb_field"):
+        if not isinstance(disc_left, pybamm.VectorField):
             disc_left = pybamm.VectorField(disc_left, disc_left)
-        if not hasattr(disc_right, "lr_field") or not hasattr(disc_right, "tb_field"):
+        if not isinstance(disc_right, pybamm.VectorField):
             disc_right = pybamm.VectorField(disc_right, disc_right)
 
         # 2) Broadcast components back to nodes (convert edge-evaluated to node-evaluated)
@@ -2065,9 +2065,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         from pybamm.expression_tree.tensor_field import TensorField
 
         # 1) Ensure both operands are vector fields; if not, treat scalar as same in both directions
-        if not hasattr(disc_left, "lr_field") or not hasattr(disc_left, "tb_field"):
+        if not isinstance(disc_left, pybamm.VectorField):
             disc_left = pybamm.VectorField(disc_left, disc_left)
-        if not hasattr(disc_right, "lr_field") or not hasattr(disc_right, "tb_field"):
+        if not isinstance(disc_right, pybamm.VectorField):
             disc_right = pybamm.VectorField(disc_right, disc_right)
 
         # 2) Convert edge-evaluated components to nodes
@@ -2161,7 +2161,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             return self._tensor_product(left, right, disc_left, disc_right)
 
         # This could be cleaned up a bit, but it works for now.
-        if hasattr(disc_left, "lr_field") and hasattr(disc_right, "lr_field"):
+        if isinstance(disc_left, pybamm.VectorField) and isinstance(
+            disc_right, pybamm.VectorField
+        ):
             if right_evaluates_on_edges and not left_evaluates_on_edges:
                 if isinstance(right, pybamm.Gradient):
                     method = "harmonic"
@@ -2208,7 +2210,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 bin_op.create_copy([disc_left.tb_field, disc_right.tb_field])
             )
             return pybamm.VectorField(lr_field, tb_field)
-        elif hasattr(disc_left, "lr_field") and not hasattr(disc_right, "lr_field"):
+        elif isinstance(disc_left, pybamm.VectorField) and not isinstance(
+            disc_right, pybamm.VectorField
+        ):
             # one is a vector field, so we need to make a new vector field.
             if left_evaluates_on_edges and not right_evaluates_on_edges:
                 if isinstance(left, pybamm.Gradient):
@@ -2229,6 +2233,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         disc_right, method=method, direction="tb"
                     )
                     disc_right = pybamm.VectorField(disc_right_lr, disc_right_tb)
+            if not isinstance(disc_right, pybamm.VectorField):
+                raise pybamm.DiscretisationError(
+                    f"Cannot apply '{bin_op.name}' to a vector field and a "
+                    f"{type(disc_right).__name__}; expected both operands to be a "
+                    "VectorField, or the non-vector operand to evaluate on edges"
+                )
             lr_field = pybamm.simplify_if_constant(
                 bin_op.create_copy([disc_left.lr_field, disc_right.lr_field])
             )
@@ -2236,7 +2246,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 bin_op.create_copy([disc_left.tb_field, disc_right.tb_field])
             )
             return pybamm.VectorField(lr_field, tb_field)
-        elif not hasattr(disc_left, "lr_field") and hasattr(disc_right, "lr_field"):
+        elif not isinstance(disc_left, pybamm.VectorField) and isinstance(
+            disc_right, pybamm.VectorField
+        ):
             # one is a vector field, so we need to make a new vector field.
             if right_evaluates_on_edges and not left_evaluates_on_edges:
                 if isinstance(right, pybamm.Gradient):
@@ -2257,6 +2269,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         disc_left, method=method, direction="tb"
                     )
                     disc_left = pybamm.VectorField(disc_left_lr, disc_left_tb)
+            if not isinstance(disc_left, pybamm.VectorField):
+                raise pybamm.DiscretisationError(
+                    f"Cannot apply '{bin_op.name}' to a "
+                    f"{type(disc_left).__name__} and a vector field; expected "
+                    "both operands to be a VectorField, or the non-vector "
+                    "operand to evaluate on edges"
+                )
             lr_field = pybamm.simplify_if_constant(
                 bin_op.create_copy([disc_left.lr_field, disc_right.lr_field])
             )
