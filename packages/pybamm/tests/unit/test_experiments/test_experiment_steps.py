@@ -307,6 +307,33 @@ class TestExperimentSteps:
         with pytest.raises(TypeError, match=r"`start_time` should be"):
             pybamm.step.current(1, duration=3600, start_time="bad start_time")
 
+    @pytest.mark.parametrize(
+        ("termination", "expected"),
+        [
+            ("1 Ah", pybamm.step.CapacityTermination(1)),
+            ("1.5A.h", pybamm.step.CapacityTermination(1.5)),
+            ("500 mAh", pybamm.step.CapacityTermination(0.5)),
+            ("2 Wh", pybamm.step.EnergyTermination(2)),
+            ("2500 mW.h", pybamm.step.EnergyTermination(2.5)),
+        ],
+    )
+    def test_step_capacity_and_energy_termination_strings(self, termination, expected):
+        step = pybamm.step.string(f"Charge at 1 C until {termination}")
+        assert step.termination == [expected]
+
+        # Throughput counts charge either way, so an input-valued step needs no
+        # operator for these terminations
+        step = pybamm.step.current(pybamm.InputParameter("I"), termination=termination)
+        assert step.termination == [expected]
+
+    def test_step_capacity_and_energy_cannot_control_a_step(self):
+        with pytest.raises(ValueError, match="cannot be controlled by capacity"):
+            pybamm.step.string("Discharge at 1 Ah for 1 hour")
+        with pytest.raises(ValueError, match="cannot be controlled by energy"):
+            pybamm.step.string("Discharge at 1 Wh for 1 hour")
+        with pytest.raises(ValueError, match="capacity termination does not take"):
+            pybamm.step.string("Discharge at 1 C until > 1 Ah")
+
     def test_custom_termination(self):
         def neg_stoich_cutoff(variables):
             return variables["Negative electrode stoichiometry"] - 1

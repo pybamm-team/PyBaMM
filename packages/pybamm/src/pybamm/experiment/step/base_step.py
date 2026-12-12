@@ -37,6 +37,8 @@ _examples = """
     "Charge at 1 C until 4.1V",
     "Hold at 4.1 V until 50mA",
     "Hold at 3V until C/50",
+    "Discharge at 1C until 0.5 Ah",
+    "Hold at 4.1 V until 50 mAh",
     "Discharge at C/3 for 2 hours or until 2.5 V",
 
     """
@@ -799,6 +801,10 @@ def _convert_electric(value_string):
         "V": "voltage",
         "W": "power",
         "Ohm": "resistance",
+        "Ah": "capacity",
+        "A.h": "capacity",
+        "Wh": "energy",
+        "W.h": "energy",
     }
     try:
         typ = units_to_type[unit]
@@ -820,9 +826,13 @@ def _parse_termination(term_str, value):
         remaining = term_str[1:].strip()
     remaining = remaining.replace(" ", "")
     typ, val = _convert_electric(remaining)
+    # Step capacity and energy count charge in either direction, so need no operator
     if (
-        isinstance(value, pybamm.Symbol) and _check_input_params(value)
-    ) and operator is None:
+        isinstance(value, pybamm.Symbol)
+        and _check_input_params(value)
+        and operator is None
+        and typ not in ("capacity", "energy")
+    ):
         raise ValueError(
             "Termination must include an operator when using InputParameter."
         )
