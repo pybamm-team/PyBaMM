@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
+from pybamm.type_definitions import SympyExpression
 
 
 class Interpolant(pybamm.Function):
@@ -391,6 +392,13 @@ class Interpolant(pybamm.Function):
             else:
                 res = self.function(np.transpose(new_evaluated_children))
                 return np.reshape(res, shape)
+
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
+        """Apply appropriate SymPy operators."""
+        import sympy
+
+        # An interpolant has no closed form, so keep it as an opaque function
+        return sympy.Function(self.name)(*children)
 
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
