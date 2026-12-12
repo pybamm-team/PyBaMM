@@ -173,6 +173,7 @@ class BaseModel:
         self._options = {}
         self._built = False
         self._built_fundamental = False
+        self.calculate_sensitivities = []
 
         # Initialise empty model
         self.submodels = {}
@@ -324,6 +325,8 @@ class BaseModel:
             state["_convert_to_format"] = state.pop("convert_to_format")
         if "_convert_to_format" in state and state["_convert_to_format"] is None:
             state = {**state, "_convert_to_format": "python"}
+        # Models pickled before a solver recorded sensitivities had none
+        state = {"calculate_sensitivities": [], **state}
         # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
         self._rust_lowering = None

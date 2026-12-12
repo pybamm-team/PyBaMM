@@ -1894,6 +1894,17 @@ class TestBaseModel:
         model = pybamm.BaseModel()
         assert model.y0 is None
 
+    def test_calculate_sensitivities_defaults_to_empty_from_legacy_state(self):
+        model = pybamm.BaseModel()
+        assert model.calculate_sensitivities == []
+
+        state = model.__getstate__()
+        state.pop("calculate_sensitivities", None)
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert legacy.calculate_sensitivities == []
+        assert legacy.calculate_sensitivities is not model.calculate_sensitivities
+
     def test_convert_to_format_validated(self):
         model = pybamm.BaseModel()
         for valid in ("python", "casadi", "jax", "rust"):

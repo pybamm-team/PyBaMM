@@ -597,10 +597,6 @@ class BaseSolver:
 
         self._check_and_prepare_model_inplace(model)
 
-        # set default calculate sensitivities on model
-        if not hasattr(model, "calculate_sensitivities"):
-            model.calculate_sensitivities = []
-
         self._set_up_model_sensitivities_inplace(model)
 
         vars_for_processing = self._get_vars_for_processing(model, inputs[0])
@@ -1203,8 +1199,6 @@ class BaseSolver:
             )
 
         calculate_sensitivities_list.sort()
-        if not hasattr(model, "calculate_sensitivities"):
-            model.calculate_sensitivities = []
 
         # Check that calculate_sensitivites have not been updated
         sensitivities_have_changed = (
