@@ -6,7 +6,7 @@ from __future__ import annotations
 import copy
 import warnings
 from collections.abc import Iterable
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 import numpy as np
 
@@ -54,6 +54,9 @@ def compute_var_pts_from_thicknesses(
         var_pts[domain] = {f"x_{domain[0]}": npts}
 
     return var_pts
+
+
+SubMeshT = TypeVar("SubMeshT", bound="SubMesh")
 
 
 class Mesh(dict[MeshKey, "SubMesh"]):
@@ -445,6 +448,12 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         -------
         submesh: :class:`self.submeshclass`
             A new submesh with the class defined by self.submeshclass
+
+        Raises
+        ------
+        :class:`pybamm.GeometryError`
+            If the submeshes are not all 1D, all 2D or all unstructured submeshes of
+            one dimension.
         """
         if submeshnames == ():
             raise ValueError("Submesh domains being combined cannot be empty")
@@ -452,57 +461,50 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         # next submesh
         # TODO: We need a more robust way to check whether the submeshes are being combined lr or tb
         for i in range(len(submeshnames) - 1):
-            if self[submeshnames[i]].dimension != self[submeshnames[i + 1]].dimension:
+            left_name, right_name = submeshnames[i], submeshnames[i + 1]
+            left, right = self[left_name], self[right_name]
+            if left.dimension != right.dimension:
                 raise pybamm.GeometryError(
                     "Cannot combine submeshes of different dimensions"
                 )
-            elif isinstance(self[submeshnames[i]], pybamm.UnstructuredSubMesh):
+            elif isinstance(left, pybamm.UnstructuredSubMesh) and isinstance(
+                right, pybamm.UnstructuredSubMesh
+            ):
                 pass
-            elif self[submeshnames[i]].dimension == 2:
-                if "left" in submeshnames[i] or "right" in submeshnames[i + 1]:
+            elif isinstance(left, pybamm.SubMesh2D) and isinstance(
+                right, pybamm.SubMesh2D
+            ):
+                if "left" in left_name or "right" in right_name:
                     # Make sure that the lr edges are aligned
-                    if (
-                        self[submeshnames[i]].edges_lr[-1]
-                        != self[submeshnames[i + 1]].edges_lr[0]
-                    ):
+                    if left.edges_lr[-1] != right.edges_lr[0]:
                         raise pybamm.DomainError("lr edges are not aligned")
-                    elif (
-                        self[submeshnames[i]].edges_tb
-                        != self[submeshnames[i + 1]].edges_tb
-                    ).any():
+                    elif (left.edges_tb != right.edges_tb).any():
                         raise pybamm.DomainError("tb edges are not aligned")
-                    else:
-                        pass
 
-                elif "top" in submeshnames[i] or "bottom" in submeshnames[i + 1]:
+                elif "top" in left_name or "bottom" in right_name:
                     # Make sure that the tb edges are aligned
-                    if (
-                        self[submeshnames[i]].edges_tb[-1]
-                        != self[submeshnames[i + 1]].edges_tb[0]
-                    ):
+                    if left.edges_tb[-1] != right.edges_tb[0]:
                         raise pybamm.DomainError("tb edges are not aligned")
-                    elif (
-                        self[submeshnames[i]].edges_lr
-                        != self[submeshnames[i + 1]].edges_lr
-                    ).any():
+                    elif (left.edges_lr != right.edges_lr).any():
                         raise pybamm.DomainError("lr edges are not aligned")
-                    else:
-                        pass
-            elif self[submeshnames[i]].edges[-1] == self[submeshnames[i + 1]].edges[0]:
-                # submeshes are aligned, all good
-                pass
-            elif isinstance(
-                self[submeshnames[i]], pybamm.SymbolicSubMesh1D
-            ) or isinstance(self[submeshnames[i + 1]], pybamm.SymbolicSubMesh1D):
-                # we have to give benefit of the doubt if either is symbolic because we won't know length until we have processed parameters.
-                pass
+            elif isinstance(left, pybamm.SubMesh1D) and isinstance(
+                right, pybamm.SubMesh1D
+            ):
+                if left.edges[-1] == right.edges[0]:
+                    # submeshes are aligned, all good
+                    pass
+                elif isinstance(left, pybamm.SymbolicSubMesh1D) or isinstance(
+                    right, pybamm.SymbolicSubMesh1D
+                ):
+                    # we have to give benefit of the doubt if either is symbolic because we won't know length until we have processed parameters.
+                    pass
+                else:
+                    # submeshes are not aligned and neither is symbolic
+                    raise pybamm.DomainError("submesh edges are not aligned")
             else:
-                # submeshes are not aligned and neither is symbolic
-                raise pybamm.DomainError("submesh edges are not aligned")
+                raise self._combine_error(submeshnames)
 
-            coord_sys = self[submeshnames[i]].coord_sys
-            coord_sys_r = self[submeshnames[i + 1]].coord_sys
-            if coord_sys != coord_sys_r:
+            if left.coord_sys != right.coord_sys:
                 raise pybamm.DomainError(
                     "trying to combine two meshes in different coordinate systems"
                 )
@@ -521,101 +523,112 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             )
 
         first = self[submeshnames[0]]
-        coord_sys = first.coord_sys
         if isinstance(first, pybamm.UnstructuredSubMesh):
             return pybamm.UnstructuredSubMesh.combine(
-                [self[name] for name in submeshnames]
+                self._submeshes_of_kind(submeshnames, pybamm.UnstructuredSubMesh)
             )
-        elif first.dimension == 1:
+        elif isinstance(first, pybamm.SubMesh1D):
+            parts = self._submeshes_of_kind(submeshnames, pybamm.SubMesh1D)
             combined_submesh_edges = np.concatenate(
-                [first.edges]
-                + [self[submeshname].edges[1:] for submeshname in submeshnames[1:]]
+                [first.edges] + [part.edges[1:] for part in parts[1:]]
             )
             if isinstance(first, pybamm.SymbolicSubMesh1D):
                 # Ghost cells take the length of the submesh they extend
                 if any("ghost" in submeshname for submeshname in submeshnames):
                     length = first.length
                 else:
-                    length = sum(self[name].length for name in submeshnames)
-                submesh = pybamm.SymbolicSubMesh1D(
-                    combined_submesh_edges, coord_sys, length, first.min
+                    length = sum(
+                        part.length
+                        for part in self._submeshes_of_kind(
+                            submeshnames, pybamm.SymbolicSubMesh1D
+                        )
+                    )
+                submesh_1d: pybamm.SubMesh1D = pybamm.SymbolicSubMesh1D(
+                    combined_submesh_edges, first.coord_sys, length, first.min
                 )
             else:
-                submesh = pybamm.SubMesh1D(combined_submesh_edges, coord_sys)
-        elif self[submeshnames[0]].dimension == 2:
+                submesh_1d = pybamm.SubMesh1D(combined_submesh_edges, first.coord_sys)
+
+            # add in internal boundaries
+            for part in parts[1:]:
+                offset = part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
+                submesh_1d.internal_boundaries.append(part.edges[0] + offset)
+            return submesh_1d
+        elif isinstance(first, pybamm.SubMesh2D):
+            parts_2d = self._submeshes_of_kind(submeshnames, pybamm.SubMesh2D)
             # If it's an lr concatenation, then we only need to concatenate the edges_lr
             if "left" in submeshnames[0] or "right" in submeshnames[-1]:
                 combined_submesh_edges_lr = np.concatenate(
-                    [self[submeshnames[0]].edges_lr]
-                    + [
-                        self[submeshname].edges_lr[1:]
-                        for submeshname in submeshnames[1:]
-                    ]
+                    [first.edges_lr] + [part.edges_lr[1:] for part in parts_2d[1:]]
                 )
-                combined_submesh_edges_tb = self[submeshnames[0]].edges_tb
+                combined_submesh_edges_tb = first.edges_tb
             elif "top" in submeshnames[0] or "bottom" in submeshnames[-1]:
                 combined_submesh_edges_tb = np.concatenate(
-                    [self[submeshnames[0]].edges_tb]
-                    + [
-                        self[submeshname].edges_tb[1:]
-                        for submeshname in submeshnames[1:]
-                    ]
+                    [first.edges_tb] + [part.edges_tb[1:] for part in parts_2d[1:]]
                 )
-                combined_submesh_edges_lr = self[submeshnames[0]].edges_lr
+                combined_submesh_edges_lr = first.edges_lr
             else:
                 warnings.warn(
                     "Could not determine how to combine submeshes. Assuming left-right concatenation.",
                     stacklevel=2,
                 )
                 combined_submesh_edges_lr = np.concatenate(
-                    [self[submeshnames[0]].edges_lr]
-                    + [
-                        self[submeshname].edges_lr[1:]
-                        for submeshname in submeshnames[1:]
-                    ]
+                    [first.edges_lr] + [part.edges_lr[1:] for part in parts_2d[1:]]
                 )
-                combined_submesh_edges_tb = self[submeshnames[0]].edges_tb
-            submesh = pybamm.SubMesh2D(
-                combined_submesh_edges_lr, combined_submesh_edges_tb, coord_sys
-            )
-        else:
-            raise pybamm.GeometryError(
-                "Cannot combine submeshes of dimension "
-                f"{self[submeshnames[0]].dimension}"
+                combined_submesh_edges_tb = first.edges_tb
+            submesh_2d = pybamm.SubMesh2D(
+                combined_submesh_edges_lr, combined_submesh_edges_tb, first.coord_sys
             )
 
-        # add in internal boundaries
-        for i, submeshname in enumerate(submeshnames[1:]):
-            i = i + 1
-            part = self[submeshname]
-            offset = part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
-            if submesh.dimension == 1:
-                submesh.internal_boundaries.append(part.edges[0] + offset)
-            elif (
-                "left" in submeshname
-                or "left" in submeshnames[i - 1]
-                or "right" in submeshname
+            # add in internal boundaries
+            for i, (submeshname, part_2d) in enumerate(
+                zip(submeshnames[1:], parts_2d[1:], strict=True), start=1
             ):
-                submesh.internal_boundaries.append(
-                    self[submeshname].edges_lr[0] + offset
-                )
-            elif (
-                "top" in submeshname
-                or "top" in submeshnames[i - 1]
-                or "bottom" in submeshname
-            ):
-                submesh.internal_boundaries.append(
-                    self[submeshname].edges_tb[0] + offset
-                )
-            else:
-                warnings.warn(
-                    "Could not determine how to combine submeshes. Assuming left-right concatenation.",
-                    stacklevel=2,
-                )
-                submesh.internal_boundaries.append(
-                    self[submeshname].edges_lr[0] + offset
-                )
-        return submesh
+                if (
+                    "left" in submeshname
+                    or "left" in submeshnames[i - 1]
+                    or "right" in submeshname
+                ):
+                    submesh_2d.internal_boundaries.append(part_2d.edges_lr[0])
+                elif (
+                    "top" in submeshname
+                    or "top" in submeshnames[i - 1]
+                    or "bottom" in submeshname
+                ):
+                    submesh_2d.internal_boundaries.append(part_2d.edges_tb[0])
+                else:
+                    warnings.warn(
+                        "Could not determine how to combine submeshes. Assuming left-right concatenation.",
+                        stacklevel=2,
+                    )
+                    submesh_2d.internal_boundaries.append(part_2d.edges_lr[0])
+            return submesh_2d
+        raise self._combine_error(submeshnames)
+
+    def _combine_error(self, submeshnames: tuple[str, ...]) -> pybamm.GeometryError:
+        """The error for combining submeshes of kinds that do not combine."""
+        kinds = sorted({type(self[name]).__name__ for name in submeshnames})
+        return pybamm.GeometryError(
+            f"Cannot combine submeshes of types {kinds}: they must be all "
+            "pybamm.SubMesh1D, all pybamm.SubMesh2D or all pybamm.UnstructuredSubMesh"
+        )
+
+    def _submeshes_of_kind(
+        self, submeshnames: tuple[str, ...], kind: type[SubMeshT]
+    ) -> list[SubMeshT]:
+        """
+        Return the submeshes ``submeshnames``.
+
+        Raises
+        ------
+        :class:`pybamm.GeometryError`
+            If any of them is not an instance of ``kind``.
+        """
+        submeshes = [self[name] for name in submeshnames]
+        of_kind = [submesh for submesh in submeshes if isinstance(submesh, kind)]
+        if len(of_kind) < len(submeshes):
+            raise self._combine_error(submeshnames)
+        return of_kind
 
     def _compute_unstructured_interfaces(self) -> None:
         """
