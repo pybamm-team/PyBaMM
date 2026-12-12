@@ -501,6 +501,24 @@ class TestSymbol:
         assert not algebraic_eqn.has_symbol_of_classes(pybamm.Gradient)
         assert not algebraic_eqn.has_symbol_of_classes(pybamm.Divergence)
 
+    def test_has_symbol_of_classes_checks_a_shared_subtree_once(self):
+        visited = []
+
+        class CountInstances(type):
+            def __instancecheck__(cls, instance):
+                visited.append(instance.name)
+                return False
+
+        class UnmatchedSymbol(pybamm.Symbol, metaclass=CountInstances):
+            pass
+
+        leaf = pybamm.Symbol("leaf")
+        shared = pybamm.Symbol("shared", children=[leaf])
+        root = pybamm.Symbol("root", children=[shared, shared])
+
+        assert not root.has_symbol_of_classes(UnmatchedSymbol)
+        assert visited == ["root", "shared", "leaf"]
+
     def test_orphans(self):
         a = pybamm.Scalar(1)
         b = pybamm.Parameter("b")
