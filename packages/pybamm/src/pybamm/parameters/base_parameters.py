@@ -1,13 +1,32 @@
 #
 # Base parameters class
 #
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Generic, Self, TypeVar, overload
+
 import pybamm
+
+T = TypeVar("T")
 
 
 class BaseParameters:
     """
-    Overload the `__setattr__` method to record what the variable was called.
+    Base class for a group of parameter symbols.
+
+    Assigning a symbol to an attribute sets the symbol's print name to the attribute's
+    name, with the first letter of the group's domain as a subscript if it has one.
     """
+
+    # Electrode and separator groups set a domain; the other groups have none
+    _domain: str | None = None
+    _Domain: str | None = None
+    # Groups built for a set of model options keep them
+    _options: Mapping[str, Any] | None = None
+    # Particle phase groups set these; the other groups have no phase prefix
+    phase_name: str = ""
+    phase_prefactor: str = ""
 
     def __getattribute__(self, name):
         """
@@ -42,42 +61,68 @@ class BaseParameters:
                         raise
             raise
 
-    def __setattr__(self, name, value):
-        if hasattr(self, "domain"):
-            d = self.domain[0]
-            print_name = f"{name}_{d}"
+    def __setattr__(self, name: str, value: Any) -> None:
+        domain = self._domain
+        if domain is not None:
+            print_name = f"{name}_{domain[0]}"
         else:
             print_name = name
         if isinstance(value, pybamm.Symbol):
             value.print_name = print_name
         super().__setattr__(name, value)
 
+    def _set_parameters(self) -> None:
+        """
+        Hook run at the end of ``__init__``, once every parameter is set. It does
+        nothing; a subclass may override it to add parameters.
+        """
+
     @property
-    def options(self):
+    def options(self) -> Mapping[str, Any]:
+        """The model options the group was built for."""
+        if self._options is None:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'options'"
+            )
         return self._options
 
     @options.setter
-    def options(self, extra_options):
-        if extra_options is None or type(extra_options) == dict:
+    def options(self, extra_options: Mapping[str, Any] | None) -> None:
+        self._set_options(extra_options)
+
+    def _set_options(self, extra_options: Mapping[str, Any] | None) -> None:
+        """Store ``extra_options``, turning ``None`` or a plain dict into options."""
+        if extra_options is None or type(extra_options) is dict:
             self._options = pybamm.BatteryModelOptions(extra_options)
         else:
             self._options = extra_options
 
     @property
-    def domain(self):
+    def domain(self) -> str:
+        """The group's domain, such as ``"negative"``."""
+        if self._domain is None:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'domain'"
+            )
         return self._domain
 
     @domain.setter
-    def domain(self, domain):
+    def domain(self, domain: str) -> None:
         self._domain = domain
-        if domain is not None:
-            self._Domain = domain.capitalize()
+        self._Domain = domain.capitalize()
 
     @property
-    def domain_Domain(self):
-        return self.domain, self._Domain
+    def domain_Domain(self) -> tuple[str, str]:
+        """The domain and its capitalised form, such as ``("negative", "Negative")``."""
+        domain = self.domain
+        return domain, domain.capitalize()
 
-    def set_phase_name(self):
+    def set_phase_name(self) -> None:
+        """
+        Set ``phase_name`` and ``phase_prefactor`` from the group's ``phase``: both
+        empty for the only phase of an electrode, otherwise, for example,
+        ``"primary "`` and ``"Primary: "``.
+        """
         if (
             self.phase == "primary"
             and getattr(self.main_param.options, self.domain)["particle phases"] == "1"
@@ -93,13 +138,76 @@ class BaseParameters:
             self.phase_prefactor = self.phase.capitalize() + ": "
 
 
-class NullParameters:
-    def __getattribute__(self, name):
-        "Returns 0 for some parameters that aren't found by __getattribute__"
-        if name in ["epsilon_s", "Q_init", "n_Li_init", "Q_Li_init", "R_typ"]:
-            return pybamm.Scalar(0)
-        else:
-            return super().__getattribute__(name)
+class ConditionalParameter(Generic[T]):
+    """
+    A parameter that only some model options define, such as a particle property,
+    which a planar electrode does not have. Reading or deleting it when it is not set
+    raises :class:`AttributeError`.
 
-    def _set_parameters(self):
+    The value is kept in the instance ``__dict__`` under the parameter's own name,
+    so it pickles as a plain attribute.
+    """
+
+    def __init__(self) -> None:
+        self.name = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    @overload
+    def __get__(self, instance: None, owner: type | None = None) -> Self: ...
+
+    @overload
+    def __get__(self, instance: object, owner: type | None = None) -> T: ...
+
+    def __get__(self, instance: object | None, owner: type | None = None) -> Self | T:
+        if instance is None:
+            return self
+        try:
+            # The instance dict holds values of any type; __set__ only stores a T
+            return instance.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(
+                f"'{type(instance).__name__}' object has no attribute '{self.name}'"
+            ) from None
+
+    def __set__(self, instance: object, value: T) -> None:
+        instance.__dict__[self.name] = value
+
+    def __delete__(self, instance: object) -> None:
+        try:
+            del instance.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(
+                f"'{type(instance).__name__}' object has no attribute '{self.name}'"
+            ) from None
+
+
+class NullParameters:
+    """
+    Stands in for a particle phase that a domain does not have. Its volume fraction,
+    capacity, lithium content and particle radius are zero.
+    """
+
+    @property
+    def epsilon_s(self) -> pybamm.Scalar:
+        return pybamm.Scalar(0)
+
+    @property
+    def Q_init(self) -> pybamm.Scalar:
+        return pybamm.Scalar(0)
+
+    @property
+    def n_Li_init(self) -> pybamm.Scalar:
+        return pybamm.Scalar(0)
+
+    @property
+    def Q_Li_init(self) -> pybamm.Scalar:
+        return pybamm.Scalar(0)
+
+    @property
+    def R_typ(self) -> pybamm.Scalar:
+        return pybamm.Scalar(0)
+
+    def _set_parameters(self) -> None:
         pass
