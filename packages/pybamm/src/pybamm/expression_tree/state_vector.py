@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterable
+from typing import Any, Self
 
 import casadi
 import numpy as np
@@ -11,10 +13,15 @@ import numpy.typing as npt
 from scipy.sparse import csr_matrix, vstack
 
 import pybamm
-from pybamm.type_definitions import AuxiliaryDomainType, DomainsType, DomainType
+from pybamm.type_definitions import (
+    AuxiliaryDomainType,
+    ChildValue,
+    DomainsType,
+    DomainType,
+)
 
 
-def ranges_tile(ranges, start: int, stop: int) -> bool:
+def ranges_tile(ranges: Iterable[tuple[int, int]], start: int, stop: int) -> bool:
     """
     Whether sorted ``(start, stop)`` ranges cover ``[start, stop)`` exactly once.
 
@@ -75,13 +82,13 @@ class StateVectorBase(pybamm.Symbol):
     def __init__(
         self,
         *y_slices: slice,
-        base_name="y",
+        base_name: str = "y",
         name: str | None = None,
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
         evaluation_array: list[bool] | None = None,
-    ):
+    ) -> None:
         for y_slice in y_slices:
             if not isinstance(y_slice, slice):
                 raise TypeError("all y_slices must be slice objects")
@@ -119,25 +126,25 @@ class StateVectorBase(pybamm.Symbol):
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         y_slices = [slice(s["start"], s["stop"], s["step"]) for s in snippet["y_slice"]]
 
         return cls(*y_slices, name=snippet["name"], domains=snippet["domains"])
 
     @property
-    def y_slices(self):
+    def y_slices(self) -> tuple[slice, ...]:
         return self._y_slices
 
     @property
-    def first_point(self):
+    def first_point(self) -> int:
         return self._first_point
 
     @property
-    def last_point(self):
+    def last_point(self) -> int:
         return self._last_point
 
     @property
-    def evaluation_array(self):
+    def evaluation_array(self) -> list[bool]:
         """Boolean mask, as long as ``last_point``, of the entries of y read."""
         array = np.zeros(self._last_point, dtype=bool)
         for start, stop in self._index_ranges:
@@ -145,10 +152,10 @@ class StateVectorBase(pybamm.Symbol):
         return array.tolist()
 
     @property
-    def size(self):
+    def size(self) -> int:
         return sum(stop - start for start, stop in self._index_ranges)
 
-    def _read(self, vector):
+    def _read(self, vector: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """The entries of ``vector`` this state vector reads, as a column."""
         if len(self._index_ranges) <= 1:
             start, stop = self._index_ranges[0] if self._index_ranges else (0, 0)
@@ -162,7 +169,7 @@ class StateVectorBase(pybamm.Symbol):
         return out
 
     @staticmethod
-    def _merge_slices(y_slices) -> tuple[tuple[int, int], ...]:
+    def _merge_slices(y_slices: tuple[slice, ...]) -> tuple[tuple[int, int], ...]:
         """
         The entries read by ``y_slices``, as ``(start, stop)`` ranges with adjacent
         slices merged.
@@ -190,7 +197,7 @@ class StateVectorBase(pybamm.Symbol):
                 ranges.append([start, y_slice.stop])
         return tuple((start, stop) for start, stop in ranges)
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         if "_evaluation_array" in state:  # pickled when the mask was stored
             state = {
                 key: value for key, value in state.items() if key != "_evaluation_array"
@@ -198,7 +205,7 @@ class StateVectorBase(pybamm.Symbol):
             state["_index_ranges"] = self._merge_slices(state["_y_slices"])
         super().__setstate__(state)
 
-    def _jac_diff_vector(self, variable: pybamm.StateVectorBase):
+    def _jac_diff_vector(self, variable: pybamm.StateVectorBase) -> pybamm.Matrix:
         """
         Differentiate a slice of a StateVector of size m with respect to another slice
         of a different StateVector of size n. This returns a (sparse) zero matrix of
@@ -219,7 +226,7 @@ class StateVectorBase(pybamm.Symbol):
         # Return zeros of correct size since no entries match
         return pybamm.Matrix(csr_matrix((slices_size, variable_size)))
 
-    def _jac_same_vector(self, variable: pybamm.StateVectorBase):
+    def _jac_same_vector(self, variable: pybamm.StateVectorBase) -> pybamm.Matrix:
         """
         Differentiate a slice of a StateVector of size m with respect to another
         slice of a StateVector of size n. This returns a (sparse) matrix of size
@@ -266,9 +273,9 @@ class StateVectorBase(pybamm.Symbol):
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
-    ):
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> Self:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             *self.y_slices,
@@ -276,7 +283,7 @@ class StateVectorBase(pybamm.Symbol):
             domains=self._domains,
         )
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> npt.NDArray[np.float64]:
         """
         Returns a vector of NaNs to represent the shape of a StateVector.
         The size of a StateVector is the number of True elements in its evaluation_array
@@ -284,12 +291,12 @@ class StateVectorBase(pybamm.Symbol):
         """
         return np.nan * np.ones((self.size, 1))
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a StateVector object into JSON.
         """
 
-        json_dict = {
+        json_dict: dict[str, Any] = {
             "name": self.name,
             "domains": self.domains,
             "y_slice": [
@@ -341,7 +348,7 @@ class StateVector(StateVectorBase):
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
         evaluation_array: list[bool] | None = None,
-    ):
+    ) -> None:
         super().__init__(
             *y_slices,
             base_name="y",
@@ -357,8 +364,8 @@ class StateVector(StateVectorBase):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol._base_evaluate()`."""
         if y is None:
             raise TypeError("StateVector cannot evaluate input 'y=None'")
@@ -368,7 +375,7 @@ class StateVector(StateVectorBase):
             )
         return self._read(y)
 
-    def diff(self, variable: pybamm.Symbol):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         if variable == self:
             return pybamm.Scalar(1)
         if variable == pybamm.t:
@@ -380,21 +387,28 @@ class StateVector(StateVectorBase):
         else:
             return pybamm.Scalar(0)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         if y is None:
             raise pybamm.ModelError("Must provide a 'y' for converting state vectors")
         return casadi.vertcat(*[y[y_slice] for y_slice in self.y_slices])
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         exprs = [graph.state_vector(s.start, s.stop) for s in self._y_slices]
         if len(exprs) == 1:
             return exprs[0]
         return graph.concat(exprs)
 
-    def _jac(self, variable: pybamm.StateVector | pybamm.StateVectorDot):
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Matrix:
         if isinstance(variable, pybamm.StateVector):
             return self._jac_same_vector(variable)
         elif isinstance(variable, pybamm.StateVectorDot):
@@ -441,7 +455,7 @@ class StateVectorDot(StateVectorBase):
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
         evaluation_array: list[bool] | None = None,
-    ):
+    ) -> None:
         super().__init__(
             *y_slices,
             base_name="y_dot",
@@ -457,8 +471,8 @@ class StateVectorDot(StateVectorBase):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol._base_evaluate()`."""
         if y_dot is None:
             raise TypeError("StateVectorDot cannot evaluate input 'y_dot=None'")
@@ -468,7 +482,7 @@ class StateVectorDot(StateVectorBase):
             )
         return self._read(y_dot)
 
-    def diff(self, variable: pybamm.Symbol):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         if variable == self:
             return pybamm.Scalar(1)
         elif variable == pybamm.t:
@@ -478,7 +492,14 @@ class StateVectorDot(StateVectorBase):
         else:
             return pybamm.Scalar(0)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         if y_dot is None:
             raise pybamm.ModelError(
@@ -488,14 +509,14 @@ class StateVectorDot(StateVectorBase):
         return casadi.vertcat(*[y_dot[y_slice] for y_slice in self.y_slices])
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         exprs = [graph.state_vector_dot(s.start, s.stop) for s in self._y_slices]
         if len(exprs) == 1:
             return exprs[0]
         return graph.concat(exprs)
 
-    def _jac(self, variable: pybamm.StateVector | pybamm.StateVectorDot):
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Matrix:
         if isinstance(variable, pybamm.StateVectorDot):
             return self._jac_same_vector(variable)
         elif isinstance(variable, pybamm.StateVector):

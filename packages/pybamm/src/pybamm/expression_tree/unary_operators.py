@@ -590,7 +590,7 @@ class SpatialOperator(UnaryOperator):
         self,
         name: str,
         child: pybamm.Symbol,
-        domains: dict[str, list[str] | str] | None = None,
+        domains: DomainsType = None,
     ):
         super().__init__(name, child, domains)
 

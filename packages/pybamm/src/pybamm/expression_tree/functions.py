@@ -218,7 +218,7 @@ class Function(pybamm.Symbol):
 
     def _function_new_copy(
         self, children: list, perform_simplifications: bool = True
-    ) -> Function:
+    ) -> pybamm.Symbol:
         """
         Returns a new copy of the function, of the same class.
 

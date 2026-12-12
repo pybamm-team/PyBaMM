@@ -4,7 +4,12 @@ TensorField class for representing tensor fields in PyBaMM.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, Self
+
 import pybamm
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pybamm.type_definitions import ChildValue, DomainType
 
 
 class TensorField(pybamm.Symbol):
@@ -25,15 +30,20 @@ class TensorField(pybamm.Symbol):
 
     __slots__ = ("_rank", "_shape")
 
-    def __init__(self, components, domain=None, name="tensor_field"):
+    def __init__(
+        self,
+        components: list[pybamm.Symbol] | list[list[pybamm.Symbol]],
+        domain: DomainType = None,
+        name: str = "tensor_field",
+    ) -> None:
         # Determine rank and shape from components structure
         if not components:
             raise ValueError("Components cannot be empty")
 
         if isinstance(components[0], list):
             # Rank-2 tensor
-            self._rank = 2
-            self._shape = (len(components), len(components[0]))
+            self._rank: int = 2
+            self._shape: tuple[int, ...] = (len(components), len(components[0]))
             # Validate all rows have same length
             for i, row in enumerate(components):
                 if len(row) != self._shape[1]:
@@ -65,28 +75,30 @@ class TensorField(pybamm.Symbol):
         super().__init__(name=name, children=children, domain=domain)
 
     @property
-    def rank(self):
+    def rank(self) -> int:
         """Return the rank of the tensor (1 for vector, 2 for matrix)."""
         return self._rank
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, ...]:
         """Return the shape of the tensor as a tuple."""
         return self._shape
 
     @property
-    def components(self):
+    def components(self) -> list[pybamm.Symbol] | list[list[pybamm.Symbol]]:
         """Return the components in their nested structure."""
         children = self._children
         if self._rank == 1:
             return list(children)
-        n_columns = self._shape[1]
+        n_columns = self._shape[-1]
         return [
             list(children[row * n_columns : (row + 1) * n_columns])
             for row in range(self._shape[0])
         ]
 
-    def __getitem__(self, idx):
+    def __getitem__(
+        self, idx: int | tuple[int, ...]
+    ) -> pybamm.Symbol | list[pybamm.Symbol]:
         """Access components by index.
 
         For rank-1: single index (e.g., tensor[0])
@@ -99,26 +111,31 @@ class TensorField(pybamm.Symbol):
                         f"Too many indices for rank-1 tensor: got {len(idx)}, expected 1"
                     )
                 idx = idx[0]
-            return self.components[idx]
+            return self._children[idx]
         else:  # rank == 2
+            n_columns = self._shape[-1]
+            rows = [
+                list(self._children[i : i + n_columns])
+                for i in range(0, len(self._children), n_columns)
+            ]
             if isinstance(idx, tuple):
                 if len(idx) == 1:
-                    return self.components[idx[0]]
+                    return rows[idx[0]]
                 elif len(idx) == 2:
-                    return self.components[idx[0]][idx[1]]
+                    return rows[idx[0]][idx[1]]
                 else:
                     raise IndexError(
                         f"Too many indices for rank-2 tensor: got {len(idx)}, expected <= 2"
                     )
             else:
                 # Single index returns a row
-                return self.components[idx]
+                return rows[idx]
 
     def create_copy(
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> TensorField:
         """Create a copy of this tensor field with optional new children."""
         if new_children is None:
             # Copy all children
@@ -136,14 +153,14 @@ class TensorField(pybamm.Symbol):
             idx = 0
             for _i in range(self._shape[0]):
                 row = []
-                for _j in range(self._shape[1]):
+                for _j in range(self._shape[-1]):
                     row.append(new_children[idx])
                     idx += 1
                 new_components.append(row)
 
         return TensorField(new_components, domain=self._domains["primary"])
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -151,10 +168,10 @@ class TensorField(pybamm.Symbol):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"])
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """Delegate shape evaluation to first component."""
         return self._children[0].evaluate_for_shape()
 

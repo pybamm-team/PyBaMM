@@ -3,13 +3,13 @@
 #
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import ClassVar, cast
 
 import pybamm
 
 
-def _varying_domains(node: pybamm.Symbol) -> list[str]:
+def _varying_domains(node: pybamm.Symbol) -> Sequence[str]:
     """Domains over which ``node`` itself introduces variation, beyond any
     variation inherited from its children.
     """

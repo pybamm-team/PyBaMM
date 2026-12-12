@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import cast
 
 import numpy as np
@@ -111,7 +112,7 @@ class PrimaryBroadcast(Broadcast):
     def __init__(
         self,
         child: Numeric | pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         # Convert child to scalar if it is a number
@@ -222,7 +223,7 @@ class PrimaryBroadcastToEdges(PrimaryBroadcast):
     def __init__(
         self,
         child: Numeric | pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         name = name or "broadcast to edges"
@@ -260,7 +261,7 @@ class SecondaryBroadcast(Broadcast):
     def __init__(
         self,
         child: pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         # Convert domain to list if it's a string
@@ -371,7 +372,7 @@ class SecondaryBroadcastToEdges(SecondaryBroadcast):
     def __init__(
         self,
         child: pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         name = name or "broadcast to edges"
@@ -409,7 +410,7 @@ class TertiaryBroadcast(Broadcast):
     def __init__(
         self,
         child: pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         # Convert domain to list if it's a string
@@ -421,7 +422,7 @@ class TertiaryBroadcast(Broadcast):
         super().__init__(child, domains, name=name)
 
     def check_and_set_domains(
-        self, child: pybamm.Symbol, broadcast_domain: list[str] | str
+        self, child: pybamm.Symbol, broadcast_domain: Sequence[str] | str
     ):
         """See :meth:`Broadcast.check_and_set_domains`"""
         if child._domains["secondary"] == []:
@@ -507,7 +508,7 @@ class TertiaryBroadcastToEdges(TertiaryBroadcast):
     def __init__(
         self,
         child: pybamm.Symbol,
-        broadcast_domain: list[str] | str,
+        broadcast_domain: Sequence[str] | str,
         name: str | None = None,
     ):
         name = name or "broadcast to edges"

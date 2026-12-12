@@ -33,7 +33,7 @@ class Matrix(pybamm.Array):
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        entries_string: tuple | None = None,
+        entries_string: tuple[Any, ...] | None = None,
     ) -> None:
         if isinstance(entries, list):
             entries = np.array(entries)

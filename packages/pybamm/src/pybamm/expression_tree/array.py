@@ -3,7 +3,7 @@
 #
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, Self, cast
 
 import casadi
 import numpy as np
@@ -14,14 +14,13 @@ from scipy.sparse import csc_matrix, csr_matrix
 import pybamm
 from pybamm.type_definitions import (
     AuxiliaryDomainType,
+    ChildValue,
     DomainsType,
     DomainType,
     SparseMatrix,
+    SympyExpression,
 )
 from pybamm.util import is_sparse
-
-if TYPE_CHECKING:  # pragma: no cover
-    import sympy
 
 
 class Array(pybamm.Symbol):
@@ -59,12 +58,12 @@ class Array(pybamm.Symbol):
 
     def __init__(
         self,
-        entries: npt.NDArray | list[float] | SparseMatrix,
+        entries: npt.NDArray[Any] | list[float] | SparseMatrix,
         name: str | None = None,
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        entries_string: tuple | None = None,
+        entries_string: tuple[Any, ...] | None = None,
     ) -> None:
         # if
         if isinstance(entries, list):
@@ -77,15 +76,17 @@ class Array(pybamm.Symbol):
             entries = entries[:, np.newaxis]
         if name is None:
             name = f"Array of shape {entries.shape!s}"
-        self._entries = entries.astype(float)
+        self._entries: npt.NDArray[np.float64] | csr_matrix = entries.astype(float)
         # Use known entries string to avoid re-hashing, where possible
-        self._entries_string = self._make_entries_string(entries_string)
+        self._entries_string: tuple[Any, ...] = self._make_entries_string(
+            entries_string
+        )
         super().__init__(
             name, domain=domain, auxiliary_domains=auxiliary_domains, domains=domains
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         if isinstance(snippet["entries"], dict):
             matrix = csr_matrix(
                 (
@@ -113,24 +114,24 @@ class Array(pybamm.Symbol):
             object.__setattr__(self, "_entries_string", self._make_entries_string(None))
 
     @property
-    def entries(self):
+    def entries(self) -> npt.NDArray[np.float64] | csr_matrix:
         return self._entries
 
     @property
-    def ndim(self):
+    def ndim(self) -> int:
         """returns the number of dimensions of the tensor."""
         return self._entries.ndim
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, ...]:
         """returns the number of entries along each dimension."""
         return self._entries.shape
 
     @property
-    def entries_string(self):
+    def entries_string(self) -> tuple[Any, ...]:
         return self._entries_string
 
-    def _make_entries_string(self, value: tuple | None) -> tuple:
+    def _make_entries_string(self, value: tuple[Any, ...] | None) -> tuple[Any, ...]:
         """The hashable form of the entries: ``value`` if given, else computed."""
         # We must include the entries in the hash, since different arrays can be
         # indistinguishable by class, name and domain alone
@@ -140,18 +141,25 @@ class Array(pybamm.Symbol):
         # Slightly different syntax for sparse and non-sparse matrices
         if is_sparse(entries):
             dct = entries.__dict__
-            entries_string = ["shape", str(dct["_shape"])]
+            entries_string: list[Any] = ["shape", str(dct["_shape"])]
             for key in ["data", "indices", "indptr"]:
                 entries_string += [key, dct[key].tobytes()]
             return tuple(entries_string)
         return (entries.tobytes(),)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
-        return casadi.MX(to_casadi_dm(self.evaluate(t, y, y_dot, inputs)))
+        return casadi.MX(to_casadi_dm(self._entries))
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         entries = self.evaluate()
         # The Rust sparse node is only valid as a matmul's left operand, so a sparse
@@ -176,7 +184,7 @@ class Array(pybamm.Symbol):
         return graph.array(entries.flatten())
 
     def _to_rust_matmul_left(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         entries = self.evaluate()
         if not is_sparse(entries):
@@ -191,7 +199,7 @@ class Array(pybamm.Symbol):
 
     @staticmethod
     def _rust_sparse_matrix(
-        graph: pybamm.rust.ExprGraph, entries: csr_matrix
+        graph: pybamm.rust.ExprGraph, entries: SparseMatrix
     ) -> pybamm.rust.Expr:
         """
         Allocate a sparse matrix node, each row stored in ascending column order.
@@ -219,7 +227,7 @@ class Array(pybamm.Symbol):
             csr.shape[1],
         )
 
-    def _jac(self, variable) -> pybamm.Matrix:
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Matrix:
         """See :meth:`pybamm.Symbol._jac()`."""
         # Return zeros of correct size
         jac = csr_matrix((self.size, variable.size))
@@ -227,9 +235,9 @@ class Array(pybamm.Symbol):
 
     def create_copy(
         self,
-        new_children=None,
+        new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> Self:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             self.entries,
@@ -241,18 +249,18 @@ class Array(pybamm.Symbol):
     def _base_evaluate(
         self,
         t: float | None = None,
-        y: npt.NDArray | None = None,
-        y_dot: npt.NDArray | None = None,
-        inputs: dict | str | None = None,
-    ):
+        y: npt.NDArray[Any] | None = None,
+        y_dot: npt.NDArray[Any] | None = None,
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol._base_evaluate()`."""
         return self._entries
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         return True
 
-    def to_equation(self) -> sympy.Array:
+    def to_equation(self) -> SympyExpression:
         """Returns the value returned by the node when evaluated."""
         import sympy
 
@@ -261,13 +269,13 @@ class Array(pybamm.Symbol):
             entries = entries.toarray()
         return sympy.Array(entries.tolist())
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise an Array object into JSON.
         """
 
         if isinstance(self.entries, np.ndarray):
-            matrix = self.entries.tolist()
+            matrix: Any = self.entries.tolist()
         elif isinstance(self.entries, csr_matrix):
             matrix = {
                 "shape": self.entries.shape,
@@ -276,7 +284,7 @@ class Array(pybamm.Symbol):
                 "column_pointers": self.entries.indptr.tolist(),
             }
 
-        json_dict = {
+        json_dict: dict[str, Any] = {
             "name": self.name,
             "domains": self.domains,
             "entries": matrix,
@@ -285,7 +293,9 @@ class Array(pybamm.Symbol):
         return json_dict
 
 
-def linspace(start: float, stop: float, num: int = 50, **kwargs) -> pybamm.Array:
+def linspace(
+    start: float, stop: float, num: int = 50, **kwargs: object
+) -> pybamm.Array:
     """
     Creates a linearly spaced array by calling `numpy.linspace` with keyword
     arguments 'kwargs'. For a list of 'kwargs' see the
@@ -296,7 +306,7 @@ def linspace(start: float, stop: float, num: int = 50, **kwargs) -> pybamm.Array
 
 
 def meshgrid(
-    x: pybamm.Array, y: pybamm.Array, **kwargs
+    x: pybamm.Array, y: pybamm.Array, **kwargs: object
 ) -> tuple[pybamm.Array, pybamm.Array]:
     """
     Return coordinate matrices as from coordinate vectors by calling
@@ -308,7 +318,7 @@ def meshgrid(
     return pybamm.Array(x_grid), pybamm.Array(y_grid)
 
 
-def to_casadi_dm(entries) -> casadi.DM:
+def to_casadi_dm(entries: float | npt.NDArray[Any] | SparseMatrix) -> casadi.DM:
     """
     Convert a numpy array or scipy sparse matrix to a casadi.DM.
 

@@ -629,6 +629,18 @@ class ConcatenationVariable(Concatenation):
 
     # scale, reference and bounds are derived from the children, not inputs
     __slots__ = ("_bounds", "_reference", "_scale")
+    _scale: pybamm.Symbol
+    _reference: pybamm.Symbol
+
+    @property
+    def scale(self) -> pybamm.Symbol:
+        """The scale of the concatenated variable."""
+        return self._scale
+
+    @property
+    def reference(self) -> pybamm.Symbol:
+        """The reference value of the concatenated variable."""
+        return self._reference
 
     @classmethod
     def _from_json(cls, snippet: dict):

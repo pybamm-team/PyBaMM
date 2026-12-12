@@ -32,9 +32,9 @@ class Vector(pybamm.Array):
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        entries_string: tuple | None = None,
+        entries_string: tuple[Any, ...] | None = None,
     ) -> None:
-        if isinstance(entries, list | np.matrix):
+        if isinstance(entries, (list, np.matrix)):
             entries = np.array(entries)
         # make sure that entries are a vector (can be a column vector)
         if not is_sparse(entries) and entries.ndim == 1:
