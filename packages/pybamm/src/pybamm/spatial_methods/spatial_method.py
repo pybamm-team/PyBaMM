@@ -15,6 +15,7 @@ from pybamm.type_definitions import (
     IntegrationDimension,
     IntegrationDirection,
     SparseMatrix,
+    SubMeshName,
     SymbolDomains,
 )
 
@@ -106,15 +107,16 @@ class SpatialMethod:
         return self._mesh
 
     def _submesh(
-        self, domains: str | Iterable[str], submesh_class: type[SubMeshT]
+        self, domains: str | Iterable[SubMeshName], submesh_class: type[SubMeshT]
     ) -> SubMeshT:
         """
         The submesh of ``domains``, which must be a ``submesh_class``.
 
         Parameters
         ----------
-        domains : str or iterable of str
-            The domain or domains of the submesh.
+        domains : str or iterable of (str or tuple of str)
+            The domain or domains of the submesh; a tuple among them is a group of
+            domains, combined first.
         submesh_class : type
             The class the submesh must be.
 

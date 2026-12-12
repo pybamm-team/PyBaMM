@@ -30,7 +30,9 @@ GeometryLimits: TypeAlias = "dict[str, GeometryLimit]"
 DomainGeometry: TypeAlias = (
     "dict[str | pybamm.SpatialVariable, dict[str, GeometryLimit | GeometryLimits]]"
 )
-MeshKey: TypeAlias = str | tuple[str, ...]
+# A domain, or a group of domains combined into one submesh
+SubMeshName: TypeAlias = str | tuple[str, ...]
+MeshKey: TypeAlias = tuple[SubMeshName, ...]
 SubmeshType: TypeAlias = (
     "type[pybamm.SubMesh] | pybamm.MeshGenerator | pybamm.UnstructuredSubMesh"
 )

@@ -17,6 +17,7 @@ from pybamm.type_definitions import (
     DomainGeometry,
     GeometryLimit,
     MeshKey,
+    SubMeshName,
     SubMeshPointCounts,
     SubMeshPts,
     SubmeshTypes,
@@ -376,14 +377,15 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                     pending.append(other)
         return [domain for domain in geometry if domain in found]
 
-    def __getitem__(self, domains: str | Iterable[str]) -> pybamm.SubMesh:
+    def __getitem__(self, domains: str | Iterable[SubMeshName]) -> pybamm.SubMesh:
         """
         Get the submesh of a domain, or of several adjacent domains combined.
 
         Parameters
         ----------
-        domains : str or iterable of str
-            The domain or domains.
+        domains : str or iterable of (str or tuple of str)
+            The domain or domains; a tuple among them is a group of domains,
+            combined first.
 
         Returns
         -------
@@ -415,14 +417,15 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             self[domains] = value
             return value
 
-    def __setitem__(self, domains: MeshKey, value: pybamm.SubMesh) -> None:
+    def __setitem__(self, domains: str | MeshKey, value: pybamm.SubMesh) -> None:
         """
         Set the submesh of a domain or of several domains.
 
         Parameters
         ----------
-        domains : str or iterable of str
-            The domain or domains.
+        domains : str or tuple of (str or tuple of str)
+            The domain or domains; a tuple among them is a group of domains,
+            combined first.
         value : :class:`pybamm.SubMesh`
             The submesh. A 1D submesh that sets ``length`` without being a
             :class:`pybamm.SymbolicSubMesh1D` is deprecated; its class becomes a
@@ -446,15 +449,16 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             value._migrate_old_style_symbolic()
         super().__setitem__(domains, value)
 
-    def combine_submeshes(self, *submeshnames: str) -> pybamm.SubMesh:
+    def combine_submeshes(self, *submeshnames: SubMeshName) -> pybamm.SubMesh:
         """Combine submeshes into a new submesh, using self.submeshclass
         Raises pybamm.DomainError if submeshes to be combined do not match up (edges are
         not aligned).
 
         Parameters
         ----------
-        submeshnames: list of str
-            The names of the submeshes to be combined
+        submeshnames: str or tuple of str
+            The names of the submeshes to be combined; a tuple is a group of
+            domains, combined first.
 
         Returns
         -------
@@ -617,7 +621,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             return submesh_2d
         raise self._combine_error(submeshnames)
 
-    def _combine_error(self, submeshnames: tuple[str, ...]) -> pybamm.GeometryError:
+    def _combine_error(self, submeshnames: MeshKey) -> pybamm.GeometryError:
         """The error for combining submeshes of kinds that do not combine."""
         kinds = sorted({type(self[name]).__name__ for name in submeshnames})
         return pybamm.GeometryError(
@@ -626,7 +630,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         )
 
     def _submeshes_of_kind(
-        self, submeshnames: tuple[str, ...], kind: type[SubMeshT]
+        self, submeshnames: MeshKey, kind: type[SubMeshT]
     ) -> list[SubMeshT]:
         """
         Return the submeshes ``submeshnames``.
