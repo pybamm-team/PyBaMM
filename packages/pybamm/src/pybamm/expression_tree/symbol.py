@@ -886,7 +886,10 @@ class Symbol:
 
     def __eq__(self, other):
         if isinstance(other, numbers.Number):
-            return self == pybamm.Scalar(other)
+            value = complex(other)
+            if value.imag != 0:
+                return False
+            return self == pybamm.Scalar(value.real)
         elif isinstance(other, self.__class__):
             return self.id == other.id
         else:

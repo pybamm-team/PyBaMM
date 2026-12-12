@@ -730,6 +730,10 @@ class TestSymbol:
     def test_domain_interning_is_not_public(self):
         assert not hasattr(pybamm, "intern_domains")
 
+    def test_equality_with_complex_number(self):
+        assert pybamm.Scalar(2) == 2 + 0j
+        assert pybamm.Scalar(2) != 2 + 1j
+
     def test_create_copy_with_new_scale(self):
         a = pybamm.Variable("a", domain="negative electrode", scale=2, reference=1)
         b = a.create_copy(scale=3)
