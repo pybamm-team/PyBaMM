@@ -263,7 +263,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         child: pybamm.Symbol,
         discretised_child: pybamm.Symbol,
         integration_dimension: IntegrationDimension,
-        integration_variable: list[pybamm.IndependentVariable],
+        integration_variable: list[pybamm.SpatialVariable],
     ) -> pybamm.Symbol:
         """
         Integral over the sphere, by the Gauss rule on the edges for edge quantities

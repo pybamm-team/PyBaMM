@@ -73,7 +73,7 @@ class ZeroDimensionalSpatialMethod(pybamm.SpatialMethod):
         child: pybamm.Symbol,
         discretised_child: pybamm.Symbol,
         integration_dimension: IntegrationDimension,
-        integration_variable: list[pybamm.IndependentVariable],
+        integration_variable: list[pybamm.SpatialVariable],
     ) -> pybamm.Symbol:
         """
         Calculates the zero-dimensional integral, i.e. the identity operator

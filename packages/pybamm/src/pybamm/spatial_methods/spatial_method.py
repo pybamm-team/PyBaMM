@@ -354,7 +354,7 @@ class SpatialMethod:
         child: pybamm.Symbol,
         discretised_child: pybamm.Symbol,
         integration_dimension: IntegrationDimension,
-        integration_variable: list[pybamm.IndependentVariable],
+        integration_variable: list[pybamm.SpatialVariable],
     ) -> pybamm.Symbol:
         """
         Implements the integral for a spatial method.
@@ -367,7 +367,7 @@ class SpatialMethod:
             The discretised symbol of the correct size
         integration_dimension : str, optional
             The dimension in which to integrate (default is "primary")
-        integration_variable : list of :class:`pybamm.IndependentVariable`
+        integration_variable : list of :class:`pybamm.SpatialVariable`
             The variables over which to integrate
 
         Returns

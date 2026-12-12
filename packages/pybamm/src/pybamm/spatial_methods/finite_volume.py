@@ -470,7 +470,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         child: pybamm.Symbol,
         discretised_child: pybamm.Symbol,
         integration_dimension: IntegrationDimension,
-        integration_variable: list[pybamm.IndependentVariable],
+        integration_variable: list[pybamm.SpatialVariable],
     ) -> pybamm.Symbol:
         """Vector-vector dot product to implement the integral operator."""
         integration_vector = self.definite_integral_matrix(
