@@ -18,22 +18,6 @@ class LeadAcidParameters(BaseParameters):
         self.elec = pybamm.electrical_parameters
         self.therm = pybamm.thermal_parameters
 
-        # Initialize domain parameters
-        self.n = DomainLeadAcidParameters("negative", self)
-        self.s = DomainLeadAcidParameters("separator", self)
-        self.p = DomainLeadAcidParameters("positive", self)
-        self.domain_params = {
-            "negative": self.n,
-            "separator": self.s,
-            "positive": self.p,
-        }
-
-        # Set parameters and scales
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-
         # Physical constants
         self.R = pybamm.constants.R
         self.F = pybamm.constants.F
@@ -140,6 +124,15 @@ class LeadAcidParameters(BaseParameters):
         # SEI parameters (for compatibility)
         self.R_sei = pybamm.Scalar(0)
 
+        # Domain parameters, which read the parameters above
+        self.n = DomainLeadAcidParameters("negative", self)
+        self.s = DomainLeadAcidParameters("separator", self)
+        self.p = DomainLeadAcidParameters("positive", self)
+        self.domain_params = {
+            "negative": self.n,
+            "separator": self.s,
+            "positive": self.p,
+        }
         for domain in self.domain_params.values():
             domain._set_parameters()
 
@@ -177,6 +170,8 @@ class LeadAcidParameters(BaseParameters):
         self.thermal_voltage = self.R * self.T_ref / self.F
         self.I_typ = self.Q / self.A_cc
         self.a_j_scale = self.I_typ / self.n.L
+
+        self._set_parameters()
 
     def t_plus(self, c_e, T):
         """Transference number"""

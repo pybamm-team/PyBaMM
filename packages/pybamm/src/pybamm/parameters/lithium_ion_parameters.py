@@ -35,21 +35,6 @@ class LithiumIonParameters(BaseParameters):
         self.elec = pybamm.electrical_parameters
         self.therm = pybamm.thermal_parameters
 
-        # Initialize domain parameters
-        self.n = DomainLithiumIonParameters("negative", self)
-        self.s = DomainLithiumIonParameters("separator", self)
-        self.p = DomainLithiumIonParameters("positive", self)
-        self.domain_params = {
-            "negative": self.n,
-            "separator": self.s,
-            "positive": self.p,
-        }
-
-        # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters"""
         # Physical constants
         self.R = pybamm.constants.R
         self.F = pybamm.constants.F
@@ -103,7 +88,15 @@ class LithiumIonParameters(BaseParameters):
         self.ocp_soc_0 = self.elec.ocp_soc_0
         self.ocp_soc_100 = self.elec.ocp_soc_100
 
-        # Domain parameters
+        # Domain parameters, which read the parameters above
+        self.n = DomainLithiumIonParameters("negative", self)
+        self.s = DomainLithiumIonParameters("separator", self)
+        self.p = DomainLithiumIonParameters("positive", self)
+        self.domain_params = {
+            "negative": self.n,
+            "separator": self.s,
+            "positive": self.p,
+        }
         for domain in self.domain_params.values():
             domain._set_parameters()
 
@@ -154,6 +147,8 @@ class LithiumIonParameters(BaseParameters):
         self.thermal_voltage = self.R * self.T_ref / self.F
         self.I_typ = self.Q / self.A_cc
         self.a_j_scale = self.I_typ / self.L_x
+
+        self._set_parameters()
 
     def chi(self, c_e, T):
         """

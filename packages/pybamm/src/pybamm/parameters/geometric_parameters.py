@@ -21,12 +21,6 @@ class GeometricParameters(BaseParameters):
             "separator": self.s,
             "positive": self.p,
         }
-
-        # Set parameters and scales
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
         for domain in self.domain_params.values():
             domain._set_parameters()
 
@@ -61,6 +55,8 @@ class GeometricParameters(BaseParameters):
         else:
             self.A_cooling = pybamm.Parameter("Cell cooling surface area [m2]")
             self.V_cell = pybamm.Parameter("Cell volume [m3]")
+
+        self._set_parameters()
 
 
 class DomainGeometricParameters(BaseParameters):

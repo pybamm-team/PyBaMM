@@ -37,3 +37,28 @@ class TestBaseParameters:
         # domain gets added as a subscript
         param = pybamm.GeometricParameters()
         assert param.n.L.print_name == r"L_{\mathrm{n}}"
+
+    def test_set_parameters_override_runs_last(self):
+        class Replaced(pybamm.LithiumIonParameters):
+            def _set_parameters(self):
+                self.T_init = pybamm.Parameter("My initial temperature [K]")
+
+        param = Replaced()
+        assert param.T_init.name == "My initial temperature [K]"
+        assert param.n.prim.c_max.name == (
+            "Maximum concentration in negative electrode [mol.m-3]"
+        )
+
+    def test_set_parameters_override_replacing_thermal_does_not_rebuild(self):
+        class Thermal(pybamm.ThermalParameters):
+            def __init__(self):
+                super().__init__()
+                self.T_ref = pybamm.Parameter("My reference temperature [K]")
+
+        class Replaced(pybamm.LithiumIonParameters):
+            def _set_parameters(self):
+                self.therm = Thermal()
+                super()._set_parameters()
+
+        param = Replaced()
+        assert param.T_ref.name == "Reference temperature [K]"

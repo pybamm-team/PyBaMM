@@ -1,6 +1,8 @@
 #
 # Standard electrical parameters
 #
+from __future__ import annotations
+
 import pybamm
 
 from .base_parameters import BaseParameters
@@ -11,15 +13,9 @@ class ElectricalParameters(BaseParameters):
     Standard electrical parameters
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         # Get geometric parameters
         self.geo = pybamm.geometric_parameters
-
-        # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
 
         self.Q = pybamm.Parameter("Nominal cell capacity [A.h]")
         self.n_cells = pybamm.Parameter(
@@ -34,6 +30,8 @@ class ElectricalParameters(BaseParameters):
             "Current function [A]", {"Time [s]": pybamm.t}
         )
         self.current_density_with_time = self.current_with_time / (self.geo.A_cc)
+
+        self._set_parameters()
 
     def R_contact(self, T):
         """

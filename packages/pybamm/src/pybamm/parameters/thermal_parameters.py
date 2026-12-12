@@ -25,10 +25,6 @@ class ThermalParameters(BaseParameters):
         }
 
         # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters"""
         for domain in self.domain_params.values():
             domain._set_parameters()
 
@@ -76,6 +72,8 @@ class ThermalParameters(BaseParameters):
         self.h_edge_radial_max = pybamm.Parameter(
             "Outer radius heat transfer coefficient [W.m-2.K-1]"
         )
+
+        self._set_parameters()
 
     def T_amb(self, y, z, t):
         """Ambient temperature [K]"""
