@@ -1090,6 +1090,17 @@ class Discretisation:
             return None
         return self.spatial_methods[domain[0]]
 
+    def _require_spatial_method(
+        self, symbol: "pybamm.Symbol"
+    ) -> "pybamm.SpatialMethod":
+        """The spatial method of the symbol's primary domain, which must exist."""
+        spatial_method = self._spatial_method_of(symbol)
+        if spatial_method is None:
+            raise pybamm.DiscretisationError(
+                f"No spatial method for {symbol.name!r}, which has no primary domain"
+            )
+        return spatial_method
+
     # -- handlers ---------------------------------------------------------
 
     def _disc_default(self, symbol, disc_children):
@@ -1129,7 +1140,7 @@ class Discretisation:
             return pybamm.simplify_if_constant(
                 symbol.create_copy(new_children=[disc_left, disc_right])
             )
-        return spatial_method.process_binary_operators(
+        return self._require_spatial_method(symbol).process_binary_operators(
             symbol, left, right, disc_left, disc_right
         )
 
@@ -1261,12 +1272,14 @@ class Discretisation:
     def _disc_broadcast(self, symbol, disc_children):
         # Broadcast new_child to the domain specified by symbol.domain
         # Different discretisations may broadcast differently
-        return self._spatial_method_of(symbol).broadcast(
+        return self._require_spatial_method(symbol).broadcast(
             disc_children[0], symbol.domains, symbol.broadcast_type
         )
 
     def _disc_delta_function(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).delta_function(symbol, disc_children[0])
+        return self._require_spatial_method(symbol).delta_function(
+            symbol, disc_children[0]
+        )
 
     def _disc_boundary_operator(self, symbol, disc_children):
         # if boundary operator applied on "negative tab" or "positive tab" *and*
@@ -1291,7 +1304,7 @@ class Discretisation:
         )
 
     def _disc_upwind_downwind_2d(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).upwind_or_downwind(
+        return self._require_spatial_method(symbol).upwind_or_downwind(
             symbol.child,
             disc_children[0],
             self.bcs,
@@ -1300,13 +1313,13 @@ class Discretisation:
         )
 
     def _disc_node_to_edge_2d(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).node_to_edge(
+        return self._require_spatial_method(symbol).node_to_edge(
             disc_children[0], method="arithmetic", direction=symbol.direction
         )
 
     def _disc_upwind_downwind(self, symbol, disc_children):
         direction = symbol.name  # upwind or downwind
-        return self._spatial_method_of(symbol).upwind_or_downwind(
+        return self._require_spatial_method(symbol).upwind_or_downwind(
             symbol.child, disc_children[0], self.bcs, direction
         )
 
@@ -1374,7 +1387,7 @@ class Discretisation:
         return reference + scale * pybamm.StateVector(*y_slices, domains=symbol.domains)
 
     def _disc_spatial_variable(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).spatial_variable(symbol)
+        return self._require_spatial_method(symbol).spatial_variable(symbol)
 
     def _disc_concatenation_variable(self, symbol, disc_children):
         # create new children without scale and reference
@@ -1386,7 +1399,7 @@ class Discretisation:
             self.y_slices[child_no_scale] = self.y_slices[child]
             new_children.append(self.process_symbol(child_no_scale))
         self.y_slices = old_y_slices
-        new_symbol = self._spatial_method_of(symbol).concatenation(new_children)
+        new_symbol = self._require_spatial_method(symbol).concatenation(new_children)
         # apply scale to the whole concatenation
         return self.process_symbol(symbol.reference) + (
             self.process_symbol(symbol.scale) * new_symbol

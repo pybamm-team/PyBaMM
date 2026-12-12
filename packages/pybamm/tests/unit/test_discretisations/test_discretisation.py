@@ -78,6 +78,23 @@ class TestDiscretise:
         with pytest.raises(pybamm.DiscretisationError, match=r"has no mesh"):
             pybamm.Discretisation().check_tab_conditions(symbol, bcs)
 
+    def test_symbol_without_primary_domain_needs_spatial_method(self):
+        disc = pybamm.Discretisation()
+        symbols = [
+            pybamm.Broadcast(
+                pybamm.Scalar(1),
+                {"primary": []},
+                broadcast_domain=[],
+                broadcast_type="primary to nodes",
+            ),
+            pybamm.DeltaFunction(pybamm.Scalar(1), "left", []),
+        ]
+        for symbol in symbols:
+            with pytest.raises(
+                pybamm.DiscretisationError, match=r"has no primary domain"
+            ):
+                disc.process_symbol(symbol)
+
     def test_add_internal_boundary_conditions(self):
         model = pybamm.BaseModel()
         c_e_n = pybamm.Variable("c_e_n", ["negative electrode"])
