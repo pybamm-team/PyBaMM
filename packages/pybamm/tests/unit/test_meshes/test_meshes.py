@@ -1045,6 +1045,23 @@ class TestSubMesh:
             assert loaded.npts == obj.npts
             assert loaded.dimension == obj.dimension
 
+    def test_npts_for_broadcast_to_nodes_not_set(self):
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        with pytest.raises(
+            pybamm.NotSetUpError, match=r"until a spatial method is built"
+        ):
+            submesh.npts_for_broadcast_to_nodes
+        submesh.npts_for_broadcast_to_nodes = 4
+        assert submesh.npts_for_broadcast_to_nodes == 4
+
+    def test_old_pickle_keeps_npts_for_broadcast_to_nodes(self):
+        # Pickles from before it was a property hold it under its own name
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        state = {**vars(submesh), "npts_for_broadcast_to_nodes": 4}
+        loaded = pickle.loads(pickle_with_state(pybamm.SubMesh1D, state))
+        assert loaded.npts_for_broadcast_to_nodes == 4
+        assert "npts_for_broadcast_to_nodes" not in vars(loaded)
+
     def test_dimension_not_set(self):
         class NoDimension(pybamm.SubMesh):
             pass

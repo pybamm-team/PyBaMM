@@ -828,6 +828,8 @@ class SubMesh:
     # Set by each subclass, through npts and dimension
     _npts: int | None = None
     _dimension: int | None = None
+    # Set by each spatial method built with the mesh
+    _npts_for_broadcast_to_nodes: int | None = None
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
@@ -885,10 +887,31 @@ class SubMesh:
                 setattr(self, name, value)
         else:
             state = dict(state)
-        for name in ("npts", "dimension"):
+        for name in ("npts", "dimension", "npts_for_broadcast_to_nodes"):
             if name in state:
                 state[f"_{name}"] = state.pop(name)
         vars(self).update(state)
+
+    @property
+    def npts_for_broadcast_to_nodes(self) -> int:
+        """
+        The number of points a variable broadcast to the nodes of this submesh takes.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If no spatial method has been built with the mesh.
+        """
+        if self._npts_for_broadcast_to_nodes is None:
+            raise pybamm.NotSetUpError(
+                f"{type(self).__name__} has no npts_for_broadcast_to_nodes until a "
+                "spatial method is built with its mesh"
+            )
+        return self._npts_for_broadcast_to_nodes
+
+    @npts_for_broadcast_to_nodes.setter
+    def npts_for_broadcast_to_nodes(self, value: int) -> None:
+        self._npts_for_broadcast_to_nodes = value
 
     @property
     def n_edges(self) -> int:
