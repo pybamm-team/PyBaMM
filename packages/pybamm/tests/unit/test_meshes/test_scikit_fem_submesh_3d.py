@@ -87,6 +87,22 @@ class TestScikitFemGenerator3D:
         with pytest.raises(pybamm.GeometryError, match=r"geom_type must be one of"):
             ScikitFemGenerator3D("invalid_type", h=0.3)
 
+    @pytest.mark.parametrize(
+        "generator",
+        [
+            pybamm.ScikitFemGenerator3D("pouch", h=0.3),
+            pybamm.UserSuppliedSubmesh3D("mesh.vtk", {}, {}),
+        ],
+    )
+    def test_submesh_type_must_be_3d(self, generator):
+        generator.submesh_type = pybamm.Uniform1DSubMesh
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"builds pybamm.ScikitFemSubMesh3D submeshes, but its submesh "
+            r"type is Uniform1DSubMesh",
+        ):
+            generator({}, None)
+
 
 class TestScikitFemSubMesh3D:
     def test_submesh_properties(self):

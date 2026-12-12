@@ -228,6 +228,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         ScikitFemSubMesh3D
             Generated 3D submesh
         """
+        submesh_type = _submesh_3d_class(self)
         h = float(self.gen_params.get("h", 0.3))
 
         lims_dict: dict[str, tuple[float, float]] = {}
@@ -263,8 +264,26 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
 
         nodes = mesh.p.T
         elements = mesh.t.T
-        submesh = self.submesh_type(mesh, nodes, elements, coord_sys)
+        submesh = submesh_type(mesh, nodes, elements, coord_sys)
         return submesh
+
+
+def _submesh_3d_class(generator: pybamm.MeshGenerator) -> type[ScikitFemSubMesh3D]:
+    """
+    Return the submesh class of a 3D generator.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If it is not a :class:`ScikitFemSubMesh3D`.
+    """
+    submesh_type = generator.submesh_type
+    if not issubclass(submesh_type, ScikitFemSubMesh3D):
+        raise pybamm.GeometryError(
+            f"{type(generator).__name__} builds pybamm.ScikitFemSubMesh3D submeshes, "
+            f"but its submesh type is {submesh_type.__name__}"
+        )
+    return submesh_type
 
 
 class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
@@ -354,6 +373,7 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
         lims: dict[str | pybamm.SpatialVariable, dict[str, GeometryValue]],
         npts: int | dict[str, int | None] | None,
     ) -> pybamm.SubMesh:
+        submesh_type = _submesh_3d_class(self)
         skfem_mesh = ScikitFemSubMesh3D.load_mesh_from_file(
             self.file_path,
             self.boundary_mapping,
@@ -363,7 +383,7 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
         )
         nodes = skfem_mesh.p.T
         elements = skfem_mesh.t.T
-        return self.submesh_type(skfem_mesh, nodes, elements, self.coord_sys)
+        return submesh_type(skfem_mesh, nodes, elements, self.coord_sys)
 
 
 class ScikitFemSubMesh3D(pybamm.SubMesh):
