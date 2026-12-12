@@ -1,12 +1,18 @@
 #
 # Standard parameters for lithium-ion battery models
 #
+from __future__ import annotations
+
+from collections.abc import Callable
 
 import numpy as np
 
 import pybamm
 
 from .base_parameters import BaseParameters, NullParameters
+from .electrical_parameters import ElectricalParameters
+from .geometric_parameters import GeometricParameters
+from .thermal_parameters import ThermalParameters
 
 
 class LithiumIonParameters(BaseParameters):
@@ -201,6 +207,65 @@ class LithiumIonParameters(BaseParameters):
         return pybamm.FunctionParameter(
             "Exchange-current density for lithium metal electrode [A.m-2]", inputs
         )
+
+    geo: GeometricParameters
+    elec: ElectricalParameters
+    therm: ThermalParameters
+    R: pybamm.Constant
+    F: pybamm.Constant
+    k_b: pybamm.Constant
+    q_e: pybamm.Constant
+    T_ref: pybamm.Parameter
+    T_init: pybamm.Parameter
+    T_amb: Callable[[pybamm.Symbol, pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    T_amb_av: Callable[[pybamm.Symbol], pybamm.Symbol]
+    h_edge: Callable[[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    h_total: pybamm.Parameter
+    R_core_surface: pybamm.Parameter
+    rho_c_p_eff: Callable[[pybamm.Symbol], pybamm.Symbol]
+    lambda_eff: Callable[[pybamm.Symbol], pybamm.Symbol]
+    cell_heat_capacity: pybamm.Parameter
+    h_edge_x_min: pybamm.Parameter
+    h_edge_x_max: pybamm.Parameter
+    h_edge_y_max: pybamm.Parameter
+    h_edge_y_min: pybamm.Parameter
+    h_edge_z_min: pybamm.Parameter
+    h_edge_z_max: pybamm.Parameter
+    h_edge_radial_min: pybamm.Parameter
+    h_edge_radial_max: pybamm.Parameter
+    L_x: pybamm.Symbol
+    L: pybamm.Symbol
+    L_y: pybamm.Parameter
+    L_z: pybamm.Parameter
+    r_inner: pybamm.Parameter
+    r_outer: pybamm.Parameter
+    A_cc: pybamm.Symbol
+    A_cooling: pybamm.Symbol
+    V_cell: pybamm.Symbol
+    current_with_time: pybamm.FunctionParameter
+    current_density_with_time: pybamm.Symbol
+    Q: pybamm.Parameter
+    R_contact: Callable[[pybamm.Symbol], pybamm.Symbol]
+    n_electrodes_parallel: pybamm.Parameter
+    n_cells: pybamm.Parameter
+    voltage_low_cut: pybamm.Parameter
+    voltage_high_cut: pybamm.Parameter
+    ocp_soc_0: pybamm.Parameter
+    ocp_soc_100: pybamm.Parameter
+    epsilon_init: pybamm.Symbol
+    V_bar_Li: pybamm.Parameter
+    c_e_init: pybamm.Parameter
+    c_e_init_av: pybamm.Symbol
+    alpha_T_cell: pybamm.Parameter
+    n_Li_e_init: pybamm.Symbol
+    n_Li_particles_init: pybamm.Symbol
+    n_Li_init: pybamm.Symbol
+    Q_Li_particles_init: pybamm.Symbol
+    Q_Li_init: pybamm.Symbol
+    ocv_init: pybamm.Symbol
+    thermal_voltage: pybamm.Symbol
+    I_typ: pybamm.Symbol
+    a_j_scale: pybamm.Symbol
 
 
 class DomainLithiumIonParameters(BaseParameters):
