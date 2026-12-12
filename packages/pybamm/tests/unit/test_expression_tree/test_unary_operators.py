@@ -956,3 +956,13 @@ class TestUnaryOperators:
             operator._casadi_evaluate(casadi.MX.sym("a"))
         with pytest.raises(NotImplementedError, match=r"implement _sympy_operator"):
             operator._sympy_operator(sympy.Symbol("a"))
+
+    def test_transpose_evaluates_a_scalar(self):
+        # An input is a Python float, which has no ``.T``
+        transpose = pybamm.Transpose(pybamm.InputParameter("a"))
+        np.testing.assert_array_equal(
+            transpose.evaluate(inputs={"a": 2.0}), np.array(2.0)
+        )
+        np.testing.assert_array_equal(
+            pybamm.Transpose(pybamm.Vector([1, 2])).evaluate(), np.array([[1.0, 2.0]])
+        )

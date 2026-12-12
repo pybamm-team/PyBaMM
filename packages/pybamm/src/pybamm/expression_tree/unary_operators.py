@@ -300,7 +300,7 @@ class Transpose(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
-        return child.T
+        return np.transpose(child)
 
     def _casadi_evaluate(self, child):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
@@ -308,7 +308,7 @@ class Transpose(UnaryOperator):
 
     def _evaluate_for_shape(self):
         """See :meth:`pybamm.Symbol._evaluate_for_shape()`."""
-        return self._children[0].evaluate_for_shape().T
+        return np.transpose(self._children[0].evaluate_for_shape())
 
     def _sympy_operator(self, child):
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
