@@ -1322,17 +1322,18 @@ class FiniteVolume(pybamm.SpatialMethod):
         Get the mesh size at the boundary of a variable's domain.
         """
         submesh = self._submesh(child.domain, pybamm.SubMesh1D)
-        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
-            length = self._get_boundary_submesh_length("left", child.domain)
-        else:
-            length = 1
         if side == "left":
-            val = length * pybamm.Scalar(submesh.d_nodes[0])
+            d_node = submesh.d_nodes[0]
         elif side == "right":
-            val = length * pybamm.Scalar(submesh.d_nodes[-1])
+            d_node = submesh.d_nodes[-1]
         else:
             raise ValueError(f"Invalid side: {side}")
-        return val
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
+            # Each part of a symbolic submesh is normalised by its own length
+            length = self._get_boundary_submesh_length(side, child.domain)
+        else:
+            length = 1
+        return length * pybamm.Scalar(d_node)
 
     def boundary_value_or_flux(
         self,
