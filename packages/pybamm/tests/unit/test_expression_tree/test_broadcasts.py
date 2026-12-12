@@ -344,6 +344,20 @@ class TestBroadcasts:
             a, "negative electrode", "current collector"
         )
 
+    def test_base_broadcast(self):
+        a = pybamm.Symbol("a")
+        domains = {"primary": ["negative electrode"]}
+        broad_a = pybamm.Broadcast(
+            a,
+            domains,
+            broadcast_domain="negative electrode",
+            broadcast_type="primary to nodes",
+        )
+        assert broad_a.broadcast_domain == ["negative electrode"]
+        assert broad_a.broadcasts_to_nodes
+        with pytest.raises(TypeError, match=r"broadcast_domain"):
+            pybamm.Broadcast(a, domains)
+
     def test_to_equation(self):
         a = pybamm.PrimaryBroadcast(0, "test").to_equation()
         assert a == 0
