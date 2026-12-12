@@ -5,7 +5,7 @@ import casadi
 import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
-from scipy.sparse import csc_matrix, csr_matrix
+from scipy.sparse import bsr_matrix, coo_matrix, csc_matrix, csr_matrix
 
 import pybamm
 from pybamm.rust import ExprGraph
@@ -670,6 +670,20 @@ class TestConcatenationToRust:
         result = g.eval_to_array(rust_expr, 0.0, np.array([]), np.array([]), [])
         expected = expr_pybamm.evaluate().flatten()
         assert_array_almost_equal(result, expected)
+
+    @pytest.mark.parametrize("sparse_format", [csr_matrix, bsr_matrix, coo_matrix])
+    def test_numpy_concatenation_of_a_sparse_single_entry_vector(self, sparse_format):
+        # constant folding stores a sparse column result in a Vector
+        sparse_one = pybamm.Vector(sparse_format([[1.0]]))
+        y = pybamm.StateVector(slice(0, 2))
+        expr_pybamm = pybamm.NumpyConcatenation(
+            pybamm.Vector(sparse_format([[2.0]])), sparse_one * pybamm.t, y
+        )
+        g = ExprGraph()
+        rust_expr = expr_pybamm.to_rust(g, {})
+        y_eval = np.array([3.0, 4.0])
+        result = g.eval_to_array(rust_expr, 5.0, y_eval, np.array([]), [])
+        assert_array_almost_equal(result, [2.0, 5.0, 3.0, 4.0])
 
     def test_domain_concatenation_repeated_over_a_secondary_domain(
         self, dual_backend_compare

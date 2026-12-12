@@ -282,13 +282,13 @@ class NumpyConcatenation(Concatenation):
         ``Vector([1]) * value`` as ``value``.
         """
         if isinstance(child, pybamm.Vector) and child.size == 1:
-            return graph.scalar(child.entries.item())
+            return graph.scalar(float(child.entries[0, 0]))
         if isinstance(child, pybamm.Multiplication):
             one, value = child.children
             if (
                 isinstance(one, pybamm.Vector)
                 and one.size == 1
-                and one.entries.item() == 1
+                and one.entries[0, 0] == 1
                 and value.evaluates_to_number()
             ):
                 return value._to_rust_inner(graph, rust_symbols)
