@@ -4,11 +4,21 @@ import copy
 import json
 import numbers
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from enum import StrEnum
 from itertools import chain
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NoReturn,
+    Self,
+    TypeAlias,
+    TypeVar,
+    cast,
+    overload,
+)
 
 import casadi
 import numpy as np
@@ -20,17 +30,52 @@ from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
-from pybamm.type_definitions import BoundaryConditions
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    BoundaryConditionType,
+    DomainGeometry,
+    SubmeshTypes,
+    SympyExpression,
+    VarPts,
+)
 from pybamm.util import _is_flux_boundary_condition, is_sparse
 
+if TYPE_CHECKING:
+    from pybamm.models.submodels.base_submodel import BaseSubModel
+    from pybamm.solvers.observation import ObserverCache
+    from pybamm.solvers.rust_lowering import RustModelLowering
+
 _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
+_KeyT = TypeVar("_KeyT", bound=pybamm.Symbol)
+_ValueT = TypeVar("_ValueT")
+_MappingKeyT = TypeVar("_MappingKeyT")
+_EquationValue: TypeAlias = "pybamm.Symbol | numbers.Number"
+
+# A model's initial conditions, keyed by the state variable they start
+InitialConditions: TypeAlias = "dict[pybamm.Symbol, pybamm.Symbol]"
+
+# A boundary condition before conversion, whose equation may still be a number
+RawBoundaryCondition: TypeAlias = (
+    "tuple[pybamm.Symbol | numbers.Number, BoundaryConditionType]"
+)
+RawBoundaryConditions: TypeAlias = (
+    "MutableMapping[pybamm.Symbol, MutableMapping[str, RawBoundaryCondition]]"
+)
+
+# One variable's parameter info, then all variables' (by submodel for the nested form)
+ParameterInfo: TypeAlias = "dict[str, tuple[pybamm.Symbol, str]]"
+ParameterInfoBySubmodel: TypeAlias = "dict[str, ParameterInfo]"
 
 
 def _prefer_restored(override: property, attribute: str) -> property:
     """Wrap ``override`` so it returns ``attribute`` on the instance when set."""
+    fget = override.fget
+    if fget is None:
+        return override
 
-    def getter(self):
-        return getattr(self, attribute, None) or override.fget(self)
+    def getter(self: BaseModel) -> object:
+        return getattr(self, attribute, None) or fget(self)
 
     return property(getter, override.fset, override.fdel, override.__doc__)
 
@@ -78,7 +123,19 @@ _RENAMED_STATE = {
 }
 
 
-def _switch_row_jacobian(expression, y, switch_rows, switch_columns):
+def _mutable(
+    mapping: Mapping[_MappingKeyT, _ValueT],
+) -> MutableMapping[_MappingKeyT, _ValueT]:
+    """Return ``mapping`` if it can be updated in place, else a dict copy of it."""
+    return mapping if isinstance(mapping, MutableMapping) else dict(mapping)
+
+
+def _switch_row_jacobian(
+    expression: casadi.MX,
+    y: casadi.MX,
+    switch_rows: list[int],
+    switch_columns: dict[int, set[int]],
+) -> casadi.MX:
     """Jacobian of a model's switching-control rows.
 
     Differentiate those rows on their own -- which keeps the ``Switch`` out of the
@@ -140,7 +197,7 @@ class BaseModel:
     _variables_and_events: dict[str, pybamm.Symbol] | None = None
     _convert_to_format: str = _DEFAULT_CONVERT_TO_FORMAT
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         # Serialise restores a saved discretisation onto ``_default_*`` when the
         # saved class can't be imported; it must win over an ancestor's override
@@ -156,49 +213,55 @@ class BaseModel:
 
     # Set by discretisation, deserialisation and BaseSolver.set_up. Evaluators are CasADi
     # functions, pybamm.EvaluatorPython/EvaluatorJax or RustEvaluators, by convert_to_format.
-    calculate_sensitivities: list[str]
     y0S_list: list[Any] | None = None
-    initial_conditions_eval: Callable[..., Any]
-    jacp_initial_conditions_eval: Callable[..., Any] | None
-    rhs_eval: Callable[..., Any] | None
-    algebraic_eval: Callable[..., Any] | None
-    rhs_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_eval: Callable[..., Any] | None
-    jac_rhs_action_eval: Callable[..., Any] | None
-    jacp_rhs_eval: Callable[..., Any] | None
-    jac_algebraic_eval: Callable[..., Any] | None
-    jac_algebraic_action_eval: Callable[..., Any] | None
-    jacp_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_algebraic_eval: Callable[..., Any] | None
-    jac_rhs_algebraic_action_eval: Callable[..., Any] | None
-    jacp_rhs_algebraic_eval: Callable[..., Any] | None
-    terminate_events_eval: list[Callable[..., Any]]
-    interpolant_extrapolation_events_eval: list[Callable[..., Any]]
-    discontinuity_events_eval: list[tuple[_Heaviside | None, Callable[..., Any]]]
-    discontinuity_periods_eval: list[tuple[pybamm.Symbol, Callable[..., Any]]]
-    t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]]
-    casadi_rhs: casadi.Function
-    casadi_switch_events: list[casadi.Function]
-    casadi_algebraic: casadi.Function
-    casadi_sensitivities: casadi.Function | None
-    casadi_sensitivities_rhs: casadi.Function | None
-    casadi_sensitivities_algebraic: casadi.Function | None
+    initial_conditions_eval: Callable[..., Any] | None = None
+    jacp_initial_conditions_eval: Callable[..., Any] | None = None
+    rhs_eval: Callable[..., Any] | None = None
+    algebraic_eval: Callable[..., Any] | None = None
+    rhs_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_eval: Callable[..., Any] | None = None
+    jac_rhs_action_eval: Callable[..., Any] | None = None
+    jacp_rhs_eval: Callable[..., Any] | None = None
+    jac_algebraic_eval: Callable[..., Any] | None = None
+    jac_algebraic_action_eval: Callable[..., Any] | None = None
+    jacp_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_algebraic_eval: Callable[..., Any] | None = None
+    jac_rhs_algebraic_action_eval: Callable[..., Any] | None = None
+    jacp_rhs_algebraic_eval: Callable[..., Any] | None = None
+    terminate_events_eval: list[Callable[..., Any]] | None = None
+    interpolant_extrapolation_events_eval: list[Callable[..., Any]] | None = None
+    discontinuity_events_eval: (
+        list[tuple[_Heaviside | None, Callable[..., Any]]] | None
+    ) = None
+    discontinuity_periods_eval: (
+        list[tuple[pybamm.Symbol, Callable[..., Any]]] | None
+    ) = None
+    t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] | None = None
+    casadi_rhs: casadi.Function | None = None
+    casadi_switch_events: list[casadi.Function] | None = None
+    casadi_algebraic: casadi.Function | None = None
+    casadi_sensitivities: casadi.Function | None = None
+    casadi_sensitivities_rhs: casadi.Function | None = None
+    casadi_sensitivities_algebraic: casadi.Function | None = None
 
-    def __init__(self, name="Unnamed model"):
-        self.name = name
-        self._options = {}
-        self._built = False
-        self._built_fundamental = False
-        self.calculate_sensitivities = []
+    def __init__(self, name: str = "Unnamed model"):
+        self._name: str = name
+        # Each model family sets its own parameters object, with no common interface
+        self._param: Any = None
+        # Each model family sets its own options object, with no common interface
+        self._options: Any = dict[str, Any]()
+        self._built: bool = False
+        self._built_fundamental: bool = False
+        self.calculate_sensitivities: list[str] = []
 
         # Initialise empty model
-        self.submodels: dict[str, BaseModel] = {}
+        self.submodels: dict[str, BaseSubModel] = {}
         self._rhs: dict[pybamm.Symbol, pybamm.Symbol] = {}
         self._algebraic: dict[pybamm.Symbol, pybamm.Symbol] = {}
-        self._initial_conditions: dict[pybamm.Symbol, pybamm.Symbol] = {}
-        self._boundary_conditions: dict[pybamm.Symbol, dict[str, Any]] = {}
+        self._initial_conditions: InitialConditions = {}
+        self._boundary_conditions: BoundaryConditions = {}
         self._variables_by_submodel: dict[str, dict[str, pybamm.Symbol]] = {}
-        self._variables: pybamm.FuzzyDict = pybamm.FuzzyDict({})
+        self._variables: dict[str, pybamm.Symbol] = pybamm.FuzzyDict({})
         self._variables_processed: dict[str, pybamm.Symbol] = {}
         self._coupled_variables: dict[str, pybamm.Symbol] = {}
         self._summary_variables: list[str] = []
@@ -210,19 +273,22 @@ class BaseModel:
         self._mass_matrix: pybamm.Matrix | None = None
         self._mass_matrix_inv: pybamm.Matrix | None = None
         self._jacobian: pybamm.Symbol | None = None
+        self._jacobian_rhs: pybamm.Symbol | None = None
         self._jacobian_algebraic: pybamm.Symbol | None = None
         self._parameters: list[pybamm.Symbol] | None = None
-        self._input_parameters: list[pybamm.Symbol] | None = None
-        self._required_input_parameters: list[pybamm.Symbol] | None = None
+        self._input_parameters: list[pybamm.InputParameter] | None = None
+        self._required_input_parameters: list[pybamm.InputParameter] | None = None
         self._fixed_input_parameters: set[pybamm.Symbol] = set()
         self._parameter_info: dict[str, Any] | None = None
         self._is_standard_form_dae: bool | None = None
         # Built on first read by pybamm.solvers.observation.ObserverCache
-        self._observer_cache = None
-        self._rust_lowering = None
-        self._geometry = pybamm.Geometry({})
+        self._observer_cache: ObserverCache | None = None
+        self._rust_lowering: RustModelLowering | None = None
+        self._geometry: dict[str, DomainGeometry] | None = pybamm.Geometry({})
         self._symbol_processor: SymbolProcessor = SymbolProcessor()
-        self._solution_observable = ModelSolutionObservability.ENABLED
+        self._solution_observable: ModelSolutionObservability = (
+            ModelSolutionObservability.ENABLED
+        )
 
         # Default behaviour is to use the jacobian
         self.use_jacobian: bool = True
@@ -245,10 +311,11 @@ class BaseModel:
         self._calc_esoh: bool = False
 
         # Root solver
+        # A CasADi rootfinder or a solver-owned Newton setup, with no common type
         self._algebraic_root_solver: Any | None = None
 
     @classmethod
-    def deserialise(cls, properties: dict):
+    def deserialise(cls, properties: dict[str, Any]) -> Self:
         """
         Create a model instance from a serialised object.
         """
@@ -261,7 +328,7 @@ class BaseModel:
         return cls.generic_deserialise(instance, properties)
 
     @classmethod
-    def generic_deserialise(cls, instance, properties):
+    def generic_deserialise(cls, instance: Self, properties: dict[str, Any]) -> Self:
         # Initialise model with stored variables that have already been discretised
         convert_to_format = properties.get(
             "convert_to_format", instance.convert_to_format
@@ -283,7 +350,9 @@ class BaseModel:
         instance.mass_matrix = properties["mass_matrix"]
         instance._variables_processed = dict(properties.get("_variables_processed", {}))
 
-        def assign_meshes_to_variables(variables_dict, mesh):
+        def assign_meshes_to_variables(
+            variables_dict: dict[str, pybamm.Symbol], mesh: pybamm.Mesh | None
+        ) -> dict[str, pybamm.Symbol]:
             if not mesh:
                 return variables_dict
             return {name: var.with_meshes(mesh) for name, var in variables_dict.items()}
@@ -320,20 +389,20 @@ class BaseModel:
         return instance
 
     @property
-    def name(self):
+    def name(self) -> str:
         return self._name
 
     @name.setter
-    def name(self, value):
+    def name(self, value: str) -> None:
         self._name = value
 
-    def __getstate__(self) -> dict:
+    def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()
         # A copy or unpickled model lowers to a graph of its own on first use
         state["_rust_lowering"] = None
         return state
 
-    def __setstate__(self, state: dict) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         # Pickles from before convert_to_format was a property hold it under the
         # public name, which the property shadows; copy rather than mutate state.
         if "convert_to_format" in state:
@@ -506,54 +575,61 @@ class BaseModel:
         self._bcs = value
 
     @property
-    def rhs(self):
+    def rhs(self) -> dict[pybamm.Symbol, pybamm.Symbol]:
         """Returns a dictionary mapping expressions (variables) to expressions that represent
         the right-hand side (RHS) of the model's differential equations."""
         return self._rhs
 
     @rhs.setter
-    def rhs(self, rhs):
-        self._rhs = EquationDict("rhs", rhs)
+    def rhs(self, rhs: Mapping[pybamm.Symbol, _EquationValue]) -> None:
+        self._rhs = EquationDict("rhs", _mutable(rhs))
 
     @property
-    def algebraic(self):
+    def algebraic(self) -> dict[pybamm.Symbol, pybamm.Symbol]:
         """Returns a dictionary mapping expressions (variables) to expressions that represent
         the algebraic equations of the model."""
         return self._algebraic
 
     @algebraic.setter
-    def algebraic(self, algebraic):
-        self._algebraic = EquationDict("algebraic", algebraic)
+    def algebraic(self, algebraic: Mapping[pybamm.Symbol, _EquationValue]) -> None:
+        self._algebraic = EquationDict("algebraic", _mutable(algebraic))
 
     @property
-    def initial_conditions(self):
+    def initial_conditions(self) -> InitialConditions:
         """Returns a dictionary mapping expressions (variables) to expressions that represent
         the initial conditions for the state variables."""
         return self._initial_conditions
 
     @initial_conditions.setter
-    def initial_conditions(self, initial_conditions):
+    def initial_conditions(
+        self, initial_conditions: Mapping[pybamm.Symbol, _EquationValue]
+    ) -> None:
         self._initial_conditions = EquationDict(
-            "initial_conditions", initial_conditions
+            "initial_conditions", _mutable(initial_conditions)
         )
 
     @property
-    def boundary_conditions(self):
+    def boundary_conditions(self) -> BoundaryConditions:
         """Returns a dictionary mapping expressions (variables) to expressions representing
         the boundary conditions of the model."""
         return self._boundary_conditions
 
     @boundary_conditions.setter
-    def boundary_conditions(self, boundary_conditions):
-        self._boundary_conditions = BoundaryConditionsDict(boundary_conditions)
+    def boundary_conditions(
+        self,
+        boundary_conditions: Mapping[pybamm.Symbol, Mapping[str, RawBoundaryCondition]],
+    ) -> None:
+        # Keep each side's dict mutable: converting numbers updates it in place
+        mutable_bcs = {var: _mutable(bcs) for var, bcs in boundary_conditions.items()}
+        self._boundary_conditions = BoundaryConditionsDict(mutable_bcs)
 
     @property
-    def coupled_variables(self):
+    def coupled_variables(self) -> dict[str, pybamm.Symbol]:
         """Returns a dictionary mapping strings to expressions representing variables needed by the model but whose equations were set by other models."""
         return self._coupled_variables
 
     @coupled_variables.setter
-    def coupled_variables(self, coupled_variables):
+    def coupled_variables(self, coupled_variables: dict[str, pybamm.Symbol]) -> None:
         for name, var in coupled_variables.items():
             if (
                 isinstance(var, pybamm.CoupledVariable)
@@ -569,16 +645,16 @@ class BaseModel:
                 )
         self._coupled_variables = coupled_variables
 
-    def list_coupled_variables(self):
+    def list_coupled_variables(self) -> list[str]:
         return list(self._coupled_variables.keys())
 
     @property
-    def variables(self):
+    def variables(self) -> dict[str, pybamm.Symbol]:
         """Returns a dictionary mapping strings to expressions representing the model's useful variables."""
         return self._variables
 
     @variables.setter
-    def variables(self, variables):
+    def variables(self, variables: dict[str, pybamm.Symbol]) -> None:
         for name, var in variables.items():
             if (
                 isinstance(var, pybamm.Variable)
@@ -593,12 +669,12 @@ class BaseModel:
         self._variables = pybamm.FuzzyDict(variables)
 
     @property
-    def summary_variables(self):
+    def summary_variables(self) -> list[str]:
         """Names of the variables to summarise per cycle when solving an experiment."""
         return self._summary_variables
 
     @summary_variables.setter
-    def summary_variables(self, value):
+    def summary_variables(self, value: list[str]) -> None:
         for var in value:
             if var not in self.variables:
                 raise KeyError(
@@ -683,7 +759,7 @@ class BaseModel:
         # Raise a more helpful error message from the fuzzy dict
         return self.variables_and_events[name]
 
-    def process_and_register_variable(self, name: str, symbol: pybamm.Symbol):
+    def process_and_register_variable(self, name: str, symbol: pybamm.Symbol) -> None:
         """
         Process a variable and store it in _variables_processed.
 
@@ -738,7 +814,9 @@ class BaseModel:
         if cache is None:
             cache = {}
 
-        def resolve(node, new_leaves):
+        def resolve(
+            node: pybamm.Symbol, new_leaves: tuple[pybamm.Symbol, ...]
+        ) -> pybamm.Symbol:
             if not isinstance(node, pybamm.CoupledVariable):
                 return pybamm.rebuild(node, new_leaves)
             if isinstance(node, pybamm.CoupledVariableDot):
@@ -751,7 +829,9 @@ class BaseModel:
 
         return pybamm.tree_map(resolve, symbol, cache=cache)
 
-    def update_processed_variables(self, processed_vars: dict[str, pybamm.Symbol]):
+    def update_processed_variables(
+        self, processed_vars: dict[str, pybamm.Symbol]
+    ) -> None:
         """
         Update the _variables_processed dict with new processed variables.
 
@@ -767,7 +847,7 @@ class BaseModel:
 
         self._variables_processed.update(processed_vars)
 
-    def variable_names(self):
+    def variable_names(self) -> list[str]:
         return list(self._variables.keys())
 
     @property
@@ -783,13 +863,13 @@ class BaseModel:
         return self._symbol_processor
 
     @property
-    def events(self):
+    def events(self) -> list[pybamm.Event]:
         """Returns a dictionary mapping expressions (variables) to expressions that represent
         the initial conditions for the state variables."""
         return self._events
 
     @events.setter
-    def events(self, events):
+    def events(self, events: list[pybamm.Event]) -> None:
         self._events = events
 
     @property
@@ -867,49 +947,49 @@ class BaseModel:
         self._concatenated_initial_conditions = concatenated_initial_conditions
 
     @property
-    def built(self):
+    def built(self) -> bool:
         "Returns a boolean for the model built status."
         return self._built
 
     @property
-    def mass_matrix(self):
+    def mass_matrix(self) -> pybamm.Matrix | None:
         """Returns the mass matrix for the system of differential equations after discretisation."""
         return self._mass_matrix
 
     @mass_matrix.setter
-    def mass_matrix(self, mass_matrix):
+    def mass_matrix(self, mass_matrix: pybamm.Matrix | None) -> None:
         self._mass_matrix = mass_matrix
 
     @property
-    def jacobian(self):
+    def jacobian(self) -> pybamm.Symbol | None:
         """Returns the Jacobian matrix for the model, computed automatically if `use_jacobian` is True."""
         return self._jacobian
 
     @jacobian.setter
-    def jacobian(self, jacobian):
+    def jacobian(self, jacobian: pybamm.Symbol | None) -> None:
         self._jacobian = jacobian
 
     @property
-    def jacobian_rhs(self):
+    def jacobian_rhs(self) -> pybamm.Symbol | None:
         """Returns the Jacobian matrix for the right-hand side (RHS) part of the model, computed
         if `use_jacobian` is True."""
         return self._jacobian_rhs
 
     @jacobian_rhs.setter
-    def jacobian_rhs(self, jacobian_rhs):
+    def jacobian_rhs(self, jacobian_rhs: pybamm.Symbol | None) -> None:
         self._jacobian_rhs = jacobian_rhs
 
     @property
-    def jacobian_algebraic(self):
+    def jacobian_algebraic(self) -> pybamm.Symbol | None:
         """Returns the Jacobian matrix for the algebraic part of the model, computed automatically
         during solver setup if `use_jacobian` is True."""
         return self._jacobian_algebraic
 
     @jacobian_algebraic.setter
-    def jacobian_algebraic(self, jacobian_algebraic):
+    def jacobian_algebraic(self, jacobian_algebraic: pybamm.Symbol | None) -> None:
         self._jacobian_algebraic = jacobian_algebraic
 
-    def build_casadi_jacobian(self, expression, y):
+    def build_casadi_jacobian(self, expression: casadi.MX, y: casadi.MX) -> casadi.MX:
         """Build the CasADi jacobian of a converted model ``expression`` w.r.t. ``y``.
 
         The solver calls this for every model in place of a bare ``casadi.jacobian``. It
@@ -953,7 +1033,7 @@ class BaseModel:
         position = {row: i for i, row in enumerate(stacked_order)}
         return stacked[[position[row] for row in range(self.len_rhs_and_alg)], :]
 
-    def _switching_control_columns(self):
+    def _switching_control_columns(self) -> dict[int, set[int]]:
         """Map each row of a switching control equation (named in
         :attr:`switching_control_variables`) to the state columns its branches reference
         -- the only columns its jacobian can be nonzero in.
@@ -977,80 +1057,82 @@ class BaseModel:
         return switch_columns
 
     @property
-    def param(self):
-        """Returns a dictionary to store parameter values for the model."""
+    def param(self) -> Any:
+        """The parameter symbols of the model, or None if its family sets none."""
+        # Each family sets its own class, with no common interface
         return self._param
 
     @param.setter
-    def param(self, values):
+    def param(self, values: Any) -> None:
         self._param = values
 
-    def _rebuild_param(self):
+    def _rebuild_param(self) -> None:
         """Rebuild ``param`` from ``self.options``; no-op unless ``param`` is
         options-derived. Called by the ``options`` setter whenever options are
         (re)assigned, so subclasses keep ``param`` in sync automatically.
         """
 
     @property
-    def options(self):
+    def options(self) -> Any:
         """Returns the model options dictionary that allows customization of the model's behavior."""
+        # A plain dict, or a model family's own options object
         return self._options
 
     @options.setter
-    def options(self, options):
+    def options(self, options: Any) -> None:
         self._options = options
 
     @property
-    def timescale(self):
+    def timescale(self) -> NoReturn:
         raise NotImplementedError(
             "timescale has been removed since models are now dimensional"
         )
 
     @timescale.setter
-    def timescale(self, value):
+    def timescale(self, value: object) -> None:
         raise NotImplementedError(
             "timescale has been removed since models are now dimensional"
         )
 
     @property
-    def length_scales(self):
+    def length_scales(self) -> NoReturn:
         raise NotImplementedError(
             "length_scales has been removed since models are now dimensional"
         )
 
     @length_scales.setter
-    def length_scales(self, values):
+    def length_scales(self, values: object) -> None:
         raise NotImplementedError(
             "length_scales has been removed since models are now dimensional"
         )
 
     @property
-    def geometry(self):
+    def geometry(self) -> dict[str, DomainGeometry] | None:
         """Returns the geometry of the model."""
         return self._geometry
 
     @property
-    def default_var_pts(self):
+    def default_var_pts(self) -> VarPts:
         """Returns a dictionary of the default variable points for the model, which is empty by default."""
         return getattr(self, "_default_var_pts", None) or {}
 
     @property
-    def default_geometry(self):
+    def default_geometry(self) -> dict[str, DomainGeometry]:
         """Returns a  dictionary of the default geometry for the model, which is empty by default."""
         return getattr(self, "_default_geometry", None) or {}
 
     @property
-    def default_submesh_types(self):
+    def default_submesh_types(self) -> SubmeshTypes:
         """Returns a dictionary of the default submesh types for the model, which is empty by default."""
         return getattr(self, "_default_submesh_types", None) or {}
 
     @property
-    def default_spatial_methods(self):
+    def default_spatial_methods(self) -> dict[str, pybamm.SpatialMethod]:
         """Returns a dictionary of the default spatial methods for the model, which is empty by default."""
         return getattr(self, "_default_spatial_methods", None) or {}
 
     @property
-    def default_solver(self):
+    def default_solver(self) -> pybamm.BaseSolver:
         """Returns the default solver for the model, based on whether it is an ODE/DAE or algebraic model."""
         if len(self.rhs) == 0 and len(self.algebraic) != 0:
             return pybamm.NonlinearSolver()
@@ -1058,12 +1140,12 @@ class BaseModel:
             return pybamm.IDAKLUSolver()
 
     @property
-    def default_quick_plot_variables(self):
+    def default_quick_plot_variables(self) -> list[str] | None:
         """Returns the default variables for quick plotting (None by default)."""
         return None
 
     @property
-    def default_parameter_values(self):
+    def default_parameter_values(self) -> pybamm.ParameterValues:
         """Returns the default parameter values for the model (an empty set of parameters by default)."""
         return pybamm.ParameterValues({})
 
@@ -1073,11 +1155,13 @@ class BaseModel:
         return self._fixed_input_parameters
 
     @fixed_input_parameters.setter
-    def fixed_input_parameters(self, fixed_input_parameters: set[pybamm.Symbol]):
+    def fixed_input_parameters(
+        self, fixed_input_parameters: set[pybamm.Symbol]
+    ) -> None:
         self._fixed_input_parameters = fixed_input_parameters
 
     @property
-    def parameters(self):
+    def parameters(self) -> list[pybamm.Symbol]:
         """Returns a  list of all parameter symbols used in the model."""
         self._parameters = self._find_symbols(
             (pybamm.Parameter, pybamm.InputParameter, pybamm.FunctionParameter)
@@ -1085,7 +1169,7 @@ class BaseModel:
         return self._parameters
 
     @property
-    def input_parameters(self):
+    def input_parameters(self) -> list[pybamm.InputParameter]:
         """Returns a list of all input parameter symbols used in the model."""
         if self._input_parameters is None:
             self._input_parameters = self._find_symbols(
@@ -1094,11 +1178,11 @@ class BaseModel:
         return self._input_parameters
 
     @property
-    def required_input_parameters(self):
+    def required_input_parameters(self) -> list[pybamm.InputParameter]:
         """Returns a list of all input parameter symbols used in the model."""
         if self._required_input_parameters is None:
             self._required_input_parameters = self._find_symbols(
-                pybamm.InputParameter, fixed_input_parameters={}
+                pybamm.InputParameter, fixed_input_parameters=set()
             )
         return self._required_input_parameters
 
@@ -1121,7 +1205,7 @@ class BaseModel:
             self._variables_processed or self.is_discretised or self.is_parameterised
         )
 
-    def disable_symbol_processing(self, reason: ModelSolutionObservability):
+    def disable_symbol_processing(self, reason: ModelSolutionObservability) -> None:
         """
         Disable custom symbol processing by the model.
 
@@ -1159,7 +1243,9 @@ class BaseModel:
         """
         return self._solution_observable
 
-    def disable_solution_observability(self, reason: ModelSolutionObservability):
+    def disable_solution_observability(
+        self, reason: ModelSolutionObservability
+    ) -> None:
         """
         Disable observing the solution with ``solution.observe(symbol)``.
 
@@ -1179,16 +1265,16 @@ class BaseModel:
         self._solution_observable = reason
 
     @property
-    def calc_esoh(self):
+    def calc_esoh(self) -> bool:
         """Whether to include eSOH variables in the summary variables."""
         return self._calc_esoh
 
     @property
-    def algebraic_root_solver(self):
+    def algebraic_root_solver(self) -> Any | None:
         return self._algebraic_root_solver
 
     @algebraic_root_solver.setter
-    def algebraic_root_solver(self, algebraic_root_solver):
+    def algebraic_root_solver(self, algebraic_root_solver: Any | None) -> None:
         self._algebraic_root_solver = algebraic_root_solver
 
     @property
@@ -1224,7 +1310,19 @@ class BaseModel:
                 "Model contains multiple initial states. Access using y0_list instead."
             )
 
-    def get_parameter_info(self, by_submodel=False):
+    @overload
+    def get_parameter_info(
+        self, by_submodel: Literal[False] = False
+    ) -> ParameterInfo: ...
+
+    @overload
+    def get_parameter_info(
+        self, by_submodel: Literal[True]
+    ) -> ParameterInfoBySubmodel: ...
+
+    def get_parameter_info(
+        self, by_submodel: bool = False
+    ) -> ParameterInfo | ParameterInfoBySubmodel:
         """
         Extracts the parameter information and returns it as a dictionary.
         To get a list of all parameter-like objects without extra information,
@@ -1235,11 +1333,10 @@ class BaseModel:
         by_submodel : bool, optional
             Whether to return the parameter info sub-model wise or not (default False)
         """
-        parameter_info = {}
-
         if by_submodel:
+            parameter_info_by_submodel: ParameterInfoBySubmodel = {}
             for submodel_name, submodel_vars in self._variables_by_submodel.items():
-                submodel_info = {}
+                submodel_info: ParameterInfo = {}
                 for var_name, var_symbol in submodel_vars.items():
                     if isinstance(var_symbol, pybamm.Parameter):
                         submodel_info[var_name] = (var_symbol, "Parameter")
@@ -1285,46 +1382,47 @@ class BaseModel:
                     pybamm.FunctionParameter, submodel_name
                 )
                 for func_param in function_parameters:
-                    if func_param.name not in parameter_info:
+                    if func_param.name not in parameter_info_by_submodel:
                         input_names = "', '".join(func_param.input_names)
                         submodel_info[func_param.name] = (
                             func_param,
                             f"FunctionParameter with inputs(s) '{input_names}'",
                         )
 
-                parameter_info[submodel_name] = submodel_info
+                parameter_info_by_submodel[submodel_name] = submodel_info
+            return parameter_info_by_submodel
 
-        else:
-            parameters = self._find_symbols(pybamm.Parameter, include_geometry=True)
-            for param in parameters:
-                parameter_info[param.name] = (param, "Parameter")
+        parameter_info: ParameterInfo = {}
+        parameters = self._find_symbols(pybamm.Parameter, include_geometry=True)
+        for param in parameters:
+            parameter_info[param.name] = (param, "Parameter")
 
-            input_parameters = self._find_symbols(
-                pybamm.InputParameter, include_geometry=True
-            )
-            for input_param in input_parameters:
-                if not input_param.domain:
-                    parameter_info[input_param.name] = (input_param, "InputParameter")
-                else:
-                    parameter_info[input_param.name] = (
-                        input_param,
-                        f"InputParameter in {input_param.domain}",
-                    )
+        input_parameters = self._find_symbols(
+            pybamm.InputParameter, include_geometry=True
+        )
+        for input_param in input_parameters:
+            if not input_param.domain:
+                parameter_info[input_param.name] = (input_param, "InputParameter")
+            else:
+                parameter_info[input_param.name] = (
+                    input_param,
+                    f"InputParameter in {input_param.domain}",
+                )
 
-            function_parameters = self._find_symbols(
-                pybamm.FunctionParameter, include_geometry=True
-            )
-            for func_param in function_parameters:
-                if func_param.name not in parameter_info:
-                    input_names = "', '".join(func_param.input_names)
-                    parameter_info[func_param.name] = (
-                        func_param,
-                        f"FunctionParameter with inputs(s) '{input_names}'",
-                    )
+        function_parameters = self._find_symbols(
+            pybamm.FunctionParameter, include_geometry=True
+        )
+        for func_param in function_parameters:
+            if func_param.name not in parameter_info:
+                input_names = "', '".join(func_param.input_names)
+                parameter_info[func_param.name] = (
+                    func_param,
+                    f"FunctionParameter with inputs(s) '{input_names}'",
+                )
 
         return parameter_info
 
-    def _calculate_max_lengths(self, parameter_dict):
+    def _calculate_max_lengths(self, parameter_dict: ParameterInfo) -> tuple[int, int]:
         """
         Calculate the maximum length of parameters and parameter type in a dictionary
 
@@ -1343,7 +1441,7 @@ class BaseModel:
 
         return max_name_length, max_type_length
 
-    def _check_standard_form_dae(self):
+    def _check_standard_form_dae(self) -> bool:
         """
         Check if the model is a DAE in standard form with a mass matrix that is all
         zeros except for along the diagonal, which is either ones or zeros.
@@ -1361,12 +1459,13 @@ class BaseModel:
         M = [2I 0
              0 0]
         """
-        if self.mass_matrix is None:
+        mass_matrix = self.mass_matrix
+        if mass_matrix is None:
             return False
         n_rhs = self.len_rhs
         if n_rhs == 0:
             return False
-        mass = self.mass_matrix.entries
+        mass = mass_matrix.entries
         M_ode = mass[:n_rhs, :n_rhs]
         if is_sparse(M_ode):
             identity = scipy.sparse.identity(n_rhs, format="csr")
@@ -1375,8 +1474,12 @@ class BaseModel:
             return np.allclose(M_ode, np.eye(n_rhs))
 
     def _format_table_row(
-        self, param_name, param_type, max_name_length, max_type_length
-    ):
+        self,
+        param_name: str,
+        param_type: str,
+        max_name_length: int,
+        max_type_length: int,
+    ) -> list[str]:
         """
         Format the parameter information in a formatted table
 
@@ -1406,7 +1509,7 @@ class BaseModel:
             for i in range(max_lines)
         ]
 
-    def print_parameter_info(self, by_submodel=False):
+    def print_parameter_info(self, by_submodel: bool = False) -> None:
         """
         Print parameter information in a formatted table from a dictionary of parameters
 
@@ -1489,9 +1592,9 @@ class BaseModel:
     def _find_symbols(
         self,
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
-        fixed_input_parameters=None,
-        include_geometry=False,
-        processed_variables=False,
+        fixed_input_parameters: set[pybamm.Symbol] | None = None,
+        include_geometry: bool = False,
+        processed_variables: bool = False,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
         default geometry or its processed variables)"""
@@ -1532,8 +1635,11 @@ class BaseModel:
         return cast(list[_SymbolT], list(symbols))
 
     def _find_symbols_by_submodel(
-        self, typ, submodel, fixed_input_parameters=None
-    ) -> list[pybamm.Symbol]:
+        self,
+        typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
+        submodel: str,
+        fixed_input_parameters: set[pybamm.Symbol] | None = None,
+    ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the submodel"""
         if fixed_input_parameters is None:
             fixed_input_parameters = self.submodels[submodel].fixed_input_parameters
@@ -1554,9 +1660,13 @@ class BaseModel:
             fixed_input_parameters,
             (event.expression for event in self.submodels[submodel].events),
         )
-        return list(pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items))
+        symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
+        # The unpacker only returns instances of `typ`
+        return cast(list[_SymbolT], list(symbols))
 
-    def scale_and_reference(self, var):
+    def scale_and_reference(
+        self, var: pybamm.Symbol
+    ) -> tuple[pybamm.Symbol, pybamm.Symbol]:
         """
         The scale and reference of a state variable, discretised if the model is.
 
@@ -1572,7 +1682,7 @@ class BaseModel:
         """
         return self.state_scales.get(var, (var.scale, var.reference))
 
-    def new_copy(self):
+    def new_copy(self) -> Self:
         """
         Creates a copy of the model, explicitly copying all the mutable attributes
         to avoid issues with shared objects.
@@ -1592,7 +1702,7 @@ class BaseModel:
         new_model.switching_control_variables = self.switching_control_variables.copy()
         return new_model
 
-    def update(self, *submodels):
+    def update(self, *submodels: BaseSubModel) -> None:
         """
         Update model to add new physics from submodels
 
@@ -1614,7 +1724,7 @@ class BaseModel:
             self.variables.update(submodel.variables)  # keys are strings so no check
             self._events += submodel.events
 
-    def build_fundamental(self):
+    def build_fundamental(self) -> None:
         # Get the fundamental variables
         self._variables_by_submodel = {submodel: {} for submodel in self.submodels}
         for submodel_name, submodel in self.submodels.items():
@@ -1629,7 +1739,7 @@ class BaseModel:
 
         self._built_fundamental = True
 
-    def build_coupled_variables(self):
+    def build_coupled_variables(self) -> None:
         # Note: pybamm will try to get the coupled variables for the submodels in the
         # order they are set by the user. If this fails for a particular submodel,
         # return to it later and try again. If setting coupled variables fails and
@@ -1676,7 +1786,7 @@ class BaseModel:
         # Convert variables back into FuzzyDict
         self.variables = pybamm.FuzzyDict(self._variables)
 
-    def build_model_equations(self):
+    def build_model_equations(self) -> None:
         # Set model equations
         for submodel_name, submodel in self.submodels.items():
             pybamm.logger.verbose(
@@ -1703,12 +1813,12 @@ class BaseModel:
             self.update(submodel)
             self.check_no_repeated_keys()
 
-    def build_model(self):
+    def build_model(self) -> None:
         self._build_model()
         self._built = True
         pybamm.logger.info(f"Finish building {self.name}")
 
-    def _build_model(self):
+    def _build_model(self) -> None:
         # Check if already built
         if self._built:
             raise pybamm.ModelError(
@@ -1725,14 +1835,34 @@ class BaseModel:
 
         self.build_model_equations()
 
+    @overload
     def set_initial_conditions_from(
         self,
-        solution,
-        inputs=None,
-        inplace=True,
-        return_type="model",
-        mesh=None,
-    ):
+        solution: pybamm.Solution | dict[str, Any],
+        inputs: dict[str, Any] | None = None,
+        inplace: bool = True,
+        return_type: Literal["model"] = "model",
+        mesh: pybamm.Mesh | None = None,
+    ) -> Self: ...
+
+    @overload
+    def set_initial_conditions_from(
+        self,
+        solution: pybamm.Solution | dict[str, Any],
+        inputs: dict[str, Any] | None = None,
+        inplace: bool = True,
+        return_type: Literal["ics"] = "ics",
+        mesh: pybamm.Mesh | None = None,
+    ) -> tuple[InitialConditions, pybamm.Symbol | None]: ...
+
+    def set_initial_conditions_from(
+        self,
+        solution: pybamm.Solution | dict[str, Any],
+        inputs: dict[str, Any] | None = None,
+        inplace: bool = True,
+        return_type: str = "model",
+        mesh: pybamm.Mesh | None = None,
+    ) -> Self | tuple[InitialConditions, pybamm.Symbol | None] | None:
         """
         Update initial conditions with the final states from a Solution object or from
         a dictionary.
@@ -1752,26 +1882,34 @@ class BaseModel:
         mesh : :class:`pybamm.Mesh`, optional
             The mesh to use to initialize the model
         """
-        mesh = mesh or {}
-        initial_conditions = {}
+        initial_conditions: InitialConditions = {}
         is_dict_input = isinstance(solution, dict)
         if isinstance(solution, pybamm.Solution):
             solution = solution.last_state
 
-        def _find_matching_variable(var, solution_model):
-            if not (
-                solution_model.is_discretised and solution_model.y_slices is not None
-            ):
+        def _find_matching_variable(
+            var: pybamm.Symbol, solution_model: BaseModel
+        ) -> pybamm.Symbol | None:
+            y_slices = solution_model.y_slices
+            if not solution_model.is_discretised or y_slices is None:
                 return None
             var_id = var.id
-            for sol_var in solution_model.y_slices:
+            for sol_var in y_slices:
                 if sol_var.id == var_id:
                     return sol_var
             return None
 
-        def _extract_from_y_slices(var, solution_var, solution_model, solution):
-            solution_y_slice = solution_model.y_slices[solution_var][0]
-            y = solution.all_ys[-1]
+        def _extract_from_y_slices(
+            var: pybamm.Symbol,
+            solution_var: pybamm.Symbol,
+            solution_model: BaseModel,
+            solution: pybamm.Solution,
+        ) -> npt.NDArray[np.float64] | None:
+            y_slices = solution_model.y_slices
+            if y_slices is None:
+                return None
+            solution_y_slice = y_slices[solution_var][0]
+            y = np.asarray(solution.all_ys[-1])
             y_last = y[:, -1] if y.ndim > 1 else y
 
             # Validate slice bounds
@@ -1800,7 +1938,10 @@ class BaseModel:
                 # Fall back to dict lookup
                 return None
 
-        def _extract_final_time_step(var_data):
+        def _extract_final_time_step(
+            var_data: Any,
+        ) -> npt.NDArray[np.float64]:
+            # Raw data from a user's dict of final states
             var_data = np.array(var_data)
             if var_data.ndim == 0:
                 return var_data
@@ -1815,7 +1956,10 @@ class BaseModel:
             else:
                 raise NotImplementedError("Variable must be 0D, 1D, 2D, 3D, or 4D")
 
-        def get_final_state_eval(final_state):
+        def get_final_state_eval(
+            final_state: Any,
+        ) -> npt.NDArray[np.float64]:
+            # A ProcessedVariable from a Solution, or raw data from a dict
             # If it's a ProcessedVariable, extract .data first
             if isinstance(solution, pybamm.Solution) and hasattr(final_state, "data"):
                 final_state = final_state.data
@@ -1837,13 +1981,15 @@ class BaseModel:
             else:
                 raise NotImplementedError("Variable must be 0D, 1D, 2D, 3D, or 4D")
 
-        def get_variable_state(var):
+        def get_variable_state(var: pybamm.Symbol) -> Any:
             var_name = var.name
 
             # Try y_slices for discretised models
+            y_slices = self.y_slices
             if (
                 self.is_discretised
-                and var in self.y_slices
+                and y_slices is not None
+                and var in y_slices
                 and isinstance(solution, pybamm.Solution)
                 and len(solution.all_models) > 0
             ):
@@ -1913,10 +2059,11 @@ class BaseModel:
 
         # Also update the concatenated initial conditions if the model is already
         # discretised
-        if self.is_discretised:
+        model_y_slices = self.y_slices
+        if self.is_discretised and model_y_slices is not None:
             # Unpack slices for sorting
-            y_slices = {var: slce for var, slce in self.y_slices.items()}
-            slices = []
+            y_slices = {var: slce for var, slce in model_y_slices.items()}
+            slices: list[slice] = []
             for symbol in self.initial_conditions:
                 if isinstance(symbol, pybamm.Concatenation):
                     # must append the slice for the whole concatenation, so that
@@ -1934,8 +2081,8 @@ class BaseModel:
             sorted_equations = [
                 eq for _, eq in sorted(zip(slices, equations, strict=False))
             ]
-            concatenated_initial_conditions = pybamm.NumpyConcatenation(
-                *sorted_equations
+            concatenated_initial_conditions: pybamm.Symbol | None = (
+                pybamm.NumpyConcatenation(*sorted_equations)
             )
         else:
             concatenated_initial_conditions = None
@@ -1952,7 +2099,7 @@ class BaseModel:
         elif return_type == "ics":
             return initial_conditions, concatenated_initial_conditions
 
-    def build_initial_state_mapper(self, from_model):
+    def build_initial_state_mapper(self, from_model: BaseModel) -> pybamm.Symbol:
         """
         Build a mapper that maps a final state vector from a discretised model to
         this model's discretised initial conditions.
@@ -1966,30 +2113,33 @@ class BaseModel:
             raise pybamm.ModelError(
                 "Both models must be discretised to build an initial state mapper."
             )
-        if self.y_slices is None or from_model.y_slices is None:
+        y_slices = self.y_slices
+        from_y_slices = from_model.y_slices
+        if y_slices is None or from_y_slices is None:
             raise pybamm.ModelError(
                 "Both models must define y_slices to build an initial state mapper."
             )
 
-        entries = []
+        entries: list[
+            tuple[slice, pybamm.Symbol, tuple[pybamm.Symbol, slice] | None]
+        ] = []
         for var in self.initial_conditions:
-            if var in self.y_slices:
-                target_slice = self.y_slices[var][0]
+            if var in y_slices:
+                target_slice = y_slices[var][0]
             elif isinstance(var, pybamm.Concatenation):
                 # Fallback for concatenations that don't have an explicit key in y_slices
                 target_slice = slice(
-                    self.y_slices[var.children[0]][0].start,
-                    self.y_slices[var.children[-1]][0].stop,
+                    y_slices[var.children[0]][0].start,
+                    y_slices[var.children[-1]][0].stop,
                 )
             else:
                 raise pybamm.ModelError(
                     "Could not find a y-slice for an initial condition variable."
                 )
 
-            from_var = var if var in from_model.y_slices else None
-            from_slice = None
-            if from_var is not None:
-                from_slice = from_model.y_slices[from_var][0]
+            source: tuple[pybamm.Symbol, slice] | None = None
+            if var in from_y_slices:
+                from_slice = from_y_slices[var][0]
                 target_len = target_slice.stop - target_slice.start
                 from_len = from_slice.stop - from_slice.start
                 if from_len != target_len:
@@ -1997,15 +2147,16 @@ class BaseModel:
                         "Mapped variable slice length mismatch between models: "
                         f"'{var.name}' has source length {from_len} and target length {target_len}."
                     )
+                source = (var, from_slice)
 
-            entries.append((target_slice, var, from_var, from_slice))
+            entries.append((target_slice, var, source))
         # sort entries according to target slices
         entries.sort(key=lambda x: x[0].start)
 
         # create a pybamm expression tree that maps from the final state vector of the from_model to the initial conditions of this model
-        equations = []
-        for _target_slice, target_var, from_var, from_slice in entries:
-            if from_var is None:
+        equations: list[pybamm.Symbol] = []
+        for _target_slice, target_var, source in entries:
+            if source is None:
                 # If the variable is not a state variable of the previous model,
                 # query it by name. See #5449 for more details
                 try:
@@ -2017,6 +2168,7 @@ class BaseModel:
                         f"model and has no matching named variable to reuse."
                     ) from e
             else:
+                from_var, from_slice = source
                 from_scale, from_reference = from_model.scale_and_reference(from_var)
                 physical = from_reference + from_scale * pybamm.StateVector(from_slice)
 
@@ -2028,7 +2180,9 @@ class BaseModel:
 
         return mapper
 
-    def check_and_combine_dict(self, dict1, dict2):
+    def check_and_combine_dict(
+        self, dict1: dict[_KeyT, _ValueT], dict2: dict[_KeyT, _ValueT]
+    ) -> None:
         # check that the key ids are distinct
         ids1 = set(dict1.keys())
         ids2 = set(dict2.keys())
@@ -2039,7 +2193,7 @@ class BaseModel:
             )
         dict1.update(dict2)
 
-    def check_well_posedness(self, post_discretisation=False):
+    def check_well_posedness(self, post_discretisation: bool = False) -> None:
         """
         Check that the model is well-posed by executing the following tests:
         - Model is not over- or underdetermined, by comparing keys and equations in rhs
@@ -2066,7 +2220,7 @@ class BaseModel:
         if pybamm.settings.debug_mode is True and post_discretisation is False:
             self.check_variables()
 
-    def check_for_time_derivatives(self):
+    def check_for_time_derivatives(self) -> None:
         # Check that no variable time derivatives exist in the rhs equations
         for key, eq in self.rhs.items():
             for node in eq.pre_order(unique=True):
@@ -2095,7 +2249,7 @@ class BaseModel:
                         f"equation {key}"
                     )
 
-    def check_well_determined(self, post_discretisation):
+    def check_well_determined(self, post_discretisation: bool) -> None:
         """Check that the model is not under- or over-determined."""
         # Equations (differential and algebraic)
         # Get all the variables from differential and algebraic equations
@@ -2159,7 +2313,7 @@ class BaseModel:
         if extra_variables_in_equations:
             raise pybamm.ModelError("model is underdetermined (too many variables)")
 
-    def check_algebraic_equations(self, post_discretisation):
+    def check_algebraic_equations(self, post_discretisation: bool) -> None:
         """
         Check that the algebraic equations are well-posed. After discretisation,
         there must be at least one StateVector in each algebraic equation.
@@ -2176,7 +2330,7 @@ class BaseModel:
             # cases should be caught by `check_well_determined`)
             pass
 
-    def check_ics_bcs(self):
+    def check_ics_bcs(self) -> None:
         """Check that the initial and boundary conditions are well-posed."""
         # Initial conditions
         for var in self.rhs:
@@ -2198,7 +2352,7 @@ class BaseModel:
             return dict(self._variables_processed)
         return dict(self._variables)
 
-    def check_variables(self):
+    def check_variables(self) -> None:
         # Create list of all Variable nodes that appear in the model's list of variables
         unpacker = pybamm.SymbolUnpacker(pybamm.Variable)
         all_vars = unpacker.unpack_list_of_symbols(
@@ -2227,7 +2381,7 @@ class BaseModel:
                     "(e.g. not Broadcasted)"
                 )
 
-    def check_no_repeated_keys(self):
+    def check_no_repeated_keys(self) -> None:
         """Check that no equation keys are repeated."""
         rhs_keys = set(self.rhs.keys())
         alg_keys = set(self.algebraic.keys())
@@ -2237,7 +2391,7 @@ class BaseModel:
                 f"Multiple equations specified for variables {rhs_keys.intersection(alg_keys)}"
             )
 
-    def info(self, symbol_name):
+    def info(self, symbol_name: str) -> None:
         """
         Provides helpful summary information for a symbol.
 
@@ -2264,7 +2418,7 @@ class BaseModel:
 
         print(div)
 
-    def check_discretised_or_discretise_inplace_if_0D(self):
+    def check_discretised_or_discretise_inplace_if_0D(self) -> None:
         """
         Discretise model if it isn't already discretised
         This only works with purely 0D models, as otherwise the mesh and spatial
@@ -2280,7 +2434,11 @@ class BaseModel:
                     f"discretised before exporting casadi functions ({e})"
                 ) from e
 
-    def export_casadi_objects(self, variable_names, input_parameter_order=None):
+    def export_casadi_objects(
+        self,
+        variable_names: list[str],
+        input_parameter_order: list[str] | None = None,
+    ) -> dict[str, Any]:
         """
         Export the constituent parts of the model (rhs, algebraic, initial conditions,
         etc) as casadi objects.
@@ -2310,7 +2468,7 @@ class BaseModel:
         y_casadi = casadi.vertcat(y_diff, y_alg)
 
         # Read inputs
-        inputs_wrong_order = {}
+        inputs_wrong_order: dict[str, casadi.MX] = {}
         for input_param in self.input_parameters:
             name = input_param.name
             inputs_wrong_order[name] = casadi.MX.sym(name, input_param._expected_size)
@@ -2329,7 +2487,7 @@ class BaseModel:
 
         # Shared cache so that subgraph nodes (state vectors, time, inputs) that
         # appear in multiple expressions are only converted once.
-        casadi_cache = {}
+        casadi_cache: dict[pybamm.Symbol, casadi.MX] = {}
 
         # Convert initial conditions to casadi form
         y0 = self.concatenated_initial_conditions.to_casadi(
@@ -2349,7 +2507,7 @@ class BaseModel:
         jac_algebraic = casadi.jacobian(algebraic, y_casadi)
 
         # For specified variables, convert to casadi
-        variables = OrderedDict()
+        variables: OrderedDict[str, casadi.MX] = OrderedDict()
         for name in variable_names:
             var = self.get_processed_variable(name)
             variables[name] = var.to_casadi(
@@ -2373,8 +2531,12 @@ class BaseModel:
         return casadi_dict
 
     def generate(
-        self, filename, variable_names, input_parameter_order=None, cg_options=None
-    ):
+        self,
+        filename: str,
+        variable_names: list[str],
+        input_parameter_order: list[str] | None = None,
+        cg_options: dict[str, Any] | None = None,
+    ) -> None:
         """
         Generate the model in C, using CasADi.
 
@@ -2427,7 +2589,12 @@ class BaseModel:
         C.add(variables_fn)
         C.generate()
 
-    def latexify(self, filename=None, newline=True, output_variables=None):
+    def latexify(
+        self,
+        filename: str | None = None,
+        newline: bool = True,
+        output_variables: Sequence[str] | None = None,
+    ) -> SympyExpression | list[SympyExpression] | None:
         """
         Converts all model equations in latex.
 
@@ -2463,7 +2630,7 @@ class BaseModel:
             output_variables=output_variables
         )
 
-    def process_symbol(self, symbol: pybamm.Symbol):
+    def process_symbol(self, symbol: pybamm.Symbol) -> pybamm.Symbol:
         if not self.can_process_symbols:
             raise ValueError(
                 "Cannot use `process_symbol`. This may be because the model has been "
@@ -2474,7 +2641,12 @@ class BaseModel:
         symbol = pybamm.convert_to_symbol(symbol)
         return self.symbol_processor(name=str(symbol.id), symbol=symbol)
 
-    def save_model(self, filename=None, mesh=None, variables=None):
+    def save_model(
+        self,
+        filename: str | None = None,
+        mesh: pybamm.Mesh | None = None,
+        variables: object | None = None,
+    ) -> None:
         """
         Write out a discretised model to a JSON file
 
@@ -2494,7 +2666,7 @@ class BaseModel:
 
     def to_json(
         self, filename: str | Path | None = None, compress: bool = False
-    ) -> dict:
+    ) -> dict[str, Any]:
         """
         Convert the model to a JSON-serialisable dictionary (raw format).
 
@@ -2532,7 +2704,9 @@ class BaseModel:
         return model_json
 
     @staticmethod
-    def _write_json_to_file(data: dict, filename: str | Path, label: str) -> None:
+    def _write_json_to_file(
+        data: dict[str, Any], filename: str | Path, label: str
+    ) -> None:
         """Write *data* to *filename* as JSON, raising clear errors on failure."""
         filename = Path(filename)
         if not filename.name.endswith(".json"):
@@ -2548,7 +2722,7 @@ class BaseModel:
             raise
 
     @staticmethod
-    def _find_builtin_module(model_class):
+    def _find_builtin_module(model_class: type[BaseModel]) -> str | None:
         """Return the pybamm sub-module name if *model_class* is a built-in model
         class, else ``None``.
 
@@ -2563,7 +2737,7 @@ class BaseModel:
                     return mod_name
         return None
 
-    def serialise_builtin_overrides(self, model_config: dict) -> None:
+    def serialise_builtin_overrides(self, model_config: dict[str, Any]) -> None:
         """Detect and serialise user modifications to a built-in model.
 
         Compares the current model's ``variables`` keys and ``events``
@@ -2650,7 +2824,7 @@ class BaseModel:
         self,
         filename: str | Path | None = None,
         compress: bool = False,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """
         Convert the model to a config dictionary.
 
@@ -2678,10 +2852,11 @@ class BaseModel:
             Config dictionary.
         """
         mod_name = self._find_builtin_module(type(self))
+        model_config: dict[str, Any]
 
         if mod_name is not None:
             # Built-in model — compact format
-            model_config: dict = {
+            model_config = {
                 "type": type(self).__name__,
                 "module": mod_name,
                 "pybamm_version": pybamm.__version__,
@@ -2748,7 +2923,7 @@ class BaseModel:
         return model_config
 
     @staticmethod
-    def from_json(filename: str | dict) -> BaseModel:
+    def from_json(filename: str | dict[str, Any]) -> BaseModel:
         """
         Load a custom (symbolic) model from a JSON file or dictionary.
 
@@ -2777,7 +2952,7 @@ class BaseModel:
         return Serialise.load_custom_model(filename)
 
     @staticmethod
-    def from_config(config: str | dict) -> BaseModel:
+    def from_config(config: str | dict[str, Any]) -> BaseModel:
         """
         Load a model from a config dict, raw model dict, or file path.
 
@@ -2798,6 +2973,7 @@ class BaseModel:
         :class:`pybamm.BaseModel` or subclass
             The reconstructed symbolic model.
         """
+        data: dict[str, Any]
         if isinstance(config, dict):
             data = config
         else:
@@ -2855,7 +3031,7 @@ class BaseModel:
         return Serialise.load_custom_model(data)
 
     @staticmethod
-    def apply_builtin_overrides(model: BaseModel, data: dict) -> None:
+    def apply_builtin_overrides(model: BaseModel, data: dict[str, Any]) -> None:
         """Apply variable and event overrides from a built-in config.
 
         This is the inverse of
@@ -2900,7 +3076,7 @@ class BaseModel:
             ]
 
 
-def load_model(filename, battery_model: BaseModel | None = None):
+def load_model(filename: str, battery_model: BaseModel | None = None) -> BaseModel:
     """
     Load in a saved model from a JSON file
 
@@ -2917,7 +3093,7 @@ def load_model(filename, battery_model: BaseModel | None = None):
 
 
 # helper functions for finding symbols
-def find_symbol_in_tree(tree, name):
+def find_symbol_in_tree(tree: pybamm.Symbol, name: str) -> pybamm.Symbol | None:
     if name == tree.name:
         return tree
     elif len(tree.children) > 0:
@@ -2927,14 +3103,16 @@ def find_symbol_in_tree(tree, name):
                 return child_return
 
 
-def find_symbol_in_dict(dic, name):
+def find_symbol_in_dict(
+    dic: Mapping[Any, pybamm.Symbol], name: str
+) -> pybamm.Symbol | None:
     for tree in dic.values():
         tree_return = find_symbol_in_tree(tree, name)
         if tree_return is not None:
             return tree_return
 
 
-def find_symbol_in_model(model, name):
+def find_symbol_in_model(model: BaseModel, name: str) -> pybamm.Symbol | None:
     dics = [model.rhs, model.algebraic, model.variables]
     for dic in dics:
         dic_return = find_symbol_in_dict(dic, name)
@@ -2942,36 +3120,48 @@ def find_symbol_in_model(model, name):
             return dic_return
 
 
-class EquationDict(dict):
-    def __init__(self, name, equations):
-        self.name = name
-        equations = self.check_and_convert_equations(equations)
-        super().__init__(equations)
+class EquationDict(dict[_KeyT, pybamm.Symbol]):
+    name: str
 
-    def __setitem__(self, key, value):
+    def __init__(
+        self, name: str, equations: MutableMapping[_KeyT, _EquationValue]
+    ) -> None:
+        self.name = name
+        super().__init__(self.check_and_convert_equations(equations))
+
+    def __setitem__(self, key: _KeyT, value: _EquationValue) -> None:
         """Call the update functionality when doing a setitem."""
         self.update({key: value})
 
-    def update(self, equations=(), /, **kwargs):
+    # dict.update's overloads cannot be narrowed to the raw equation input
+    def update(self, equations: Any = (), /, **kwargs: Any) -> None:
         if kwargs:
             raise TypeError(
                 "EquationDict.update does not accept keyword arguments because "
                 "equation keys must be pybamm.Symbol objects"
             )
-        equations = self.check_and_convert_equations(dict(equations))
-        super().update(equations)
+        super().update(self.check_and_convert_equations(dict(equations)))
 
-    def check_and_convert_equations(self, equations):
+    def check_and_convert_equations(
+        self, equations: MutableMapping[_KeyT, _EquationValue]
+    ) -> dict[_KeyT, pybamm.Symbol]:
         """
         Convert any scalar equations in dict to 'pybamm.Scalar'
         and check that domains are consistent
         """
+        converted: dict[_KeyT, pybamm.Symbol] = {}
         # Convert any numbers to a pybamm.Scalar
         for var, eqn in equations.items():
-            if isinstance(eqn, numbers.Number):
-                eqn = pybamm.Scalar(eqn)
-                equations[var] = eqn
-            if not (var.domain == eqn.domain or var.domain == [] or eqn.domain == []):
+            symbol: pybamm.Symbol = (
+                pybamm.Scalar(np.asarray(eqn).item())
+                if isinstance(eqn, numbers.Number)
+                else eqn
+            )
+            equations[var] = symbol
+            converted[var] = symbol
+            if not (
+                var.domain == symbol.domain or var.domain == [] or symbol.domain == []
+            ):
                 raise pybamm.DomainError(
                     f"variable and equation in '{self.name}' must have the same domain"
                 )
@@ -2981,7 +3171,7 @@ class EquationDict(dict):
         # skip this if the dictionary has no "name" attribute (which will be the case
         # after pickling)
         if hasattr(self, "name") and self.name == "initial_conditions":
-            for var, eqn in equations.items():
+            for var, eqn in converted.items():
                 if eqn.has_symbol_of_classes(pybamm.Variable):
                     unpacker = pybamm.SymbolUnpacker(pybamm.Variable)
                     variable_in_equation = next(iter(unpacker.unpack_symbol(eqn)))
@@ -2990,38 +3180,46 @@ class EquationDict(dict):
                         f"but '{variable_in_equation!r}' found in initial conditions for '{var}'"
                     )
 
-        return equations
+        return converted
 
 
-class BoundaryConditionsDict(dict):
-    def __init__(self, bcs):
-        bcs = self.check_and_convert_bcs(bcs)
-        super().__init__(bcs)
+class BoundaryConditionsDict(dict[pybamm.Symbol, BoundaryConditionsOf]):
+    def __init__(self, bcs: RawBoundaryConditions) -> None:
+        super().__init__(self.check_and_convert_bcs(bcs))
 
-    def __setitem__(self, key, value):
+    def __setitem__(self, key: pybamm.Symbol, value: BoundaryConditionsOf) -> None:
         """Call the update functionality when doing a setitem."""
         self.update({key: value})
 
-    def update(self, bcs=(), /, **kwargs):
-        bcs = self.check_and_convert_bcs(dict(bcs, **kwargs))
-        super().update(bcs)
+    # dict.update's overloads cannot be narrowed to the raw boundary-condition input
+    def update(self, bcs: Any = (), /, **kwargs: Any) -> None:
+        super().update(self.check_and_convert_bcs(dict(bcs, **kwargs)))
 
-    def check_and_convert_bcs(self, boundary_conditions):
+    def check_and_convert_bcs(
+        self, boundary_conditions: RawBoundaryConditions
+    ) -> BoundaryConditions:
         """Convert any scalar bcs in dict to 'pybamm.Scalar', and check types."""
-        # Convert any numbers to a pybamm.Scalar
+        # Convert any numbers to a pybamm.Scalar, updating the input as before
+        converted: BoundaryConditions = {}
         for var, bcs in boundary_conditions.items():
+            converted_bcs: BoundaryConditionsOf = {}
             for side, bc in bcs.items():
-                if isinstance(bc[0], numbers.Number):
-                    # typ is the type of the bc, e.g. "Dirichlet" or "Neumann"
-                    eqn, typ = bc
-                    boundary_conditions[var][side] = (pybamm.Scalar(eqn), typ)
+                eqn, typ = bc
+                symbol: pybamm.Symbol = (
+                    pybamm.Scalar(np.asarray(eqn).item())
+                    if isinstance(eqn, numbers.Number)
+                    else eqn
+                )
                 # Check types
-                if bc[1] not in [
+                if typ not in [
                     "Dirichlet",
                     "Neumann",
-                ] and not _is_flux_boundary_condition(bc[1]):
+                ] and not _is_flux_boundary_condition(typ):
                     raise pybamm.ModelError(
-                        f"boundary condition types must be Dirichlet, Neumann or ('Flux', pybamm.Symbol), not '{bc[1]}'"
+                        f"boundary condition types must be Dirichlet, Neumann or ('Flux', pybamm.Symbol), not '{typ}'"
                     )
+                bcs[side] = (symbol, typ)
+                converted_bcs[side] = (symbol, typ)
+            converted[var] = converted_bcs
 
-        return boundary_conditions
+        return converted

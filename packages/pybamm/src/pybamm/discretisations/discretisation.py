@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 import itertools
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import (
     Any,
     ClassVar,
@@ -1012,7 +1012,7 @@ class Discretisation:
     def _pre_process_variables(
         self,
         variables: dict[str, pybamm.Symbol],
-        initial_conditions: dict[pybamm.Variable, pybamm.Symbol],
+        initial_conditions: Mapping[pybamm.Symbol, pybamm.Symbol],
         comparable_variables: dict[str, pybamm.Symbol] | None = None,
     ) -> dict[str, pybamm.Symbol]:
         """
@@ -1058,7 +1058,7 @@ class Discretisation:
         return new_variables
 
     def process_dict(
-        self, var_eqn_dict: dict[_KeyT, pybamm.Symbol], ics: bool = False
+        self, var_eqn_dict: Mapping[_KeyT, pybamm.Symbol], ics: bool = False
     ) -> dict[_KeyT, pybamm.Symbol]:
         """Discretise a dictionary of {variable: equation}, broadcasting if necessary
         (can be model.rhs, model.algebraic, model.initial_conditions or
@@ -1831,6 +1831,11 @@ class Discretisation:
             # Initial conditions and bounds that depend on inputs are not known yet
             if eqn.has_symbol_of_classes(pybamm.InputParameter):
                 continue
+            if not isinstance(var, (pybamm.Variable, pybamm.ConcatenationVariable)):
+                raise pybamm.ModelError(
+                    "initial condition key must be a Variable or "
+                    f"ConcatenationVariable to check its bounds, not {type(var)}"
+                )
             lower = _evaluate_bound(var.bounds[0], -np.inf)
             upper = _evaluate_bound(var.bounds[1], np.inf)
             if not (np.all(lower <= ic_eval) and np.all(ic_eval <= upper)):

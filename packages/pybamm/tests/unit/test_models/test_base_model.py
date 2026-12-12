@@ -140,8 +140,9 @@ class TestBaseModel:
 
     def test_jac_set_get(self):
         model = pybamm.BaseModel()
-        model.jacobian = "test"
-        assert model.jacobian == "test"
+        jacobian = pybamm.Symbol("test")
+        model.jacobian = jacobian
+        assert model.jacobian is jacobian
 
     def test_read_parameters(self):
         # Read parameters from different parts of the model

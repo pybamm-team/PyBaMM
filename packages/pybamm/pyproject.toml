@@ -269,10 +269,6 @@ unsupported-operation = "ignore"
 redefinition = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "src/pybamm/models/base_model.py"
-errors = { missing-attribute = "ignore" }
-
-[[tool.pyrefly.sub-config]]
 matches = "src/pybamm/models/full_battery_models/base_battery_model.py"
 errors = { missing-attribute = "ignore" }
 
@@ -435,6 +431,36 @@ possibly-uninitialized-attribute = "error"
 
 [[tool.pyrefly.sub-config]]
 matches = "src/pybamm/discretisations/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/models/base_model.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/models/event.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/models/symbol_processor.py"
 preset = "strict"
 
 [tool.pyrefly.sub-config.errors]

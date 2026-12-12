@@ -9,14 +9,19 @@ import numbers
 import re
 import warnings
 import zlib
+from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 import pybamm
 from pybamm.expression_tree.tracing import tracing
+
+if TYPE_CHECKING:
+    from pybamm.type_definitions import DomainGeometry
 
 # geometry, spatial-method, var_pts and submesh-type files
 SUPPORTED_SCHEMA_VERSION = "1.1"
@@ -746,7 +751,7 @@ class Serialise:
         return value
 
     @staticmethod
-    def serialise_custom_geometry(geometry: pybamm.Geometry) -> dict:
+    def serialise_custom_geometry(geometry: Mapping[str, DomainGeometry]) -> dict:
         """
         Converts a custom PyBaMM geometry to a JSON-serialisable dictionary.
 

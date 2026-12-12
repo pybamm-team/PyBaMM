@@ -21,7 +21,7 @@ import pybamm
 
 if TYPE_CHECKING:
     # TypeIs is in typing from Python 3.13; annotations here are never evaluated
-    from typing import TypeIs
+    from typing import TypeGuard, TypeIs
 
     from pybamm.type_definitions import Numeric, SparseMatrix
 
@@ -604,7 +604,9 @@ def import_optional_dependency(module_name: str, attribute: str | None = None) -
         raise ModuleNotFoundError(err_msg) from error
 
 
-def _is_flux_boundary_condition(bc_type: object) -> bool:
+def _is_flux_boundary_condition(
+    bc_type: object,
+) -> TypeGuard[tuple[str, pybamm.Symbol]]:
     """
     Check if a boundary condition is a flux boundary condition.
     Returns True if bc_type is a tuple of the form ("Flux", pybamm.Symbol), False otherwise.

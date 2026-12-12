@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Self
+from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
+
+import pybamm
 
 
 class EventType(Enum):
@@ -47,13 +49,18 @@ class Event:
 
     """
 
-    def __init__(self, name, expression, event_type=EventType.TERMINATION):
+    def __init__(
+        self,
+        name: str,
+        expression: pybamm.Symbol,
+        event_type: EventType = EventType.TERMINATION,
+    ) -> None:
         self._name = name
         self._expression = expression
         self._event_type = event_type
 
     @classmethod
-    def _from_json(cls, snippet: dict) -> Self:
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Reconstruct an Event. Canonical files carry ``expression`` in
         ``children[0]``; legacy discretised files carried it as a sibling field."""
         children = snippet.get("children")
@@ -69,29 +76,29 @@ class Event:
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> pybamm.type_definitions.ChildValue:
         """
         Acts as a drop-in replacement for :func:`pybamm.Symbol.evaluate`
         """
         return self._expression.evaluate(t, y, y_dot, inputs)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self._name
 
     @property
-    def name(self):
+    def name(self) -> str:
         return self._name
 
     @property
-    def expression(self):
+    def expression(self) -> pybamm.Symbol:
         return self._expression
 
     @property
-    def event_type(self):
+    def event_type(self) -> EventType:
         return self._event_type
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """Serialise an Event into the kernel wire shape.
 
         ``expression`` is a Symbol, so it travels through ``children`` (the kernel
