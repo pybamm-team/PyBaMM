@@ -1783,7 +1783,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 "Number of secondary points in subdomains do not match"
             )
 
-        if isinstance(left_mesh, UnstructuredSubMesh):
+        if isinstance(left_mesh, UnstructuredSubMesh) and isinstance(
+            right_mesh, UnstructuredSubMesh
+        ):
             return self._internal_neumann_unstructured(
                 left_symbol_disc,
                 right_symbol_disc,
@@ -1793,13 +1795,21 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 left_bcs or {},
                 right_bcs or {},
             )
-        else:
+        elif isinstance(left_mesh, pybamm.SubMesh1D) and isinstance(
+            right_mesh, pybamm.SubMesh1D
+        ):
             return self._internal_neumann_structured(
                 left_symbol_disc,
                 right_symbol_disc,
                 left_mesh,
                 right_mesh,
                 repeats,
+            )
+        else:
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs two UnstructuredSubMeshes or two "
+                "SubMesh1Ds for an internal Neumann condition, but found a "
+                f"{type(left_mesh).__name__} and a {type(right_mesh).__name__}"
             )
 
     def _internal_neumann_unstructured(

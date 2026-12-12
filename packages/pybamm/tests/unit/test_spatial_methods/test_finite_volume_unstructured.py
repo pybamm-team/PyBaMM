@@ -120,6 +120,40 @@ class TestSubmeshKind:
         ):
             method.spatial_variable(symbol)
 
+    def test_internal_neumann_condition_mixed_mesh_kinds(self):
+        structured = pybamm.SubMesh1D(np.array([0.0, 0.5]), "cartesian")
+        unstructured = _make_2d_mesh(2, 2, x_range=(0.5, 1.0))
+        method = FiniteVolumeUnstructured()
+        structured_values = pybamm.Vector(np.zeros(structured.npts), domain="left")
+        unstructured_values = pybamm.Vector(np.zeros(unstructured.npts), domain="right")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"found a SubMesh1D and a UnstructuredSubMesh",
+        ):
+            method.internal_neumann_condition(
+                structured_values,
+                unstructured_values,
+                structured,
+                unstructured,
+            )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"found a UnstructuredSubMesh and a SubMesh1D",
+        ):
+            method.internal_neumann_condition(
+                unstructured_values,
+                structured_values,
+                unstructured,
+                structured,
+            )
+        # A point has nodes, but no interface spacing to take a gradient across
+        point = pybamm.SubMesh0D({"x": {"position": 0.5}})
+        point_values = pybamm.Vector(np.zeros(1), domain="left")
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"found a SubMesh0D and a SubMesh0D"
+        ):
+            method.internal_neumann_condition(point_values, point_values, point, point)
+
 
 # ======================================================================
 # Tests: TPFA Laplacian
