@@ -923,6 +923,28 @@ class TestSubMesh:
         assert "npts" not in vars(loaded)
         np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
 
+    def test_dimension_not_set(self):
+        class NoDimension(pybamm.SubMesh):
+            pass
+
+        with pytest.raises(
+            pybamm.NotSetUpError, match=r"NoDimension has not set dimension"
+        ):
+            NoDimension().dimension
+
+    def test_old_pickle_keeps_dimension(self):
+        # Pickles from before dimension was a property hold it under its own name
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        state = {
+            key: value
+            for key, value in vars(submesh).items()
+            if key not in ("_npts", "_dimension")
+        }
+        data = pickle_with_state(pybamm.SubMesh1D, {**state, "npts": 4, "dimension": 1})
+        loaded = pickle.loads(data)
+        assert loaded.dimension == 1
+        assert "dimension" not in vars(loaded)
+
 
 class TestMeshGenerator:
     def test_init_name(self):

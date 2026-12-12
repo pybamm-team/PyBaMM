@@ -799,8 +799,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
-    # Set by each subclass, through npts
+    # Set by each subclass, through npts and dimension
     _npts: int | None = None
+    _dimension: int | None = None
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
@@ -828,11 +829,30 @@ class SubMesh:
     def npts(self, value: int) -> None:
         self._npts = value
 
+    @property
+    def dimension(self) -> int:
+        """
+        The number of spatial dimensions.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the subclass has not set it.
+        """
+        if self._dimension is None:
+            raise pybamm.NotSetUpError(f"{type(self).__name__} has not set dimension")
+        return self._dimension
+
+    @dimension.setter
+    def dimension(self, value: int) -> None:
+        self._dimension = value
+
     def __setstate__(self, state: dict[str, Any]) -> None:
-        # Submeshes pickled before npts was a property hold it under its own name
-        if "npts" in state:
-            state = dict(state)
-            state["_npts"] = state.pop("npts")
+        # Submeshes pickled before these were properties hold them under their own names
+        state = dict(state)
+        for name in ("npts", "dimension"):
+            if name in state:
+                state[f"_{name}"] = state.pop(name)
         vars(self).update(state)
 
     @property

@@ -47,6 +47,7 @@ class ScikitSubMesh2D(SubMesh):
         for var in self.nodes:
             self.nodes[var] = (self.edges[var][1:] + self.edges[var][:-1]) / 2
         self.npts = len(self.edges["y"]) * len(self.edges["z"])
+        self.dimension = 2
         self.coord_sys = coord_sys
 
         # save tabs for serialisation

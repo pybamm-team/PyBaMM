@@ -61,6 +61,21 @@ class TestScikitFiniteElement2DSubMesh:
             else:
                 assert len(mesh[domain].edges) == len(mesh[domain].nodes) + 1
 
+    def test_dimension(self, param):
+        geometry = pybamm.battery_geometry(
+            include_particles=False, options={"dimensionality": 2}
+        )
+        param.process_geometry(geometry)
+        submesh_types = {
+            "negative electrode": pybamm.Uniform1DSubMesh,
+            "separator": pybamm.Uniform1DSubMesh,
+            "positive electrode": pybamm.Uniform1DSubMesh,
+            "current collector": pybamm.MeshGenerator(pybamm.ScikitUniform2DSubMesh),
+        }
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "y": 4, "z": 5}
+        mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
+        assert mesh["current collector"].dimension == 2
+
     def test_init_failure(self):
         submesh_types = {
             "negative electrode": pybamm.Uniform1DSubMesh,
