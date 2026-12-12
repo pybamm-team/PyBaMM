@@ -5,8 +5,19 @@ import pytest
 
 import pybamm
 
+# The scikit-fem classes are deprecated; these tests exercise them on purpose
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:(Scikit|UserSupplied)\\w+ is deprecated:DeprecationWarning"
+)
+
 
 class TestScikitFemGenerator3D:
+    def test_deprecated(self):
+        with pytest.warns(
+            DeprecationWarning, match=r"ScikitFemGenerator3D is deprecated"
+        ):
+            pybamm.ScikitFemGenerator3D("pouch", h=0.5)
+
     def test_pouch_mesh_creation(self):
         try:
             from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D
@@ -89,6 +100,21 @@ class TestScikitFemGenerator3D:
 
 
 class TestScikitFemSubMesh3D:
+    def test_deprecated(self):
+        geometry = {
+            "domain": {
+                pybamm.standard_spatial_vars.x: {"min": 0, "max": 1},
+                pybamm.standard_spatial_vars.y: {"min": 0, "max": 1},
+                pybamm.standard_spatial_vars.z: {"min": 0, "max": 1},
+            }
+        }
+        mesh_gen = pybamm.ScikitFemGenerator3D("pouch", h=0.5)
+        var_pts = dict.fromkeys(geometry["domain"])
+        with pytest.warns(
+            DeprecationWarning, match=r"ScikitFemSubMesh3D is deprecated"
+        ):
+            pybamm.Mesh(geometry, {"domain": mesh_gen}, var_pts)
+
     def test_submesh_properties(self):
         try:
             from pybamm.meshes.scikit_fem_submeshes_3d import (
@@ -202,6 +228,12 @@ requires_mesh_assets = pytest.mark.skipif(
 
 
 class TestUserSuppliedMesh:
+    def test_deprecated(self):
+        with pytest.warns(
+            DeprecationWarning, match=r"UserSuppliedSubmesh3D is deprecated"
+        ):
+            pybamm.UserSuppliedSubmesh3D(VALID_MESH_FILE, {}, {})
+
     def test_load_mesh_from_file_success(self):
         boundary_map = {"z_min": 1, "z_max": 2}
         domain_map = {"current collector": 5}

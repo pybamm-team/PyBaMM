@@ -7,8 +7,19 @@ from tests import (
     get_unit_3d_mesh_for_testing,
 )
 
+# The scikit-fem classes are deprecated; these tests exercise them on purpose
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:(Scikit|UserSupplied)\\w+ is deprecated:DeprecationWarning"
+)
+
 
 class TestScikitFiniteElement3D:
+    def test_deprecated(self):
+        with pytest.warns(
+            DeprecationWarning, match=r"ScikitFiniteElement3D is deprecated"
+        ):
+            pybamm.ScikitFiniteElement3D()
+
     def test_not_implemented(self):
         mesh = get_3d_mesh_for_testing(include_particles=False)
         spatial_method = pybamm.ScikitFiniteElement3D()

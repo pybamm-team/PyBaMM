@@ -27,6 +27,43 @@ def param():
     )
 
 
+# The scikit-fem classes are deprecated; these tests exercise them on purpose
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:(Scikit|UserSupplied)\\w+ is deprecated:DeprecationWarning"
+)
+
+
+class TestScikitSubMesh2DDeprecation:
+    @pytest.mark.parametrize(
+        "submesh_type,submesh_params",
+        [
+            (pybamm.ScikitUniform2DSubMesh, None),
+            (pybamm.ScikitExponential2DSubMesh, None),
+            (pybamm.ScikitChebyshev2DSubMesh, None),
+            (
+                pybamm.UserSupplied2DSubMesh,
+                {"y_edges": np.linspace(0, 0.4, 3), "z_edges": np.linspace(0, 0.5, 3)},
+            ),
+        ],
+    )
+    def test_deprecated(self, param, submesh_type, submesh_params):
+        geometry = pybamm.battery_geometry(
+            include_particles=False, options={"dimensionality": 2}
+        )
+        param.process_geometry(geometry)
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "y": 3, "z": 3}
+        submesh_types = {
+            "negative electrode": pybamm.Uniform1DSubMesh,
+            "separator": pybamm.Uniform1DSubMesh,
+            "positive electrode": pybamm.Uniform1DSubMesh,
+            "current collector": pybamm.MeshGenerator(submesh_type, submesh_params),
+        }
+        with pytest.warns(
+            DeprecationWarning, match=rf"{submesh_type.__name__} is deprecated"
+        ):
+            pybamm.Mesh(geometry, submesh_types, var_pts)
+
+
 class TestScikitFiniteElement2DSubMesh:
     def test_mesh_creation(self, param):
         geometry = pybamm.battery_geometry(
