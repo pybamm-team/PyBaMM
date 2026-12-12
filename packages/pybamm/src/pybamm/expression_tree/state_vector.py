@@ -85,6 +85,11 @@ class StateVectorBase(pybamm.Symbol):
         for y_slice in y_slices:
             if not isinstance(y_slice, slice):
                 raise TypeError("all y_slices must be slice objects")
+        # A slice without a start begins at the first state
+        y_slices = tuple(
+            slice(0, y_slice.stop, y_slice.step) if y_slice.start is None else y_slice
+            for y_slice in y_slices
+        )
         if evaluation_array is not None:
             warnings.warn(
                 "The 'evaluation_array' argument of StateVector is deprecated and "
@@ -93,10 +98,7 @@ class StateVectorBase(pybamm.Symbol):
                 stacklevel=pybamm.util.user_stacklevel(),
             )
         if name is None:
-            if y_slices[0].start is None:
-                name = base_name + f"[0:{y_slice.stop:d}"
-            else:
-                name = base_name + f"[{y_slices[0].start:d}:{y_slices[0].stop:d}"
+            name = base_name + f"[{y_slices[0].start:d}:{y_slices[0].stop:d}"
             if len(y_slices) > 1:
                 name += f",{y_slices[1].start:d}:{y_slices[1].stop:d}"
                 if len(y_slices) > 2:
