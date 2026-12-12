@@ -336,6 +336,12 @@ class Sign(UnaryOperator):
         else:
             return Sign(child)
 
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        import sympy
+
+        return sympy.sign(child)
+
 
 class Floor(UnaryOperator):
     """

@@ -753,6 +753,9 @@ class TestUnaryOperators:
         # Test AbsoluteValue
         assert pybamm.AbsoluteValue(-value).to_equation() == value
 
+        # Test Sign
+        assert pybamm.Sign(a).to_equation() == sympy.sign(sympy.Symbol("a"))
+
         # Test Gradient
         assert pybamm.Gradient(a).to_equation() == sympy_Gradient("a")
 
