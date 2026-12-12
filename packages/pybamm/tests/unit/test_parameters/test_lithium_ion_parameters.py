@@ -7,6 +7,7 @@ import pytest
 
 import pybamm
 from pybamm.parameters.lithium_ion_parameters import (
+    ParticleLithiumIonParameters,
     U_asymptote_approaching_zero,
     U_asymptotes,
 )
@@ -275,3 +276,8 @@ class TestUAsymptotes:
         val_very_neg = U_asymptote_approaching_zero(-10.0).evaluate()
         assert np.isfinite(val_very_neg)
         assert val_very_neg > val_neg  # More negative sto = larger barrier
+
+    def test_unknown_particle_phase_raises(self):
+        param = pybamm.LithiumIonParameters()
+        with pytest.raises(pybamm.OptionError, match="Unknown particle phase"):
+            ParticleLithiumIonParameters("ternary", param.n)

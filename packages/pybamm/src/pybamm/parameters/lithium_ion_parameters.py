@@ -404,6 +404,8 @@ class ParticleLithiumIonParameters(BaseParameters):
             self.geo = domain_param.geo.prim
         elif self.phase == "secondary":
             self.geo = domain_param.geo.sec
+        else:
+            raise pybamm.OptionError(f"Unknown particle phase '{phase}'")
         self.options = getattr(self.main_param.options, self.domain)
 
         main = self.main_param

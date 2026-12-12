@@ -4,6 +4,7 @@
 import pytest
 
 import pybamm
+from pybamm.parameters.lead_acid_parameters import PhaseLeadAcidParameters
 from tests import get_discretisation_for_testing
 
 
@@ -116,3 +117,8 @@ class TestStandardParametersLeadAcid:
         assert param_eval["U_n_1"] < param_eval["U_n_0.5"]
         assert param_eval["U_p_1"] > param_eval["U_p_0.5"]
         assert param_eval["j0_Ox_1"] > param_eval["j0_Ox_0.5"]
+
+    def test_unknown_phase_raises(self):
+        param = pybamm.LeadAcidParameters()
+        with pytest.raises(pybamm.OptionError, match="Unknown phase"):
+            PhaseLeadAcidParameters("secondary", param.n)

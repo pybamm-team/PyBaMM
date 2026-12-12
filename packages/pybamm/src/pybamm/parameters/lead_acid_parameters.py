@@ -231,6 +231,8 @@ class LeadAcidParameters(BaseParameters):
 
 class PhaseLeadAcidParameters(BaseParameters):
     def __init__(self, phase: str, domain_param: ElectrodeLeadAcidParameters) -> None:
+        if phase != "primary":
+            raise pybamm.OptionError(f"Unknown phase '{phase}'")
         self.phase = phase
 
         self.domain_param = domain_param
