@@ -116,6 +116,13 @@ class TestThevenin:
         ):
             pybamm.equivalent_circuit.Thevenin(options=options)
 
+    @pytest.mark.parametrize("mode", ["explicit power", "explicit resistance"])
+    def test_explicit_operating_modes_not_supported(self, mode):
+        with pytest.raises(
+            pybamm.OptionError, match=r"Option 'operating mode' must be one of"
+        ):
+            pybamm.equivalent_circuit.Thevenin(options={"operating mode": mode})
+
     def test_not_a_valid_option(self):
         options = {"operating mode": "not a valid option"}
         with pytest.raises(
