@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 
 mod arrays;
 mod compiled_function;
+mod dag_view;
 mod errors;
 mod evaluator_capsule;
 mod expr;
@@ -30,6 +31,8 @@ mod solver;
 mod _core {
     #[pymodule_export]
     use crate::compiled_function::CompiledFunction;
+    #[pymodule_export]
+    use crate::dag_view::DagView;
     #[pymodule_export]
     use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
     #[pymodule_export]

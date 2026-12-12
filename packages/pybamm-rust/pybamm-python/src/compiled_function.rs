@@ -3,7 +3,6 @@
 // PyO3 bindings require specific argument types that clippy flags incorrectly
 #![allow(clippy::needless_pass_by_value)]
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use numpy::{PyArray1, PyArray2};
@@ -11,28 +10,16 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyMapping, PySlice, PyTuple};
 
-use pybamm_core::{
-    Arena, BatchEvalError, CompiledExpr, Dag, DagRef, DiffTarget, JacobianData, NodeId,
-    ReadExtents, TangentInputs, dce, infer_sizes, simplify_pipeline, tangent_wrt_params,
-    tangent_wrt_states,
-};
+use pybamm_core::trajectory::{HermiteKnots, Jvp, Points, TrajectoryScratch, TrajectoryTape};
+use pybamm_core::{CompiledExpr, JacobianData, NodeId, ValidatedRoots, Wrt};
 
 use crate::arrays::{RealMatrix, RealOutput, RealVector, column_major};
 use crate::errors::{BindingResult, InvalidInputError};
-use crate::expr::ExprGraph;
+use crate::expr::{ExprGraph, GraphState};
 use crate::function_metadata::FunctionMetadata;
 use crate::jacobian::CompiledJacobian;
 use crate::release;
 use crate::scratch_pool::ScratchPool;
-
-/// Target working-set size (~1 MiB) for a lane-batched trajectory tile.
-const TARGET_BYTES: usize = 1 << 20;
-
-/// Memoised tangent tape plus its scratch pool (one per seed class).
-struct TangentEntry {
-    expr: CompiledExpr,
-    pool: ScratchPool<Box<[f64]>>,
-}
 
 /// The `_rebuild` argument tuple, in its parameter order.
 type RebuildArgs = (
@@ -90,6 +77,38 @@ impl OutputLayout {
     }
 }
 
+/// What a caller asks of a compile, beyond the graph and its roots.
+#[derive(Debug)]
+pub struct CompileRequest {
+    /// The function's name, for errors and introspection.
+    pub(crate) name: Option<String>,
+    /// States the function takes, at least as many as it reads; that many for `None`.
+    pub(crate) n_states: Option<usize>,
+    /// Inputs it takes, those registered below this index; every one the graph holds for
+    /// `None`.
+    pub(crate) vp_len: Option<usize>,
+}
+
+impl CompileRequest {
+    /// What a function compiled from `source`'s one root takes and returns, refusing one that
+    /// reads more states than [`Self::n_states`] or an input [`Self::vp_len`] drops.
+    fn metadata(
+        self,
+        graph: &GraphState,
+        source: &ValidatedRoots,
+    ) -> BindingResult<FunctionMetadata> {
+        let (reads, output_len) = (source.reads(0), source.output_len(0));
+        let n_states = resolve_n_states(reads.n_states(), self.n_states, self.name.as_deref())?;
+        Ok(FunctionMetadata {
+            params: graph.registry_at(self.vp_len, &reads)?,
+            n_states,
+            uses_y_dot: reads.y_dot.is_some(),
+            output_len,
+            name: self.name,
+        })
+    }
+}
+
 /// One expression compiled into one tape: `f(t, y, p)`, plus `y_dot` when read.
 ///
 /// `p` is a name-keyed mapping or an already-packed array; derivatives are memoised.
@@ -104,8 +123,10 @@ pub struct CompiledFunction {
     /// Row layout when compiled from named outputs.
     layout: Option<OutputLayout>,
     /// Derivatives, each built once on first use, however many threads ask for it at once.
-    tangent_y: PyOnceLock<TangentEntry>,
-    tangent_p: PyOnceLock<TangentEntry>,
+    tangent_y: PyOnceLock<CompiledExpr>,
+    tangent_p: PyOnceLock<CompiledExpr>,
+    /// Working space for the JVPs, which evaluate one point at a time.
+    jvp_pool: ScratchPool<TrajectoryScratch>,
     jac_y: PyOnceLock<Py<CompiledJacobian>>,
     jac_p: PyOnceLock<Py<CompiledJacobian>>,
 }
@@ -119,35 +140,32 @@ impl std::fmt::Debug for CompiledFunction {
 }
 
 impl CompiledFunction {
-    /// Compile `root` of `graph`, checking it reads no more states than `n_states_override`.
-    ///
-    /// The function takes the inputs registered below `vp_len` indices, or every input the
-    /// graph holds for `None`.
+    /// Compile `root` of `graph`, refusing a graph the core cannot lower or one `request`
+    /// refuses.
     pub(crate) fn build(
         py: Python<'_>,
         graph: Py<ExprGraph>,
         root: NodeId,
-        name: Option<String>,
-        n_states_override: Option<usize>,
-        vp_len: Option<usize>,
-    ) -> PyResult<Self> {
+        request: CompileRequest,
+    ) -> BindingResult<Self> {
         let g = graph.get().read(py)?;
-        // Scan before simplifying, which can shrink the reachable state extent.
-        let reads = ReadExtents::scan(g.arena(), root);
-        let n_states = resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
-        let params = g.registry_at(vp_len, &reads)?;
         // A reachable copy, so simplifying leaves the retained graph untouched.
-        let dag = dce(DagRef::new(g.arena(), root));
+        let source = ValidatedRoots::new(g.arena(), &[root])?;
+        let metadata = request.metadata(&g, &source)?;
         drop(g);
-        let expr = py.detach(|| CompiledExpr::new(simplify_pipeline(dag).as_ref()));
-        let metadata = FunctionMetadata {
-            params,
-            n_states,
-            uses_y_dot: reads.y_dot.is_some(),
-            output_len: expr.output_len(),
-            name,
-        };
-        Ok(Self {
+        Ok(Self::compile_validated(py, graph, root, source, metadata))
+    }
+
+    /// Compile `source`, the validated copy of `root`.
+    fn compile_validated(
+        py: Python<'_>,
+        graph: Py<ExprGraph>,
+        root: NodeId,
+        source: ValidatedRoots,
+        metadata: FunctionMetadata,
+    ) -> Self {
+        let expr = py.detach(|| source.simplify().root(0).primal());
+        Self {
             expr: Arc::new(expr),
             metadata,
             pool: ScratchPool::default(),
@@ -156,9 +174,10 @@ impl CompiledFunction {
             layout: None,
             tangent_y: PyOnceLock::new(),
             tangent_p: PyOnceLock::new(),
+            jvp_pool: ScratchPool::default(),
             jac_y: PyOnceLock::new(),
             jac_p: PyOnceLock::new(),
-        })
+        }
     }
 
     /// Compile named outputs into one tape via a `Concat`, so shared subexpressions run once.
@@ -167,43 +186,35 @@ impl CompiledFunction {
         graph: Py<ExprGraph>,
         names: Vec<String>,
         ids: Vec<NodeId>,
-        name: Option<String>,
-        n_states_override: Option<usize>,
-    ) -> PyResult<Self> {
-        let (root, lens) = {
+        request: CompileRequest,
+    ) -> BindingResult<Self> {
+        let (root, source, metadata, layout) = {
             let mut g = graph.get().write(py)?;
-            // Checked before the concat exists, so a refused call leaves the graph as it was.
-            let reads = ReadExtents::scan_all(g.arena(), ids.iter().copied());
-            resolve_n_states(reads.n_states(), n_states_override, name.as_deref())?;
+            let outputs = ValidatedRoots::new(g.arena(), &ids)?;
+            let lens = (0..ids.len())
+                .map(|index| outputs.output_len(index))
+                .collect();
+            // Joined in the copy and checked first, so a refused call leaves the graph as it was.
+            let source = outputs.concatenated()?;
+            let metadata = request.metadata(&g, &source)?;
+            let layout = OutputLayout::new(names, lens, metadata.output_len)?;
             // Kept in the graph, which `_rebuild` and the derivatives compile from.
-            let root = g.concat_of(&ids);
-            // The concat tape only reports the total length; one size pass covers every output.
-            let sizes = infer_sizes(g.arena(), &g.arena().topological_order(root));
-            drop(g);
-            (root, ids.iter().map(|id| sizes[id.index()]).collect())
+            (g.concat_of(&ids), source, metadata, layout)
         };
-        let mut this = Self::build(py, graph, root, name, n_states_override, None)?;
-        this.layout = Some(OutputLayout::new(names, lens, this.metadata.output_len)?);
+        let mut this = Self::compile_validated(py, graph, root, source, metadata);
+        this.layout = Some(layout);
         Ok(this)
     }
 
-    /// A view sharing an already compiled `expr`, described by `metadata`, whose state extent
-    /// must fit in `metadata.n_states`.
+    /// A view sharing `expr`, which a model compiled from `root` over `metadata.n_states`
+    /// states once it refused a root reading past them.
     pub(crate) fn from_shared(
-        py: Python<'_>,
         expr: Arc<CompiledExpr>,
         graph: Py<ExprGraph>,
         root: NodeId,
         metadata: FunctionMetadata,
-    ) -> PyResult<Self> {
-        let reads = ReadExtents::scan(graph.get().read(py)?.arena(), root);
-        // Bundle views carry the full system width, which must cover what the root reads.
-        resolve_n_states(
-            reads.n_states(),
-            Some(metadata.n_states),
-            metadata.name.as_deref(),
-        )?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             expr,
             metadata,
             pool: ScratchPool::default(),
@@ -212,9 +223,10 @@ impl CompiledFunction {
             layout: None,
             tangent_y: PyOnceLock::new(),
             tangent_p: PyOnceLock::new(),
+            jvp_pool: ScratchPool::default(),
             jac_y: PyOnceLock::new(),
             jac_p: PyOnceLock::new(),
-        })
+        }
     }
 
     /// Evaluate at one point into `out`, after checking every argument's length.
@@ -252,45 +264,53 @@ impl CompiledFunction {
         Ok(())
     }
 
-    /// The tangent tape and scratch pool for `wrt`, derived on first use.
-    fn tangent_entry(&self, py: Python<'_>, wrt: DiffTarget) -> PyResult<&TangentEntry> {
+    /// The tangent tape for `wrt`, derived on first use.
+    fn tangent_tape(&self, py: Python<'_>, wrt: Wrt) -> PyResult<&CompiledExpr> {
         let cell = match wrt {
-            DiffTarget::States => &self.tangent_y,
-            DiffTarget::Params => &self.tangent_p,
+            Wrt::States => &self.tangent_y,
+            Wrt::Params => &self.tangent_p,
         };
         cell.get_or_try_init(py, || {
             let source = self.source(py)?;
-            let rewrite: fn(&mut Arena, NodeId) -> NodeId = match wrt {
-                DiffTarget::States => tangent_wrt_states,
-                DiffTarget::Params => tangent_wrt_params,
-            };
-            let expr = py.detach(|| {
-                let mut tangent = simplify_pipeline(source);
-                tangent.rewrite_in_place(rewrite);
-                CompiledExpr::new(simplify_pipeline(tangent).as_ref())
-            });
-            Ok(TangentEntry {
-                expr,
-                pool: ScratchPool::default(),
-            })
+            Ok(py.detach(|| source.simplify().root(0).tangent_tape(wrt)))
         })
     }
 
-    /// A reachable copy of the retained root, for a derivative to simplify then differentiate.
+    /// The JVP along the states, plus along `vp` over the inputs when given, with the elements
+    /// its tapes process at one point; derives the tangent tapes it needs.
+    fn jvp_of<'a>(&'a self, py: Python<'_>, vp: Option<&'a [f64]>) -> PyResult<(Jvp<'a>, usize)> {
+        let along_y = self.tangent_tape(py, Wrt::States)?;
+        let along_p = vp
+            .map(|vp| self.tangent_tape(py, Wrt::Params).map(|tape| (tape, vp)))
+            .transpose()?;
+        let estimated_element_count = along_y
+            .ir()
+            .estimated_element_count()
+            .saturating_add(along_p.map_or(0, |(tape, _)| tape.ir().estimated_element_count()));
+        Ok((Jvp::new(along_y, along_p), estimated_element_count))
+    }
+
+    /// The primal tape, walking several points at once.
+    fn trajectory_tape(&self) -> PyResult<TrajectoryTape<'_>> {
+        TrajectoryTape::new(&self.expr).map_err(|err| InvalidInputError::new_err(err.to_string()))
+    }
+
+    /// A validated, reachable copy of the retained root, for a derivative to simplify then
+    /// differentiate.
     ///
     /// Re-simplifying it, as the primal tape was, keeps each derivative in step with the
     /// primal. That repeats work once per derivative, rather than holding the simplified
     /// graph for the function's lifetime.
-    fn source(&self, py: Python<'_>) -> PyResult<Dag> {
+    fn source(&self, py: Python<'_>) -> BindingResult<ValidatedRoots> {
         let g = self.graph.get().read(py)?;
-        Ok(dce(DagRef::new(g.arena(), self.root)))
+        Ok(ValidatedRoots::new(g.arena(), &[self.root])?)
     }
 
-    /// `wrt` as a differentiation target: `"y"` or `"p"`.
-    fn diff_target(&self, wrt: &str) -> PyResult<DiffTarget> {
+    /// `wrt` as what a derivative is taken with respect to: `"y"` or `"p"`.
+    fn parse_wrt(&self, wrt: &str) -> PyResult<Wrt> {
         match wrt {
-            "y" => Ok(DiffTarget::States),
-            "p" => Ok(DiffTarget::Params),
+            "y" => Ok(Wrt::States),
+            "p" => Ok(Wrt::Params),
             other => Err(InvalidInputError::new_err(format!(
                 "{}: wrt must be 'y' or 'p', got {other:?}",
                 self.metadata.display_name()
@@ -490,42 +510,12 @@ impl CompiledFunction {
             self.metadata.check_vp(vp.len())?;
         }
 
-        let ty = self.tangent_entry(py, DiffTarget::States)?;
-        let tp = vp
-            .map(|_| self.tangent_entry(py, DiffTarget::Params))
-            .transpose()?;
-        let estimated_element_count = ty
-            .expr
-            .ir()
-            .estimated_element_count()
-            .saturating_add(tp.map_or(0, |tp| tp.expr.ir().estimated_element_count()));
-        let out = release::detach_if_long(py, estimated_element_count, || {
-            let mut scratch = ty.pool.acquire_buffer(ty.expr.scratch_len());
-            let tangent = TangentInputs {
-                dy: Some(&*vy),
-                dp: None,
-            };
-            let mut out: Vec<f64> = ty
-                .expr
-                .eval_with_tangent(&mut scratch, t, &y, &[], &packed, &tangent)
-                .to_vec();
-            ty.pool.release(scratch);
-
-            if let (Some(tp), Some(vp)) = (tp, vp) {
-                let mut scratch_p = tp.pool.acquire_buffer(tp.expr.scratch_len());
-                let tangent_p = TangentInputs {
-                    dy: None,
-                    dp: Some(vp),
-                };
-                let contrib =
-                    tp.expr
-                        .eval_with_tangent(&mut scratch_p, t, &y, &[], &packed, &tangent_p);
-                for (o, c) in out.iter_mut().zip(contrib) {
-                    *o += *c;
-                }
-                tp.pool.release(scratch_p);
-            }
-            out
+        let (jvp, estimated_element_count) = self.jvp_of(py, vp)?;
+        let mut out = vec![0.0; self.metadata.output_len];
+        release::detach_if_long(py, estimated_element_count, || {
+            let mut scratch = self.jvp_pool.acquire(TrajectoryScratch::default);
+            jvp.at(&mut scratch, t, &y, &packed, &vy, &mut out);
+            self.jvp_pool.release(scratch);
         });
         Ok(PyArray1::from_vec(py, out))
     }
@@ -534,27 +524,22 @@ impl CompiledFunction {
     #[pyo3(signature = (wrt = "y"))]
     fn jacobian(&self, py: Python<'_>, wrt: &str) -> PyResult<Py<CompiledJacobian>> {
         self.metadata.reject_y_dot("jacobian")?;
-        let wrt = self.diff_target(wrt)?;
+        let wrt = self.parse_wrt(wrt)?;
         let cell = match wrt {
-            DiffTarget::States => &self.jac_y,
-            DiffTarget::Params => &self.jac_p,
+            Wrt::States => &self.jac_y,
+            Wrt::Params => &self.jac_p,
         };
         cell.get_or_try_init(py, || {
             let source = self.source(py)?;
-            let n_rows = self.metadata.output_len;
             let data = py.detach(|| {
-                let simplified = simplify_pipeline(source);
+                let roots = source.simplify();
                 match wrt {
-                    DiffTarget::States => JacobianData::new_wrt_states(
-                        simplified.as_ref(),
-                        n_rows,
-                        self.metadata.n_states,
-                    ),
-                    DiffTarget::Params => JacobianData::new_wrt_params(
-                        simplified.as_ref(),
-                        n_rows,
-                        self.metadata.vp_len(),
-                    ),
+                    Wrt::States => {
+                        JacobianData::new_wrt_states(roots.root(0), self.metadata.n_states)
+                    },
+                    Wrt::Params => {
+                        JacobianData::new_wrt_params(roots.root(0), self.metadata.vp_len())
+                    },
                 }
             });
             Py::new(
@@ -580,18 +565,17 @@ impl CompiledFunction {
         let (n_rows, n_t) = y_traj.shape();
         self.metadata
             .check_trajectory("y_traj", n_rows, n_t, ts.len())?;
+        let tape = self.trajectory_tape()?;
         let y_cols = y_traj.columns();
 
-        let expr = &*self.expr;
         let out_len = self.metadata.output_len;
-        let estimated_element_count = expr.ir().estimated_element_count().saturating_mul(n_t);
+        let estimated_element_count = self.expr.ir().estimated_element_count().saturating_mul(n_t);
         let out = release::detach_if_long(py, estimated_element_count, || {
-            eval_tiled(expr.scratch_len(), out_len, n_t, |scratch, lanes| {
-                let states = &y_cols[lanes.start * n_rows..lanes.end * n_rows];
-                expr.eval_batch(scratch, lanes.len(), &ts[lanes], states, n_rows, &packed)
-            })
-        })
-        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
+            let mut out = vec![0.0; out_len * n_t];
+            let points = Points::new(&ts, &y_cols, n_rows);
+            tape.eval(&mut TrajectoryScratch::default(), points, &packed, &mut out);
+            out
+        });
         column_major(py, out, (out_len, n_t))
     }
 
@@ -629,53 +613,16 @@ impl CompiledFunction {
             )));
         }
         let (y_cols, vy_cols) = (y_traj.columns(), vy_traj.columns());
-
-        let ty = self.tangent_entry(py, DiffTarget::States)?;
-        let tp = vp
-            .map(|_| self.tangent_entry(py, DiffTarget::Params))
-            .transpose()?;
+        let (jvp, elements_per_point) = self.jvp_of(py, vp)?;
 
         let out_len = self.metadata.output_len;
         let mut out = vec![0.0_f64; out_len * n_t];
-        let mut scratch_y = ty.pool.acquire_buffer(ty.expr.scratch_len());
-        let mut scratch_p = tp.map(|t| t.pool.acquire_buffer(t.expr.scratch_len()));
-        let elements_per_point = ty
-            .expr
-            .ir()
-            .estimated_element_count()
-            .saturating_add(tp.map_or(0, |tp| tp.expr.ir().estimated_element_count()));
         release::detach_if_long(py, elements_per_point.saturating_mul(n_t), || {
-            for (j, &t) in ts.iter().enumerate() {
-                let y = column(&y_cols, n_rows, j);
-                let dst = &mut out[j * out_len..(j + 1) * out_len];
-
-                let tangent_y = TangentInputs {
-                    dy: Some(column(&vy_cols, n_rows, j)),
-                    dp: None,
-                };
-                let res_y =
-                    ty.expr
-                        .eval_with_tangent(&mut scratch_y, t, y, &[], &packed, &tangent_y);
-                dst.copy_from_slice(res_y);
-
-                if let (Some(tp), Some(scratch_p), Some(vp)) = (tp, scratch_p.as_mut(), vp) {
-                    let tangent_p = TangentInputs {
-                        dy: None,
-                        dp: Some(vp),
-                    };
-                    let res_p =
-                        tp.expr
-                            .eval_with_tangent(scratch_p, t, y, &[], &packed, &tangent_p);
-                    for (o, c) in dst.iter_mut().zip(res_p) {
-                        *o += *c;
-                    }
-                }
-            }
+            let mut scratch = self.jvp_pool.acquire(TrajectoryScratch::default);
+            let points = Points::new(&ts, &y_cols, n_rows);
+            jvp.along(&mut scratch, points, &vy_cols, &packed, &mut out);
+            self.jvp_pool.release(scratch);
         });
-        ty.pool.release(scratch_y);
-        if let (Some(tp), Some(scratch_p)) = (tp, scratch_p) {
-            tp.pool.release(scratch_p);
-        }
         column_major(py, out, (out_len, n_t))
     }
 
@@ -707,42 +654,26 @@ impl CompiledFunction {
                 yps.shape()
             )));
         }
-        self.metadata.check_knots(&ts)?;
+        let tape = self.trajectory_tape()?;
         let (y_cols, yp_cols) = (ys.columns(), yps.columns());
+        let knots = HermiteKnots::new(&ts, &y_cols, &yp_cols, n_rows).map_err(|err| {
+            InvalidInputError::new_err(format!("{}: {err}", self.metadata.display_name()))
+        })?;
 
-        let expr = &*self.expr;
         let out_len = self.metadata.output_len;
         let n_query = t_query.len();
-        // Reconstructed state columns for one tile, (n_states, k) F-contiguous.
-        let mut states = Vec::with_capacity(n_rows * lane_tile(expr.scratch_len()).min(n_query));
         // Each query also reconstructs a state column.
-        let elements_per_query = expr.ir().estimated_element_count().saturating_add(n_rows);
+        let elements_per_query = self
+            .expr
+            .ir()
+            .estimated_element_count()
+            .saturating_add(n_rows);
         let out = release::detach_if_long(py, elements_per_query.saturating_mul(n_query), || {
-            eval_tiled(expr.scratch_len(), out_len, n_query, |scratch, lanes| {
-                states.clear();
-                for &t in &t_query[lanes.clone()] {
-                    let i = locate_interval(&ts, t);
-                    let h = ts[i + 1] - ts[i];
-                    let s = (t - ts[i]) / h;
-                    let (s2, s3) = (s * s, s * s * s);
-                    // cubic-Hermite basis; derivative terms scaled by the step h
-                    let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
-                    let h10 = s3 - 2.0 * s2 + s;
-                    let h01 = -2.0 * s3 + 3.0 * s2;
-                    let h11 = s3 - s2;
-                    let (y0, y1) = (column(&y_cols, n_rows, i), column(&y_cols, n_rows, i + 1));
-                    let (yp0, yp1) = (column(&yp_cols, n_rows, i), column(&yp_cols, n_rows, i + 1));
-                    states.extend(
-                        (0..n_rows).map(|m| {
-                            h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m]
-                        }),
-                    );
-                }
-                let k = lanes.len();
-                expr.eval_batch(scratch, k, &t_query[lanes], &states, n_rows, &packed)
-            })
-        })
-        .map_err(|err| InvalidInputError::new_err(err.to_string()))?;
+            let mut out = vec![0.0; out_len * n_query];
+            let mut scratch = TrajectoryScratch::default();
+            tape.eval_hermite(&mut scratch, &t_query, knots, &packed, &mut out);
+            out
+        });
         column_major(py, out, (out_len, n_query))
     }
 
@@ -790,13 +721,13 @@ impl CompiledFunction {
         output_names: Option<Vec<String>>,
         output_lens: Option<Vec<usize>>,
     ) -> BindingResult<Self> {
-        let root = {
-            let g = graph.get().read(py)?;
-            let root = g.checked_root(root)?;
-            g.check_supported([root])?;
-            root
+        let root = graph.get().read(py)?.checked_root(root)?;
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: Some(vp_len),
         };
-        let mut this = Self::build(py, graph, root, name, n_states, Some(vp_len))?;
+        let mut this = Self::build(py, graph, root, request)?;
         this.layout = match (output_names, output_lens) {
             (Some(names), Some(lens)) => {
                 Some(OutputLayout::new(names, lens, this.metadata.output_len)?)
@@ -837,57 +768,6 @@ impl CompiledFunction {
     }
 }
 
-/// Lanes per batched trajectory tile: as many as keep one tile's scratch near
-/// [`TARGET_BYTES`], clamped to `8..=64`.
-fn lane_tile(scratch_len: usize) -> usize {
-    (TARGET_BYTES / (8 * scratch_len.max(1))).clamp(8, 64)
-}
-
-/// Evaluate `n_points` points of a tape with `scratch_len` scratch in lane tiles, gathering
-/// each point's `output_len` values into an `(output_len, n_points)` column-major vector.
-///
-/// `eval_tile(scratch, lanes)` evaluates the points `lanes` in `scratch`, returning the
-/// tape's root lane-minor.
-fn eval_tiled(
-    scratch_len: usize,
-    output_len: usize,
-    n_points: usize,
-    mut eval_tile: impl FnMut(&mut [f64], Range<usize>) -> Result<&[f64], BatchEvalError>,
-) -> Result<Vec<f64>, BatchEvalError> {
-    let lanes_per_tile = lane_tile(scratch_len);
-    let mut scratch = vec![0.0; scratch_len * lanes_per_tile.min(n_points.max(1))];
-    let mut out = vec![0.0; output_len * n_points];
-    for start in (0..n_points).step_by(lanes_per_tile) {
-        let lanes = start..(start + lanes_per_tile).min(n_points);
-        let k = lanes.len();
-        let root = eval_tile(&mut scratch, lanes.clone())?;
-        let dst = &mut out[lanes.start * output_len..lanes.end * output_len];
-        // Lane-minor `root[e * k + l]` (element `e`, lane `l`) into point-major `dst`.
-        for l in 0..k {
-            for (e, o) in dst[l * output_len..(l + 1) * output_len]
-                .iter_mut()
-                .enumerate()
-            {
-                *o = root[e * k + l];
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Column `j` of the column-major `columns`, each `n_rows` long.
-fn column(columns: &[f64], n_rows: usize, j: usize) -> &[f64] {
-    &columns[j * n_rows..(j + 1) * n_rows]
-}
-
-/// Bracketing interval of `x` in strictly increasing `ts` (len >= 2), clamped to `[0, n-2]`.
-fn locate_interval(ts: &[f64], x: f64) -> usize {
-    if x <= ts[0] {
-        return 0;
-    }
-    ts[1..ts.len() - 1].partition_point(|&t| t <= x)
-}
-
 /// Resolve an `n_states` override against the scanned extent; a smaller one would
 /// admit a too-short `y` and panic inside the tape.
 fn resolve_n_states(
@@ -912,25 +792,5 @@ mod tests {
         let layout = OutputLayout::new(names, vec![1, 1], 2).ok();
         let spans: Option<Vec<_>> = layout.map(|layout| layout.spans().collect());
         assert_eq!(spans, Some(vec![(0, 1), (1, 1)]));
-    }
-
-    #[test]
-    fn tiles_cover_every_point_once_in_order() {
-        // Outputs (point, -point) per point, so a misplaced lane or element shows.
-        for n_points in [0, 1, 63, 64, 65, 200] {
-            // Two scratch slots per lane, so tiles hold 64 lanes.
-            let out = eval_tiled(2, 2, n_points, |scratch, lanes| {
-                let k = lanes.len();
-                for (lane, point) in lanes.enumerate() {
-                    scratch[lane] = point as f64;
-                    scratch[k + lane] = -(point as f64);
-                }
-                Ok(&scratch[..2 * k])
-            });
-            let expected: Vec<f64> = (0..n_points)
-                .flat_map(|point| [point as f64, -(point as f64)])
-                .collect();
-            assert_eq!(out.ok(), Some(expected), "n_points = {n_points}");
-        }
     }
 }

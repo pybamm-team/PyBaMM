@@ -877,6 +877,15 @@ class TestNamedOutputs:
             g.compile_outputs({"out": e}, n_states=1)
         assert g.n_nodes == before, "a refused call must leave the graph as it was"
 
+    def test_a_joined_width_past_the_tape_range_leaves_the_graph_as_it_was(self):
+        g = ExprGraph()
+        half = 2**31
+        outputs = {"low": g.state_vector(0, half), "high": g.state_vector(1, half + 1)}
+        before = g.n_nodes
+        with pytest.raises(pybamm.rust.InvalidInputError, match="u32 index range"):
+            g.compile_outputs(outputs)
+        assert g.n_nodes == before, "a refused call must leave the graph as it was"
+
     def test_requires_at_least_one_output(self):
         g = ExprGraph()
         with pytest.raises(ValueError, match=r"at least one output"):

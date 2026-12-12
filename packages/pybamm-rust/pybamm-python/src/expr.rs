@@ -12,6 +12,7 @@ use numpy::PyArray1;
 use pyo3::Borrowed;
 use pyo3::prelude::*;
 use pyo3::sync::RwLockExt;
+use pyo3::types::PyDict;
 
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, ExprInterpolantData,
@@ -20,6 +21,8 @@ use pybamm_core::{
 };
 
 use crate::arrays::{IndexVector, RealVector};
+use crate::compiled_function::CompileRequest;
+use crate::dag_view::{DagView, parse_stage};
 use crate::errors::{BindingResult, InvalidInputError, poisoned};
 
 /// Wrapper type for the rust-core [`Arena`] struct
@@ -329,11 +332,22 @@ fn check_read_extents(
     inputs: usize,
 ) -> PyResult<()> {
     let extents = ReadExtents::scan(dag.arena(), dag.root());
-    for (name, got, needed) in [
-        ("y", y, extents.y),
-        ("y_dot", y_dot, extents.y_dot.unwrap_or(0)),
-        ("inputs", inputs, extents.inputs),
-    ] {
+    check_lengths(
+        method,
+        [
+            ("y", y, extents.y),
+            ("y_dot", y_dot, extents.y_dot.unwrap_or(0)),
+            ("inputs", inputs, extents.inputs),
+        ],
+    )
+}
+
+/// Reject a buffer shorter than the expression reads, given `(name, got, needed)` for each.
+pub fn check_lengths<'a>(
+    method: &str,
+    lengths: impl IntoIterator<Item = (&'a str, usize, usize)>,
+) -> PyResult<()> {
+    for (name, got, needed) in lengths {
         if got < needed {
             return Err(InvalidInputError::new_err(format!(
                 "{method}: the expression reads {needed} value(s) of {name}, got {got}"
@@ -786,6 +800,33 @@ impl ExprGraph {
         Ok(PyArray1::from_slice(py, result))
     }
 
+    /// The graph `roots` reach at a compilation `stage`, carrying `track` along.
+    ///
+    /// `stage` is `"built"`, `"simplified"`, `"jvp_y"` or `"jvp_p"`; tracked nodes survive
+    /// every rewrite, so a caller can find them again.
+    #[pyo3(signature = (roots, stage = "built", track = None))]
+    fn view<'py>(
+        slf: Py<Self>,
+        py: Python<'py>,
+        roots: Vec<Bound<'py, Expr>>,
+        stage: &str,
+        track: Option<Vec<Bound<'py, Expr>>>,
+    ) -> BindingResult<DagView> {
+        let stage = parse_stage(stage)?;
+        if roots.is_empty() {
+            return Err(InvalidInputError::new_err("view requires at least one root").into());
+        }
+        let root_ids = Self::node_ids_in(&slf, &roots)?;
+        let tracked_ids = Self::node_ids_in(&slf, &track.unwrap_or_default())?;
+        let graph = slf.get().read(py)?;
+        let arena = graph.arena();
+        // Simplifying and differentiating are compile-scale work.
+        let staged =
+            py.detach(|| pybamm_core::inspect::stage(arena, &root_ids, &tracked_ids, stage))?;
+        drop(graph);
+        Ok(DagView::new(staged))
+    }
+
     /// Compile an expression into an immutable, shareable `CompiledFunction`.
     ///
     /// `n_states` overrides the scanned state extent, e.g. to the full system width.
@@ -798,10 +839,12 @@ impl ExprGraph {
         n_states: Option<usize>,
     ) -> BindingResult<crate::compiled_function::CompiledFunction> {
         let node_id = expr.node_id_in(&slf)?;
-        slf.get().read(py)?.check_supported([node_id])?;
-        Ok(crate::compiled_function::CompiledFunction::build(
-            py, slf, node_id, name, n_states, None,
-        )?)
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: None,
+        };
+        crate::compiled_function::CompiledFunction::build(py, slf, node_id, request)
     }
 
     /// Compile a named set of outputs into one shared tape as a `CompiledFunction`.
@@ -809,7 +852,7 @@ impl ExprGraph {
     fn compile_outputs(
         slf: Py<Self>,
         py: Python<'_>,
-        outputs: &Bound<'_, pyo3::types::PyDict>,
+        outputs: &Bound<'_, PyDict>,
         name: Option<String>,
         n_states: Option<usize>,
     ) -> BindingResult<crate::compiled_function::CompiledFunction> {
@@ -826,10 +869,12 @@ impl ExprGraph {
                 InvalidInputError::new_err("compile_outputs requires at least one output").into(),
             );
         }
-        slf.get().read(py)?.check_supported(ids.iter().copied())?;
-        Ok(crate::compiled_function::CompiledFunction::build_outputs(
-            py, slf, names, ids, name, n_states,
-        )?)
+        let request = CompileRequest {
+            name,
+            n_states,
+            vp_len: None,
+        };
+        crate::compiled_function::CompiledFunction::build_outputs(py, slf, names, ids, request)
     }
 
     /// Write the graph `expr` reaches to `path` as a serialized `DagSnapshot`.

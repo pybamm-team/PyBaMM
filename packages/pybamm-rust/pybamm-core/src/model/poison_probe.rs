@@ -227,24 +227,19 @@ fn batched_output_sensitivities_ignore_a_poisoned_workspace() {
     }
     let rhs = arena.alloc(Node::Add(rhs, p[3]));
     let rhs = arena.alloc(Node::Sub(rhs, p[4]));
-    let sens: Vec<_> = (0..5_u32).map(ParamIdx::new).collect();
-    let options = CompiledModelOptions {
-        sensitivities: &sens,
-        algebraic: None,
-    };
-    let mut model = compile_with(&arena, rhs, identity_mass_matrix(N), N, 5, options);
-
     let y0 = element(&mut arena, y, 0);
     let scaled = arena.alloc(Node::Mul(p[0], y0));
     let shifted = arena.alloc(Node::Add(tail, p[1]));
     let half = arena.alloc(Node::Scalar(0.5));
     let crossing = arena.alloc(Node::Sub(y0, half));
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[scaled, sin, shifted])
-        .expect("valid outputs");
-    model
-        .set_observables(ObservableKind::Events, &arena, &[crossing])
-        .expect("a valid event");
+    let sens: Vec<_> = (0..5_u32).map(ParamIdx::new).collect();
+    let options = CompiledModelOptions {
+        sensitivities: &sens,
+        outputs: &[scaled, sin, shifted],
+        events: &[crossing],
+        ..CompiledModelOptions::default()
+    };
+    let model = compile_with(&arena, rhs, identity_mass_matrix(N), N, 5, options);
     assert!(
         model.observables(ObservableKind::Outputs).widest_jac_walk() > 1,
         "the output projection must batch"
@@ -276,23 +271,17 @@ fn a_dae_with_every_artifact_ignores_a_poisoned_workspace() {
         indices: vec![0],
         data: vec![1.0],
     };
-    let options = CompiledModelOptions {
-        sensitivities: &[ParamIdx::new(0)],
-        ..algebraic_options(residual, &[1, 2])
-    };
-    let mut model = compile_with(&arena, rhs, mass, 3, 1, options);
     let output = arena.alloc(Node::Mul(y0, y1));
     let half = arena.alloc(Node::Scalar(0.5));
     let crossing = arena.alloc(Node::Sub(y0, half));
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[output, scaled, y])
-        .expect("valid outputs");
-    model
-        .set_observables(ObservableKind::Events, &arena, &[crossing, output])
-        .expect("valid events");
-    model
-        .set_observables(ObservableKind::Upsampling, &arena, &[output])
-        .expect("a valid upsampling output");
+    let options = CompiledModelOptions {
+        sensitivities: &[ParamIdx::new(0)],
+        outputs: &[output, scaled, y],
+        events: &[crossing, output],
+        upsampling: Some(output),
+        ..algebraic_options(residual, &[1, 2])
+    };
+    let model = compile_with(&arena, rhs, mass, 3, 1, options);
     assert!(
         model.time_derivative.is_some(),
         "the rhs must compile df/dt"
