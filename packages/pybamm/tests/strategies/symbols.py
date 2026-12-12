@@ -636,7 +636,7 @@ def _one_dimensional_integral_branch(
     """OneDimensionalIntegral(child, integration_domain, direction)."""
 
     def make_odi(child: pybamm.Symbol) -> pybamm.OneDimensionalIntegral:
-        return pybamm.OneDimensionalIntegral(child, child.domain, "x")
+        return pybamm.OneDimensionalIntegral(child, child.domain, "lr")
 
     return _electrode_domain_leaves().map(make_odi)
 

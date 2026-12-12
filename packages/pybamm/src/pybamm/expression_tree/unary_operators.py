@@ -1273,11 +1273,16 @@ class OneDimensionalIntegral(BoundaryIntegral):
         self,
         child: pybamm.Symbol,
         integration_domain: str,
-        direction: str,
+        direction: Literal["lr", "tb"],
         region: str | None = None,
     ) -> None:
+        if direction not in ("lr", "tb"):
+            raise pybamm.ModelError(
+                "OneDimensionalIntegral direction must be 'lr' or 'tb', "
+                f"not {direction!r}"
+            )
         # boundary integral removes domains
-        self.direction: str = direction
+        self.direction: Literal["lr", "tb"] = direction
         self.integration_domain: str = integration_domain
         super().__init__(
             child, name=f"edge integral over {direction}{integration_domain}"

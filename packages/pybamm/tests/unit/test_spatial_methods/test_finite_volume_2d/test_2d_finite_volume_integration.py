@@ -326,17 +326,15 @@ class TestFiniteVolumeIntegration:
             atol=1e-6,
         )
 
+        domains = ["negative electrode", "separator", "positive electrode"]
+        with pytest.raises(pybamm.ModelError, match=r"'lr' or 'tb', not 'asdf'"):
+            pybamm.OneDimensionalIntegral(
+                pybamm.Scalar(0), integration_domain=domains, direction="asdf"
+            )
+        spatial_method = disc.spatial_methods["negative electrode"]
         with pytest.raises(ValueError, match=r"not supported"):
-            disc.process_symbol(
-                pybamm.OneDimensionalIntegral(
-                    pybamm.Scalar(0),
-                    integration_domain=[
-                        "negative electrode",
-                        "separator",
-                        "positive electrode",
-                    ],
-                    direction="asdf",
-                )
+            spatial_method.one_dimensional_integral(
+                pybamm.Scalar(0), pybamm.Scalar(0), pybamm.Scalar(0), domains, "asdf"
             )
 
         child_edges = pybamm.Vector(submesh.edges_lr)

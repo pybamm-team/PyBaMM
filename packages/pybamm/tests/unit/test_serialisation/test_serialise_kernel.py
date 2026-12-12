@@ -496,7 +496,7 @@ def test_variable_family_round_trip(tree):
         pybamm.OneDimensionalIntegral(
             pybamm.Variable("u", domains={"primary": ["negative electrode"]}),
             ["negative electrode"],
-            "x",
+            "lr",
         ),
         # carry scalar constructor args (side/order, vector_type) that must survive round-trip:
         pybamm.BoundaryValue(

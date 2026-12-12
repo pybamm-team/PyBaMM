@@ -505,6 +505,13 @@ class TestUnaryOperators:
         f = pybamm.EvaluateAt(a, 1)
         assert f.position == 1
 
+    def test_one_dimensional_integral_checks_direction(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        integral = pybamm.OneDimensionalIntegral(a, ["negative electrode"], "tb")
+        assert integral.direction == "tb"
+        with pytest.raises(pybamm.ModelError, match=r"must be 'lr' or 'tb', not 'x'"):
+            pybamm.OneDimensionalIntegral(a, ["negative electrode"], "x")
+
     def test_upwind_downwind(self):
         # upwind of scalar symbol should fail
         a = pybamm.Symbol("a")
