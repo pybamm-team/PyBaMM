@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 
 import pybamm
-from tests import get_2p1d_mesh_for_testing, get_unit_2p1D_mesh_for_testing
+from tests import (
+    get_2p1d_mesh_for_testing,
+    get_mesh_for_testing,
+    get_unit_2p1D_mesh_for_testing,
+)
 
 
 class TestScikitFiniteElement:
@@ -19,6 +23,16 @@ class TestScikitFiniteElement:
             spatial_method.divergence(None, None, None)
         with pytest.raises(NotImplementedError):
             spatial_method.indefinite_integral(None, None, None)
+
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        symbol = pybamm.SpatialVariable("y", ["current collector"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"ScikitSubMesh2D.*SubMesh0D"
+        ):
+            spatial_method.spatial_variable(symbol)
 
     def test_discretise_equations(self):
         # get mesh

@@ -26,6 +26,17 @@ class TestFiniteVolume2D:
         assert isinstance(loaded, _MarkedFiniteVolume2D)
         assert loaded.marker == "set by constructor"
 
+    def test_gradient_matrix_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SubMesh2D.*Uniform1DSubMesh"
+        ):
+            fin_vol.gradient_matrix(
+                ["negative electrode"], {"primary": ["negative electrode"]}, "lr"
+            )
+
     def test_node_to_edge_to_node(self, mesh_2d):
         # Create discretisation
         mesh = mesh_2d
@@ -180,7 +191,9 @@ class TestFiniteVolume2D:
         spatial_methods_1d = {"macroscale": pybamm.FiniteVolume2D()}
         disc_1d = pybamm.Discretisation(mesh_1d, spatial_methods_1d)
         x_1d = pybamm.SpatialVariable("x_1d", ["negative electrode"], direction="lr")
-        with pytest.raises(ValueError, match=r"Spatial variable x_1d is not in 2D"):
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SubMesh2D.*Uniform1DSubMesh"
+        ):
             disc_1d.process_symbol(x_1d)
 
     def test_process_binary_operators(self, mesh_2d):

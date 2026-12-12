@@ -44,12 +44,12 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         :class:`pybamm.Vector`
             Contains the discretised spatial variable
         """
-        symbol_mesh = self.mesh
+        submesh = self._submesh("current collector", pybamm.ScikitSubMesh2D)
         if symbol.name == "y":
-            entries = symbol_mesh["current collector"].coordinates[0, :][:, np.newaxis]
+            entries = submesh.coordinates[0, :][:, np.newaxis]
 
         elif symbol.name == "z":
-            entries = symbol_mesh["current collector"].coordinates[1, :][:, np.newaxis]
+            entries = submesh.coordinates[1, :][:, np.newaxis]
         else:
             raise pybamm.GeometryError(
                 f"Spatial variable must be 'y' or 'z' not {symbol.name}"
@@ -85,7 +85,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
 
         skfem = import_optional_dependency("skfem")
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         # get gradient matrix
         grad_y_matrix, grad_z_matrix = self.gradient_matrix(symbol, boundary_conditions)
@@ -142,7 +142,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         skfem = import_optional_dependency("skfem")
         # get primary domain mesh
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         # make form for the gradient in the y direction
         @skfem.BilinearForm
@@ -187,7 +187,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         """
         skfem = import_optional_dependency("skfem")
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         stiffness_matrix = self.stiffness_matrix(symbol, boundary_conditions)
 
@@ -256,7 +256,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         skfem = import_optional_dependency("skfem")
         # get primary domain mesh
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         # make form for the stiffness
         @skfem.BilinearForm
@@ -321,7 +321,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         skfem = import_optional_dependency("skfem")
         # get primary domain mesh
         domain = child.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         # make form for the integral
         @skfem.LinearForm
@@ -382,7 +382,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         """
         skfem = import_optional_dependency("skfem")
         # get primary domain mesh
-        mesh = self.mesh[domain[0]]
+        mesh = self._submesh(domain[0], pybamm.ScikitSubMesh2D)
 
         # make form for the boundary integral
         @skfem.LinearForm
@@ -501,7 +501,7 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         skfem = import_optional_dependency("skfem")
         # get primary domain mesh
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._submesh(domain, pybamm.ScikitSubMesh2D)
 
         # create form for mass
         @skfem.BilinearForm

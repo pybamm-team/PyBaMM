@@ -573,6 +573,13 @@ class TestFiniteVolume:
         eqn_jac = eqn_disc.jac(y)
         eqn_jac.evaluate(y=y_test)
 
+    def test_divergence_matrix_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(mesh)
+        with pytest.raises(pybamm.DiscretisationError, match=r"SubMesh1D.*SubMesh0D"):
+            fin_vol.divergence_matrix({"primary": ["current collector"]})
+
     def test_boundary_value_domain(self):
         mesh = get_p2d_mesh_for_testing()
         spatial_methods = {

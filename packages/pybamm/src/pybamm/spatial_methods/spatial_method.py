@@ -1,8 +1,13 @@
+from collections.abc import Iterable
+from typing import TypeVar
+
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, eye, kron, vstack
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+
+SubMeshT = TypeVar("SubMeshT", bound="pybamm.SubMesh")
 
 
 class SpatialMethod:
@@ -71,7 +76,7 @@ class SpatialMethod:
         return csr_matrix(kron(eye(repeats, dtype=np.float64), block))
 
     @property
-    def mesh(self):
+    def mesh(self) -> pybamm.Mesh:
         """
         The mesh the method was built with.
 
@@ -85,6 +90,37 @@ class SpatialMethod:
                 f"{type(self).__name__} has no mesh until it is built"
             )
         return self._mesh
+
+    def _submesh(
+        self, domains: str | Iterable[str], submesh_class: type[SubMeshT]
+    ) -> SubMeshT:
+        """
+        The submesh of ``domains``, which must be a ``submesh_class``.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains of the submesh.
+        submesh_class : type
+            The class the submesh must be.
+
+        Returns
+        -------
+        :class:`pybamm.SubMesh`
+            The submesh, as a ``submesh_class``.
+
+        Raises
+        ------
+        :class:`pybamm.DiscretisationError`
+            If the submesh is not a ``submesh_class``.
+        """
+        submesh = self.mesh[domains]
+        if not isinstance(submesh, submesh_class):
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs the domains {domains!r} to have a "
+                f"{submesh_class.__name__}, but found a {type(submesh).__name__}"
+            )
+        return submesh
 
     def spatial_variable(self, symbol):
         """
@@ -103,6 +139,13 @@ class SpatialMethod:
             Contains the discretised spatial variable
         """
         symbol_mesh = self.mesh[symbol.domain]
+        # A 0D submesh is the whole domain, so it has nodes and edges too
+        if not isinstance(symbol_mesh, (pybamm.SubMesh1D, pybamm.SubMesh0D)):
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs the domains {symbol.domain!r} to have "
+                "a SubMesh1D or SubMesh0D, but found a "
+                f"{type(symbol_mesh).__name__}"
+            )
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
         if symbol.evaluates_on_edges("primary"):
             entries = np.tile(symbol_mesh.edges, repeats)

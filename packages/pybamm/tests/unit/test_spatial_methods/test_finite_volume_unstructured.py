@@ -110,6 +110,17 @@ def _method_with_mesh(mesh, **auxiliary_meshes):
     return method
 
 
+class TestSubmeshKind:
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.SpatialVariable("x", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            method.spatial_variable(symbol)
+
+
 # ======================================================================
 # Tests: TPFA Laplacian
 # ======================================================================

@@ -124,7 +124,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         :class:`pybamm.Vector`
             Contains the discretised spatial variable
         """
-        symbol_mesh = self.mesh[symbol.domain]
+        symbol_mesh = self._submesh(symbol.domain, pybamm.SubMesh2D)
         symbol_direction = symbol.direction
         if symbol_mesh.dimension != 2:
             raise ValueError(f"Spatial variable {symbol} is not in 2D")
@@ -225,7 +225,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             The (sparse) finite volume gradient matrix for the domain
         """
         # Create appropriate submesh by combining submeshes in primary domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh2D)
 
         # Create matrix using submesh
         n_lr = submesh.npts_lr
@@ -315,7 +315,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         """
         Divergence with a specific direction (lr or tb)
         """
-        submesh = self.mesh[domains["primary"]]
+        submesh = self._submesh(domains["primary"], pybamm.SubMesh2D)
         n_lr = submesh.npts_lr
         n_tb = submesh.npts_tb
         e_lr = 1 / submesh.d_edges_lr
@@ -382,13 +382,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         domains = child.domains
         domain = child.domains[integration_dimension]
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh2D)
         n_lr = submesh.npts_lr
         n_tb = submesh.npts_tb
 
         if integration_dimension == "primary":
             # Create appropriate submesh by combining submeshes in domain
-            submesh = self.mesh[domains["primary"]]
+            submesh = self._submesh(domains["primary"], pybamm.SubMesh2D)
 
             # Create vector of ones for primary domain submesh
             if integration_direction == "lr":
@@ -434,7 +434,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         Equivalent to int(y) = sum(y[i] * dx[i])
         """
         domain = domains or child.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh2D)
         domains = child.domains
 
         # Create vector of ones for primary domain submesh
@@ -617,7 +617,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         """
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh2D)
 
         # Prepare sizes and empty bcs_vector
         n_lr = submesh.npts_lr
@@ -932,7 +932,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         """
         # get relevant grid points
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh2D)
 
         # Prepare sizes and empty bcs_vector
         n_lr = submesh.npts_lr
@@ -1151,7 +1151,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         See :meth:`pybamm.SpatialMethod.boundary_value`
         """
         # Find the number of submeshes
-        submesh = self.mesh[discretised_child.domain]
+        submesh = self._submesh(discretised_child.domain, pybamm.SubMesh2D)
 
         if "-" in symbol.side:
             side_first, side_second = symbol.side.split("-")
@@ -2225,7 +2225,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         See :meth:`pybamm.SpatialMethod.concatenation`
         """
         for child in disc_children:
-            submesh = self.mesh[child.domain]
+            submesh = self._submesh(child.domain, pybamm.SubMesh2D)
             repeats = self._get_auxiliary_domain_repeats(child.domains)
             n_nodes = len(submesh.nodes_lr) * len(submesh.nodes_tb) * repeats
             child_size = child.size
@@ -2240,9 +2240,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         if not all(isinstance(child, pybamm.StateVector) for child in disc_children):
             # All will have the same number of points in the tb direction, so we just need to get the lr points
             lr_mesh_points = [
-                self.mesh[child.domain].npts_lr for child in disc_children
+                self._submesh(child.domain, pybamm.SubMesh2D).npts_lr
+                for child in disc_children
             ]
-            tb_mesh_points = self.mesh[disc_children[0].domain].npts_tb
+            tb_mesh_points = self._submesh(
+                disc_children[0].domain, pybamm.SubMesh2D
+            ).npts_tb
             num_children = len(disc_children)
             rows = np.arange(0, tb_mesh_points * sum(lr_mesh_points))
             cols = []
@@ -2321,7 +2324,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         def arithmetic_mean(array, direction):
             """Calculate the arithmetic mean of an array using matrix multiplication"""
             # Create appropriate submesh by combining submeshes in domain
-            submesh = self.mesh[array.domain]
+            submesh = self._submesh(array.domain, pybamm.SubMesh2D)
 
             # Create 1D matrix using submesh
             n_lr = submesh.npts_lr
@@ -2433,7 +2436,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             approximation to the diffusion equation." (2012).
             """
             # Create appropriate submesh by combining submeshes in domain
-            submesh = self.mesh[array.domain]
+            submesh = self._submesh(array.domain, pybamm.SubMesh2D)
 
             # Get second dimension length for use later
             second_dim_repeats = self._get_auxiliary_domain_repeats(

@@ -271,11 +271,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         name_to_child = {c.domain[0]: c for c in children}
         # Without interfaces to traverse, leave it to the caller
-        child_meshes = [
-            self.mesh[name]
-            for name in name_to_child
-            if isinstance(self.mesh[name], UnstructuredSubMesh)
-        ]
+        child_meshes = []
+        for name in name_to_child:
+            submesh = self.mesh[name]
+            if isinstance(submesh, UnstructuredSubMesh):
+                child_meshes.append(submesh)
         if not any(
             name_to_child.keys() & submesh.interface_data.keys()
             or any(tag.startswith("iface_") for tag in submesh.boundary_faces)
@@ -300,7 +300,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             primary = child.domain[0]
             if primary not in interface_tags:
                 continue
-            child_mesh = self.mesh[primary]
+            child_mesh = self._submesh(primary, pybamm.UnstructuredSubMesh)
             internal_tags = set(interface_tags[primary].values())
             bcs = {
                 side: bc_value
@@ -320,7 +320,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     continue
                 left_disc = disc.process_symbol(child)
                 right_disc = disc.process_symbol(name_to_child[neighbor_name])
-                neighbor_mesh = self.mesh[neighbor_name]
+                neighbor_mesh = self._submesh(neighbor_name, pybamm.UnstructuredSubMesh)
                 # External conditions feed the interface gradient's cross
                 # term; the interface faces themselves enter as cross rows.
                 grad = self.internal_neumann_condition(
@@ -456,7 +456,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         direction (or its leading name token, e.g. ``x_n`` -> ``x``), tiled
         over auxiliary domains.  Raises :class:`pybamm.DomainError` rather
         than guessing when neither identifies a coordinate."""
-        symbol_mesh = self.mesh[symbol.domain]
+        symbol_mesh = self._submesh(symbol.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
         dim = symbol_mesh.dimension
 
@@ -869,7 +869,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """
         is_tensor_D = isinstance(disc_D, pybamm.TensorField)
         domain = div_symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         repeats = self._get_auxiliary_domain_repeats(div_symbol.domains)
         vol = submesh.cell_volumes
@@ -1181,7 +1181,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         (Neumann).  Boundary faces without a condition contribute nothing.
         """
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
 
@@ -1601,7 +1601,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             raise pybamm.DiscretisationError(
                 f"vector_type must be 'row' or 'column', not {vector_type!r}"
             )
-        submesh = self.mesh[child.domain]
+        submesh = self._submesh(child.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(child.domains)
         shape = (1, -1) if vector_type == "row" else (-1, 1)
         block = csr_matrix(submesh.cell_volumes.reshape(shape))
@@ -1610,7 +1610,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     def boundary_integral(self, child, discretised_child, region):
         """Integral of the owner-cell values of ``child`` over the boundary
         faces of ``region`` (``"entire"`` = all exterior faces)."""
-        submesh = self.mesh[child.domain]
+        submesh = self._submesh(child.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(child.domains)
 
         if region == "entire":
@@ -1646,7 +1646,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     def boundary_mass_matrix(self, symbol, boundary_conditions):
         """Diagonal matrix of exterior face area over cell volume, so that
         ``BoundaryMass(u) @ q`` adds a boundary flux ``q`` as a cell source."""
-        submesh = self.mesh[symbol.domain]
+        submesh = self._submesh(symbol.domain, pybamm.UnstructuredSubMesh)
         face_indices = self._exterior_faces(submesh)
         weights = np.zeros(submesh.npts)
         np.add.at(
@@ -1675,7 +1675,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 "BoundaryGradient is not implemented for unstructured meshes; "
                 "returning the boundary value instead would be silently wrong."
             )
-        submesh = self.mesh[discretised_child.domain]
+        submesh = self._submesh(discretised_child.domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         repeats = self._get_auxiliary_domain_repeats(discretised_child.domains)
 

@@ -4,6 +4,7 @@ import pytest
 import pybamm
 from tests import (
     get_3d_mesh_for_testing,
+    get_mesh_for_testing,
     get_unit_3d_mesh_for_testing,
 )
 
@@ -16,6 +17,17 @@ class TestScikitFiniteElement3D:
         assert spatial_method.mesh == mesh
         with pytest.raises(NotImplementedError):
             spatial_method.indefinite_integral(None, None, None)
+
+    def test_boundary_integral_vector_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"ScikitFemSubMesh3D.*Uniform1DSubMesh"
+        ):
+            spatial_method.boundary_integral_vector(
+                ["negative electrode"], region="entire"
+            )
 
     def test_discretise_equations_pouch(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch", include_particles=False)

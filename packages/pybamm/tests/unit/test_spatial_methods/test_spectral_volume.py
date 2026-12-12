@@ -115,6 +115,15 @@ class TestSpectralVolume:
         with pytest.raises(ValueError, match=r"boundary condition must be"):
             sp_meth.replace_neumann_values(var, discretised_symbol, bcs)
 
+    def test_gradient_matrix_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing(cc_submesh=pybamm.SubMesh0D)
+        sp_meth = pybamm.SpectralVolume()
+        sp_meth.build(mesh)
+        with pytest.raises(pybamm.DiscretisationError, match=r"SubMesh1D.*SubMesh0D"):
+            sp_meth.gradient_matrix(
+                ["current collector"], {"primary": ["current collector"]}
+            )
+
     def test_grad_div_shapes_Dirichlet_bcs(self):
         """
         Test grad and div with Dirichlet boundary conditions and also test the

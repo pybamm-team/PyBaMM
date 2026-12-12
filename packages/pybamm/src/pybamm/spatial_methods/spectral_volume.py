@@ -295,7 +295,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume gradient matrix for the domain
         """
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.SubMesh1D)
 
         # Obtain the Chebyshev differentiation matrix.
         # Flip it, since it is defined for the Chebyshev
@@ -374,7 +374,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume penalty matrix for the domain
         """
-        submesh = self.mesh[domains["primary"]]
+        submesh = self._submesh(domains["primary"], pybamm.SubMesh1D)
 
         # Create 1D matrix using submesh
         n = submesh.npts

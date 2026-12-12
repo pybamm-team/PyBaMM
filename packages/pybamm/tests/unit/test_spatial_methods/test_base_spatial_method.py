@@ -123,6 +123,17 @@ class TestSpatialMethod:
             matrix.toarray(), block_diag(*[dense_block] * repeats)
         )
 
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        mesh["negative electrode"] = pybamm.SubMesh2D(
+            np.array([0.0, 1.0]), np.array([0.0, 1.0]), "cartesian"
+        )
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        symbol = pybamm.SpatialVariable("x", ["negative electrode"])
+        with pytest.raises(pybamm.DiscretisationError, match=r"SubMesh1D.*SubMesh2D"):
+            spatial_method.spatial_variable(symbol)
+
     def test_discretise_spatial_variable(self):
         # create discretisation
         mesh = get_mesh_for_testing()
