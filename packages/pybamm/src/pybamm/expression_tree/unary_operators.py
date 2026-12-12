@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Literal, Self
 
 import casadi
 import numpy as np
@@ -1760,7 +1760,11 @@ class Magnitude(UnaryOperator):
 
     __slots__ = ("direction",)
 
-    def __init__(self, child: pybamm.Symbol, direction: str) -> None:
+    def __init__(self, child: pybamm.Symbol, direction: Literal["lr", "tb"]) -> None:
+        if direction not in ("lr", "tb"):
+            raise pybamm.ModelError(
+                f"Magnitude direction must be 'lr' or 'tb', not {direction!r}"
+            )
         warnings.warn(
             "pybamm.Magnitude is deprecated and will be removed in 27.1. "
             "Use pybamm.Component(symbol, 0) for the lr/x component "
@@ -1769,7 +1773,7 @@ class Magnitude(UnaryOperator):
             stacklevel=2,
         )
         super().__init__("magnitude" + f"({direction})", child)
-        self.direction: str = direction
+        self.direction: Literal["lr", "tb"] = direction
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -1779,7 +1783,9 @@ class Magnitude(UnaryOperator):
         }
 
     @classmethod
-    def _without_warning(cls, child: pybamm.Symbol, direction: str) -> Self:
+    def _without_warning(
+        cls, child: pybamm.Symbol, direction: Literal["lr", "tb"]
+    ) -> Self:
         # Internal copies and loads must not re-warn users who never built one
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)

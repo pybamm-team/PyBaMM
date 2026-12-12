@@ -91,11 +91,10 @@ class TestVectorFieldAndMagnitude:
         ):
             disc.process_symbol(pybamm.Magnitude(pybamm.Scalar(1), "lr"))
 
-        with (
-            pytest.raises(pybamm.DiscretisationError, match=r"Invalid direction"),
-            pytest.warns(DeprecationWarning, match="Magnitude is deprecated"),
+        with pytest.raises(
+            pybamm.ModelError, match=r"must be 'lr' or 'tb', not 'asdf'"
         ):
-            disc.process_symbol(pybamm.Magnitude(vector_field, "asdf"))
+            pybamm.Magnitude(vector_field, "asdf")
 
     def test_magnitude_internal_copies_do_not_warn(self):
         from pybamm.expression_tree.operations.serialise_kernel import decode, encode

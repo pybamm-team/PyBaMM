@@ -614,7 +614,7 @@ def test_vector_field_round_trip():
     "tree",
     [
         pybamm.Magnitude(
-            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x"
+            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "lr"
         ),
         pybamm.Scalar(float("inf")),
         pybamm.Scalar(float("-inf")),
@@ -626,9 +626,9 @@ def test_dropper_and_scalar_round_trip(tree):
 
 def test_magnitude_restores_direction():
     tree = pybamm.Magnitude(
-        pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x"
+        pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "tb"
     )
-    assert _rt(tree).direction == "x"
+    assert _rt(tree).direction == "tb"
 
 
 def test_discrete_time_data_round_trip():

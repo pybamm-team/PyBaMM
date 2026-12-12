@@ -671,7 +671,7 @@ def _magnitude_branch(
     return st.builds(
         pybamm.Magnitude,
         _any_domain_leaves(),
-        st.sampled_from(["x", "y", "z"]),
+        st.sampled_from(["lr", "tb"]),
     )
 
 
