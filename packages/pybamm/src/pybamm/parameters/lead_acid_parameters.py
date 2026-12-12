@@ -53,6 +53,7 @@ class LeadAcidParameters(BaseParameters):
         self.h_total = self.therm.h_total
         self.R_core_surface = self.therm.R_core_surface
         self.rho_c_p_eff = self.therm.rho_c_p_eff
+        self.cell_heat_capacity = self.therm.cell_heat_capacity
 
         # Macroscale geometry
         self.L_x = self.geo.L_x
@@ -277,6 +278,7 @@ class LeadAcidParameters(BaseParameters):
     h_total: pybamm.Parameter
     R_core_surface: pybamm.Parameter
     rho_c_p_eff: Callable[[pybamm.Symbol], pybamm.Symbol]
+    cell_heat_capacity: pybamm.Parameter
     L_x: pybamm.Symbol
     L_y: pybamm.Parameter
     L_z: pybamm.Parameter
