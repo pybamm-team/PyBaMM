@@ -3,6 +3,13 @@
 #
 import numpy as np
 import pytest
+from scipy.sparse import (
+    coo_matrix,
+    csc_matrix,
+    csr_matrix,
+    dia_matrix,
+    lil_matrix,
+)
 
 import pybamm
 
@@ -42,3 +49,22 @@ class TestVector:
             ValueError, match=r"Entries must have 1 dimension or be column vector"
         ):
             pybamm.Vector(np.ones((4, 5)))
+
+    @pytest.mark.parametrize(
+        "sparse_format", [coo_matrix, csc_matrix, dia_matrix, lil_matrix]
+    )
+    def test_sparse_entries_become_csr(self, sparse_format):
+        entries = [[1.0], [0.0], [2.0]]
+        vect = pybamm.Vector(sparse_format(entries))
+        assert isinstance(vect.entries, csr_matrix)
+        np.testing.assert_array_equal(vect.entries.toarray(), entries)
+
+    def test_folded_constants_hold_csr(self):
+        left = pybamm.Matrix(csr_matrix(np.array([[2.0]])))
+        product = pybamm.kronecker_product(left, pybamm.Vector(np.array([1.0, 3.0])))
+        assert isinstance(product, pybamm.Vector)
+        assert isinstance(product.entries, csr_matrix)
+        np.testing.assert_array_equal(product.evaluate().toarray(), [[2.0], [6.0]])
+
+        single = pybamm.kronecker_product(left, pybamm.Vector(np.array([3.0])))
+        assert single.entries[0, 0] == pytest.approx(6.0)

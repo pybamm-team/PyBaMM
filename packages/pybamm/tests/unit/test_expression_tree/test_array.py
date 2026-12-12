@@ -7,7 +7,7 @@ import casadi
 import numpy as np
 import pytest
 import sympy
-from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, dia_matrix, lil_matrix
 
 import pybamm
 
@@ -70,6 +70,15 @@ class TestArray:
 
         # json to array conversion
         assert pybamm.Array._from_json(created_json) == arr
+
+    @pytest.mark.parametrize(
+        "sparse_format", [coo_matrix, csc_matrix, dia_matrix, lil_matrix]
+    )
+    def test_sparse_entries_become_csr(self, sparse_format):
+        entries = [[1.0, 0.0], [0.0, 2.0]]
+        arr = pybamm.Array(sparse_format(entries))
+        assert isinstance(arr.entries, csr_matrix)
+        np.testing.assert_array_equal(arr.entries.toarray(), entries)
 
     @pytest.mark.parametrize(
         "matrix_format, shape", [(csc_matrix, (3, 4)), (csr_matrix, (4, 3))]

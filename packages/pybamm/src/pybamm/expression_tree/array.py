@@ -69,7 +69,11 @@ class Array(pybamm.Symbol):
         # if
         if isinstance(entries, list):
             entries = np.array(entries)
-        if not is_sparse(entries) and entries.ndim == 1:
+        if is_sparse(entries):
+            # Folding constants can give any sparse format; the rest of PyBaMM reads CSR
+            if not isinstance(entries, csr_matrix):
+                entries = csr_matrix(entries)
+        elif entries.ndim == 1:
             entries = entries[:, np.newaxis]
         if name is None:
             name = f"Array of shape {entries.shape!s}"

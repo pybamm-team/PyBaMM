@@ -2,7 +2,8 @@
 # Tests for the Matrix class
 #
 import numpy as np
-from scipy.sparse import csr_matrix
+import pytest
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, dia_matrix, lil_matrix
 
 import pybamm
 
@@ -24,6 +25,14 @@ class TestMatrix:
         np.testing.assert_array_equal(
             mat.entries, np.array([[1, 2, 0], [0, 1, 0], [0, 0, 1]])
         )
+
+    @pytest.mark.parametrize(
+        "sparse_format", [coo_matrix, csc_matrix, dia_matrix, lil_matrix]
+    )
+    def test_sparse_entries_become_csr(self, sparse_format):
+        mat = pybamm.Matrix(sparse_format(self.A))
+        assert isinstance(mat.entries, csr_matrix)
+        np.testing.assert_array_equal(mat.entries.toarray(), self.A)
 
     def test_matrix_evaluate(self):
         np.testing.assert_array_equal(self.mat.evaluate(), self.A)
