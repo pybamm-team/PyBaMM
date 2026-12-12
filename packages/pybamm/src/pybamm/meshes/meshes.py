@@ -911,8 +911,8 @@ class MeshGenerator:
         submesh_type: type[pybamm.SubMesh],
         submesh_params: dict[str, Any] | None = None,
     ) -> None:
-        self.submesh_type = submesh_type
-        self.submesh_params = submesh_params or {}
+        self.submesh_type: type[pybamm.SubMesh] = submesh_type
+        self.submesh_params: dict[str, Any] = submesh_params or {}
 
     def __call__(
         self,

@@ -45,23 +45,27 @@ class SubMesh2D(SubMesh):
         coord_sys: str | None,
         tabs: dict[str, GeometryLimits] | None = None,
     ) -> None:
-        self.edges_lr = edges_lr
-        self.edges_tb = edges_tb
-        self.nodes_lr = (self.edges_lr[1:] + self.edges_lr[:-1]) / 2
-        self.nodes_tb = (self.edges_tb[1:] + self.edges_tb[:-1]) / 2
-        self.d_edges_lr = np.diff(self.edges_lr)
-        self.d_edges_tb = np.diff(self.edges_tb)
-        self.d_nodes_lr = np.diff(self.nodes_lr)
-        self.d_nodes_tb = np.diff(self.nodes_tb)
-        self.npts_lr = self.nodes_lr.size
-        self.npts_tb = self.nodes_tb.size
-        self.npts = self.npts_lr * self.npts_tb
-        self.coord_sys = coord_sys
+        self.edges_lr: npt.NDArray[np.float64] = edges_lr
+        self.edges_tb: npt.NDArray[np.float64] = edges_tb
+        self.nodes_lr: npt.NDArray[np.float64] = (
+            self.edges_lr[1:] + self.edges_lr[:-1]
+        ) / 2
+        self.nodes_tb: npt.NDArray[np.float64] = (
+            self.edges_tb[1:] + self.edges_tb[:-1]
+        ) / 2
+        self.d_edges_lr: npt.NDArray[np.float64] = np.diff(self.edges_lr)
+        self.d_edges_tb: npt.NDArray[np.float64] = np.diff(self.edges_tb)
+        self.d_nodes_lr: npt.NDArray[np.float64] = np.diff(self.nodes_lr)
+        self.d_nodes_tb: npt.NDArray[np.float64] = np.diff(self.nodes_tb)
+        self.npts_lr: int = self.nodes_lr.size
+        self.npts_tb: int = self.nodes_tb.size
+        self.npts: int = self.npts_lr * self.npts_tb
+        self.coord_sys: str | None = coord_sys
         self.internal_boundaries: list[float] = []
-        self.dimension = 2
+        self.dimension: int = 2
 
         # Add tab locations in terms of "left" and "right"
-        self.tabs = tabs
+        self.tabs: dict[str, GeometryLimits] | None = tabs
 
     def read_lims(
         self, lims: DomainGeometry

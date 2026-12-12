@@ -48,8 +48,8 @@ class SubMesh0D(SubMesh):
         self.nodes: npt.NDArray[np.float64] = np.array([spatial_position])
         self.edges: npt.NDArray[np.float64] = np.array([spatial_position])
         self.coord_sys: str | None = None
-        self.npts = 1
-        self.dimension = 0
+        self.npts: int = 1
+        self.dimension: int = 0
 
     @classmethod
     def _from_json(cls, snippet: dict[str, Any]) -> Self:

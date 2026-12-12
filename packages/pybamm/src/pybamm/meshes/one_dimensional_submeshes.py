@@ -51,14 +51,14 @@ class SubMesh1D(SubMesh):
         coord_sys: str | None,
         tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
     ) -> None:
-        self.edges = edges
-        self.nodes = (self.edges[1:] + self.edges[:-1]) / 2
-        self.d_edges = np.diff(self.edges)
-        self.d_nodes = np.diff(self.nodes)
-        self.npts = self.nodes.size
-        self.coord_sys = coord_sys
-        self.internal_boundaries = []
-        self.dimension = 1
+        self.edges: npt.NDArray[np.float64] = edges
+        self.nodes: npt.NDArray[np.float64] = (self.edges[1:] + self.edges[:-1]) / 2
+        self.d_edges: npt.NDArray[np.float64] = np.diff(self.edges)
+        self.d_nodes: npt.NDArray[np.float64] = np.diff(self.nodes)
+        self.npts: int = self.nodes.size
+        self.coord_sys: str | None = coord_sys
+        self.internal_boundaries: list[float] = []
+        self.dimension: int = 1
 
         # Add tab locations in terms of "left" and "right"
         if tabs and "negative tab" not in tabs:
@@ -220,8 +220,8 @@ class SymbolicSubMesh1D(SubMesh1D):
         tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
     ) -> None:
         super().__init__(edges, coord_sys, tabs=tabs)
-        self.length = length
-        self.min = min
+        self.length: GeometryLimit = length
+        self.min: GeometryLimit = min
 
     def at_inputs(self, inputs: dict[str, Any]) -> SubMesh1D:
         """
@@ -650,11 +650,11 @@ class SpectralVolume1DSubMesh(SubMesh1D):
             ]
         )
 
-        self.sv_edges = edges
-        self.sv_nodes = (edges[:-1] + edges[1:]) / 2
-        self.d_sv_edges = np.diff(self.sv_edges)
-        self.d_sv_nodes = np.diff(self.sv_nodes)
-        self.order = 2
+        self.sv_edges: npt.NDArray[np.float64] = edges
+        self.sv_nodes: npt.NDArray[np.float64] = (edges[:-1] + edges[1:]) / 2
+        self.d_sv_edges: npt.NDArray[np.float64] = np.diff(self.sv_edges)
+        self.d_sv_nodes: npt.NDArray[np.float64] = np.diff(self.sv_nodes)
+        self.order: int = 2
         # The Control Volume edges and nodes are assigned to the
         # "edges" and "nodes" properties. This makes some of the
         # code of FiniteVolume directly applicable.
@@ -898,8 +898,8 @@ class SymbolicSymmetricPolynomialGalerkin1DSubMesh(
         radius, n_interior, coord_sys, tabs = self._read_sphere(lims, npts)
         flux_points = self.gauss_rule(2 * n_interior)[0]
         self._set_edges(np.append(flux_points, 1.0), coord_sys, tabs)
-        self.length = radius
-        self.min = 0
+        self.length: GeometryLimit = radius
+        self.min: GeometryLimit = 0
 
     @classmethod
     def _numeric_class(cls) -> type[SymmetricPolynomialGalerkin1DSubMesh]:

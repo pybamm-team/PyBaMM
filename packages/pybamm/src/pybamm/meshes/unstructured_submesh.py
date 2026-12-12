@@ -109,14 +109,14 @@ class UnstructuredSubMesh(SubMesh):
         axis_names: list[str] | None = None,
     ) -> None:
         super().__init__()
-        self.vertices = np.asarray(vertices, dtype=float)
-        self.elements = np.asarray(elements, dtype=int)
-        self.dimension = self.vertices.shape[1]
-        self.coord_sys = coord_sys
+        self.vertices: npt.NDArray[np.float64] = np.asarray(vertices, dtype=float)
+        self.elements: npt.NDArray[np.int64] = np.asarray(elements, dtype=int)
+        self.dimension: int = self.vertices.shape[1]
+        self.coord_sys: str = coord_sys
 
         verts_per_cell = self.elements.shape[1]
         if self.dimension == 2 and verts_per_cell == 4:
-            self.element_type = ElementType.QUAD
+            self.element_type: ElementType = ElementType.QUAD
         elif self.dimension == 2 and verts_per_cell == 3:
             self.element_type = ElementType.TRIANGLE
         elif self.dimension == 3 and verts_per_cell == 4:
@@ -128,7 +128,13 @@ class UnstructuredSubMesh(SubMesh):
                 f"Unsupported: {verts_per_cell} vertices per cell in {self.dimension}D"
             )
 
+        self.cell_centroids: npt.NDArray[np.float64]
+        self.cell_volumes: npt.NDArray[np.float64]
         self.cell_centroids, self.cell_volumes = self._compute_cell_geometry()
+        self.faces: npt.NDArray[np.int64]
+        self.face_owner: npt.NDArray[np.int64]
+        self.face_neighbor: npt.NDArray[np.int64]
+        self.n_internal_faces: int
         (
             self.faces,
             self.face_owner,
@@ -137,11 +143,16 @@ class UnstructuredSubMesh(SubMesh):
             self._n_boundary_faces,
         ) = self._build_face_connectivity()
         self._boundary_face_start = self.n_internal_faces
+        self.face_centroids: npt.NDArray[np.float64]
+        self.face_areas: npt.NDArray[np.float64]
+        self.face_normals: npt.NDArray[np.float64]
         self.face_centroids, self.face_areas, self.face_normals = (
             self._compute_face_geometry()
         )
 
-        self.boundary_faces = boundary_faces if boundary_faces is not None else {}
+        self.boundary_faces: dict[str, npt.NDArray[np.int64]] = (
+            boundary_faces if boundary_faces is not None else {}
+        )
         if axis_names is not None:
             if len(axis_names) != self.dimension:
                 raise pybamm.GeometryError(
@@ -149,23 +160,23 @@ class UnstructuredSubMesh(SubMesh):
                     f"{self.dimension}"
                 )
             axis_names = list(axis_names)
-        self.axis_names = axis_names
+        self.axis_names: list[str] | None = axis_names
 
-        self.npts = len(self.elements)
-        self.npts_lr = self.npts
-        self.npts_tb = 1
-        self.internal_boundaries = []
+        self.npts: int = len(self.elements)
+        self.npts_lr: int = self.npts
+        self.npts_tb: int = 1
+        self.internal_boundaries: list[float] = []
         self.interface_data: dict[str, InterfaceData] = {}
 
     @property
-    def resolved_axis_names(self):
+    def resolved_axis_names(self) -> list[str]:
         """:attr:`axis_names`, or ``["x", "z"]`` (2D) / ``["x", "y", "z"]``
         (3D) when they are unknown."""
         if self.axis_names is not None:
             return self.axis_names
         return ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Return a JSON-serialisable dict that reconstructs this submesh.
 
@@ -506,7 +517,7 @@ class UnstructuredSubMesh(SubMesh):
     # Boundary identification
     # ------------------------------------------------------------------
 
-    def detect_box_boundaries(self):
+    def detect_box_boundaries(self) -> None:
         """Tag boundary faces of an axis-aligned box by outward normal.
 
         Assigns ``left``/``right`` (x), ``front``/``back`` (y, 3D only),
@@ -676,7 +687,7 @@ class UnstructuredSubMesh(SubMesh):
 
         return combined
 
-    def optimize_ordering(self):
+    def optimize_ordering(self) -> None:
         """Reorder cells using Reverse Cuthill-McKee to reduce Jacobian bandwidth.
 
         Permutes all cell-indexed arrays (elements, centroids, volumes,
@@ -768,7 +779,7 @@ class UnstructuredSubMesh(SubMesh):
         cache[cache_key] = inside.copy()
         return inside
 
-    def boundary_loops(self):
+    def boundary_loops(self) -> list[Path] | None:
         """Return boundary loops as a list of ``matplotlib.path.Path`` (2D only).
 
         Walks boundary edges to extract one or more closed loops.  The first
@@ -954,7 +965,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
     ) -> None:
         self.submesh_type = UnstructuredSubMesh
         self.submesh_params = {}
-        self.coord_sys = coord_sys
+        self.coord_sys: str = coord_sys
         self._element_type = element_type
 
     def __call__(
@@ -1139,11 +1150,11 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
     ) -> None:
         self.submesh_type = UnstructuredSubMesh
         self.submesh_params = {}
-        self.filepath = filepath
-        self.subdomain_mapping = subdomain_mapping or {}
-        self.boundary_mapping = boundary_mapping or {}
-        self.coord_sys = coord_sys
-        self.merge_tolerance = merge_tolerance
+        self.filepath: str = filepath
+        self.subdomain_mapping: dict[str, int] = subdomain_mapping or {}
+        self.boundary_mapping: dict[str, int] = boundary_mapping or {}
+        self.coord_sys: str = coord_sys
+        self.merge_tolerance: float | None = merge_tolerance
         # meshio objects are untyped, so the cached mesh is Any
         self._cached_mesh: Any = None
         self._cached_cells: tuple[npt.NDArray[np.int64], ElementType] | None = None
@@ -1410,8 +1421,8 @@ class TaggedSubMeshGenerator(MeshGenerator):
         self._mesh_path = mesh_path
         self._region = region
         self._scale = float(scale)
-        self.coord_sys = coord_sys
-        self.boundary_mapping = boundary_mapping or {}
+        self.coord_sys: str = coord_sys
+        self.boundary_mapping: dict[str, str | int] = boundary_mapping or {}
 
     def generator_params(self) -> dict[str, Any]:
         """

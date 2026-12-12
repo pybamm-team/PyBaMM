@@ -41,29 +41,30 @@ class ScikitSubMesh2D(SubMesh):
         tabs: dict[str, dict[str, float]] | None,
     ) -> None:
         skfem = import_optional_dependency("skfem")
-        self.edges = edges
+        self.edges: dict[str, npt.NDArray[np.float64]] = edges
         self.nodes: dict[str, npt.NDArray[np.float64] | None] = dict.fromkeys(
             ["y", "z"]
         )
         for var in self.nodes:
             self.nodes[var] = (self.edges[var][1:] + self.edges[var][:-1]) / 2
-        self.npts = len(self.edges["y"]) * len(self.edges["z"])
-        self.dimension = 2
-        self.coord_sys = coord_sys
+        self.npts: int = len(self.edges["y"]) * len(self.edges["z"])
+        self.dimension: int = 2
+        self.coord_sys: str | None = coord_sys
 
         # save tabs for serialisation
-        self.tabs = tabs
+        self.tabs: dict[str, dict[str, float]] | None = tabs
 
         # create mesh
-        self.fem_mesh = skfem.MeshTri.init_tensor(self.edges["y"], self.edges["z"])
+        # scikit-fem objects have no type stubs, so they are Any
+        self.fem_mesh: Any = skfem.MeshTri.init_tensor(self.edges["y"], self.edges["z"])
 
         # get coordinates (returns a vector size 2*(Ny*Nz))
-        self.coordinates = self.fem_mesh.p
+        self.coordinates: npt.NDArray[np.float64] = self.fem_mesh.p
 
         # create elements and basis
-        self.element = skfem.ElementTriP1()
-        self.basis = skfem.InteriorBasis(self.fem_mesh, self.element)
-        self.facet_basis = skfem.FacetBasis(self.fem_mesh, self.element)
+        self.element: Any = skfem.ElementTriP1()
+        self.basis: Any = skfem.InteriorBasis(self.fem_mesh, self.element)
+        self.facet_basis: Any = skfem.FacetBasis(self.fem_mesh, self.element)
 
         # get degrees of freedom and facets which correspond to tabs, and
         # create facet basis for sub regions
@@ -73,14 +74,22 @@ class ScikitSubMesh2D(SubMesh):
         def on_positive_tab(x: npt.NDArray[np.float64]) -> list[bool | np.bool_]:
             return self.on_boundary(x[0], x[1], tabs["positive"])
 
-        self.negative_tab_dofs = self.basis.get_dofs(on_negative_tab).all()
-        self.positive_tab_dofs = self.basis.get_dofs(on_positive_tab).all()
-        self.negative_tab_facets = self.fem_mesh.facets_satisfying(on_negative_tab)
-        self.positive_tab_facets = self.fem_mesh.facets_satisfying(on_positive_tab)
-        self.negative_tab_basis = skfem.FacetBasis(
+        self.negative_tab_dofs: npt.NDArray[np.int64] = self.basis.get_dofs(
+            on_negative_tab
+        ).all()
+        self.positive_tab_dofs: npt.NDArray[np.int64] = self.basis.get_dofs(
+            on_positive_tab
+        ).all()
+        self.negative_tab_facets: npt.NDArray[np.int64] = (
+            self.fem_mesh.facets_satisfying(on_negative_tab)
+        )
+        self.positive_tab_facets: npt.NDArray[np.int64] = (
+            self.fem_mesh.facets_satisfying(on_positive_tab)
+        )
+        self.negative_tab_basis: Any = skfem.FacetBasis(
             self.fem_mesh, self.element, facets=self.negative_tab_facets
         )
-        self.positive_tab_basis = skfem.FacetBasis(
+        self.positive_tab_basis: Any = skfem.FacetBasis(
             self.fem_mesh, self.element, facets=self.positive_tab_facets
         )
 

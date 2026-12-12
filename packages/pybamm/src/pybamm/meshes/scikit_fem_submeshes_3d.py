@@ -37,8 +37,8 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
                 f"geom_type must be one of {supported_geometries}, not '{geom_type}'"
             )
         super().__init__(ScikitFemSubMesh3D)
-        self.geom_type = geom_type
-        self.gen_params = gen_params
+        self.geom_type: str = geom_type
+        self.gen_params: dict[str, Any] = gen_params
 
     def generator_params(self) -> dict[str, Any]:
         """
@@ -343,14 +343,14 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
         coord_sys: str | None = None,
     ) -> None:
         super().__init__(ScikitFemSubMesh3D)
-        self.file_path = file_path
-        self.boundary_mapping = boundary_mapping
-        self.domain_mapping = domain_mapping
-        self.domain_tag_name = domain_tag_name
-        self.boundary_tag_name = boundary_tag_name
+        self.file_path: str = file_path
+        self.boundary_mapping: dict[str, int] = boundary_mapping
+        self.domain_mapping: dict[str, int] = domain_mapping
+        self.domain_tag_name: str | None = domain_tag_name
+        self.boundary_tag_name: str | None = boundary_tag_name
 
         if coord_sys:
-            self.coord_sys = coord_sys
+            self.coord_sys: str = coord_sys
         else:
             if any("r_min" in k or "r_max" in k for k in boundary_mapping):
                 self.coord_sys = "cylindrical polar"
@@ -419,18 +419,19 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         skfem = import_optional_dependency("skfem")
 
         self._skfem_mesh = skfem_mesh
-        self.nodes = nodes
-        self.elements = elements
-        self.coord_sys = coord_sys
-        self.tabs = tabs
-        self.dimension = 3
-        self.npts = nodes.shape[0]
-        self.nelements = elements.shape[0]
-        self.edges = self._skfem_mesh.edges.T
+        self.nodes: npt.NDArray[np.float64] = nodes
+        self.elements: npt.NDArray[np.int64] = elements
+        self.coord_sys: str = coord_sys
+        self.tabs: dict[str, GeometryLimits] | None = tabs
+        self.dimension: int = 3
+        self.npts: int = nodes.shape[0]
+        self.nelements: int = elements.shape[0]
+        self.edges: npt.NDArray[np.int64] = self._skfem_mesh.edges.T
 
-        self.basis = skfem.InteriorBasis(self._skfem_mesh, skfem.ElementTetP1())
-        self.facet_basis = skfem.FacetBasis(self._skfem_mesh, self.basis.elem)
-        self.element = skfem.ElementTetP1()
+        # scikit-fem objects have no type stubs, so they are Any
+        self.basis: Any = skfem.InteriorBasis(self._skfem_mesh, skfem.ElementTetP1())
+        self.facet_basis: Any = skfem.FacetBasis(self._skfem_mesh, self.basis.elem)
+        self.element: Any = skfem.ElementTetP1()
 
         if (
             hasattr(self._skfem_mesh, "boundaries")
@@ -450,9 +451,11 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
                 normals = facet_basis.normals
                 setattr(self, f"{name}_normals", normals)
 
-        self.element_volumes = self._compute_element_volumes()
-        self.element_centroids = self._compute_element_centroids()
-        self.internal_boundaries = []
+        self.element_volumes: npt.NDArray[np.float64] = self._compute_element_volumes()
+        self.element_centroids: npt.NDArray[np.float64] = (
+            self._compute_element_centroids()
+        )
+        self.internal_boundaries: list[float] = []
 
     def _compute_element_volumes(self) -> npt.NDArray[np.float64]:
         """Compute volumes of all tetrahedral elements."""
