@@ -630,6 +630,15 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             raise self._combine_error(submeshnames)
         return of_kind
 
+    def _unstructured_submeshes(self) -> dict[str, pybamm.UnstructuredSubMesh]:
+        """Return the submeshes of the base domains that are unstructured, by domain."""
+        unstructured: dict[str, pybamm.UnstructuredSubMesh] = {}
+        for domain in self.base_domains:
+            submesh = self[domain]
+            if isinstance(submesh, pybamm.UnstructuredSubMesh):
+                unstructured[domain] = submesh
+        return unstructured
+
     def _compute_unstructured_interfaces(self) -> None:
         """
         For adjacent domains backed by :class:`UnstructuredSubMesh`, compute
@@ -644,22 +653,16 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             _share_coordinate_frame,
         )
 
-        unstructured_domains = [
-            d
-            for d in self.base_domains
-            if isinstance(self[d], pybamm.UnstructuredSubMesh)
-        ]
-        for left_name in unstructured_domains:
-            left_mesh = self[left_name]
+        unstructured = self._unstructured_submeshes()
+        for left_name, left_mesh in unstructured.items():
             if "right" not in left_mesh.boundary_faces:
                 continue
             right_x = left_mesh.face_centroids[
                 left_mesh.boundary_faces["right"], 0
             ].mean()
-            for right_name in unstructured_domains:
+            for right_name, right_mesh in unstructured.items():
                 if right_name == left_name:
                     continue
-                right_mesh = self[right_name]
                 if "left" not in right_mesh.boundary_faces:
                     continue
                 if not _share_coordinate_frame(left_mesh, right_mesh):
@@ -709,12 +712,12 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             )
         ]
         for domain, submesh in submeshes:
-            if submesh.dimension == 1:
+            if isinstance(submesh, pybamm.SubMesh1D):
                 self[domain[0] + "_left ghost cell"] = submesh.create_ghost_cell("left")
                 self[domain[0] + "_right ghost cell"] = submesh.create_ghost_cell(
                     "right"
                 )
-            elif submesh.dimension == 2:
+            elif isinstance(submesh, pybamm.SubMesh2D):
                 self[domain[0] + "_left ghost cell"] = submesh.create_ghost_cell("left")
                 self[domain[0] + "_right ghost cell"] = submesh.create_ghost_cell(
                     "right"
@@ -775,11 +778,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         ``iface_<other>`` on both submeshes, in matching order, and removes them from
         the ``left``/``right`` tags the 1D-stack recompute reads.
         """
-        unstructured = {
-            d: self[d]
-            for d in self.base_domains
-            if isinstance(self[d], pybamm.UnstructuredSubMesh)
-        }
+        unstructured = self._unstructured_submeshes()
         for a_name, a_mesh in unstructured.items():
             for tag, a_faces in a_mesh.boundary_faces.items():
                 b_name = tag.removeprefix("iface_")
