@@ -35,8 +35,9 @@ from .geometric_parameters import (
 )
 from .thermal_parameters import DomainThermalParameters, ThermalParameters
 
-PrimT = TypeVar("PrimT")
-SecT = TypeVar("SecT")
+GeoT = TypeVar(
+    "GeoT", bound=ElectrodeGeometricParameters | SeparatorGeometricParameters
+)
 SymbolInput: TypeAlias = pybamm.Symbol | Numeric
 
 
@@ -296,7 +297,7 @@ class LithiumIonParameters(ModelOptionsParameters):
     a_j_scale: pybamm.Symbol
 
 
-class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
+class DomainLithiumIonParameters(BaseParameters, Generic[GeoT]):
     """
     Lithium-ion parameters for one domain of the cell. Creating this class creates an
     :class:`ElectrodeLithiumIonParameters` or a :class:`SeparatorLithiumIonParameters`.
@@ -382,7 +383,7 @@ class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
 
     domain: str
     main_param: LithiumIonParameters
-    geo: ElectrodeGeometricParameters | SeparatorGeometricParameters
+    geo: GeoT
     therm: DomainThermalParameters
     b_e: pybamm.Symbol
     tau_e: pybamm.Symbol
@@ -1107,9 +1108,7 @@ class ParticleLithiumIonParameters(PhaseParameters[LithiumIonParameters]):
 
 
 class ElectrodeLithiumIonParameters(
-    DomainLithiumIonParameters[
-        ParticleLithiumIonParameters, ParticleLithiumIonParameters | NullParameters
-    ]
+    DomainLithiumIonParameters[ElectrodeGeometricParameters]
 ):
     """Lithium-ion parameters for an electrode."""
 
@@ -1223,7 +1222,7 @@ class ElectrodeLithiumIonParameters(
 
 
 class SeparatorLithiumIonParameters(
-    DomainLithiumIonParameters[NullParameters, NullParameters]
+    DomainLithiumIonParameters[SeparatorGeometricParameters]
 ):
     """Lithium-ion parameters for the separator."""
 

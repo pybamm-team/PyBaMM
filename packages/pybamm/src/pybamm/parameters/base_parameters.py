@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Generic, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, overload
 
 import pybamm
 from pybamm.type_definitions import BatteryModelOptionsLike, OptionValues
@@ -30,41 +30,44 @@ class BaseParameters:
     phase_name: str = ""
     phase_prefactor: str = ""
 
-    def __getattribute__(self, name: str) -> Any:
-        """
-        Raise more informative error to users when they try to access a
-        non-existent attribute, which may have recently changed name
-        """
-        # Attribute access is dynamic: any attribute may be a parameter
-        try:
-            return super().__getattribute__(name)
-        except AttributeError as e:
-            for domain in ["n", "s", "p"]:
-                if f"_{domain}_" in name or name.endswith(f"_{domain}"):
-                    name_without_domain = name.replace(f"_{domain}_", "_").replace(
-                        f"_{domain}", ""
-                    )
-                    if hasattr(self, domain):
-                        self_domain = getattr(self, domain)
-                        if hasattr(self_domain, name_without_domain):
-                            raise AttributeError(
-                                f"param.{name} does not exist. It has been renamed to "
-                                f"param.{domain}.{name_without_domain}"
-                            ) from e
-                        elif hasattr(self_domain, "prim") and hasattr(
-                            self_domain.prim, name_without_domain
-                        ):
-                            raise AttributeError(
-                                f"param.{name} does not exist. It has been renamed to "
-                                f"param.{domain}.prim.{name_without_domain}"
-                            ) from e
+    # It only rewords the error for a missing attribute; hidden from the checker,
+    # which would otherwise accept any attribute name on a parameter group
+    if not TYPE_CHECKING:
+
+        def __getattribute__(self, name: str) -> object:
+            """
+            Raise more informative error to users when they try to access a
+            non-existent attribute, which may have recently changed name
+            """
+            try:
+                return super().__getattribute__(name)
+            except AttributeError as e:
+                for domain in ["n", "s", "p"]:
+                    if f"_{domain}_" in name or name.endswith(f"_{domain}"):
+                        name_without_domain = name.replace(f"_{domain}_", "_").replace(
+                            f"_{domain}", ""
+                        )
+                        if hasattr(self, domain):
+                            self_domain = getattr(self, domain)
+                            if hasattr(self_domain, name_without_domain):
+                                raise AttributeError(
+                                    f"param.{name} does not exist. It has been renamed to "
+                                    f"param.{domain}.{name_without_domain}"
+                                ) from e
+                            elif hasattr(self_domain, "prim") and hasattr(
+                                self_domain.prim, name_without_domain
+                            ):
+                                raise AttributeError(
+                                    f"param.{name} does not exist. It has been renamed to "
+                                    f"param.{domain}.prim.{name_without_domain}"
+                                ) from e
+                            else:
+                                raise
                         else:
                             raise
-                    else:
-                        raise
-            raise
+                raise
 
-    def __setattr__(self, name: str, value: Any) -> None:
+    def __setattr__(self, name: str, value: object) -> None:
         domain = self._domain
         if domain is not None:
             print_name = f"{name}_{domain[0]}"

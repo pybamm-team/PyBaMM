@@ -24,7 +24,9 @@ from .geometric_parameters import (
 )
 from .thermal_parameters import DomainThermalParameters, ThermalParameters
 
-PrimT = TypeVar("PrimT")
+GeoT = TypeVar(
+    "GeoT", bound=ElectrodeGeometricParameters | SeparatorGeometricParameters
+)
 
 
 class LeadAcidParameters(ModelOptionsParameters):
@@ -430,7 +432,7 @@ class PhaseLeadAcidParameters(PhaseParameters[LeadAcidParameters]):
     U_init: pybamm.Symbol
 
 
-class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
+class DomainLeadAcidParameters(BaseParameters, Generic[GeoT]):
     """
     Lead-acid parameters for one domain of the cell. Creating this class creates an
     :class:`ElectrodeLeadAcidParameters` or a :class:`SeparatorLeadAcidParameters`.
@@ -500,7 +502,7 @@ class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
 
     domain: str
     main_param: LeadAcidParameters
-    geo: ElectrodeGeometricParameters | SeparatorGeometricParameters
+    geo: GeoT
     therm: DomainThermalParameters
     L: pybamm.Symbol
     rho_c_p: Callable[[pybamm.Symbol], pybamm.Symbol]
@@ -509,7 +511,9 @@ class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
     h_tab: pybamm.Parameter
 
 
-class ElectrodeLeadAcidParameters(DomainLeadAcidParameters[PhaseLeadAcidParameters]):
+class ElectrodeLeadAcidParameters(
+    DomainLeadAcidParameters[ElectrodeGeometricParameters]
+):
     """Lead-acid parameters for an electrode."""
 
     prim: PhaseLeadAcidParameters
@@ -601,7 +605,9 @@ class ElectrodeLeadAcidParameters(DomainLeadAcidParameters[PhaseLeadAcidParamete
     sigma_cc: pybamm.Symbol
 
 
-class SeparatorLeadAcidParameters(DomainLeadAcidParameters[NullParameters]):
+class SeparatorLeadAcidParameters(
+    DomainLeadAcidParameters[SeparatorGeometricParameters]
+):
     """Lead-acid parameters for the separator."""
 
     prim: NullParameters

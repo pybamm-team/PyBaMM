@@ -157,9 +157,6 @@ class EntryPoint(Mapping[str, Any]):
         """Return the docstring for the ``key`` parameter set or model, or ``""``"""
         return textwrap.dedent(self._load_entry_point(key).__doc__ or "")
 
-    def __getattribute__(self, name: str) -> Any:
-        return super().__getattribute__(name)
-
 
 #: Singleton Instance of :class:EntryPoint initialised with pybamm_parameter_sets"""
 parameter_sets = EntryPoint(group="pybamm_parameter_sets")
