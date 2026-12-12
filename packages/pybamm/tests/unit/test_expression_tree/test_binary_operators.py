@@ -2,6 +2,8 @@
 # Tests for the Binary Operator classes
 #
 
+import math
+
 import casadi
 import numpy as np
 import pytest
@@ -403,6 +405,16 @@ class TestBinaryOperators:
         assert mod.evaluate(y=np.array([4.3]))[0, 0] == pytest.approx(1.3)
         assert mod.evaluate(y=np.array([2.2]))[0, 0] == pytest.approx(2.2)
         assert str(mod) == "y[0:1] mod 3.0"
+
+    def test_modulo_to_equation_truncates_toward_zero(self):
+        a, b = pybamm.Symbol("a"), pybamm.Symbol("b")
+        equation = pybamm.Modulo(a, b).to_equation()
+        sa, sb = sympy.symbols("a b")
+        assert equation == sa - sb * sympy.sign(sa / sb) * sympy.floor(
+            sympy.Abs(sa / sb)
+        )
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            assert float(equation.subs({sa: left, sb: right})) == math.fmod(left, right)
 
     def test_modulo_t_discon(self):
         # Only the resets over t_eval and one beyond each end, however far from t = 0

@@ -1159,6 +1159,13 @@ class Modulo(BinaryOperator):
         """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
         return casadi.fmod(left, right)
 
+    def _sympy_operator(self, left, right):
+        """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
+        import sympy
+
+        quotient = left / right
+        return left - right * sympy.sign(quotient) * sympy.floor(sympy.Abs(quotient))
+
     def _t_discon(self, expr, y0, inputs, t_eval):
         """Returns the discontinuity time-points of ``t mod expr`` over ``t_eval``."""
         period = float(np.ravel(expr.evaluate(0, y0, inputs=inputs))[0])
