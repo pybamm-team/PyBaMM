@@ -1,7 +1,7 @@
 {
   "pybamm": 75.9,
   "pybamm.codegen": 0.0,
-  "pybamm.discretisations": 0.0,
+  "pybamm.discretisations": 100.0,
   "pybamm.dispatch": 88.8,
   "pybamm.experiment": 5.0,
   "pybamm.expression_tree": 97.4,
@@ -16,6 +16,6 @@
   "pybamm.rust": 100.0,
   "pybamm.simulation": 5.3,
   "pybamm.solvers": 29.9,
-  "pybamm.spatial_methods": 0.5,
+  "pybamm.spatial_methods": 100.0,
   "total": 40.7
 }
