@@ -397,6 +397,11 @@ class StateVector(StateVectorBase):
             return self._jac_same_vector(variable)
         elif isinstance(variable, pybamm.StateVectorDot):
             return self._jac_diff_vector(variable)
+        else:
+            raise TypeError(
+                "Jacobian can only be taken with respect to a 'StateVector' "
+                f"or 'StateVectorDot', but {variable} is a {type(variable).__name__}"
+            )
 
 
 class StateVectorDot(StateVectorBase):
@@ -493,3 +498,8 @@ class StateVectorDot(StateVectorBase):
             return self._jac_same_vector(variable)
         elif isinstance(variable, pybamm.StateVector):
             return self._jac_diff_vector(variable)
+        else:
+            raise TypeError(
+                "Jacobian can only be taken with respect to a 'StateVector' "
+                f"or 'StateVectorDot', but {variable} is a {type(variable).__name__}"
+            )

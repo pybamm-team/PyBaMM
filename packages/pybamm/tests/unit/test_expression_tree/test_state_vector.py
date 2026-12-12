@@ -64,6 +64,11 @@ class TestStateVector:
         with pytest.raises(TypeError, match=r"all y_slices must be slice objects"):
             pybamm.StateVector(slice(0, 10), 1)
 
+    @pytest.mark.parametrize("cls", [pybamm.StateVector, pybamm.StateVectorDot])
+    def test_jac_of_a_variable_that_is_not_a_state_vector(self, cls):
+        with pytest.raises(TypeError, match=r"'StateVector' or 'StateVectorDot'"):
+            cls(slice(0, 1))._jac(pybamm.Variable("x"))
+
     def test_to_from_json(self):
         sv = pybamm.StateVector(slice(0, 3))
         json_dict = {
