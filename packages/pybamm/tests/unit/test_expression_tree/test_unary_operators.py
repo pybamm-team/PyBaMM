@@ -756,6 +756,9 @@ class TestUnaryOperators:
         # Test Sign
         assert pybamm.Sign(a).to_equation() == sympy.sign(sympy.Symbol("a"))
 
+        # Test Floor
+        assert pybamm.Floor(a).to_equation() == sympy.floor(sympy.Symbol("a"))
+
         # Test Gradient
         assert pybamm.Gradient(a).to_equation() == sympy_Gradient("a")
 

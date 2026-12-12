@@ -374,6 +374,12 @@ class Floor(UnaryOperator):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.floor(child)
 
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        import sympy
+
+        return sympy.floor(child)
+
 
 class Ceiling(UnaryOperator):
     """
