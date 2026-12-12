@@ -146,8 +146,6 @@ gets wrong:
   abbreviating class/argument names.
 - Imports are absolute (relative imports are linted out), ruff-sorted (don't reorder by hand), and
   use Python 3.11+ syntax and stdlib (`X | Y`, `dict[...]`, `typing.Self`, `tomllib`). No bare `assert` in `packages/pybamm/src/`; validate and raise.
-- Type-hint public functions; start new modules with `from __future__ import annotations`, type
-  arrays as `npt.NDArray[np.float64]`, and reuse the aliases in `type_definitions.py`.
 - **Raise PyBaMM's own exceptions for framework errors** — `OptionError`, `ModelError`,
   `DomainError`, `SolverError`, `GeometryError`, `DiscretisationError`, `ShapeError`
   (`expression_tree/exceptions.py`) — not bare `ValueError`/`RuntimeError`. Log through
@@ -168,6 +166,25 @@ gets wrong:
   `changelog.d/README.md`). It holds the entry text only: no leading `- `, no PR link. Never edit
   `CHANGELOG.md` directly. Get the number from `uv run --no-project scripts/next_pr_number.py`, or
   open the PR first; CI fails if a fragment the PR adds is named after another number.
+
+### Typing
+
+- `nox -s type-check` runs Pyrefly and the per-package coverage floors; CONTRIBUTING.md ("Type
+  checking") holds the policy on ignores and floors. After annotating, record the gain with
+  `nox -s type-check -- --update-coverage`.
+- Type-hint public functions; start new modules with `from __future__ import annotations`, type
+  arrays as `npt.NDArray[np.float64]`, and reuse the aliases in `type_definitions.py`.
+- **Locked packages** have a `strict` sub-config in `packages/pybamm/pyproject.toml`: annotate
+  every function, method and attribute you add there.
+- **Late-set state**, filled in by a later step such as discretisation or a solve, is a property
+  that raises `pybamm.NotSetUpError` and is typed with the value it returns (`SubMesh.npts`).
+  `X | None` is for values that can be absent, where every reader handles `None`.
+- **Kinds of object** are subclasses that callers check with `isinstance`
+  (`pybamm.SymbolicSubMesh1D`).
+- **Pickles** from earlier releases keep loading: give a new or renamed attribute a class-level
+  default or a `__setstate__` migration.
+- **Runtime `typing` imports** must exist in Python 3.11: import newer names, such as `TypeIs`,
+  under `if TYPE_CHECKING:`.
 
 ### Tests
 
