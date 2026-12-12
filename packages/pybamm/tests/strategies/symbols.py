@@ -588,6 +588,19 @@ def _boundary_integral_branch(
     )
 
 
+def _column_integral_branch(
+    _child_strategy: st.SearchStrategy[pybamm.Symbol],
+) -> st.SearchStrategy[pybamm.ColumnIntegral]:
+    """ColumnIntegral(child, domain, axis, coverage) — child without auxiliaries."""
+    return st.builds(
+        pybamm.ColumnIntegral,
+        st.one_of(_electrode_domain_leaves(), _cc_leaves()),
+        st.just("separator"),
+        axis=st.sampled_from(["x", "y"]),
+        coverage=st.sampled_from(["source", "target"]),
+    )
+
+
 def _explicit_time_integral_branch(
     _child_strategy: st.SearchStrategy[pybamm.Symbol],
 ) -> st.SearchStrategy[pybamm.ExplicitTimeIntegral]:
@@ -991,6 +1004,7 @@ _STRATEGIES.update(
         pybamm.BoundaryMeshSize: _boundary_mesh_size_branch,
         pybamm.BoundaryIntegral: _boundary_integral_branch,
         pybamm.OneDimensionalIntegral: _one_dimensional_integral_branch,
+        pybamm.ColumnIntegral: _column_integral_branch,
         pybamm.ExplicitTimeIntegral: _explicit_time_integral_branch,
         pybamm.Index: _index_branch,
         pybamm.DeltaFunction: _delta_function_branch,

@@ -49,6 +49,9 @@ Unary Operators
 .. autoclass:: pybamm.BoundaryIntegral
   :members:
 
+.. autoclass:: pybamm.ColumnIntegral
+  :members:
+
 .. autoclass:: pybamm.DeltaFunction
   :members:
 
@@ -88,6 +91,8 @@ Unary Operators
 .. autofunction:: pybamm.grad_squared
 
 .. autofunction:: pybamm.surf
+
+.. autofunction:: pybamm.column_average
 
 .. autofunction:: pybamm.x_average
 

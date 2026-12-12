@@ -912,3 +912,58 @@ class TestUnaryOperators:
         assert expr.to_json() == expr_json
 
         assert pybamm.ExplicitTimeIntegral._from_json(expr_json) == expr
+
+
+class TestColumnIntegral:
+    def test_domains_and_shape(self):
+        q = pybamm.Variable("q", "layer")
+        heat = pybamm.ColumnIntegral(q, "cell")
+        assert_domain_equal(heat.domains, {"primary": ["cell"]})
+        assert heat.axis == "x"
+        assert heat.coverage == "source"
+        assert heat.name == "column integral dx (source covered)"
+        assert not heat.evaluates_on_edges("primary")
+        assert (
+            heat.shape_for_testing
+            == pybamm.evaluate_for_shape_using_domain(heat.domains).shape
+        )
+        assert pybamm.ColumnIntegral(q, ["cell", "tab"]).domain == ["cell", "tab"]
+        assert pybamm.ColumnIntegral(q, "cell", "y") != heat
+
+    def test_errors(self):
+        with pytest.raises(pybamm.DomainError, match="child with a domain"):
+            pybamm.ColumnIntegral(pybamm.Scalar(1), "cell")
+        nested = pybamm.Variable("c", "particle", {"secondary": "layer"})
+        with pytest.raises(pybamm.DomainError, match="auxiliary domains"):
+            pybamm.ColumnIntegral(nested, "cell")
+        with pytest.raises(pybamm.OptionError, match="coverage must be one of"):
+            pybamm.ColumnIntegral(pybamm.Variable("q", "layer"), "cell", coverage="all")
+
+    def test_copy_diff_and_json(self):
+        q = pybamm.Variable("q", "layer")
+        heat = pybamm.ColumnIntegral(q, "cell", axis="y", coverage="target")
+        assert heat.create_copy() == heat
+        assert heat.diff(pybamm.t) == pybamm.ColumnIntegral(
+            q.diff(pybamm.t), "cell", axis="y", coverage="target"
+        )
+        snippet = heat.to_json()
+        assert snippet["axis"] == "y"
+        assert snippet["coverage"] == "target"
+        snippet["children"] = [q]
+        assert pybamm.ColumnIntegral._from_json(snippet) == heat
+
+    def test_column_average(self):
+        T = pybamm.Variable("T", "cell")
+        average = pybamm.column_average(T, "layer")
+        integrals = {
+            node
+            for node in average.pre_order()
+            if isinstance(node, pybamm.ColumnIntegral)
+        }
+        assert integrals == {
+            pybamm.ColumnIntegral(T, "layer", coverage="target"),
+            pybamm.ColumnIntegral(
+                pybamm.PrimaryBroadcast(1, "cell"), "layer", coverage="target"
+            ),
+        }
+        assert_domain_equal(average.domains, {"primary": ["layer"]})

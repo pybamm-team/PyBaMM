@@ -322,6 +322,26 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
+    def column_integral(self, symbol, discretised_child):
+        """
+        Implements :class:`pybamm.ColumnIntegral` for a spatial method.
+
+        Parameters
+        ----------
+        symbol : :class:`pybamm.ColumnIntegral`
+            The column integral being discretised.
+        discretised_child : :class:`pybamm.Symbol`
+            The discretised child.
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The column integral on the target domain.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement ColumnIntegral"
+        )
+
     def delta_function(self, symbol, discretised_symbol):
         """
         Implements the delta function on the approriate side for a spatial method.

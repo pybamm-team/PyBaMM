@@ -9,6 +9,7 @@ Tests cover both 2D (triangle) and 3D (tet) meshes, validating:
 - Internal Neumann condition for domain coupling
 """
 
+import casadi
 import numpy as np
 import pytest
 from scipy.sparse import coo_matrix as sp_coo
@@ -3423,3 +3424,215 @@ class TestOrthogonalityTolerance:
         skew = np.linalg.norm(k, axis=1)
         assert skew.max() > 0.4
         assert (skew > 0.4).sum() >= mesh.n_internal_faces // 2
+
+
+def _column_disc(**edges):
+    """Discretisation over hex boxes given as name -> (x, y, z) edge arrays."""
+    meshes = {}
+    for name, xyz in edges.items():
+        meshes[name] = UnstructuredSubMesh(*_hex_grid(*(np.asarray(e) for e in xyz)))
+        meshes[name].detect_box_boundaries()
+    mesh = pybamm.Mesh({}, meshes, {})
+    return pybamm.Discretisation(
+        mesh, {name: FiniteVolumeUnstructured() for name in edges}
+    )
+
+
+def _thermal_and_layer(thermal_y=4, layer_y=4, thermal_z=2, layer_z=2):
+    return _column_disc(
+        cell=(
+            [0, 2e-3, 6e-3, 8e-3],
+            np.linspace(0, 0.1, thermal_y + 1),
+            np.linspace(0, 0.2, thermal_z + 1),
+        ),
+        layer=(
+            np.linspace(0, 190e-6, 6),
+            np.linspace(0, 0.1, layer_y + 1),
+            np.linspace(0, 0.2, layer_z + 1),
+        ),
+    )
+
+
+class TestColumnIntegral:
+    def _process(self, disc, expression, *variables):
+        disc.set_variable_slices(list(variables))
+        return disc.process_symbol(expression)
+
+    def test_matching_grid_integrates_columns(self):
+        disc = _thermal_and_layer()
+        q = pybamm.Variable("q", "layer")
+        heat = self._process(disc, pybamm.ColumnIntegral(q, "cell"), q)
+        n_layer = disc.mesh["layer"].npts
+        out = heat.evaluate(y=np.full(n_layer, 3.0)).ravel()
+        np.testing.assert_allclose(out, 3.0 * 190e-6, rtol=1e-12)
+
+    def test_column_average_is_exact_for_linear_fields_on_matching_grids(self):
+        disc = _thermal_and_layer()
+        T = pybamm.Variable("T", "cell")
+        averaged = self._process(disc, pybamm.column_average(T, "layer"), T)
+        cell = disc.mesh["cell"].cell_centroids
+        # linear in x averages to the mid-thickness value
+        values = 300 + 50 * cell[:, 1] + 10 * cell[:, 2] + 1e3 * (cell[:, 0] - 4e-3)
+        layer = disc.mesh["layer"].cell_centroids
+        np.testing.assert_allclose(
+            averaged.evaluate(y=values).ravel(),
+            300 + 50 * layer[:, 1] + 10 * layer[:, 2],
+            rtol=1e-12,
+        )
+
+    def test_nested_grid_matches_brute_force(self):
+        disc = _thermal_and_layer(thermal_y=2, layer_y=6, thermal_z=1, layer_z=3)
+        q = pybamm.Variable("q", "layer")
+        heat = self._process(disc, pybamm.ColumnIntegral(q, "cell"), q)
+        layer, cell = disc.mesh["layer"], disc.mesh["cell"]
+        values = np.random.default_rng(0).uniform(0, 1, layer.npts)
+        expected = np.zeros(cell.npts)
+        for j in range(cell.npts):
+            in_footprint = (
+                np.abs(layer.cell_centroids[:, 1] - cell.cell_centroids[j, 1]) < 0.025
+            ) & (np.abs(layer.cell_centroids[:, 2] - cell.cell_centroids[j, 2]) < 0.1)
+            # each footprint holds 3 x 3 layer columns of 5 cells
+            expected[j] = (values[in_footprint] * 38e-6).sum() / 9
+        np.testing.assert_allclose(heat.evaluate(y=values).ravel(), expected)
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_non_matching_grids_conserve_and_are_adjoint(self, seed):
+        rng = np.random.default_rng(seed)
+
+        def edges(n, span):
+            inner = np.sort(rng.uniform(0, span, n - 1))
+            return np.concatenate([[0.0], inner, [span]])
+
+        disc = _column_disc(
+            cell=(edges(3, 8e-3), edges(4, 0.1), edges(3, 0.2)),
+            layer=(edges(5, 190e-6), edges(7, 0.1), edges(5, 0.2)),
+        )
+        method = disc.spatial_methods["cell"]
+        heat = method.column_integral_matrix(["layer"], ["cell"])
+        back = method.column_integral_matrix(["cell"], ["layer"], coverage="target")
+        volume_cell = disc.mesh["cell"].cell_volumes
+        volume_layer = disc.mesh["layer"].cell_volumes
+        q = rng.uniform(0, 1, len(volume_layer))
+        # conservation: the cell receives the heat of H / L layers
+        np.testing.assert_allclose(
+            volume_cell @ (heat @ q), 8e-3 * (volume_layer @ q), rtol=1e-12
+        )
+        # adjointness: M_t K_ts = (M_s K_st)^T
+        np.testing.assert_allclose(
+            heat.multiply(volume_cell[:, None]).toarray(),
+            back.multiply(volume_layer[:, None]).T.toarray(),
+            rtol=1e-12,
+            atol=0,
+        )
+        # constants pass through column averages
+        np.testing.assert_allclose(back @ np.ones(len(volume_cell)), 8e-3, rtol=1e-12)
+
+    def test_thermal_larger_than_layer(self):
+        disc = _column_disc(
+            cell=([0, 8e-3], [0, 0.05, 0.1, 0.12], [0, 0.2]),
+            layer=([0, 190e-6], [0, 0.05, 0.1], [0, 0.2]),
+        )
+        method = disc.spatial_methods["cell"]
+        heat = method.column_integral_matrix(["layer"], ["cell"])
+        # no layer under the margin, so no heat there
+        np.testing.assert_allclose(heat @ np.ones(2), [190e-6, 190e-6, 0])
+        method.column_integral_matrix(["cell"], ["layer"], coverage="target")
+        with pytest.raises(pybamm.GeometryError, match="lies outside the footprint"):
+            method.column_integral_matrix(["layer"], ["cell"], coverage="target")
+
+    def test_layer_outside_thermal_raises(self):
+        disc = _column_disc(
+            cell=([0, 8e-3], [0, 0.1], [0, 0.2]),
+            layer=([0, 190e-6], [0, 0.1], [0, 0.2, 0.215]),
+        )
+        method = disc.spatial_methods["cell"]
+        with pytest.raises(pybamm.GeometryError, match="lies outside the footprint"):
+            method.column_integral_matrix(["layer"], ["cell"])
+        with pytest.raises(pybamm.GeometryError, match="lies outside the footprint"):
+            method.column_integral_matrix(["cell"], ["layer"], coverage="target")
+
+    def test_list_of_target_domains(self):
+        disc = _column_disc(
+            cell=([0, 4e-3, 8e-3], [0, 0.1], [0, 0.2]),
+            tab=([4e-3, 8e-3], [0, 0.1], [0.2, 0.215]),
+            layer=([0, 190e-6], [0, 0.1], [0, 0.2, 0.215]),
+        )
+        heat = disc.spatial_methods["cell"].column_integral_matrix(
+            ["layer"], ["cell", "tab"]
+        )
+        np.testing.assert_allclose(heat @ np.ones(2), [190e-6] * 3)
+
+    def test_rejects_non_box_and_non_extruded_meshes(self):
+        tets = _make_3d_mesh(2, 2, 2)
+        hexes = UnstructuredSubMesh(*_hex_grid(*[np.linspace(0, 1, 3)] * 3))
+        mesh = pybamm.Mesh({}, {"tets": tets, "hexes": hexes}, {})
+        method = FiniteVolumeUnstructured()
+        method.build(mesh)
+        with pytest.raises(pybamm.GeometryError, match="quad or hexahedral"):
+            method.column_integral_matrix(["tets"], ["hexes"])
+        with pytest.raises(pybamm.DomainError, match="axis 'w'"):
+            method.column_integral_matrix(["hexes"], ["hexes"], axis="w")
+
+        # two stacked hex blocks whose columns have different footprints
+        bottom = _hex_grid([0, 1], [0, 0.5, 1], [0, 1])
+        top = _hex_grid([1, 2], [0, 0.3, 1], [0, 1])
+        skewed = UnstructuredSubMesh(
+            np.vstack([bottom[0], top[0]]),
+            np.vstack([bottom[1], top[1] + len(bottom[0])]),
+        )
+        mesh = pybamm.Mesh({}, {"skewed": skewed, "hexes": hexes}, {})
+        method.build(mesh)
+        with pytest.raises(pybamm.GeometryError, match="extruded along 'x'"):
+            method.column_integral_matrix(["skewed"], ["hexes"])
+
+    def test_rejects_sheared_boxes(self):
+        nodes, elements = _hex_grid([0, 1], [0, 1], [0, 1])
+        nodes = nodes.astype(float)
+        # a sheared, planar-faced parallelepiped
+        nodes[nodes[:, 1] == 1, 0] += 0.5
+        sheared = UnstructuredSubMesh(nodes, elements)
+        hexes = UnstructuredSubMesh(*_hex_grid([0, 1], [0, 1], [0, 1]))
+        method = FiniteVolumeUnstructured()
+        method.build(pybamm.Mesh({}, {"sheared": sheared, "hexes": hexes}, {}))
+        with pytest.raises(pybamm.GeometryError, match="axis-aligned box"):
+            method.column_integral_matrix(["sheared"], ["hexes"])
+
+    def test_quads_integrate_along_one_axis(self):
+        quads = UnstructuredSubMesh(*_make_quad_grid(np.linspace(0, 2, 3), [0, 1, 3]))
+        line = UnstructuredSubMesh(*_make_quad_grid([5, 6], [0, 3]))
+        method = FiniteVolumeUnstructured()
+        method.build(pybamm.Mesh({}, {"quads": quads, "line": line}, {}))
+        matrix = method.column_integral_matrix(["quads"], ["line"])
+        np.testing.assert_allclose(matrix @ np.ones(4), [2.0])
+
+    def test_matrix_is_cached(self):
+        disc = _thermal_and_layer()
+        method = disc.spatial_methods["cell"]
+        first = method.column_integral_matrix(["layer"], ["cell"])
+        assert method.column_integral_matrix(["layer"], ["cell"]) is first
+
+    def test_jacobian_and_casadi(self):
+        disc = _thermal_and_layer(thermal_y=3, layer_y=5)
+        q = pybamm.Variable("q", "layer")
+        T = pybamm.Variable("T", "cell")
+        heat = self._process(disc, pybamm.ColumnIntegral(q, "cell") * T, T, q)
+        assert_domain_equal(heat.domains, {"primary": ["cell"]})
+        n = disc.mesh["cell"].npts + disc.mesh["layer"].npts
+        y = np.random.default_rng(1).uniform(1, 2, n)
+        jac = heat.jac(pybamm.StateVector(slice(0, n))).evaluate(y=y).toarray()
+        matrix = (
+            disc.spatial_methods["cell"]
+            .column_integral_matrix(["layer"], ["cell"])
+            .toarray()
+        )
+        n_cell = disc.mesh["cell"].npts
+        np.testing.assert_allclose(jac[:, n_cell:], y[:n_cell, None] * matrix)
+        y_sym = casadi.MX.sym("y", n)
+        f = casadi.Function("f", [y_sym], [heat.to_casadi(y=y_sym)])
+        np.testing.assert_allclose(
+            np.array(f(y)).ravel(), heat.evaluate(y=y).ravel(), rtol=1e-12
+        )
+
+    def test_base_spatial_method_raises(self):
+        with pytest.raises(NotImplementedError, match="does not implement"):
+            pybamm.SpatialMethod().column_integral(None, None)

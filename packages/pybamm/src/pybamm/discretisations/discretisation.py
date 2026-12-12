@@ -1244,6 +1244,11 @@ class Discretisation:
             symbol.child, disc_children[0], symbol.region
         )
 
+    def _disc_column_integral(self, symbol, disc_children):
+        return self._child_spatial_method(symbol).column_integral(
+            symbol, disc_children[0]
+        )
+
     def _disc_broadcast(self, symbol, disc_children):
         # Broadcast new_child to the domain specified by symbol.domain
         # Different discretisations may broadcast differently
@@ -1618,6 +1623,7 @@ Discretisation._handlers = {
     pybamm.DefiniteIntegralVector: Discretisation._disc_definite_integral_vector,
     pybamm.OneDimensionalIntegral: Discretisation._disc_one_dimensional_integral,
     pybamm.BoundaryIntegral: Discretisation._disc_boundary_integral,
+    pybamm.ColumnIntegral: Discretisation._disc_column_integral,
     pybamm.Broadcast: Discretisation._disc_broadcast,
     pybamm.DeltaFunction: Discretisation._disc_delta_function,
     pybamm.BoundaryOperator: Discretisation._disc_boundary_operator,
