@@ -512,6 +512,15 @@ class TestUnaryOperators:
         with pytest.raises(pybamm.ModelError, match=r"must be 'lr' or 'tb', not 'x'"):
             pybamm.OneDimensionalIntegral(a, ["negative electrode"], "x")
 
+    def test_upwind_downwind_2d_checks_directions(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        symbol = pybamm.UpwindDownwind2D(a, "upwind", None)
+        assert (symbol.lr_direction, symbol.tb_direction) == ("upwind", None)
+        with pytest.raises(pybamm.ModelError, match=r"or None, not 'x'"):
+            pybamm.UpwindDownwind2D(a, "x", "downwind")
+        with pytest.raises(pybamm.ModelError, match=r"or None, not 'y'"):
+            pybamm.UpwindDownwind2D(a, None, "y")
+
     def test_upwind_downwind(self):
         # upwind of scalar symbol should fail
         a = pybamm.Symbol("a")

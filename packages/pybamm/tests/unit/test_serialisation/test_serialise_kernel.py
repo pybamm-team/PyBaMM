@@ -483,7 +483,9 @@ def test_variable_family_round_trip(tree):
             region="negative tab",
         ),
         pybamm.UpwindDownwind2D(
-            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x", "y"
+            pybamm.Variable("u", domains={"primary": ["negative electrode"]}),
+            "upwind",
+            "downwind",
         ),
         pybamm.NodeToEdge2D(
             pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "lr"

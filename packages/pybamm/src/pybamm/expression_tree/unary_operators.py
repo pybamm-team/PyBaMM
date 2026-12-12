@@ -1696,11 +1696,20 @@ class UpwindDownwind2D(UpwindDownwind):
     _json_extra_fields = ("lr_direction", "tb_direction")
 
     def __init__(
-        self, child: pybamm.Symbol, lr_direction: str, tb_direction: str
+        self,
+        child: pybamm.Symbol,
+        lr_direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None,
     ) -> None:
+        for direction in (lr_direction, tb_direction):
+            if direction not in ("upwind", "downwind", None):
+                raise pybamm.ModelError(
+                    "UpwindDownwind2D directions must be 'upwind', 'downwind' or "
+                    f"None, not {direction!r}"
+                )
         super().__init__("upwind_downwind_2d", child)
-        self.lr_direction: str = lr_direction
-        self.tb_direction: str = tb_direction
+        self.lr_direction: Literal["upwind", "downwind"] | None = lr_direction
+        self.tb_direction: Literal["upwind", "downwind"] | None = tb_direction
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
