@@ -98,14 +98,15 @@ class InputParameter(pybamm.Symbol):
             )
         return graph.input_parameter(self.name, self._expected_size or 1)
 
-    def _jac(self, variable: pybamm.StateVector) -> pybamm.Matrix:
+    def _jac(self, variable: pybamm.StateVector) -> pybamm.Matrix | pybamm.Scalar:
         """See :meth:`pybamm.Symbol._jac()`."""
         n_variable = variable.size
         nan_vector = self._evaluate_for_shape()
         if isinstance(nan_vector, numbers.Number):
-            n_self = 1
-        else:
-            n_self = nan_vector.shape[0]
+            # A scalar input is constant with respect to the state, like a Scalar;
+            # a (1, n) matrix would not broadcast in a sum with a vector Jacobian.
+            return pybamm.Scalar(0)
+        n_self = nan_vector.shape[0]
         zero_matrix = scipy.sparse.csr_matrix((n_self, n_variable))
         return pybamm.Matrix(zero_matrix)
 
