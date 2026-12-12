@@ -287,6 +287,12 @@ class Transpose(UnaryOperator):
         """See :meth:`pybamm.Symbol._evaluate_for_shape()`."""
         return self._children[0].evaluate_for_shape().T
 
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        import sympy
+
+        return sympy.transpose(child)
+
 
 class Sign(UnaryOperator):
     """

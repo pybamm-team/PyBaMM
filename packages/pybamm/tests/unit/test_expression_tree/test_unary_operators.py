@@ -762,6 +762,13 @@ class TestUnaryOperators:
         # Test Ceiling
         assert pybamm.Ceiling(a).to_equation() == sympy.ceiling(sympy.Symbol("a"))
 
+        # Test Transpose
+        assert pybamm.Transpose(a).to_equation() == sympy.transpose(sympy.Symbol("a"))
+        vector = pybamm.Vector([1, 2])
+        assert pybamm.Transpose(vector).to_equation() == sympy.transpose(
+            sympy.Array([[1.0], [2.0]])
+        )
+
         # Test Gradient
         assert pybamm.Gradient(a).to_equation() == sympy_Gradient("a")
 
