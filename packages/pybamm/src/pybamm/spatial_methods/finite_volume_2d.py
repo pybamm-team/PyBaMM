@@ -1220,6 +1220,11 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         if isinstance(symbol, pybamm.BoundaryMeshSize):
             if symbol.side == "bottom":
                 return pybamm.Scalar(2 * nodes_tb[0])
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary mesh size on side '{symbol.side}'; "
+                    "expected 'bottom'"
+                )
         elif isinstance(symbol, pybamm.BoundaryValue):
             skip_side_second = False
             if use_bcs and pybamm.has_bc_of_form(child, side_first, bcs, "Dirichlet"):
@@ -1596,6 +1601,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 else:
                     raise NotImplementedError
 
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary value on side '{side_first}'; "
+                    "expected 'left', 'right', 'top' or 'bottom'"
+                )
+
             if skip_side_second:
                 pass
             elif side_second == "bottom":
@@ -1875,6 +1886,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         shape=(n_lr, n_tb * n_lr),
                     )
                     additive = pybamm.Scalar(0)
+                else:
+                    raise pybamm.DiscretisationError(
+                        "Cannot take the boundary gradient with extrapolation "
+                        f"order '{extrap_order_gradient}'; expected 'linear' or "
+                        "'quadratic'"
+                    )
             elif side_first == "top":
                 if extrap_order_gradient == "linear":
                     dxNm1 = node_spacing("tb", -1)
@@ -1920,11 +1937,28 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         )
                     )
                     additive = pybamm.Scalar(0)
+                else:
+                    raise pybamm.DiscretisationError(
+                        "Cannot take the boundary gradient with extrapolation "
+                        f"order '{extrap_order_gradient}'; expected 'linear' or "
+                        "'quadratic'"
+                    )
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary gradient on side '{side_first}'; "
+                    "expected 'left', 'right', 'top' or 'bottom'"
+                )
 
             if side_second is not None:
                 raise ValueError(
                     "BoundaryGradient only supports one side, such as `top`, `bottom`, `left`, or `right` in FiniteVolume2D"
                 )
+        else:
+            raise pybamm.DiscretisationError(
+                "Cannot take the boundary value or flux of boundary operator "
+                f"'{type(symbol).__name__}'; expected BoundaryValue, "
+                "BoundaryGradient or BoundaryMeshSize"
+            )
         # Generate full matrix from the submatrix
         matrix = self._block_diagonal(sub_matrix, repeats)
 

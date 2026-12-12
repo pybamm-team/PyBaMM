@@ -1272,6 +1272,51 @@ class TestFiniteVolume2D:
         ):
             pybamm.Discretisation(mesh, {"negative electrode": pybamm.FiniteVolume2D()})
 
+    def test_boundary_value_or_flux_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryValue(child, "negative tab")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"side 'negative tab'.*expected 'left', 'right', 'top' or 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
+    def test_boundary_gradient_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryGradient(child, "negative tab")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"side 'negative tab'.*expected 'left', 'right', 'top' or 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
+    def test_boundary_mesh_size_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryMeshSize(child, "top")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary mesh size on side 'top'; expected 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")
