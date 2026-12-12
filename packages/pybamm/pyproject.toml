@@ -258,6 +258,9 @@ project-includes = ["src/pybamm"]
 python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
+# SymPy 1.14 ships no py.typed, so it is untyped (PEP 561) rather than wrongly typed;
+# remove once a SymPy release ships py.typed
+replace-imports-with-any = ["sympy", "sympy.*"]
 
 # Carried over from the mypy config this replaces
 [tool.pyrefly.errors]
