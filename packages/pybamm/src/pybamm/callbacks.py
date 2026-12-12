@@ -3,11 +3,14 @@ from __future__ import annotations
 import inspect
 import os
 from collections.abc import Callable
-from typing import Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
 import pybamm
+
+if TYPE_CHECKING:
+    from pybamm.logger import PyBaMMLogger
 
 # The progress log dictionaries assembled by the simulation
 Logs: TypeAlias = dict[str, Any]
@@ -156,9 +159,7 @@ class LoggingCallback(Callback):
 
     def __init__(self, logfile: str | os.PathLike[str] | None = None) -> None:
         self.logfile: str | os.PathLike[str] | None = logfile
-        # logging.Logger gains PyBaMM's extra levels by setattr in pybamm.logger,
-        # which the types cannot see; this logger is untyped at that boundary
-        self.logger: Any
+        self.logger: PyBaMMLogger
         if logfile is None:
             # Use pybamm's logger, which prints to command line
             self.logger = pybamm.logger

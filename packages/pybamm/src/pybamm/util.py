@@ -37,6 +37,7 @@ def root_dir() -> str:
 
 
 # Values are parameter, variable and option values of many different types
+# Values range from model variables to solution data and options, so are untyped
 class FuzzyDict(dict[str, Any]):
     """
     A dictionary that suggests the closest keys when a key is not found.
