@@ -344,6 +344,28 @@ class TestBinaryOperators:
         assert str(equal) == "1.0 == y[0:1]"
         assert equal.diff(b) == 0
 
+    def test_equality_to_casadi(self):
+        a = pybamm.InputParameter("a")
+        b = pybamm.InputParameter("b")
+        equal = pybamm.Equality(a, b)
+
+        casadi_a = casadi.MX.sym("a")
+        casadi_b = casadi.MX.sym("b")
+        casadi_function = casadi.Function(
+            "f",
+            [casadi_a, casadi_b],
+            [equal.to_casadi(inputs={"a": casadi_a, "b": casadi_b})],
+        )
+
+        # Equal children give 1, unequal children give 0, as the numeric hook does
+        for a_value, b_value in ((1.0, 1.0), (1.0, 2.0)):
+            np.testing.assert_array_equal(
+                np.array(casadi_function(a_value, b_value)).reshape(-1),
+                np.array(equal.evaluate(inputs={"a": a_value, "b": b_value})).reshape(
+                    -1
+                ),
+            )
+
     def test_sigmoid(self):
         a = pybamm.Scalar(1)
         b = pybamm.StateVector(slice(0, 1))

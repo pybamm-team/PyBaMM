@@ -946,6 +946,10 @@ class Equality(BinaryOperator):
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""
         return graph.equality(left, right)
 
+    def _casadi_evaluate(self, left, right):
+        """See :meth:`pybamm.BinaryOperator._casadi_evaluate()`."""
+        return casadi.eq(left, right)
+
     def _binary_new_copy(
         self,
         left: ChildSymbol,
