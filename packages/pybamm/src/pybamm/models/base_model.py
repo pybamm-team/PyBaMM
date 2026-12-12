@@ -71,6 +71,7 @@ _RENAMED_STATE = {
     "bcs": "_bcs",
     "len_rhs": "_len_rhs",
     "len_alg": "_len_alg",
+    "len_rhs_and_alg": "_len_rhs_and_alg",
     "schema_version": "_schema_version",
     "y0_list": "_y0_list",
 }
@@ -131,6 +132,7 @@ class BaseModel:
     _y0_list: list[Any] | None = None
     _len_rhs: int | None = None
     _len_alg: int | None = None
+    _len_rhs_and_alg: int | None = None
     _schema_version: str | None = None
     _bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None
     _bcs: BoundaryConditions | None = None
@@ -201,9 +203,9 @@ class BaseModel:
         self._summary_variables: list[str] = []
         self._events: list[pybamm.Event] = []
         self._events_dict: dict[str, pybamm.Symbol] | None = None
-        self._concatenated_rhs = None
-        self._concatenated_algebraic = None
-        self._concatenated_initial_conditions = None
+        self._concatenated_rhs: pybamm.Symbol | None = None
+        self._concatenated_algebraic: pybamm.Symbol | None = None
+        self._concatenated_initial_conditions: pybamm.Symbol | None = None
         self._mass_matrix: pybamm.Matrix | None = None
         self._mass_matrix_inv: pybamm.Matrix | None = None
         self._jacobian: pybamm.Symbol | None = None
@@ -230,7 +232,7 @@ class BaseModel:
         self.is_parameterised: bool = False
         self.y_slices: dict[pybamm.Symbol, list[slice]] | None = None
         self.state_scales: dict[pybamm.Symbol, tuple[pybamm.Symbol, pybamm.Symbol]] = {}
-        self.len_rhs_and_alg = None
+        self._len_rhs_and_alg: int | None = None
 
         # Names of variables whose algebraic equation is a switching control residual --
         # a pybamm.Conditional over per-step control laws, set by the unified-experiment
@@ -416,6 +418,26 @@ class BaseModel:
     @len_alg.setter
     def len_alg(self, value: int) -> None:
         self._len_alg = value
+
+    @property
+    def len_rhs_and_alg(self) -> int:
+        """
+        The total number of states, differential and algebraic.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._len_rhs_and_alg is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no len_rhs_and_alg until it is discretised"
+            )
+        return self._len_rhs_and_alg
+
+    @len_rhs_and_alg.setter
+    def len_rhs_and_alg(self, value: int) -> None:
+        self._len_rhs_and_alg = value
 
     @property
     def schema_version(self) -> str:
@@ -778,31 +800,69 @@ class BaseModel:
         return self._events_dict
 
     @property
-    def concatenated_rhs(self):
-        """Returns the concatenated right-hand side (RHS) expressions for the model after discretisation."""
+    def concatenated_rhs(self) -> pybamm.Symbol:
+        """
+        The concatenated right-hand side (RHS) after discretisation.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._concatenated_rhs is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no concatenated_rhs until it is discretised"
+            )
         return self._concatenated_rhs
 
     @concatenated_rhs.setter
-    def concatenated_rhs(self, concatenated_rhs):
+    def concatenated_rhs(self, concatenated_rhs: pybamm.Symbol | None) -> None:
         self._concatenated_rhs = concatenated_rhs
 
     @property
-    def concatenated_algebraic(self):
-        """Returns the concatenated algebraic equations for the model after discretisation."""
+    def concatenated_algebraic(self) -> pybamm.Symbol:
+        """
+        The concatenated algebraic equations after discretisation.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._concatenated_algebraic is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no concatenated_algebraic until it is "
+                "discretised"
+            )
         return self._concatenated_algebraic
 
     @concatenated_algebraic.setter
-    def concatenated_algebraic(self, concatenated_algebraic):
+    def concatenated_algebraic(
+        self, concatenated_algebraic: pybamm.Symbol | None
+    ) -> None:
         self._concatenated_algebraic = concatenated_algebraic
 
     @property
-    def concatenated_initial_conditions(self):
-        """Returns the initial conditions for all variables after discretization, providing the
-        initial values for the state variables."""
+    def concatenated_initial_conditions(self) -> pybamm.Symbol:
+        """
+        The initial conditions for all variables after discretisation.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model has not been discretised.
+        """
+        if self._concatenated_initial_conditions is None:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no concatenated_initial_conditions until "
+                "it is discretised"
+            )
         return self._concatenated_initial_conditions
 
     @concatenated_initial_conditions.setter
-    def concatenated_initial_conditions(self, concatenated_initial_conditions):
+    def concatenated_initial_conditions(
+        self, concatenated_initial_conditions: pybamm.Symbol | None
+    ) -> None:
         self._concatenated_initial_conditions = concatenated_initial_conditions
 
     @property

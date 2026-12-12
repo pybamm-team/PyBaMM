@@ -1900,6 +1900,35 @@ class TestBaseModel:
         model.update_processed_variables({"x": pybamm.Scalar(1)})
         assert model.is_processed is True
 
+    def test_discretised_state_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in (
+            "len_rhs_and_alg",
+            "concatenated_rhs",
+            "concatenated_algebraic",
+            "concatenated_initial_conditions",
+        ):
+            assert not hasattr(model, name)
+            with pytest.raises(pybamm.NotSetUpError):
+                getattr(model, name)
+
+        model.len_rhs_and_alg = 4
+        model.concatenated_rhs = pybamm.Vector(np.array([1.0]))
+        model.concatenated_algebraic = pybamm.Vector(np.array([2.0]))
+        model.concatenated_initial_conditions = pybamm.Vector(np.array([3.0]))
+        assert model.len_rhs_and_alg == 4
+        assert model.concatenated_rhs.entries == 1
+        assert model.concatenated_algebraic.entries == 2
+        assert model.concatenated_initial_conditions.entries == 3
+
+    def test_len_rhs_and_alg_legacy_state_loads(self):
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("_len_rhs_and_alg", None)
+        state["len_rhs_and_alg"] = 7
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert legacy.len_rhs_and_alg == 7
+
     def test_get_processed_variable_or_event_suggests_names(self):
         model = pybamm.BaseModel()
         model.variables = {"Voltage [V]": pybamm.Scalar(1)}

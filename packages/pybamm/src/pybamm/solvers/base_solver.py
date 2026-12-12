@@ -346,7 +346,6 @@ class BaseSolver:
             If ``atol`` is not a real number, or a list, tuple or array of real
             numbers with one value per state.
         """
-        number_of_states = model.len_rhs_and_alg
         if isinstance(atol, bool) or not isinstance(
             atol, numbers.Real | list | tuple | np.ndarray
         ):
@@ -354,6 +353,7 @@ class BaseSolver:
                 "Absolute tolerances must be a float, or a list, tuple or array "
                 f"of floats with one value per state, not {type(atol).__name__}"
             )
+        number_of_states = model.len_rhs_and_alg
         if isinstance(atol, numbers.Real):
             return np.full(number_of_states, float(atol))
 
@@ -2668,8 +2668,7 @@ class BaseSolver:
         # Make sure model isn't empty
         if (
             (len(model.rhs) == 0 and len(model.algebraic) == 0)
-            and model.concatenated_rhs is None
-            and model.concatenated_algebraic is None
+            and not model.is_discretised
             and not isinstance(self, pybamm.DummySolver)
         ):
             raise pybamm.ModelError(
