@@ -1938,6 +1938,48 @@ class TestProcessedVariable:
             computed_var(t=t_sol, x=x_sol, R=R_sol, r=r_sol).shape, (6, 7, Nx, 50)
         )
 
+    def test_solution_at_inputs_on_combined_symbolic_mesh(self):
+        domains = ["negative electrode", "separator", "positive electrode"]
+        lengths = dict(zip(domains, [1.0, 2.0, 3.0], strict=True))
+        input_names = dict(zip(domains, ["L_n", "L_s", "L_p"], strict=True))
+        x = pybamm.SpatialVariable("x", domain=domains, coord_sys="cartesian")
+        c = pybamm.Variable("c", domain=domains)
+        model = pybamm.BaseModel()
+        model.rhs = {c: pybamm.Scalar(0)}
+        model.initial_conditions = {c: x}
+        model.variables = {"c": c}
+
+        def solve(symbolic):
+            geometry = {}
+            start = 0
+            for domain in domains:
+                if symbolic:
+                    length = pybamm.InputParameter(input_names[domain])
+                else:
+                    length = lengths[domain]
+                geometry[domain] = {x: {"min": start, "max": start + length}}
+                start = start + length
+            submesh_type = (
+                pybamm.SymbolicUniform1DSubMesh if symbolic else pybamm.Uniform1DSubMesh
+            )
+            simulation = pybamm.Simulation(
+                model,
+                geometry=geometry,
+                submesh_types=dict.fromkeys(domains, submesh_type),
+                var_pts={x: 2},
+                spatial_methods=dict.fromkeys(domains, pybamm.FiniteVolume()),
+            )
+            inputs = {input_names[domain]: lengths[domain] for domain in domains}
+            return simulation.solve([0, 1], inputs=inputs)["c"]
+
+        symbolic = solve(True)
+        numeric = solve(False)
+        query = np.linspace(0, sum(lengths.values()), 7)
+        np.testing.assert_allclose(
+            symbolic(t=1, x=query), numeric(t=1, x=query), rtol=1e-12
+        )
+        np.testing.assert_allclose(symbolic.mesh.edges, numeric.mesh.edges, rtol=1e-15)
+
     def test_as_computed_spatial_time_integral(self):
         model = pybamm.lithium_ion.SPM()
         name = "Time-integrated electrolyte concentration [mol.m-3.s]"

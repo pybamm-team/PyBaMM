@@ -559,9 +559,13 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                             submeshnames, pybamm.SymbolicSubMesh1D
                         )
                     )
-                submesh_1d: pybamm.SubMesh1D = pybamm.SymbolicSubMesh1D(
+                combined = pybamm.SymbolicSubMesh1D(
                     combined_submesh_edges, first.coord_sys, length, first.min
                 )
+                combined.parts = pybamm.SymbolicSubMesh1D._parts_of(
+                    self._submeshes_of_kind(submeshnames, pybamm.SymbolicSubMesh1D)
+                )
+                submesh_1d: pybamm.SubMesh1D = combined
             else:
                 submesh_1d = pybamm.SubMesh1D(combined_submesh_edges, first.coord_sys)
 
