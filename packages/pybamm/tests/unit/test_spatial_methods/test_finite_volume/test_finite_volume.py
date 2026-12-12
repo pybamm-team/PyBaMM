@@ -1078,6 +1078,15 @@ class TestFiniteVolume:
         with pytest.raises(pybamm.ModelError):
             disc.process_symbol(evaluate_at)
 
+    def test_evaluate_at_needs_a_number(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        n = mesh["negative electrode"].npts
+        var = pybamm.StateVector(slice(0, n), domain="negative electrode")
+        evaluate_at = pybamm.EvaluateAt(var, pybamm.InputParameter("x0"))
+        with pytest.raises(pybamm.DiscretisationError, match=r"needs a number"):
+            disc.process_symbol(evaluate_at)
+
     def test_evaluate_at_secondary_domain(self):
         mesh = get_p2d_mesh_for_testing()
         spatial_methods = {

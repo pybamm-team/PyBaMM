@@ -1372,8 +1372,13 @@ class Discretisation:
         return spatial_method.boundary_value_or_flux(symbol, disc_children[0], self.bcs)
 
     def _disc_evaluate_at(self, symbol, disc_children):
+        position = symbol.position
+        if not isinstance(position, pybamm.Scalar):
+            raise pybamm.DiscretisationError(
+                f"EvaluateAt needs a number for its position, not {position!r}"
+            )
         return self._child_spatial_method(symbol).evaluate_at(
-            symbol, disc_children[0], symbol.position
+            symbol, disc_children[0], position
         )
 
     def _disc_upwind_downwind_2d(self, symbol, disc_children):
