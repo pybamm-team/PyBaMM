@@ -174,14 +174,14 @@ class Function(pybamm.Symbol):
         return self.function(*evaluated_children)
 
     def _casadi_evaluate(self, *converted_children):
-        """CasADi analog of :meth:`_function_evaluate`. Override in subclasses where the
-        CasADi function differs from the numpy one."""
+        """CasADi analog of :meth:`_function_evaluate`: apply the callable to CasADi
+        values, which is only defined for callables CasADi can evaluate."""
         # CasADi 3.8 stopped dispatching scipy's erf ufunc onto symbolic values.
         # A node holding that ufunc implies scipy.special is already imported.
         special = sys.modules.get("scipy.special")
         if special is not None and self.function is special.erf:
             return casadi.erf(*converted_children)
-        return self._function_evaluate(converted_children)
+        return self.function(*converted_children)
 
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""

@@ -205,6 +205,14 @@ class Negate(UnaryOperator):
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.neg(child)
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return -child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return -child
+
     def _unary_new_copy(self, child, perform_simplifications: bool = True):
         """
         Creates a new copy of the operator with the child `child`.
@@ -249,6 +257,11 @@ class AbsoluteValue(UnaryOperator):
         """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return casadi.fabs(child)
 
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        # ``abs`` keeps a plain number a number; ``sympy.Abs`` would coerce it to Float
+        return abs(child)
+
     def _unary_new_copy(self, child, perform_simplifications: bool = True):
         """
         Creates a new copy of the operator with the child `child`.
@@ -281,6 +294,10 @@ class Transpose(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
+        return child.T
+
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
         return child.T
 
     def _evaluate_for_shape(self):
@@ -330,6 +347,10 @@ class Sign(UnaryOperator):
     def _rust_node(self, graph, child):
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         return graph.sign(child)
+
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return casadi.sign(child)
 
     def _unary_new_copy(self, child, perform_simplifications: bool = True):
         """
@@ -512,6 +533,14 @@ class Index(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
+        return child[self.slice]
+
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child[self.slice]
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child[self.slice]
 
     def _rust_node(self, graph, child):
@@ -1411,6 +1440,14 @@ class ExplicitTimeIntegral(UnaryOperator):
         # return result of evaluating the child, we'll only implement the sum once the model is solved (in pybamm.ProcessedVariable)
         return child
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return child
+
     def _rust_node(self, graph, child):
         """See :meth:`pybamm.UnaryOperator._rust_node()`."""
         # Pass-through: the actual computation happens in ProcessedVariable
@@ -1738,6 +1775,14 @@ class NotConstant(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
+        return child
+
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 
     def _rust_node(self, graph, child):

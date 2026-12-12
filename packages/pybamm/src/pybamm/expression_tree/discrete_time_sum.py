@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import casadi
 import numpy as np
 import numpy.typing as npt
 
@@ -126,6 +127,14 @@ class DiscreteTimeSum(pybamm.UnaryOperator):
 
     def _unary_evaluate(self, child):
         # return result of evaluating the child, we'll only implement the sum once the model is solved (in pybamm.ProcessedVariable)
+        return child
+
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 
     def _rust_node(self, graph, child):

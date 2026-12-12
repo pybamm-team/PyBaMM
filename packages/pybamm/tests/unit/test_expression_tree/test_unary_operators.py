@@ -786,6 +786,9 @@ class TestUnaryOperators:
             sympy.Array([[1.0], [2.0]])
         )
 
+        # Test Index
+        assert pybamm.Index(vector, 1).to_equation() == sympy.Array([[2.0]])
+
         # Test Gradient
         assert pybamm.Gradient(a).to_equation() == sympy_Gradient("a")
 
