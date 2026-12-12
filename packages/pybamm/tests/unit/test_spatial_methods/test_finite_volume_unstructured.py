@@ -3427,6 +3427,29 @@ class TestHarmonicDiffusivity:
         # uniform cells: plain harmonic mean 2 D1 D2 / (D1 + D2)
         np.testing.assert_allclose(np.sort(face_D), [1.6, 4.0])
 
+    def test_sparse_coefficient(self):
+        mesh = _make_quad_mesh(2, 2)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        div_symbol = pybamm.Variable("div", domain="test")
+        values = pybamm.Vector(np.arange(mesh.npts, dtype=float) ** 2, domain="test")
+        D = np.linspace(1, 2, mesh.npts)[:, np.newaxis]
+        dense, sparse = (
+            method.div_D_grad(
+                div_symbol, variable, pybamm.Vector(entries, domain="test"), values, {}
+            )
+            for entries in (D, sp_csr(D))
+        )
+        np.testing.assert_allclose(sparse.evaluate(), dense.evaluate())
+        with pytest.raises(pybamm.DiscretisationError, match="strictly positive"):
+            method.div_D_grad(
+                div_symbol,
+                variable,
+                pybamm.Vector(sp_csr(np.zeros((mesh.npts, 1))), domain="test"),
+                values,
+                {},
+            )
+
     def test_nonpositive_coefficient_raises(self):
         mesh = _make_quad_mesh(2, 2)
         method = _method_with_mesh(mesh)

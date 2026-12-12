@@ -14,6 +14,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, diags, eye, kron
 
 import pybamm
+from pybamm.util import is_sparse
 
 
 class FiniteVolumeUnstructured(pybamm.SpatialMethod):
@@ -906,7 +907,10 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 return _is_zero(comp.child)
             if not comp.is_constant():
                 return False
-            return not np.any(comp.evaluate())
+            value = comp.evaluate()
+            if is_sparse(value):
+                value = value.toarray()
+            return not np.any(value)
 
         def directional(faces, cells):
             """n.K.n on ``faces`` from the coefficient of the cells in ``cells``."""
@@ -969,11 +973,16 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         elif is_scalar_D:
             D_face = disc_D
         else:
-            if isinstance(disc_D, pybamm.Vector) and np.any(disc_D.entries <= 0):
-                raise pybamm.DiscretisationError(
-                    "div(D * grad(u)) needs a strictly positive coefficient D: "
-                    "faces take its harmonic mean."
-                )
+            if isinstance(disc_D, pybamm.Vector):
+                entries = disc_D.entries
+                if is_sparse(entries):
+                    entries = entries.toarray()
+                    disc_D = pybamm.Vector(entries, domains=disc_D.domains)
+                if np.any(entries <= 0):
+                    raise pybamm.DiscretisationError(
+                        "div(D * grad(u)) needs a strictly positive coefficient D: "
+                        "faces take its harmonic mean."
+                    )
             D_face = 1 / (pybamm.Matrix(lift(W_harmonic)) @ (1 / disc_D))
         result = pybamm.Matrix(lift(S)) @ (D_face * normal_grad)
 
