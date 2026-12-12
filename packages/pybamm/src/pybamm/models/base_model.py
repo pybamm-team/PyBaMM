@@ -938,7 +938,9 @@ class BaseModel:
         """
         Returns True if the model is processed by `Discretisation.process_model` or `ParameterValues.process_model`.
         """
-        return self._variables_processed or self.is_discretised or self.is_parameterised
+        return bool(
+            self._variables_processed or self.is_discretised or self.is_parameterised
+        )
 
     def disable_symbol_processing(self, reason: ModelSolutionObservability):
         """

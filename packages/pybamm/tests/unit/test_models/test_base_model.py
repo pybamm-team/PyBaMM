@@ -1894,6 +1894,12 @@ class TestBaseModel:
         model = pybamm.BaseModel()
         assert model.y0 is None
 
+    def test_is_processed_is_a_bool(self):
+        model = pybamm.BaseModel()
+        assert model.is_processed is False
+        model.update_processed_variables({"x": pybamm.Scalar(1)})
+        assert model.is_processed is True
+
     def test_calculate_sensitivities_defaults_to_empty_from_legacy_state(self):
         model = pybamm.BaseModel()
         assert model.calculate_sensitivities == []
