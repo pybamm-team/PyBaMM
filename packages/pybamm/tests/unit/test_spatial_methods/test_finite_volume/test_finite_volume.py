@@ -861,6 +861,20 @@ class TestFiniteVolume:
         with pytest.raises(pybamm.ModelError, match=r"Dirichlet boundary conditions"):
             disc.process_symbol(downwind)
 
+    def test_upwind_downwind_unknown_direction(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        n = mesh["negative electrode"].npts
+        var = pybamm.StateVector(slice(0, n), domain="negative electrode")
+        disc.bcs = {
+            var: {
+                "left": (pybamm.Scalar(5), "Dirichlet"),
+                "right": (pybamm.Scalar(3), "Dirichlet"),
+            }
+        }
+        with pytest.raises(pybamm.DiscretisationError, match=r"'sideways'"):
+            disc.process_symbol(pybamm.UpwindDownwind("sideways", var))
+
     def test_upwind_downwind_auxiliary_domains(self):
         mesh = get_p2d_mesh_for_testing()
         sp_meth = pybamm.FiniteVolume()

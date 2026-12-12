@@ -5,6 +5,7 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -1402,7 +1403,16 @@ class Discretisation:
         )
 
     def _disc_upwind_downwind(self, symbol, disc_children):
-        direction = symbol.name  # upwind or downwind
+        direction: Literal["upwind", "downwind"]
+        if symbol.name == "upwind":
+            direction = "upwind"
+        elif symbol.name == "downwind":
+            direction = "downwind"
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot discretise {symbol.name!r}: upwinding goes 'upwind' or "
+                "'downwind'"
+            )
         spatial_method = self._require_spatial_method(symbol)
         if not isinstance(spatial_method, pybamm.FiniteVolume):
             raise pybamm.DiscretisationError(
