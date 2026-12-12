@@ -969,10 +969,8 @@ class TestRustCasadiParity:
     def test_modulo_with_negative_operands_truncates_like_casadi(
         self, a, b, dual_backend_compare
     ):
-        # evaluate() takes the floored remainder; Rust keeps CasADi's fmod
-
         expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
-        dual_backend_compare(expr, inputs={"a": a, "b": b}, check_evaluate=False)
+        dual_backend_compare(expr, inputs={"a": a, "b": b})
 
     @pytest.mark.parametrize(("a", "b"), [(3.0, 3.0), (3.0, 4.0)])
     def test_equality_matches_evaluate(self, a, b):

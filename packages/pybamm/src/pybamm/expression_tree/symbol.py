@@ -1151,7 +1151,7 @@ class Symbol:
             return pybamm.simplify_if_constant(out)
 
     def __mod__(self, other: Symbol) -> pybamm.Modulo:
-        """return an :class:`Modulo` object."""
+        """return an :class:`Modulo` object, truncating toward zero like C's ``fmod``."""
         return pybamm.simplify_if_constant(pybamm.Modulo(self, other))
 
     def __bool__(self):

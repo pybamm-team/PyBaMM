@@ -406,6 +406,24 @@ class TestBinaryOperators:
         assert mod.evaluate(y=np.array([2.2]))[0, 0] == pytest.approx(2.2)
         assert str(mod) == "y[0:1] mod 3.0"
 
+    def test_modulo_truncates_toward_zero(self):
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            mod = pybamm.Modulo(pybamm.Scalar(left), pybamm.Scalar(right))
+            assert mod.evaluate() == math.fmod(left, right)
+
+        left = pybamm.Array(np.array([[-7.0], [7.0], [-7.5], [7.5]]))
+        right = pybamm.Array(np.array([[3.0], [-3.0], [2.0], [-2.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Modulo(left, right).evaluate(), np.fmod(left.entries, right.entries)
+        )
+
+        matrix_left = pybamm.Matrix(np.array([[-7.0], [7.0]]))
+        matrix_right = pybamm.Matrix(np.array([[3.0], [-3.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Modulo(matrix_left, matrix_right).evaluate(),
+            np.array([[-1.0], [1.0]]),
+        )
+
     def test_modulo_to_equation_truncates_toward_zero(self):
         a, b = pybamm.Symbol("a"), pybamm.Symbol("b")
         equation = pybamm.Modulo(a, b).to_equation()

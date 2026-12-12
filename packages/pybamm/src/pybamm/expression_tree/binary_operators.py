@@ -1099,8 +1099,16 @@ class NotEqualHeaviside(_Heaviside):
             return np.nextafter(value, np.inf)
 
 
+def _truncated_quotient(left: pybamm.Symbol, right: pybamm.Symbol) -> pybamm.Symbol:
+    """Return the quotient with its fractional part removed, truncating toward zero."""
+    quotient = left / right
+    return pybamm.sign(quotient) * pybamm.Floor(pybamm.AbsoluteValue(quotient))
+
+
 class Modulo(BinaryOperator):
-    """Calculates the remainder of an integer division."""
+    """Calculates the remainder of a division whose quotient is truncated toward zero,
+    as C's ``fmod`` does, so the remainder takes the sign of the dividend.
+    """
 
     __slots__ = ()
 
@@ -1120,7 +1128,7 @@ class Modulo(BinaryOperator):
         # derivative if variable is in the right term (rare, check separately to avoid
         # unecessarily big tree)
         if any(variable == x for x in right.pre_order()):
-            diff += -pybamm.Floor(left / right) * right.diff(variable)
+            diff += -_truncated_quotient(left, right) * right.diff(variable)
         return diff
 
     def _binary_jac(self, left_jac, right_jac):
@@ -1130,9 +1138,9 @@ class Modulo(BinaryOperator):
         if right.evaluates_to_constant_number():
             return left_jac
         elif left.evaluates_to_constant_number():
-            return -right_jac * pybamm.Floor(left / right)
+            return -right_jac * _truncated_quotient(left, right)
         else:
-            return left_jac - right_jac * pybamm.Floor(left / right)
+            return left_jac - right_jac * _truncated_quotient(left, right)
 
     def __str__(self):
         """See :meth:`pybamm.Symbol.__str__()`."""
@@ -1140,6 +1148,10 @@ class Modulo(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
+        return np.fmod(left, right)
+
+    def _binary_new_copy(self, left: pybamm.Symbol, right: pybamm.Symbol):
+        """See :meth:`pybamm.BinaryOperator._binary_new_copy()`."""
         return left % right
 
     def _to_rust(
