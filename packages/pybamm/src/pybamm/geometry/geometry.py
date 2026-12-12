@@ -3,7 +3,6 @@
 #
 from __future__ import annotations
 
-import numbers
 from typing import TYPE_CHECKING
 
 import pybamm
@@ -62,11 +61,10 @@ class Geometry(dict[str, dict[str, GeometryValue]]):
             for v in d.values():
                 if isinstance(v, dict):
                     yield from NestedDictValues(v)
+                elif isinstance(v, pybamm.Symbol):
+                    yield v
                 else:
-                    if isinstance(v, numbers.Number):
-                        yield pybamm.Scalar(v)
-                    else:
-                        yield v
+                    yield pybamm.Scalar(v)
 
         all_parameters = unpacker.unpack_list_of_symbols(list(NestedDictValues(self)))
         return list(all_parameters)
