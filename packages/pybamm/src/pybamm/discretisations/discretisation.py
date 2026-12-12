@@ -1,11 +1,13 @@
 #
 # Interface for discretisation
 #
+from __future__ import annotations
+
 import functools
 import itertools
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable
-from typing import Literal
+from collections.abc import Callable, Iterable
+from typing import Any, ClassVar, Literal, TypeAlias, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -13,14 +15,27 @@ from scipy.sparse import block_diag, csr_matrix
 
 import pybamm
 from pybamm.models.base_model import ModelSolutionObservability
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    ChildValue,
+)
 from pybamm.util import _is_flux_boundary_condition
 
+# The handler registry is heterogeneous, so each handler keeps its own signature
+DiscretisationHandler: TypeAlias = "Callable[..., pybamm.Symbol]"
 
-def has_bc_of_form(symbol, side, bcs, form):
+# A processed equation's key: a state variable, or a name in a variables dict
+_KeyT = TypeVar("_KeyT", "pybamm.Symbol", str)
+
+
+def has_bc_of_form(
+    symbol: pybamm.Symbol, side: str, bcs: BoundaryConditions, form: str
+) -> bool:
     return (symbol in bcs) and (bcs[symbol][side][1] == form)
 
 
-def _evaluate_bound(bound, unbounded):
+def _evaluate_bound(bound: pybamm.Symbol, unbounded: float) -> ChildValue:
     """The value of a variable bound, or ``unbounded`` if it depends on inputs."""
     if bound.has_symbol_of_classes(pybamm.InputParameter):
         return unbounded
@@ -67,20 +82,20 @@ class Discretisation:
 
     def __init__(
         self,
-        mesh=None,
-        spatial_methods=None,
-        check_model=True,
-        remove_independent_variables_from_rhs=False,
-        resolve_coupled_variables=True,
-    ):
-        if mesh is not None and spatial_methods is None:
-            raise pybamm.DiscretisationError(
-                "spatial_methods must be given with a mesh, not None"
-            )
-        self._mesh = mesh
+        mesh: pybamm.Mesh | None = None,
+        spatial_methods: dict[str, pybamm.SpatialMethod] | None = None,
+        check_model: bool = True,
+        remove_independent_variables_from_rhs: bool = False,
+        resolve_coupled_variables: bool = True,
+    ) -> None:
+        self._mesh: pybamm.Mesh | None = mesh
         if mesh is None:
-            self._spatial_methods = {}
+            self._spatial_methods: dict[str, pybamm.SpatialMethod] = {}
         else:
+            if spatial_methods is None:
+                raise pybamm.DiscretisationError(
+                    "spatial_methods must be given with a mesh, not None"
+                )
             # Unpack macroscale to the constituent subdomains
             if "macroscale" in spatial_methods:
                 method = spatial_methods["macroscale"]
@@ -92,17 +107,16 @@ class Discretisation:
             for domain, method in self._spatial_methods.items():
                 method.build(mesh)
                 submesh = mesh.get((domain,))
-                n_edges = getattr(submesh, "n_edges", None)
                 if (
                     isinstance(method, pybamm.FiniteVolume)
-                    and n_edges is not None
-                    and n_edges != submesh.npts + 1
+                    and submesh is not None
+                    and submesh.n_edges != submesh.npts + 1
                 ):
                     raise pybamm.DiscretisationError(
                         f"{type(method).__name__} needs a submesh with an edge "
                         f"between each pair of nodes, but '{domain}' has a "
                         f"{type(submesh).__name__} with {submesh.npts} nodes and "
-                        f"{n_edges} edges. Set submesh_types for '{domain}' too, "
+                        f"{submesh.n_edges} edges. Set submesh_types for '{domain}' too, "
                         "for example to Uniform1DSubMesh."
                     )
                 # The 3D finite-volume and scikit-fem methods each need their own submesh
@@ -132,20 +146,20 @@ class Discretisation:
                         f"{domain} domain requires a zero-dimensional submesh"
                     )
 
-        self._bcs = {}
-        self.y_slices = {}
-        self._discretised_symbols = {}
-        self._check_model_flag = check_model
-        self._remove_independent_variables_from_rhs_flag = (
+        self._bcs: BoundaryConditions = {}
+        self._y_slices: dict[pybamm.Symbol, list[slice]] = {}
+        self._discretised_symbols: dict[pybamm.Symbol, pybamm.Symbol] = {}
+        self._check_model_flag: bool = check_model
+        self._remove_independent_variables_from_rhs_flag: bool = (
             remove_independent_variables_from_rhs
         )
-        self._resolve_coupled_variables = resolve_coupled_variables
+        self._resolve_coupled_variables: bool = resolve_coupled_variables
 
     @property
-    def mesh(self):
+    def mesh(self) -> pybamm.Mesh | None:
         return self._mesh
 
-    def _require_mesh(self) -> "pybamm.Mesh":
+    def _require_mesh(self) -> pybamm.Mesh:
         """The mesh this discretisation needs for the operation."""
         if self._mesh is None:
             raise pybamm.DiscretisationError(
@@ -154,11 +168,11 @@ class Discretisation:
         return self._mesh
 
     @property
-    def y_slices(self):
+    def y_slices(self) -> dict[pybamm.Symbol, list[slice]]:
         return self._y_slices
 
     @y_slices.setter
-    def y_slices(self, value):
+    def y_slices(self, value: dict[pybamm.Symbol, list[slice]]) -> None:
         if not isinstance(value, dict):
             raise TypeError(f"y_slices should be dict, not {type(value)}")
 
@@ -183,7 +197,7 @@ class Discretisation:
             )
         return self._bounds
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         # Discretisations pickled before these were properties hold them under their
         # own names
         state = dict(state)
@@ -193,25 +207,25 @@ class Discretisation:
         vars(self).update(state)
 
     @property
-    def spatial_methods(self):
+    def spatial_methods(self) -> dict[str, pybamm.SpatialMethod]:
         return self._spatial_methods
 
     @property
-    def bcs(self):
+    def bcs(self) -> BoundaryConditions:
         return self._bcs
 
     @bcs.setter
-    def bcs(self, value):
+    def bcs(self, value: BoundaryConditions) -> None:
         self._bcs = value
         # reset discretised_symbols
         self._discretised_symbols = {}
 
     def process_model(
         self,
-        model,
-        inplace=True,
-        delayed_variable_processing=None,
-    ):
+        model: pybamm.BaseModel,
+        inplace: bool = True,
+        delayed_variable_processing: bool | None = None,
+    ) -> pybamm.BaseModel:
         """
         Discretise a model. Currently inplace, could be changed to return a new model.
 
@@ -396,7 +410,9 @@ class Discretisation:
         model_disc.is_discretised = True
         return model_disc
 
-    def _resolve_coupled_variables_in_model(self, model, inplace):
+    def _resolve_coupled_variables_in_model(
+        self, model: pybamm.BaseModel, inplace: bool
+    ) -> pybamm.BaseModel:
         """
         Resolve CoupledVariables in rhs, algebraic, initial_conditions,
         boundary_conditions and events.
@@ -414,9 +430,9 @@ class Discretisation:
             The model with resolved equations: ``model`` itself if nothing needed
             resolving or ``inplace`` is True, otherwise a copy.
         """
-        cache = {}
+        cache: dict[pybamm.Symbol, pybamm.Symbol] = {}
 
-        def resolve(expr):
+        def resolve(expr: pybamm.Symbol) -> pybamm.Symbol:
             return model._resolve_coupled_variables(expr, cache)
 
         rhs = {var: resolve(expr) for var, expr in model.rhs.items()}
@@ -468,7 +484,7 @@ class Discretisation:
         model.events = events
         return model
 
-    def set_variable_slices(self, variables):
+    def set_variable_slices(self, variables: Iterable[pybamm.Symbol]) -> None:
         """
         Sets the slicing for variables.
 
@@ -583,7 +599,7 @@ class Discretisation:
         # reset discretised_symbols
         self._discretised_symbols = {}
 
-    def _get_variable_size(self, variable):
+    def _get_variable_size(self, variable: pybamm.Symbol) -> int:
         """Helper function to determine what size a variable should be"""
         # If domain is empty then variable has size 1
         if variable.domain == []:
@@ -596,14 +612,16 @@ class Discretisation:
                 size += spatial_method.mesh[dom].npts_for_broadcast_to_nodes * repeats
             return size
 
-    def set_internal_boundary_conditions(self, model):
+    def set_internal_boundary_conditions(self, model: pybamm.BaseModel) -> None:
         """
         A method to set the internal boundary conditions for the submodel.
         These are required to properly calculate the gradient.
         Note: this method modifies the state of self.boundary_conditions.
         """
 
-        def boundary_gradient(left_symbol, right_symbol):
+        def boundary_gradient(
+            left_symbol: pybamm.Symbol, right_symbol: pybamm.Symbol
+        ) -> pybamm.Symbol:
             pybamm.logger.debug(
                 f"Calculate boundary gradient ({left_symbol} and {right_symbol})"
             )
@@ -627,7 +645,7 @@ class Discretisation:
         for var in model.boundary_conditions:
             if not isinstance(var, pybamm.Concatenation):
                 continue
-            children = var.orphans
+            children = list(var.orphans)
 
             # Dispatch hook: a spatial method may own its own internal-BC
             # logic (e.g. graph-traversal for arbitrary topology); a non-None
@@ -685,7 +703,9 @@ class Discretisation:
 
         self.bcs.update(internal_bcs)
 
-    def process_initial_conditions(self, model):
+    def process_initial_conditions(
+        self, model: pybamm.BaseModel
+    ) -> tuple[dict[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]:
         """Discretise model initial_conditions.
 
         Parameters
@@ -715,7 +735,7 @@ class Discretisation:
 
         return processed_initial_conditions, processed_concatenated_initial_conditions
 
-    def _check_valid_flux_bcs(self, model):
+    def _check_valid_flux_bcs(self, model: pybamm.BaseModel) -> None:
         """Check that all flux boundary conditions have a matching div(flux) expression in the model.
 
         Parameters
@@ -744,7 +764,9 @@ class Discretisation:
                         " Check the flux symbol and use div(flux, no_simplification=True)."
                     )
 
-    def process_boundary_conditions(self, model):
+    def process_boundary_conditions(
+        self, model: pybamm.BaseModel
+    ) -> BoundaryConditions:
         """Discretise model boundary_conditions, also converting keys to ids
 
         Parameters
@@ -760,7 +782,7 @@ class Discretisation:
 
         """
         self._check_valid_flux_bcs(model)
-        processed_bcs = {}
+        processed_bcs: dict[pybamm.Symbol, BoundaryConditionsOf] = {}
 
         # process and set pybamm.variables first incase required
         # in discrisation of other boundary conditions
@@ -771,15 +793,15 @@ class Discretisation:
             # than no flux
             for subdomain in key.domain:
                 mesh = self._require_mesh()
+                coord_sys = mesh[subdomain].coord_sys
                 if (
-                    mesh[subdomain].coord_sys
-                    in ["spherical polar", "cylindrical polar"]
+                    coord_sys in ["spherical polar", "cylindrical polar"]
                     and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
                     and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
                 ):
                     raise pybamm.ModelError(
                         "Boundary condition at r = 0 must be a homogeneous "
-                        f"Neumann condition for {mesh[subdomain].coord_sys} coordinates"
+                        f"Neumann condition for {coord_sys} coordinates"
                     )
 
             # Handle legacy tab boundary conditions ("negative tab", etc.)
@@ -795,7 +817,9 @@ class Discretisation:
 
         return processed_bcs
 
-    def check_tab_conditions(self, symbol, bcs):
+    def check_tab_conditions(
+        self, symbol: pybamm.Symbol, bcs: BoundaryConditionsOf
+    ) -> BoundaryConditionsOf:
         """
         Check any boundary conditions applied on "negative tab", "positive tab"
         and "no tab". For 1D current collector meshes, these conditions are
@@ -850,7 +874,14 @@ class Discretisation:
 
         return bcs
 
-    def process_rhs_and_algebraic(self, model):
+    def process_rhs_and_algebraic(
+        self, model: pybamm.BaseModel
+    ) -> tuple[
+        dict[pybamm.Symbol, pybamm.Symbol],
+        pybamm.Symbol,
+        dict[pybamm.Symbol, pybamm.Symbol],
+        pybamm.Symbol,
+    ]:
         """Discretise model equations - differential ('rhs') and algebraic.
 
         Parameters
@@ -893,7 +924,7 @@ class Discretisation:
             processed_concatenated_algebraic,
         )
 
-    def create_mass_matrix(self, model):
+    def create_mass_matrix(self, model: pybamm.BaseModel) -> pybamm.Matrix | None:
         """Creates mass matrix of the discretised model.
         Note that the model is assumed to be of the form M*y_dot = f(t,y), where
         M is the (possibly singular) mass matrix.
@@ -913,9 +944,12 @@ class Discretisation:
 
         # get a list of model rhs variables that are sorted according to
         # where they are in the state vector
-        sorted_model_variables = sorted(
-            model.rhs, key=lambda var: self.y_slices[var][0]
-        )
+        rhs_variables: list[pybamm.Symbol] = list(model.rhs)
+
+        def slice_start(var: pybamm.Symbol) -> slice:
+            return self.y_slices[var][0]
+
+        sorted_model_variables = sorted(rhs_variables, key=slice_start)
 
         # Process mass matrices for the differential equations
         for var in sorted_model_variables:
@@ -955,7 +989,7 @@ class Discretisation:
         variables: dict[str, pybamm.Symbol],
         initial_conditions: dict[pybamm.Variable, pybamm.Symbol],
         comparable_variables: dict[str, pybamm.Symbol] | None = None,
-    ):
+    ) -> dict[str, pybamm.Symbol]:
         """
         Pre-process variables before discretisation. This involves:
         - ensuring that all the state variables are included in the variables,
@@ -998,7 +1032,9 @@ class Discretisation:
                     )
         return new_variables
 
-    def process_dict(self, var_eqn_dict, ics=False):
+    def process_dict(
+        self, var_eqn_dict: dict[_KeyT, pybamm.Symbol], ics: bool = False
+    ) -> dict[_KeyT, pybamm.Symbol]:
         """Discretise a dictionary of {variable: equation}, broadcasting if necessary
         (can be model.rhs, model.algebraic, model.initial_conditions or
         model.variables).
@@ -1023,7 +1059,9 @@ class Discretisation:
             k: self.process_equation(k, v, ics=ics) for k, v in var_eqn_dict.items()
         }
 
-    def process_equation(self, name, eqn, ics=False):
+    def process_equation(
+        self, name: pybamm.Symbol | str, eqn: pybamm.Symbol, ics: bool = False
+    ) -> pybamm.Symbol:
         """Discretise a dictionary of {variable: equation}, broadcasting if necessary
         (can be model.rhs, model.algebraic, model.initial_conditions or
         model.variables).
@@ -1054,17 +1092,22 @@ class Discretisation:
         pybamm.logger.debug(f"Discretise {name!r}")
 
         processed_eqn = self.process_symbol(eqn)
-        if ics and (reference := getattr(name, "reference", 0)) != 0:
-            processed_eqn = processed_eqn - self.process_symbol(reference)
+        reference = getattr(name, "reference", 0)
+        if ics and reference != 0:
+            processed_eqn = processed_eqn - self.process_symbol(
+                pybamm.convert_to_symbol(reference)
+            )
 
         # Calculate scale if the key has a scale
         scale = getattr(name, "scale", 1)
         if scale != 1:
-            processed_eqn = processed_eqn / self.process_symbol(scale)
+            processed_eqn = processed_eqn / self.process_symbol(
+                pybamm.convert_to_symbol(scale)
+            )
 
         return processed_eqn
 
-    def process_symbol(self, symbol):
+    def process_symbol(self, symbol: pybamm.Symbol) -> pybamm.Symbol:
         """Discretise operators in model equations.
         If a symbol has already been discretised, the stored value is returned.
 
@@ -1087,13 +1130,13 @@ class Discretisation:
         )
 
     # classes whose handler discretises what it needs itself (see is_leaf)
-    _self_discretising: tuple[type, ...] = ()
+    _self_discretising: ClassVar[tuple[type, ...]] = ()
     # assigned after the class body, once the handler methods exist
-    _handlers: dict[type, Callable]
+    _handlers: ClassVar[dict[type, DiscretisationHandler]]
 
     @classmethod
     @functools.cache
-    def _handler_for(cls, symbol_class: type) -> Callable:
+    def _handler_for(cls, symbol_class: type) -> DiscretisationHandler:
         for klass in symbol_class.__mro__:
             handler = cls._handlers.get(klass)
             if handler is not None:
@@ -1103,12 +1146,14 @@ class Discretisation:
         )
 
     @classmethod
-    def _discretises_own_children(cls, symbol):
+    def _discretises_own_children(cls, symbol: pybamm.Symbol) -> bool:
         """Symbols whose handler builds and discretises its own expressions rather
         than receiving discretised children (the ``is_leaf`` of the tree map)."""
         return isinstance(symbol, cls._self_discretising)
 
-    def _discretise_node(self, symbol, new_leaves):
+    def _discretise_node(
+        self, symbol: pybamm.Symbol, new_leaves: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         """Discretise one node given its discretised children; the callback for
         :func:`pybamm.tree_map`."""
         if symbol._domains["primary"] and self.bcs:
@@ -1130,16 +1175,14 @@ class Discretisation:
             return discretised_symbol
         return discretised_symbol.with_meshes(self._require_mesh(), symbol._domains)
 
-    def _spatial_method_of(self, symbol):
+    def _spatial_method_of(self, symbol: pybamm.Symbol) -> pybamm.SpatialMethod | None:
         """The spatial method of a symbol's primary domain (None if it has none)."""
         domain = symbol._domains["primary"]
         if not domain:
             return None
         return self.spatial_methods[domain[0]]
 
-    def _require_spatial_method(
-        self, symbol: "pybamm.Symbol"
-    ) -> "pybamm.SpatialMethod":
+    def _require_spatial_method(self, symbol: pybamm.Symbol) -> pybamm.SpatialMethod:
         """The spatial method of the symbol's primary domain, which must exist."""
         spatial_method = self._spatial_method_of(symbol)
         if spatial_method is None:
@@ -1150,14 +1193,20 @@ class Discretisation:
 
     # -- handlers ---------------------------------------------------------
 
-    def _disc_default(self, symbol, disc_children):
+    def _disc_default(
+        self, symbol: pybamm.Symbol, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # leaves such as scalars, arrays and state vectors are already discrete
         return symbol
 
-    def _disc_children_copy(self, symbol, disc_children):
+    def _disc_children_copy(
+        self, symbol: pybamm.Symbol, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return symbol.create_copy(list(disc_children))
 
-    def _disc_binary(self, symbol, disc_children):
+    def _disc_binary(
+        self, symbol: pybamm.BinaryOperator, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         spatial_method = self._spatial_method_of(symbol)
         left, right = symbol._children
         disc_left, disc_right = disc_children
@@ -1191,7 +1240,9 @@ class Discretisation:
             symbol, left, right, disc_left, disc_right
         )
 
-    def _disc_average(self, symbol, disc_children):
+    def _disc_average(
+        self, symbol: pybamm._BaseAverage, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # Create a new Integral operator and process it
         child = symbol.orphans[0]
         if isinstance(symbol, pybamm.SizeAverage):
@@ -1207,7 +1258,9 @@ class Discretisation:
             average = pybamm.Integral(child, x) / pybamm.Integral(v, x)
         return self.process_symbol(average)
 
-    def _disc_unary_default(self, symbol, disc_children):
+    def _disc_unary_default(
+        self, symbol: pybamm.UnaryOperator, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         (disc_child,) = disc_children
         if isinstance(disc_child, pybamm.VectorField):
             new_comps = [
@@ -1218,15 +1271,21 @@ class Discretisation:
             )
         return symbol.create_copy(new_children=[disc_child])
 
-    def _child_spatial_method(self, symbol):
+    def _child_spatial_method(
+        self, symbol: pybamm.UnaryOperator
+    ) -> pybamm.SpatialMethod:
         return self.spatial_methods[symbol.child.domain[0]]
 
-    def _disc_gradient(self, symbol, disc_children):
+    def _disc_gradient(
+        self, symbol: pybamm.Gradient, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).gradient(
             symbol.child, disc_children[0], self.bcs
         )
 
-    def _disc_divergence(self, symbol, disc_children):
+    def _disc_divergence(
+        self, symbol: pybamm.Divergence, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         child = symbol.child
         if child.domain != []:
             child_spatial_method = self.spatial_methods[child.domain[0]]
@@ -1244,7 +1303,7 @@ class Discretisation:
                         grad_sym, coeff_sym = right_c, left_c
                     elif isinstance(left_c, pybamm.Gradient):
                         grad_sym, coeff_sym = left_c, right_c
-                if grad_sym is not None:
+                if grad_sym is not None and coeff_sym is not None:
                     return child_spatial_method.div_D_grad(
                         symbol,
                         grad_sym.child,
@@ -1256,20 +1315,28 @@ class Discretisation:
             child, self.process_symbol(child), self.bcs
         )
 
-    def _disc_laplacian(self, symbol, disc_children):
+    def _disc_laplacian(
+        self, symbol: pybamm.Laplacian, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).laplacian(
             symbol.child, disc_children[0], self.bcs
         )
 
-    def _disc_gradient_squared(self, symbol, disc_children):
+    def _disc_gradient_squared(
+        self, symbol: pybamm.GradientSquared, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).gradient_squared(
             symbol.child, disc_children[0], self.bcs
         )
 
-    def _disc_mass(self, symbol, disc_children):
+    def _disc_mass(
+        self, symbol: pybamm.Mass, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).mass_matrix(symbol.child, self.bcs)
 
-    def _disc_boundary_mass(self, symbol, disc_children):
+    def _disc_boundary_mass(
+        self, symbol: pybamm.BoundaryMass, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         spatial_method = self._child_spatial_method(symbol)
         if not isinstance(
             spatial_method,
@@ -1283,17 +1350,27 @@ class Discretisation:
             )
         return spatial_method.boundary_mass_matrix(symbol.child, self.bcs)
 
-    def _disc_indefinite_integral(self, symbol, disc_children):
+    def _disc_indefinite_integral(
+        self,
+        symbol: pybamm.IndefiniteIntegral,
+        disc_children: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).indefinite_integral(
             symbol.child, disc_children[0], "forward"
         )
 
-    def _disc_backward_indefinite_integral(self, symbol, disc_children):
+    def _disc_backward_indefinite_integral(
+        self,
+        symbol: pybamm.BackwardIndefiniteIntegral,
+        disc_children: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).indefinite_integral(
             symbol.child, disc_children[0], "backward"
         )
 
-    def _disc_integral(self, symbol, disc_children):
+    def _disc_integral(
+        self, symbol: pybamm.Integral, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         integral_spatial_method = self.spatial_methods[
             symbol.integration_variable[0].domain[0]
         ]
@@ -1305,7 +1382,11 @@ class Discretisation:
         )
         return out.with_domains(symbol)
 
-    def _disc_definite_integral_vector(self, symbol, disc_children):
+    def _disc_definite_integral_vector(
+        self,
+        symbol: pybamm.DefiniteIntegralVector,
+        disc_children: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         spatial_method = self._child_spatial_method(symbol)
         if not isinstance(
             spatial_method,
@@ -1322,7 +1403,11 @@ class Discretisation:
             symbol.child, vector_type=symbol.vector_type
         )
 
-    def _disc_one_dimensional_integral(self, symbol, disc_children):
+    def _disc_one_dimensional_integral(
+        self,
+        symbol: pybamm.OneDimensionalIntegral,
+        disc_children: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         spatial_method = self.spatial_methods[symbol.integration_domain[0]]
         if not isinstance(spatial_method, pybamm.FiniteVolume2D):
             raise pybamm.DiscretisationError(
@@ -1337,24 +1422,32 @@ class Discretisation:
             symbol.direction,
         )
 
-    def _disc_boundary_integral(self, symbol, disc_children):
+    def _disc_boundary_integral(
+        self, symbol: pybamm.BoundaryIntegral, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._child_spatial_method(symbol).boundary_integral(
             symbol.child, disc_children[0], symbol.region
         )
 
-    def _disc_broadcast(self, symbol, disc_children):
+    def _disc_broadcast(
+        self, symbol: pybamm.Broadcast, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # Broadcast new_child to the domain specified by symbol.domain
         # Different discretisations may broadcast differently
         return self._require_spatial_method(symbol).broadcast(
             disc_children[0], symbol.domains, symbol.broadcast_type
         )
 
-    def _disc_delta_function(self, symbol, disc_children):
+    def _disc_delta_function(
+        self, symbol: pybamm.DeltaFunction, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._require_spatial_method(symbol).delta_function(
             symbol, disc_children[0]
         )
 
-    def _disc_boundary_operator(self, symbol, disc_children):
+    def _disc_boundary_operator(
+        self, symbol: pybamm.BoundaryOperator, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # if boundary operator applied on "negative tab" or "positive tab" *and*
         # the mesh is 1D then change side to "left" or "right" as appropriate
         if symbol.side in ["negative tab", "positive tab"]:
@@ -1371,7 +1464,9 @@ class Discretisation:
             )
         return spatial_method.boundary_value_or_flux(symbol, disc_children[0], self.bcs)
 
-    def _disc_evaluate_at(self, symbol, disc_children):
+    def _disc_evaluate_at(
+        self, symbol: pybamm.EvaluateAt, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         position = symbol.position
         if not isinstance(position, pybamm.Scalar):
             raise pybamm.DiscretisationError(
@@ -1381,7 +1476,9 @@ class Discretisation:
             symbol, disc_children[0], position
         )
 
-    def _disc_upwind_downwind_2d(self, symbol, disc_children):
+    def _disc_upwind_downwind_2d(
+        self, symbol: pybamm.UpwindDownwind2D, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         spatial_method = self._require_spatial_method(symbol)
         if not isinstance(spatial_method, pybamm.FiniteVolume2D):
             raise pybamm.DiscretisationError(
@@ -1396,7 +1493,9 @@ class Discretisation:
             symbol.tb_direction,
         )
 
-    def _disc_node_to_edge_2d(self, symbol, disc_children):
+    def _disc_node_to_edge_2d(
+        self, symbol: pybamm.NodeToEdge2D, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         spatial_method = self._require_spatial_method(symbol)
         if not isinstance(spatial_method, pybamm.FiniteVolume2D):
             raise pybamm.DiscretisationError(
@@ -1407,7 +1506,9 @@ class Discretisation:
             disc_children[0], method="arithmetic", direction=symbol.direction
         )
 
-    def _disc_upwind_downwind(self, symbol, disc_children):
+    def _disc_upwind_downwind(
+        self, symbol: pybamm.UpwindDownwind, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         direction: Literal["upwind", "downwind"]
         if symbol.name == "upwind":
             direction = "upwind"
@@ -1428,11 +1529,15 @@ class Discretisation:
             symbol.child, disc_children[0], self.bcs, direction
         )
 
-    def _disc_not_constant(self, symbol, disc_children):
+    def _disc_not_constant(
+        self, symbol: pybamm.NotConstant, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # After discretisation, we can make the symbol constant
         return disc_children[0]
 
-    def _disc_component(self, symbol, disc_children):
+    def _disc_component(
+        self, symbol: pybamm.Component, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         (disc_child,) = disc_children
         if not isinstance(disc_child, pybamm.VectorField):
             raise pybamm.DiscretisationError(
@@ -1445,7 +1550,9 @@ class Discretisation:
             )
         return disc_child.components[symbol.index]
 
-    def _disc_norm(self, symbol, disc_children):
+    def _disc_norm(
+        self, symbol: pybamm.Norm, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         (disc_child,) = disc_children
         if not isinstance(disc_child, pybamm.VectorField):
             raise pybamm.DiscretisationError(
@@ -1453,7 +1560,9 @@ class Discretisation:
             )
         return sum(c**2 for c in disc_child.components) ** 0.5
 
-    def _disc_magnitude(self, symbol, disc_children):
+    def _disc_magnitude(
+        self, symbol: pybamm.Magnitude, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         (disc_child,) = disc_children
         if not isinstance(disc_child, pybamm.VectorField):
             raise pybamm.DiscretisationError(
@@ -1467,7 +1576,9 @@ class Discretisation:
         else:
             raise pybamm.DiscretisationError("Invalid direction")
 
-    def _disc_variable_dot(self, symbol, disc_children):
+    def _disc_variable_dot(
+        self, symbol: pybamm.VariableDot, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         scale, *_ = disc_children
         # Multiply by the symbol's scale so that the state vector is of order 1;
         # the constant reference drops out of the time derivative
@@ -1476,7 +1587,9 @@ class Discretisation:
             domains=symbol.domains,
         )
 
-    def _disc_variable(self, symbol, disc_children):
+    def _disc_variable(
+        self, symbol: pybamm.Variable, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         scale, reference, *_ = disc_children
         # check_well_posedness usually catches this, but not without debug_mode
         try:
@@ -1491,10 +1604,16 @@ class Discretisation:
         # so that the state vector is of order 1
         return reference + scale * pybamm.StateVector(*y_slices, domains=symbol.domains)
 
-    def _disc_spatial_variable(self, symbol, disc_children):
+    def _disc_spatial_variable(
+        self, symbol: pybamm.SpatialVariable, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         return self._require_spatial_method(symbol).spatial_variable(symbol)
 
-    def _disc_concatenation_variable(self, symbol, disc_children):
+    def _disc_concatenation_variable(
+        self,
+        symbol: pybamm.ConcatenationVariable,
+        disc_children: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         # create new children without scale and reference
         # the scale and reference will be applied to the concatenation instead
         new_children = []
@@ -1510,7 +1629,9 @@ class Discretisation:
             self.process_symbol(symbol.scale) * new_symbol
         )
 
-    def _disc_concatenation(self, symbol, disc_children):
+    def _disc_concatenation(
+        self, symbol: pybamm.Concatenation, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         spatial_method = self._spatial_method_of(symbol)
         if spatial_method is None:
             # A concatenation without a domain, as a NumpyConcatenation always is, needs no
@@ -1518,7 +1639,9 @@ class Discretisation:
             return self._disc_children_copy(symbol, disc_children)
         return spatial_method.concatenation(list(disc_children))
 
-    def _disc_input_parameter(self, symbol, disc_children):
+    def _disc_input_parameter(
+        self, symbol: pybamm.InputParameter, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         if symbol.domain != []:
             expected_size = self._get_variable_size(symbol)
         else:
@@ -1529,33 +1652,46 @@ class Discretisation:
             symbol.name, symbol.domain, expected_size=expected_size
         )
 
-    def _disc_coupled_variable(self, symbol, disc_children):
+    def _disc_coupled_variable(
+        self, symbol: pybamm.CoupledVariable, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         raise pybamm.DiscretisationError(
             f"CoupledVariable '{symbol.name}' was not resolved before discretisation. "
             "Ensure the variable exists in model.variables."
         )
 
-    def _disc_constant(self, symbol, disc_children):
+    def _disc_constant(
+        self, symbol: pybamm.Constant, disc_children: tuple[pybamm.Symbol, ...]
+    ) -> pybamm.Symbol:
         # after discretisation we just care about the value, not the name
         return self.process_symbol(pybamm.Scalar(symbol.value))
 
-    def _process_vector_field_binary(self, symbol, disc_left, disc_right):
+    def _process_vector_field_binary(
+        self,
+        symbol: pybamm.BinaryOperator,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Broadcast a scalar side, then apply ``symbol`` component-wise."""
-        left_is_vf = isinstance(disc_left, pybamm.VectorField)
-        right_is_vf = isinstance(disc_right, pybamm.VectorField)
-        if left_is_vf and right_is_vf:
+        if isinstance(disc_left, pybamm.VectorField) and isinstance(
+            disc_right, pybamm.VectorField
+        ):
             if disc_left.n_components != disc_right.n_components:
                 raise pybamm.DiscretisationError(
                     f"Cannot combine VectorFields with {disc_left.n_components} and "
                     f"{disc_right.n_components} components"
                 )
             n = disc_left.n_components
-        elif left_is_vf:
+        elif isinstance(disc_left, pybamm.VectorField):
             n = disc_left.n_components
             disc_right = pybamm.VectorField(*[disc_right] * n)
-        else:
+        elif isinstance(disc_right, pybamm.VectorField):
             n = disc_right.n_components
             disc_left = pybamm.VectorField(*[disc_left] * n)
+        else:
+            raise pybamm.DiscretisationError(
+                "A vector field binary needs at least one VectorField side"
+            )
         new_comps = [
             pybamm.simplify_if_constant(
                 symbol.create_copy(
@@ -1570,13 +1706,20 @@ class Discretisation:
             disc_state_vector = disc_right.disc_state_vector
         return pybamm.VectorField(*new_comps, disc_state_vector=disc_state_vector)
 
-    def concatenate(self, *symbols, sparse=False):
+    def concatenate(
+        self, *symbols: pybamm.Symbol, sparse: bool = False
+    ) -> pybamm.Symbol:
         if sparse:
             return pybamm.SparseStack(*symbols)
         else:
             return pybamm.numpy_concatenation(*symbols)
 
-    def _concatenate_in_order(self, var_eqn_dict, check_complete=False, sparse=False):
+    def _concatenate_in_order(
+        self,
+        var_eqn_dict: dict[pybamm.Symbol, pybamm.Symbol],
+        check_complete: bool = False,
+        sparse: bool = False,
+    ) -> pybamm.Symbol:
         """
         Concatenate a dictionary of {variable: equation} using self.y_slices
 
@@ -1619,21 +1762,19 @@ class Discretisation:
             )
 
         # sort equations according to slices
+        def slice_start(item: tuple[pybamm.Symbol, pybamm.Symbol]) -> slice:
+            return self.y_slices[item[0]][0]
+
         return self.concatenate(
-            *(
-                eq
-                for _, eq in sorted(
-                    var_eqn_dict.items(), key=lambda item: self.y_slices[item[0]][0]
-                )
-            ),
+            *(eq for _, eq in sorted(var_eqn_dict.items(), key=slice_start)),
             sparse=sparse,
         )
 
-    def check_model(self, model):
+    def check_model(self, model: pybamm.BaseModel) -> None:
         """Perform some basic checks to make sure the discretised model makes sense."""
         self.check_initial_conditions(model)
 
-    def check_initial_conditions(self, model):
+    def check_initial_conditions(self, model: pybamm.BaseModel) -> None:
         # Check initial conditions are a numpy array
         # Individual
         for var, eqn in model.initial_conditions.items():
@@ -1672,7 +1813,9 @@ class Discretisation:
                     f"{model.algebraic[var].shape} and initial_conditions.shape = {model.initial_conditions[var].shape} for variable '{var}'."
                 )
 
-    def is_variable_independent(self, var, all_vars_in_eqns):
+    def is_variable_independent(
+        self, var: pybamm.Symbol, all_vars_in_eqns: set[pybamm.Symbol]
+    ) -> bool:
         pybamm.logger.verbose("Removing independent blocks.")
         if not isinstance(var, pybamm.Variable):
             return False
@@ -1686,7 +1829,9 @@ class Discretisation:
         )
         return this_var_is_independent
 
-    def remove_independent_variables_from_rhs(self, model):
+    def remove_independent_variables_from_rhs(
+        self, model: pybamm.BaseModel
+    ) -> pybamm.BaseModel:
         unpacker = pybamm.SymbolUnpacker(pybamm.Variable)
         eqns_to_check = itertools.chain(
             model.rhs.values(),
@@ -1703,7 +1848,7 @@ class Discretisation:
         )
         all_vars_in_eqns = unpacker.unpack_list_of_symbols(eqns_to_check)
 
-        vars_to_update = {}
+        vars_to_update: dict[str, pybamm.Symbol] = {}
         for var in list(model.rhs.keys()):
             # a model needs at least one differential equation to solve
             if len(model.rhs) <= 1:
