@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -11,6 +11,10 @@ import pybamm
 if TYPE_CHECKING:
     import sympy
     from scipy.sparse._base import _spbase
+
+    from pybamm.models.full_battery_models.battery_model_options import (
+        BatteryModelDomainOptions,
+    )
 
 # numbers.Number should not be used for type hints
 Numeric: TypeAlias = int | float | np.number
@@ -32,3 +36,34 @@ RustSymbols: TypeAlias = "dict[int | tuple[int, str], pybamm.rust.Expr]"
 DomainType: TypeAlias = Sequence[str] | str | None
 AuxiliaryDomainType: TypeAlias = dict[str, str | Sequence[str]] | None
 DomainsType: TypeAlias = Mapping[str, Sequence[str] | str] | None
+
+
+class OptionValues(Protocol):
+    """Option values by name, such as a model's options or one electrode's."""
+
+    def __getitem__(self, key: str, /) -> Any: ...
+
+
+@runtime_checkable
+class BatteryModelOptionsLike(OptionValues, Protocol):
+    """
+    Battery model options: :class:`pybamm.BatteryModelOptions`, or a custom class that
+    provides the same views of the options. Option values are not yet typed.
+    """
+
+    def get(self, key: str, default: object = None, /) -> Any: ...
+
+    @property
+    def negative(self) -> BatteryModelDomainOptions: ...
+
+    @property
+    def positive(self) -> BatteryModelDomainOptions: ...
+
+    @property
+    def phases(self) -> dict[str, list[str]]: ...
+
+    @property
+    def electrode_types(self) -> dict[str, str]: ...
+
+    @property
+    def whole_cell_domains(self) -> list[str]: ...

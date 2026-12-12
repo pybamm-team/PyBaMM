@@ -1,6 +1,8 @@
 #
 # Standard thermal parameters
 #
+from __future__ import annotations
+
 import pybamm
 
 from .base_parameters import BaseParameters
@@ -11,7 +13,7 @@ class ThermalParameters(BaseParameters):
     Standard thermal parameters
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         # Get geometric parameters
         self.geo = pybamm.geometric_parameters
 
@@ -23,10 +25,6 @@ class ThermalParameters(BaseParameters):
             "separator": self.s,
             "positive": self.p,
         }
-
-        # Set parameters
-        for domain in self.domain_params.values():
-            domain._set_parameters()
 
         # Reference temperature
         self.T_ref = pybamm.Parameter("Reference temperature [K]")
@@ -125,16 +123,17 @@ class ThermalParameters(BaseParameters):
 
 
 class DomainThermalParameters(BaseParameters):
-    def __init__(self, domain, main_param):
+    def __init__(self, domain: str, main_param: ThermalParameters) -> None:
         self.domain = domain
         self.main_param = main_param
 
-    def _set_parameters(self):
-        Domain = self.domain.capitalize()
+        Domain = domain.capitalize()
 
         self.h_tab = pybamm.Parameter(
             f"{Domain} tab heat transfer coefficient [W.m-2.K-1]"
         )
+
+        self._set_parameters()
 
     def h_cc(self, y, z):
         """Current collector surface heat transfer coefficient [W.m-2.K-1]"""

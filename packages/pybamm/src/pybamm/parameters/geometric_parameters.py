@@ -1,28 +1,33 @@
 #
 # Geometric Parameters
 #
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Literal, Self, overload
+
 import pybamm
 
-from .base_parameters import BaseParameters
+from .base_parameters import BaseParameters, ModelOptionsParameters
 
 
-class GeometricParameters(BaseParameters):
+class GeometricParameters(ModelOptionsParameters):
     """
     Standard geometric parameters
     """
 
-    def __init__(self, options=None):
+    def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         self.options = options
-        self.n = DomainGeometricParameters("negative", self)
-        self.s = DomainGeometricParameters("separator", self)
-        self.p = DomainGeometricParameters("positive", self)
-        self.domain_params = {
+        self.n = ElectrodeGeometricParameters("negative", self)
+        self.s = SeparatorGeometricParameters("separator", self)
+        self.p = ElectrodeGeometricParameters("positive", self)
+        self.domain_params: dict[
+            str, ElectrodeGeometricParameters | SeparatorGeometricParameters
+        ] = {
             "negative": self.n,
             "separator": self.s,
             "positive": self.p,
         }
-        for domain in self.domain_params.values():
-            domain._set_parameters()
 
         # Macroscale geometry
         self.L_x = (
@@ -60,29 +65,52 @@ class GeometricParameters(BaseParameters):
 
 
 class DomainGeometricParameters(BaseParameters):
-    def __init__(self, domain, main_param):
+    """
+    Geometric parameters for one domain of the cell. Creating this class creates an
+    :class:`ElectrodeGeometricParameters` or a :class:`SeparatorGeometricParameters`.
+    """
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: Literal["separator"],
+        main_param: GeometricParameters | None = None,
+    ) -> SeparatorGeometricParameters: ...
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: str | None = None,
+        main_param: GeometricParameters | None = None,
+    ) -> ElectrodeGeometricParameters: ...
+
+    def __new__(
+        cls: type[Self],
+        domain: str | None = None,
+        main_param: GeometricParameters | None = None,
+    ) -> Self | ElectrodeGeometricParameters | SeparatorGeometricParameters:
+        if cls is DomainGeometricParameters and domain is not None:
+            if domain == "separator":
+                return object.__new__(SeparatorGeometricParameters)
+            return object.__new__(ElectrodeGeometricParameters)
+        return object.__new__(cls)
+
+    def __init__(self, domain: str, main_param: GeometricParameters) -> None:
         self.domain = domain
         self.main_param = main_param
 
-        if self.domain != "separator":
-            self.prim = ParticleGeometricParameters(domain, "primary", main_param)
-            self.sec = ParticleGeometricParameters(domain, "secondary", main_param)
-            self.phase_params = {"primary": self.prim, "secondary": self.sec}
-        else:
-            self.phase_params = {}
 
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-        for phase in self.phase_params.values():
-            phase._set_parameters()
+class ElectrodeGeometricParameters(DomainGeometricParameters):
+    """Geometric parameters for an electrode."""
 
-        if self.domain == "separator":
-            self.L = pybamm.Parameter("Separator thickness [m]")
-            self.b_e = pybamm.Parameter("Separator Bruggeman coefficient (electrolyte)")
-            self.tau_e = pybamm.Parameter("Separator tortuosity factor (electrolyte)")
-            return
+    def __init__(self, domain: str, main_param: GeometricParameters) -> None:
+        super().__init__(domain, main_param)
 
-        Domain = self.domain.capitalize()
+        self.prim = ParticleGeometricParameters(domain, "primary", main_param)
+        self.sec = ParticleGeometricParameters(domain, "secondary", main_param)
+        self.phase_params = {"primary": self.prim, "secondary": self.sec}
+
+        Domain = domain.capitalize()
 
         # Macroscale geometry
         self.L_cc = pybamm.Parameter(f"{Domain} current collector thickness [m]")
@@ -108,17 +136,33 @@ class DomainGeometricParameters(BaseParameters):
             f"{Domain} electrode tortuosity factor (electrode)"
         )
 
+        self._set_parameters()
+
+
+class SeparatorGeometricParameters(DomainGeometricParameters):
+    """Geometric parameters for the separator."""
+
+    def __init__(self, domain: str, main_param: GeometricParameters) -> None:
+        super().__init__(domain, main_param)
+
+        self.phase_params: dict[str, ParticleGeometricParameters] = {}
+        self.L = pybamm.Parameter("Separator thickness [m]")
+        self.b_e = pybamm.Parameter("Separator Bruggeman coefficient (electrolyte)")
+        self.tau_e = pybamm.Parameter("Separator tortuosity factor (electrolyte)")
+
+        self._set_parameters()
+
 
 class ParticleGeometricParameters(BaseParameters):
-    def __init__(self, domain, phase, main_param):
+    def __init__(
+        self, domain: str, phase: str, main_param: GeometricParameters
+    ) -> None:
         self.domain = domain
         self.phase = phase
         self.main_param = main_param
         self.set_phase_name()
 
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
-        Domain = self.domain.capitalize()
+        Domain = domain.capitalize()
         pref = self.phase_prefactor
 
         # Microscale geometry
@@ -133,6 +177,8 @@ class ParticleGeometricParameters(BaseParameters):
         self.R_min = pybamm.Parameter(f"{pref}{Domain} minimum particle radius [m]")
         self.R_max = pybamm.Parameter(f"{pref}{Domain} maximum particle radius [m]")
 
+        self._set_parameters()
+
     @property
     def R_typ(self):
         # evaluate the typical particle radius
@@ -142,6 +188,8 @@ class ParticleGeometricParameters(BaseParameters):
             x = main.n.L / 2
         elif self.domain == "positive":
             x = main.n.L + main.s.L + main.p.L / 2
+        else:
+            raise pybamm.DomainError(f"No particles in the '{self.domain}' domain")
 
         inputs = {"Through-cell distance (x) [m]": x}
         Domain = self.domain.capitalize()
@@ -155,6 +203,8 @@ class ParticleGeometricParameters(BaseParameters):
             x = pybamm.standard_spatial_vars.x_n
         elif self.domain == "positive":
             x = pybamm.standard_spatial_vars.x_p
+        else:
+            raise pybamm.DomainError(f"No particles in the '{self.domain}' domain")
 
         inputs = {"Through-cell distance (x) [m]": x}
         Domain = self.domain.capitalize()

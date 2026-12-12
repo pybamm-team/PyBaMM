@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any, Generic, Self, TypeVar, overload
 
 import pybamm
+from pybamm.type_definitions import BatteryModelOptionsLike, OptionValues
 
 T = TypeVar("T")
 
@@ -78,7 +79,7 @@ class BaseParameters:
         """
 
     @property
-    def options(self) -> Mapping[str, Any]:
+    def options(self) -> OptionValues:
         """The model options the group was built for."""
         if self._options is None:
             raise AttributeError(
@@ -136,6 +137,24 @@ class BaseParameters:
             # when naming variables
             self.phase_name = self.phase + " "
             self.phase_prefactor = self.phase.capitalize() + ": "
+
+
+class ModelOptionsParameters(BaseParameters):
+    """Base class for a group built for a set of battery model options."""
+
+    @property
+    def options(self) -> BatteryModelOptionsLike:
+        """The model options the group was built for."""
+        options = self._options
+        if isinstance(options, BatteryModelOptionsLike):
+            return options
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute 'options'"
+        )
+
+    @options.setter
+    def options(self, extra_options: Mapping[str, Any] | None) -> None:
+        self._set_options(extra_options)
 
 
 class ConditionalParameter(Generic[T]):

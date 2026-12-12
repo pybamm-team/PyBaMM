@@ -5,6 +5,21 @@ Tests for the base_parameters.py
 import pytest
 
 import pybamm
+from pybamm.parameters.base_parameters import NullParameters
+from pybamm.parameters.geometric_parameters import (
+    DomainGeometricParameters,
+    SeparatorGeometricParameters,
+)
+from pybamm.parameters.lead_acid_parameters import (
+    DomainLeadAcidParameters,
+    SeparatorLeadAcidParameters,
+)
+from pybamm.parameters.lithium_ion_parameters import (
+    DomainLithiumIonParameters,
+    ElectrodeLithiumIonParameters,
+    ParticleLithiumIonParameters,
+    SeparatorLithiumIonParameters,
+)
 
 
 class TestBaseParameters:
@@ -62,3 +77,51 @@ class TestBaseParameters:
 
         param = Replaced()
         assert param.T_ref.name == "Reference temperature [K]"
+
+    def test_domain_groups_are_split_by_geometry(self):
+        param = pybamm.LithiumIonParameters({"particle phases": ("2", "1")})
+        assert isinstance(param.n, ElectrodeLithiumIonParameters)
+        assert isinstance(param.s, SeparatorLithiumIonParameters)
+        assert isinstance(param.p, ElectrodeLithiumIonParameters)
+        assert isinstance(param.n.prim, ParticleLithiumIonParameters)
+        assert isinstance(param.n.sec, ParticleLithiumIonParameters)
+        assert isinstance(param.p.sec, NullParameters)
+        assert isinstance(param.s.prim, NullParameters)
+
+        # The old class still builds the right one
+        assert isinstance(
+            DomainLithiumIonParameters("separator", param),
+            SeparatorLithiumIonParameters,
+        )
+
+        geo = pybamm.GeometricParameters()
+        assert isinstance(
+            DomainGeometricParameters("separator", geo), SeparatorGeometricParameters
+        )
+
+        lead = pybamm.LeadAcidParameters()
+        assert isinstance(
+            DomainLeadAcidParameters("separator", lead), SeparatorLeadAcidParameters
+        )
+
+    def test_conditional_parameter_can_be_deleted(self):
+        param = pybamm.LithiumIonParameters()
+        del param.n.L_cc
+        assert not hasattr(param.n, "L_cc")
+        with pytest.raises(AttributeError, match=r"no attribute 'L_cc'"):
+            del param.n.L_cc
+
+    def test_custom_options_object_is_kept(self):
+        class CustomOptions(dict):
+            def __init__(self, base):
+                super().__init__(base.items())
+                self._base = base
+
+            negative = property(lambda self: self._base.negative)
+            positive = property(lambda self: self._base.positive)
+            phases = property(lambda self: self._base.phases)
+            electrode_types = property(lambda self: self._base.electrode_types)
+            whole_cell_domains = property(lambda self: self._base.whole_cell_domains)
+
+        options = CustomOptions(pybamm.BatteryModelOptions({}))
+        assert pybamm.LithiumIonParameters(options).options is options

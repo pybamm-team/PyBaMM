@@ -1,10 +1,15 @@
 #
 # Standard parameters for lead-acid battery models
 #
+from __future__ import annotations
+
+from typing import Generic, Literal, Self, TypeVar, overload
 
 import pybamm
 
 from .base_parameters import BaseParameters, NullParameters
+
+PrimT = TypeVar("PrimT")
 
 
 class LeadAcidParameters(BaseParameters):
@@ -12,7 +17,7 @@ class LeadAcidParameters(BaseParameters):
     Standard Parameters for lead-acid battery models
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         # Get geometric, electrical and thermal parameters
         self.geo = pybamm.geometric_parameters
         self.elec = pybamm.electrical_parameters
@@ -125,16 +130,16 @@ class LeadAcidParameters(BaseParameters):
         self.R_sei = pybamm.Scalar(0)
 
         # Domain parameters, which read the parameters above
-        self.n = DomainLeadAcidParameters("negative", self)
-        self.s = DomainLeadAcidParameters("separator", self)
-        self.p = DomainLeadAcidParameters("positive", self)
-        self.domain_params = {
+        self.n = ElectrodeLeadAcidParameters("negative", self)
+        self.s = SeparatorLeadAcidParameters("separator", self)
+        self.p = ElectrodeLeadAcidParameters("positive", self)
+        self.domain_params: dict[
+            str, ElectrodeLeadAcidParameters | SeparatorLeadAcidParameters
+        ] = {
             "negative": self.n,
             "separator": self.s,
             "positive": self.p,
         }
-        for domain in self.domain_params.values():
-            domain._set_parameters()
 
         # Electrolyte volumetric capacity
         self.Q_e_max = (
@@ -224,119 +229,8 @@ class LeadAcidParameters(BaseParameters):
         )
 
 
-class DomainLeadAcidParameters(BaseParameters):
-    def __init__(self, domain, main_param):
-        self.domain = domain
-        self.main_param = main_param
-
-        self.geo = getattr(main_param.geo, domain[0])
-        self.therm = getattr(main_param.therm, domain[0])
-
-        if domain != "separator":
-            self.prim = PhaseLeadAcidParameters("primary", self)
-        else:
-            self.prim = NullParameters()
-
-        self.phase_params = {"primary": self.prim}
-
-    def _set_parameters(self):
-        domain = self.domain
-        Domain = self.domain.capitalize()
-        main = self.main_param
-
-        # Macroscale geometry
-        self.L = self.geo.L
-
-        # Thermal
-        self.rho_c_p = self.therm.rho_c_p
-        self.lambda_ = self.therm.lambda_
-        self.h_cc = self.therm.h_cc
-        self.h_tab = self.therm.h_tab
-
-        if self.domain == "separator":
-            self.eps_max = pybamm.Parameter("Maximum porosity of separator")
-            self.epsilon_init = self.eps_max
-            self.b_e = self.geo.b_e
-            self.epsilon_inactive = pybamm.Scalar(0)
-            return
-
-        # In lead-acid the current collector and electrodes are the same (same
-        # thickness)
-        self.L_cc = self.L
-        # for lead-acid the electrodes and current collector are the same
-        self.rho_c_p_cc = self.therm.rho_c_p
-        self.lambda_cc = self.therm.lambda_
-
-        # Tab geometry (for pouch cells)
-        self.L_tab = self.geo.L_tab
-        self.centre_y_tab = self.geo.centre_y_tab
-        self.centre_z_tab = self.geo.centre_z_tab
-        self.A_tab = self.geo.A_tab
-
-        # Microstructure
-        self.b_e = self.geo.b_e
-        self.b_s = self.geo.b_s
-        self.xi = pybamm.Parameter(f"{Domain} electrode morphological parameter")
-        self.d = pybamm.Parameter(f"{Domain} electrode pore size [m]")
-        self.eps_max = pybamm.Parameter(f"Maximum porosity of {domain} electrode")
-        self.epsilon_init = self.eps_max
-        # no binder
-        self.epsilon_inactive = pybamm.Scalar(0)
-
-        for phase in self.phase_params.values():
-            phase._set_parameters()
-
-        # Electrode properties
-        if self.domain == "negative":
-            DeltaVsurf = (
-                main.V_Pb - main.V_PbSO4
-            )  # Net Molar Volume consumed in neg electrode [m3.mol-1]
-            DeltaVliq = (
-                main.V_minus - main.V_plus
-            )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
-        elif self.domain == "positive":
-            DeltaVsurf = (
-                main.V_PbSO4 - main.V_PbO2
-            )  # Net Molar Volume consumed in pos electrode [m3.mol-1]
-            DeltaVliq = (
-                2 * main.V_w - main.V_minus - 3 * main.V_plus
-            )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
-
-        self.DeltaVsurf = DeltaVsurf / self.prim.ne_S
-        self.DeltaVliq = DeltaVliq / self.prim.ne_S
-        self.DeltaV = self.DeltaVsurf + self.DeltaVliq
-
-        self.Q_max = pybamm.Parameter(f"{Domain} electrode volumetric capacity [C.m-3]")
-
-        # In lead-acid the current collector and electrodes are the same (same
-        # conductivity) but we correct here for Bruggeman. Note that because for
-        # lithium-ion we allow electrode conductivity to be a function of temperature,
-        # but not the current collector conductivity, here the latter is evaluated at
-        # T_ref.
-        self.sigma_cc = self.sigma(None, main.T_ref) * (1 - self.eps_max) ** self.b_s
-
-    def C_dl(self, T):
-        """Dimensional double-layer capacity [F.m-2]"""
-        inputs = {"Temperature [K]": T}
-        Domain = self.domain.capitalize()
-        return pybamm.FunctionParameter(
-            f"{Domain} electrode double-layer capacity [F.m-2]", inputs
-        )
-
-    def sigma(self, sto, T):
-        """
-        Dimensional electrical conductivity [S.m-1]. ``sto`` is accepted for a uniform
-        call signature with the lithium-ion electrode parameters but is unused here.
-        """
-        inputs = {"Temperature [K]": T}
-        Domain = self.domain.capitalize()
-        return pybamm.FunctionParameter(
-            f"{Domain} electrode conductivity [S.m-1]", inputs
-        )
-
-
 class PhaseLeadAcidParameters(BaseParameters):
-    def __init__(self, phase, domain_param):
+    def __init__(self, phase: str, domain_param: ElectrodeLeadAcidParameters) -> None:
         self.phase = phase
 
         self.domain_param = domain_param
@@ -345,7 +239,6 @@ class PhaseLeadAcidParameters(BaseParameters):
         self.geo = domain_param.geo.prim
         self.phase_name = phase
 
-    def _set_parameters(self):
         main = self.main_param
         domain, Domain = self.domain_Domain  # Microstructure
         x = pybamm.SpatialVariable(
@@ -359,7 +252,6 @@ class PhaseLeadAcidParameters(BaseParameters):
             {"Through-cell distance (x) [m]": x},
         )
 
-        # Microstructure
         self.epsilon_s = 1 - self.domain_param.eps_max
 
         # Electrochemical reactions
@@ -368,6 +260,8 @@ class PhaseLeadAcidParameters(BaseParameters):
             self.s_plus_S = pybamm.Scalar(1)
         elif domain == "positive":
             self.s_plus_S = pybamm.Scalar(3)
+        else:
+            raise pybamm.DomainError(f"'{domain}' is not an electrode")
         self.ne_S = pybamm.Scalar(2)
         self.ne = self.ne_S
         self.s_plus_S = self.s_plus_S / self.ne_S
@@ -377,6 +271,8 @@ class PhaseLeadAcidParameters(BaseParameters):
 
         # Initial conditions
         self.U_init = self.U(main.c_e_init, main.T_init)
+
+        self._set_parameters()
 
     def U(self, c_e, T):
         """Dimensional open-circuit voltage [V]"""
@@ -401,3 +297,159 @@ class PhaseLeadAcidParameters(BaseParameters):
         return pybamm.FunctionParameter(
             f"{Domain} electrode oxygen exchange-current density [A.m-2]", inputs
         )
+
+
+class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
+    prim: PrimT
+    phase_params: dict[str, PrimT]
+
+    """
+    Lead-acid parameters for one domain of the cell. Creating this class creates an
+    :class:`ElectrodeLeadAcidParameters` or a :class:`SeparatorLeadAcidParameters`.
+    """
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: Literal["separator"],
+        main_param: LeadAcidParameters | None = None,
+    ) -> SeparatorLeadAcidParameters: ...
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: str | None = None,
+        main_param: LeadAcidParameters | None = None,
+    ) -> ElectrodeLeadAcidParameters: ...
+
+    def __new__(
+        cls: type[Self],
+        domain: str | None = None,
+        main_param: LeadAcidParameters | None = None,
+    ) -> Self | ElectrodeLeadAcidParameters | SeparatorLeadAcidParameters:
+        if cls is DomainLeadAcidParameters and domain is not None:
+            if domain == "separator":
+                return object.__new__(SeparatorLeadAcidParameters)
+            return object.__new__(ElectrodeLeadAcidParameters)
+        return object.__new__(cls)
+
+    def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
+        self.domain = domain
+        self.main_param = main_param
+
+        self.geo = getattr(main_param.geo, domain[0])
+        self.therm = getattr(main_param.therm, domain[0])
+
+        # Macroscale geometry
+        self.L = self.geo.L
+
+        # Thermal
+        self.rho_c_p = self.therm.rho_c_p
+        self.lambda_ = self.therm.lambda_
+        self.h_cc = self.therm.h_cc
+        self.h_tab = self.therm.h_tab
+
+    def C_dl(self, T):
+        """Dimensional double-layer capacity [F.m-2]"""
+        inputs = {"Temperature [K]": T}
+        Domain = self.domain.capitalize()
+        return pybamm.FunctionParameter(
+            f"{Domain} electrode double-layer capacity [F.m-2]", inputs
+        )
+
+    def sigma(self, sto, T):
+        """
+        Dimensional electrical conductivity [S.m-1]. ``sto`` is accepted for a uniform
+        call signature with the lithium-ion electrode parameters but is unused here.
+        """
+        inputs = {"Temperature [K]": T}
+        Domain = self.domain.capitalize()
+        return pybamm.FunctionParameter(
+            f"{Domain} electrode conductivity [S.m-1]", inputs
+        )
+
+
+class ElectrodeLeadAcidParameters(DomainLeadAcidParameters[PhaseLeadAcidParameters]):
+    """Lead-acid parameters for an electrode."""
+
+    def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
+        super().__init__(domain, main_param)
+        domain, Domain = self.domain_Domain
+        main = self.main_param
+
+        # In lead-acid the current collector and electrodes are the same (same
+        # thickness)
+        self.L_cc = self.L
+        # for lead-acid the electrodes and current collector are the same
+        self.rho_c_p_cc = self.therm.rho_c_p
+        self.lambda_cc = self.therm.lambda_
+
+        # Tab geometry (for pouch cells)
+        self.L_tab = self.geo.L_tab
+        self.centre_y_tab = self.geo.centre_y_tab
+        self.centre_z_tab = self.geo.centre_z_tab
+        self.A_tab = self.geo.A_tab
+
+        # Microstructure
+        self.b_e = self.geo.b_e
+        self.b_s = self.geo.b_s
+        self.xi = pybamm.Parameter(f"{Domain} electrode morphological parameter")
+        self.d = pybamm.Parameter(f"{Domain} electrode pore size [m]")
+        self.eps_max = pybamm.Parameter(f"Maximum porosity of {domain} electrode")
+        self.epsilon_init = self.eps_max
+        # no binder
+        self.epsilon_inactive = pybamm.Scalar(0)
+
+        # Phase parameters, which read the microstructure above
+        self.prim = PhaseLeadAcidParameters("primary", self)
+        self.phase_params = {"primary": self.prim}
+
+        # Electrode properties
+        if domain == "negative":
+            DeltaVsurf = (
+                main.V_Pb - main.V_PbSO4
+            )  # Net Molar Volume consumed in neg electrode [m3.mol-1]
+            DeltaVliq = (
+                main.V_minus - main.V_plus
+            )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
+        elif domain == "positive":
+            DeltaVsurf = (
+                main.V_PbSO4 - main.V_PbO2
+            )  # Net Molar Volume consumed in pos electrode [m3.mol-1]
+            DeltaVliq = (
+                2 * main.V_w - main.V_minus - 3 * main.V_plus
+            )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
+        else:
+            raise pybamm.DomainError(f"'{domain}' is not an electrode")
+
+        self.DeltaVsurf = DeltaVsurf / self.prim.ne_S
+        self.DeltaVliq = DeltaVliq / self.prim.ne_S
+        self.DeltaV = self.DeltaVsurf + self.DeltaVliq
+
+        self.Q_max = pybamm.Parameter(f"{Domain} electrode volumetric capacity [C.m-3]")
+
+        # In lead-acid the current collector and electrodes are the same (same
+        # conductivity) but we correct here for Bruggeman. Note that because for
+        # lithium-ion we allow electrode conductivity to be a function of temperature,
+        # but not the current collector conductivity, here the latter is evaluated at
+        # T_ref.
+        self.sigma_cc = self.sigma(None, main.T_ref) * (1 - self.eps_max) ** self.b_s
+
+        self._set_parameters()
+
+
+class SeparatorLeadAcidParameters(DomainLeadAcidParameters[NullParameters]):
+    """Lead-acid parameters for the separator."""
+
+    def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
+        super().__init__(domain, main_param)
+
+        self.prim = NullParameters()
+        self.phase_params = {"primary": self.prim}
+
+        self.eps_max = pybamm.Parameter("Maximum porosity of separator")
+        self.epsilon_init = self.eps_max
+        self.b_e = self.geo.b_e
+        self.epsilon_inactive = pybamm.Scalar(0)
+
+        self._set_parameters()
