@@ -41,8 +41,8 @@ class SubMesh0D(SubMesh):
             raise pybamm.GeometryError("position should only contain a single variable")
 
         # extract the position
-        position = next(iter(position.values()))
-        spatial_position = position["position"]
+        point = next(iter(position.values()))
+        spatial_position = point["position"]
         self.nodes: npt.NDArray[np.float64] = np.array([spatial_position])
         self.edges: npt.NDArray[np.float64] = np.array([spatial_position])
         self.coord_sys: str | None = None

@@ -180,7 +180,10 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
             n + (i * n_nodes_per_layer) for i in range(n_z) for n in outer_nodes_2d
         }
 
-        bottom_facets, top_facets, inner_facets, outer_facets = [], [], [], []
+        bottom_facets: list[int] = []
+        top_facets: list[int] = []
+        inner_facets: list[int] = []
+        outer_facets: list[int] = []
 
         for facet_idx in mesh.boundary_facets():
             facet_nodes = set(mesh.facets[:, facet_idx])
@@ -629,12 +632,12 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
                         tri_cell_indices.append(i)
 
                 # Combine all triangle cell data
-                all_tri_cells = []
+                tri_cell_rows: list[npt.NDArray[np.int64]] = []
                 all_tri_data: list[tuple[str, list[int]]] = []
 
                 for idx in tri_cell_indices:
                     block_cells = m.cells[idx].data
-                    all_tri_cells.extend(block_cells)
+                    tri_cell_rows.extend(block_cells)
 
                     for name, data_list in m.cell_data.items():
                         if len(data_list) > idx:
@@ -645,7 +648,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
                                     arr_data.extend(data_list[idx])
                                     break
 
-                all_tri_cells = np.array(all_tri_cells)
+                all_tri_cells = np.array(tri_cell_rows)
 
                 tri_cell_data_dict = {}
                 for name, data in all_tri_data:

@@ -215,8 +215,10 @@ class SymbolicSubMesh1D(SubMesh1D):
 
         def evaluate(value: pybamm.Symbol | Numeric) -> float:
             if isinstance(value, pybamm.Symbol):
-                value = value.evaluate(inputs=inputs)
-            return float(np.squeeze(value))
+                evaluated = value.evaluate(inputs=inputs)
+            else:
+                evaluated = value
+            return float(np.squeeze(evaluated))
 
         scale, offset = evaluate(self.length), evaluate(self.min)
         submesh = object.__new__(self._numeric_class())
@@ -293,9 +295,9 @@ class SymbolicUniform1DSubMesh(SymbolicSubMesh1D):
             raise pybamm.GeometryError(
                 "Symbolic uniform submesh with non-cartesian coordinates and non-zero minimum not supported"
             )
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
         length = spatial_lims["max"] - x0
-        super().__init__(np.linspace(0, 1, npts + 1), coord_sys, length, x0)
+        super().__init__(np.linspace(0, 1, var_npts + 1), coord_sys, length, x0)
 
 
 class Uniform1DSubMesh(SubMesh1D):
@@ -316,9 +318,9 @@ class Uniform1DSubMesh(SubMesh1D):
         self, lims: dict[str, dict[str, GeometryValue]], npts: dict[str, int]
     ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
-        edges = np.linspace(spatial_lims["min"], spatial_lims["max"], npts + 1)
+        edges = np.linspace(spatial_lims["min"], spatial_lims["max"], var_npts + 1)
 
         coord_sys = spatial_var.coord_sys
 
@@ -400,7 +402,7 @@ class Exponential1DSubMesh(SubMesh1D):
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         a = spatial_lims["min"]
         b = spatial_lims["max"]
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
         coord_sys = spatial_var.coord_sys
 
         # Set stretch if not provided
@@ -409,25 +411,25 @@ class Exponential1DSubMesh(SubMesh1D):
 
         # Create edges according to "side"
         if side == "left":
-            ii = np.array(range(npts + 1))
-            edges = a + (b - a) * (np.exp(stretch * ii / npts) - 1) / (
+            ii = np.array(range(var_npts + 1))
+            edges = a + (b - a) * (np.exp(stretch * ii / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
         elif side == "right":
-            ii = np.array(range(npts + 1))
-            edges = b - (b - a) * (np.exp(stretch * (npts - ii) / npts) - 1) / (
+            ii = np.array(range(var_npts + 1))
+            edges = b - (b - a) * (np.exp(stretch * (var_npts - ii) / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
         elif side == "symmetric":
             # Mesh half-interval [a, (a+b)/2]
-            if npts % 2 == 0:
-                ii = np.array(range(int((npts) / 2)))
+            if var_npts % 2 == 0:
+                ii = np.array(range(int((var_npts) / 2)))
             else:
-                ii = np.array(range(int((npts + 1) / 2)))
+                ii = np.array(range(int((var_npts + 1) / 2)))
             midpoint = (a + b) / 2
-            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / npts) - 1) / (
+            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
@@ -436,7 +438,7 @@ class Exponential1DSubMesh(SubMesh1D):
 
             # Combine left and right halves of the mesh, adding a node at the
             # centre if npts is even (odd number of edges)
-            if npts % 2 == 0:
+            if var_npts % 2 == 0:
                 edges = np.concatenate((x_exp_left, [midpoint], x_exp_right))
             else:
                 edges = np.concatenate((x_exp_left, x_exp_right))
@@ -483,10 +485,10 @@ class Chebyshev1DSubMesh(SubMesh1D):
         tabs: dict[str, Any] | None = None,
     ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
         # Create N Chebyshev nodes in the interval (a,b)
-        N = npts - 1
+        N = var_npts - 1
         ii = np.array(range(1, N + 1))
         a = spatial_lims["min"]
         b = spatial_lims["max"]
@@ -527,12 +529,12 @@ class UserSupplied1DSubMesh(SubMesh1D):
             raise pybamm.GeometryError("User mesh requires parameter 'edges'")
 
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
-        if (npts + 1) != len(edges):
+        if (var_npts + 1) != len(edges):
             raise pybamm.GeometryError(
                 "User-suppled edges has should have length (npts + 1) but has length "
-                f"{len(edges)}.Number of points (npts) for domain {spatial_var.domain} is {npts}.".replace(
+                f"{len(edges)}.Number of points (npts) for domain {spatial_var.domain} is {var_npts}.".replace(
                     "\n                ", " "
                 )
             )
@@ -589,16 +591,16 @@ class SpectralVolume1DSubMesh(SubMesh1D):
         order: int = 2,
     ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
         # default: Spectral Volumes of equal size
         if edges is None:
-            edges = np.linspace(spatial_lims["min"], spatial_lims["max"], npts + 1)
+            edges = np.linspace(spatial_lims["min"], spatial_lims["max"], var_npts + 1)
         # check that npts + 1 equals number of user-supplied edges
-        elif (npts + 1) != len(edges):
+        elif (var_npts + 1) != len(edges):
             raise pybamm.GeometryError(
                 "User-suppled edges should have length (npts + 1) but has len"
-                f"gth {len(edges)}. Number of points (npts) for domain {spatial_var.domain} is {npts}."
+                f"gth {len(edges)}. Number of points (npts) for domain {spatial_var.domain} is {var_npts}."
             )
 
         # check end points of edges agree with spatial_lims
