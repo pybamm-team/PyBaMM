@@ -293,6 +293,16 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return out
 
+    def _numeric_submesh(self, domains: str | Sequence[str]) -> pybamm.SubMesh1D:
+        """The 1D submesh of ``domains``, which must not be symbolic."""
+        submesh = self._submesh(domains, pybamm.SubMesh1D)
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
+            raise pybamm.DiscretisationError(
+                f"SpectralVolume needs numeric submeshes, but {domains!r} has a "
+                f"{type(submesh).__name__}, whose lengths depend on input parameters"
+            )
+        return submesh
+
     def gradient_matrix(
         self, domain: Sequence[str], domains: SymbolDomains
     ) -> pybamm.Matrix:
@@ -319,7 +329,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume gradient matrix for the domain
         """
-        submesh = self._submesh(domain, pybamm.SubMesh1D)
+        submesh = self._numeric_submesh(domain)
 
         # Obtain the Chebyshev differentiation matrix.
         # Flip it, since it is defined for the Chebyshev
@@ -398,7 +408,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume penalty matrix for the domain
         """
-        submesh = self._submesh(domains["primary"], pybamm.SubMesh1D)
+        submesh = self._numeric_submesh(domains["primary"])
 
         # Create 1D matrix using submesh
         n = submesh.npts

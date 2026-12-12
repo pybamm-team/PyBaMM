@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from tests import get_mesh_for_testing_symbolic
 
 
 def get_mesh_for_testing(
@@ -123,6 +124,20 @@ class TestSpectralVolume:
             sp_meth.gradient_matrix(
                 ["current collector"], {"primary": ["current collector"]}
             )
+
+    def test_symbolic_submesh_raises(self):
+        mesh = get_mesh_for_testing_symbolic()
+        sp_meth = pybamm.SpectralVolume()
+        sp_meth.build(mesh)
+        domains = {"primary": ["domain"]}
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SymbolicUniform1DSubMesh"
+        ):
+            sp_meth.gradient_matrix(["domain"], domains)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SymbolicUniform1DSubMesh"
+        ):
+            sp_meth.penalty_matrix(domains)
 
     def test_grad_div_shapes_Dirichlet_bcs(self):
         """
