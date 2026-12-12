@@ -1315,6 +1315,37 @@ class TestDiscretise:
         assert expr.children[1].evaluate(0, y).shape == (75, 1)
         assert expr.children[2].evaluate(0, y).shape == (105, 1)
 
+    def test_concatenation_variable_with_scikit_2d_submeshes(self):
+        tabs = {
+            "negative": {"y_centre": 0.5, "z_centre": 0.0, "width": 0.2},
+            "positive": {"y_centre": 0.5, "z_centre": 1.0, "width": 0.2},
+        }
+        geometry = {
+            domain: {
+                "y": {"min": 0, "max": 1},
+                "z": {"min": 0, "max": 1},
+                "tabs": tabs,
+            }
+            for domain in ["negative electrode", "separator"]
+        }
+        mesh = pybamm.Mesh(
+            geometry,
+            {
+                "negative electrode": pybamm.ScikitUniform2DSubMesh,
+                "separator": pybamm.ScikitUniform2DSubMesh,
+            },
+            {"y": 4, "z": 3},
+        )
+        disc = pybamm.Discretisation(mesh, {"macroscale": SpatialMethodForTesting()})
+        a = pybamm.Variable("a", domain=["negative electrode"])
+        b = pybamm.Variable("b", domain=["separator"])
+        conc = pybamm.ConcatenationVariable(a, b)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"npts_lr and npts_tb.*ScikitUniform2DSubMesh",
+        ):
+            disc.set_variable_slices([conc])
+
     def test_exceptions(self):
         c_n = pybamm.Variable("c_n", domain=["negative electrode"])
         N_n = pybamm.grad(c_n)

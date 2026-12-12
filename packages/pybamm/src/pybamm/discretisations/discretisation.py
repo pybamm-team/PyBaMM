@@ -500,11 +500,24 @@ class Discretisation:
                 for child in children:
                     meshes[child] = [spatial_method.mesh[dom] for dom in child.domain]
                     if dimension == 2:
+                        submeshes_2d = []
+                        for domain, submesh in zip(
+                            child.domain, meshes[child], strict=True
+                        ):
+                            if not isinstance(
+                                submesh, pybamm.SubMesh2D | pybamm.UnstructuredSubMesh
+                            ):
+                                raise pybamm.DiscretisationError(
+                                    "A ConcatenationVariable needs a 2D submesh "
+                                    f"with npts_lr and npts_tb, but '{domain}' has "
+                                    f"a {type(submesh).__name__}"
+                                )
+                            submeshes_2d.append(submesh)
                         lr_points[child] = sum(
-                            spatial_method.mesh[dom].npts_lr for dom in child.domain
+                            submesh.npts_lr for submesh in submeshes_2d
                         )
                         tb_points[child] = sum(
-                            spatial_method.mesh[dom].npts_tb for dom in child.domain
+                            submesh.npts_tb for submesh in submeshes_2d
                         )
                 sec_points = spatial_method._get_auxiliary_domain_repeats(
                     variable.domains
