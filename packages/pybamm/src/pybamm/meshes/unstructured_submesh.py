@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -155,7 +155,7 @@ class UnstructuredSubMesh(SubMesh):
         self.npts_lr = self.npts
         self.npts_tb = 1
         self.internal_boundaries = []
-        self.interface_data = {}
+        self.interface_data: dict[str, InterfaceData] = {}
 
     @property
     def resolved_axis_names(self):
@@ -1552,12 +1552,24 @@ def link_paired_interface(
         }
 
 
+class InterfaceData(TypedDict):
+    """Coupling record between two adjacent submeshes at their shared interface."""
+
+    left_cells: npt.NDArray[np.int64]
+    right_cells: npt.NDArray[np.int64]
+    left_faces: npt.NDArray[np.int64]
+    right_faces: npt.NDArray[np.int64]
+    face_areas: npt.NDArray[np.float64]
+    cell_distances: npt.NDArray[np.float64]
+    other_mesh: UnstructuredSubMesh
+
+
 def compute_interface_data(
     left_mesh: UnstructuredSubMesh,
     right_mesh: UnstructuredSubMesh,
     left_name: str | None = None,
     right_name: str | None = None,
-) -> dict[str, Any]:
+) -> InterfaceData:
     """
     Compute coupling data for the interface between two adjacent
     :class:`UnstructuredSubMesh` objects.
@@ -1580,9 +1592,10 @@ def compute_interface_data(
 
     Returns
     -------
-    dict
+    InterfaceData
         Keys: ``"left_cells"``, ``"right_cells"``, ``"left_faces"``,
-        ``"right_faces"``, ``"face_areas"``, ``"cell_distances"``.
+        ``"right_faces"``, ``"face_areas"``, ``"cell_distances"``,
+        ``"other_mesh"``.
     """
     left_bnd = left_mesh.boundary_faces.get("right", np.array([], dtype=int))
     right_bnd = right_mesh.boundary_faces.get("left", np.array([], dtype=int))
@@ -1634,7 +1647,7 @@ def compute_interface_data(
     cell_distances = np.linalg.norm(right_cell_centroids - left_cell_centroids, axis=1)
 
     right_faces = right_bnd[right_indices]
-    result = {
+    result: InterfaceData = {
         "left_cells": left_cells,
         "right_cells": right_cells,
         "left_faces": left_bnd,
