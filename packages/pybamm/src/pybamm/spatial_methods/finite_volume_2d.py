@@ -2,6 +2,7 @@
 # Finite Volume discretisation class
 #
 import warnings
+from typing import Literal
 
 import numpy as np
 from scipy.sparse import (
@@ -340,7 +341,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             integration_variable=integration_variable,
         )
         if len(integration_variable) > 1:
-            dir_1 = integration_variable[0].direction
+            dir_1 = self._integration_direction(integration_variable[0])
             dir_2 = integration_variable[1].direction
             if dir_1 == dir_2:
                 raise ValueError(
@@ -368,6 +369,36 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         grad = self.gradient(symbol, discretised_symbol, boundary_conditions)
         return self.divergence(grad, grad, boundary_conditions)
 
+    @staticmethod
+    def _integration_direction(
+        variable: pybamm.SpatialVariable,
+    ) -> Literal["lr", "tb"]:
+        """
+        The direction of ``variable``, which must be ``"lr"`` or ``"tb"``.
+
+        Parameters
+        ----------
+        variable : :class:`pybamm.SpatialVariable`
+            The spatial variable to integrate over.
+
+        Returns
+        -------
+        str
+            The direction, ``"lr"`` or ``"tb"``.
+
+        Raises
+        ------
+        :class:`pybamm.DiscretisationError`
+            If the direction is neither ``"lr"`` nor ``"tb"``.
+        """
+        direction = variable.direction
+        if direction not in ("lr", "tb"):
+            raise pybamm.DiscretisationError(
+                f"Cannot integrate over a spatial variable in direction "
+                f"'{direction}'; expected 'lr' or 'tb'"
+            )
+        return direction
+
     def definite_integral_matrix(
         self,
         child,
@@ -377,8 +408,6 @@ class FiniteVolume2D(pybamm.SpatialMethod):
     ):
         if integration_variable is None:
             raise ValueError("Integration variable must be provided for 2D integration")
-        else:
-            integration_direction = integration_variable[0].direction
 
         domains = child.domains
         domain = child.domains[integration_dimension]
@@ -387,6 +416,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         n_tb = submesh.npts_tb
 
         if integration_dimension == "primary":
+            integration_direction = self._integration_direction(integration_variable[0])
             # Create appropriate submesh by combining submeshes in domain
             submesh = self._submesh(domains["primary"], pybamm.SubMesh2D)
 

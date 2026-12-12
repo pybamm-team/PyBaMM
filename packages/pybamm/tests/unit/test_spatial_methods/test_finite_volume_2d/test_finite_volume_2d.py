@@ -1317,6 +1317,19 @@ class TestFiniteVolume2D:
         ):
             fin_vol.boundary_value_or_flux(symbol, disc_child)
 
+    def test_definite_integral_matrix_unknown_direction(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["negative electrode"])
+        spatial_variable = pybamm.SpatialVariable("x", ["negative electrode"])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"direction 'None'.*expected 'lr' or 'tb'",
+        ):
+            fin_vol.definite_integral_matrix(
+                child, integration_variable=[spatial_variable]
+            )
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")
