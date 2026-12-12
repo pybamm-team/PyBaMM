@@ -52,7 +52,7 @@ class SPM(BaseModel):
             for domain, phases in self.options.phases.items()
             for phase in phases
         ):
-            pybamm.citations.register("BrosaPlanella2022")
+            pybamm.citations.register("BrosaPlanella2023")
 
     def set_intercalation_kinetics_submodel(self):
         for domain in ["negative", "positive"]:

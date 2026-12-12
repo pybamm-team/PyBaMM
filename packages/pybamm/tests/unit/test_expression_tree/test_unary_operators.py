@@ -552,18 +552,26 @@ class TestUnaryOperators:
         assert surface.diff(pybamm.t) == pybamm.boundary_value(
             var.diff(pybamm.t), "right"
         )
+        # the gradient keeps its child, whose boundary conditions it needs
+        grad_dot = pybamm.grad(var).diff(pybamm.t)
+        assert grad_dot == pybamm.GradientDot(var)
+        assert grad_dot.evaluates_on_edges("primary")
+        assert pybamm.div(pybamm.grad(var)).diff(pybamm.t) == pybamm.Divergence(
+            grad_dot
+        )
+        with pytest.raises(NotImplementedError):
+            grad_dot.diff(pybamm.t)
+        with pytest.raises(NotImplementedError):
+            pybamm.grad(var).diff(var)
         # nonlinear, or discretised with the child's boundary conditions
         for operator in [
             pybamm.grad_squared,
-            pybamm.grad,
             pybamm.laplacian,
             pybamm.upwind,
             pybamm.downwind,
         ]:
             with pytest.raises(NotImplementedError):
                 operator(var).diff(pybamm.t)
-        with pytest.raises(NotImplementedError):
-            pybamm.div(pybamm.grad(var)).diff(pybamm.t)
         # independent of the child's values
         for symbol in [
             pybamm.Mass(var),

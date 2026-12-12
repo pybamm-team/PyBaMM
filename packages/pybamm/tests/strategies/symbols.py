@@ -963,6 +963,9 @@ _STRATEGIES.update(
         # spatial unary operators: child-only, round-trip via the generic spatial
         # hook; all require a non-empty-domain child (DomainError otherwise)
         pybamm.Gradient: lambda _children: _any_domain_leaves().map(pybamm.Gradient),
+        pybamm.GradientDot: lambda _children: _any_domain_leaves().map(
+            pybamm.GradientDot
+        ),
         pybamm.Laplacian: lambda _children: _any_domain_leaves().map(pybamm.Laplacian),
         pybamm.GradientSquared: lambda _children: _any_domain_leaves().map(
             pybamm.GradientSquared

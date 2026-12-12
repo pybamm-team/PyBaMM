@@ -614,6 +614,8 @@ class Gradient(SpatialOperator):
     def _diff(self, variable: pybamm.Symbol):
         """See :meth:`pybamm.Symbol._diff()`."""
         # Uses the child's boundary conditions, which its time derivative lacks
+        if variable == pybamm.t:
+            return GradientDot(self.child)
         raise NotImplementedError
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
@@ -731,6 +733,26 @@ class Laplacian(SpatialOperator):
     def _evaluates_on_edges(self, dimension: str) -> bool:
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return False
+
+
+class GradientDot(SpatialOperator):
+    """
+    A node in the expression tree representing the time derivative of the gradient
+    of its child, discretised with the boundary conditions of the child.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, child):
+        super().__init__("d/dt grad", child)
+
+    def _diff(self, variable: pybamm.Symbol):
+        """See :meth:`pybamm.Symbol._diff()`."""
+        raise NotImplementedError
+
+    def _evaluates_on_edges(self, dimension: str) -> bool:
+        """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
+        return True
 
 
 class GradientSquared(SpatialOperator):

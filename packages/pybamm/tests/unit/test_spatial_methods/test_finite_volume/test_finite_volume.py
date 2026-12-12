@@ -573,6 +573,50 @@ class TestFiniteVolume:
         eqn_jac = eqn_disc.jac(y)
         eqn_jac.evaluate(y=y_test)
 
+    def test_boundary_value_two_nodes(self):
+        # linear extrapolation only needs two nodes
+        mesh = get_mesh_for_testing(xpts=2)
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        var = pybamm.Variable("var", domain="separator")
+        disc.set_variable_slices([var])
+        submesh = mesh["separator"]
+        y = 3 * submesh.nodes + 1
+        for side, edge in [("left", submesh.edges[0]), ("right", submesh.edges[-1])]:
+            boundary_value = disc.process_symbol(pybamm.boundary_value(var, side))
+            np.testing.assert_allclose(
+                boundary_value.evaluate(y=y), 3 * edge + 1, rtol=1e-12
+            )
+
+    @pytest.mark.parametrize("bc_type", ["Neumann", "Dirichlet"])
+    def test_gradient_time_derivative(self, bc_type):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        var = pybamm.Variable("var", domain="negative electrode")
+        disc.set_variable_slices([var])
+        disc.bcs = {
+            var: {
+                "left": (pybamm.t**2, bc_type),
+                "right": (pybamm.Scalar(1), bc_type),
+            }
+        }
+        gradient = disc.process_symbol(pybamm.grad(var))
+        gradient_dot = disc.process_symbol(pybamm.grad(var).diff(pybamm.t))
+
+        # compare with a finite difference in time along y = y0 + t * y_dot
+        rng = np.random.default_rng(0)
+        y0, y_dot = rng.random((2, mesh["negative electrode"].npts))
+        t, dt = 0.7, 1e-6
+        finite_difference = (
+            gradient.evaluate(t + dt, y0 + (t + dt) * y_dot)
+            - gradient.evaluate(t - dt, y0 + (t - dt) * y_dot)
+        ) / (2 * dt)
+        np.testing.assert_allclose(
+            gradient_dot.evaluate(t, y0 + t * y_dot, y_dot),
+            finite_difference,
+            rtol=1e-6,
+            atol=1e-6,
+        )
+
     def test_boundary_value_domain(self):
         mesh = get_p2d_mesh_for_testing()
         spatial_methods = {

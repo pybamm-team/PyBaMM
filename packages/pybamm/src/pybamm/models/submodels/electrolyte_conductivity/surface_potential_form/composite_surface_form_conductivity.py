@@ -70,16 +70,6 @@ class BaseModel(Composite):
 
         self.initial_conditions[delta_phi] = delta_phi_init
 
-    def set_boundary_conditions(self, variables):
-        if self.domain == "negative":
-            phi_e = variables["Electrolyte potential [V]"]
-            self.boundary_conditions = {
-                phi_e: {
-                    "left": (pybamm.Scalar(0), "Neumann"),
-                    "right": (pybamm.Scalar(0), "Neumann"),
-                }
-            }
-
 
 class CompositeDifferential(BaseModel):
     """
