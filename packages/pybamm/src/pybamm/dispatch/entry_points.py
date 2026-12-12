@@ -120,11 +120,9 @@ class EntryPoint(Mapping):
         if key not in self._all_entries:
             raise KeyError(f"Unknown parameter set or model: {key}")
         entry_point = self._all_entries[key]
-        try:
+        # An entry point is replaced by what it loads, the first time it is loaded
+        if isinstance(entry_point, importlib.metadata.EntryPoint):
             entry_point = self._all_entries[key] = entry_point.load()
-        except AttributeError:
-            # Parameter sets cannot be loaded so returning the default entry_point
-            pass
         return entry_point
 
     def __contains__(self, key) -> bool:

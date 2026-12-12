@@ -105,6 +105,16 @@ class TestParameterSets:
             pybamm.parameter_sets["Unloadable"]
 
 
+class TestBrokenEntryPoint:
+    def test_missing_target_raises(self, monkeypatch):
+        broken = importlib.metadata.EntryPoint(
+            "Broken", "pybamm:does_not_exist", "pybamm_models"
+        )
+        monkeypatch.setitem(pybamm.dispatch.models._all_entries, "Broken", broken)
+        with pytest.raises(AttributeError, match=r"does_not_exist"):
+            pybamm.dispatch.models["Broken"]
+
+
 class TestModelEntryPoints:
     def test_all_registered(self):
         """Check that all models have been registered with the
