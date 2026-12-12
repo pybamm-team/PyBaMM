@@ -75,7 +75,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         symbol_mesh = self.mesh[symbol.domain]
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
         if symbol.evaluates_on_edges("primary"):
-            if hasattr(symbol_mesh, "length"):
+            if isinstance(symbol_mesh, pybamm.SymbolicSubMesh1D):
                 edges = self._get_edges_symbolic_mesh(symbol.domains["primary"])
                 entries = self._repeat_vector(edges, repeats)
                 entries = entries.with_domains(symbol)
@@ -84,7 +84,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                     np.tile(symbol_mesh.edges, repeats), domains=symbol.domains
                 )
         else:
-            if hasattr(symbol_mesh, "length"):
+            if isinstance(symbol_mesh, pybamm.SymbolicSubMesh1D):
                 nodes = self._get_nodes_symbolic_mesh(symbol.domains["primary"])
                 entries = self._repeat_vector(nodes, repeats)
                 entries = entries.with_domains(symbol)
@@ -237,7 +237,7 @@ class FiniteVolume(pybamm.SpatialMethod):
             else:
                 edges_ = pybamm.Vector(submesh_.edges[1:])
             # edges_ = submesh_.edges
-            if hasattr(submesh_, "length"):
+            if isinstance(submesh_, pybamm.SymbolicSubMesh1D):
                 edges_ = edges_ * submesh_.length + submesh_.min
             edges_list.append(edges_)
         edges = pybamm.numpy_concatenation(*edges_list)
@@ -248,7 +248,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         nodes_list = []
         for submesh_ in submeshes:
             nodes_ = pybamm.Vector(submesh_.nodes)
-            if hasattr(submesh_, "length"):
+            if isinstance(submesh_, pybamm.SymbolicSubMesh1D):
                 nodes_ = nodes_ * submesh_.length + submesh_.min
             nodes_list.append(nodes_)
         nodes = pybamm.numpy_concatenation(*nodes_list)
@@ -272,7 +272,7 @@ class FiniteVolume(pybamm.SpatialMethod):
 
     def _get_first_node(self, domains: list[str]):
         submesh = self.mesh[domains[0]]
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             first_node = pybamm.Scalar(submesh.nodes[0]) * submesh.length + submesh.min
         else:
             first_node = pybamm.Scalar(submesh.nodes[0])
@@ -280,7 +280,7 @@ class FiniteVolume(pybamm.SpatialMethod):
 
     def _get_last_node(self, domains: list[str]):
         submesh = self.mesh[domains[-1]]
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             last_node = pybamm.Scalar(submesh.nodes[-1]) * submesh.length + submesh.min
         else:
             last_node = pybamm.Scalar(submesh.nodes[-1])
@@ -301,7 +301,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                 edges_left = edges_left[:-1]
             edges_left = pybamm.Vector(edges_left)
             edges_right = pybamm.Vector(edges_right)
-            if hasattr(submesh_, "length"):
+            if isinstance(submesh_, pybamm.SymbolicSubMesh1D):
                 edges_left = edges_left * submesh_.length + submesh_.min
                 edges_right = edges_right * submesh_.length + submesh_.min
             edges_left_list.append(edges_left)
@@ -330,7 +330,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         """
         # Create appropriate submesh by combining submeshes in primary domain
         submesh = self.mesh[domain]
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             e = 1 / self._get_d_nodes_symbolic_mesh(domain)
         else:
             e = pybamm.Vector(1 / submesh.d_nodes)
@@ -361,7 +361,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         if submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
             second_dim_repeats = self._get_auxiliary_domain_repeats(symbol.domains)
             # create np.array of repeated submesh.edges
-            if hasattr(submesh, "length"):
+            if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                 edges = self._get_edges_symbolic_mesh(symbol.domains["primary"])
             else:
                 edges = pybamm.Vector(submesh.edges)
@@ -395,7 +395,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         """
         # Create appropriate submesh by combining submeshes in domain
         submesh = self.mesh[domains["primary"]]
-        symbolic = hasattr(submesh, "length")
+        symbolic = isinstance(submesh, pybamm.SymbolicSubMesh1D)
         if symbolic:
             d_edges = self._get_d_edges_symbolic_mesh(domains["primary"])
         else:
@@ -479,7 +479,7 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         domain = child.domains[integration_dimension]
         submesh = self.mesh[domain]
-        symbolic = hasattr(submesh, "length")
+        symbolic = isinstance(submesh, pybamm.SymbolicSubMesh1D)
 
         # check coordinate system
         if submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
@@ -651,7 +651,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         submesh = self.mesh[domains["primary"]]
         n = submesh.npts
         second_dim_repeats = self._get_auxiliary_domain_repeats(domains)
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             d_nodes = self._get_d_nodes_symbolic_mesh(domains["primary"])
         else:
             d_nodes = pybamm.Vector(submesh.d_nodes)
@@ -701,7 +701,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         submesh = self.mesh[domains["primary"]]
         n = submesh.npts
         second_dim_repeats = self._get_auxiliary_domain_repeats(domains)
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             d_edges = self._get_d_edges_symbolic_mesh(domains["primary"])
         else:
             d_edges = pybamm.Vector(submesh.d_edges)
@@ -732,7 +732,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         second_dim_repeats = self._get_auxiliary_domain_repeats(symbol.domains)
 
         # Create submatrix to compute delta function as a flux
-        symbolic = hasattr(submesh, "length")
+        symbolic = isinstance(submesh, pybamm.SymbolicSubMesh1D)
         if submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
             # Same measure as `definite_integral_matrix`; constant factors cancel
             if symbolic:
@@ -1226,7 +1226,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         Get the mesh size at the boundary of a variable's domain.
         """
         submesh = self.mesh[child.domain]
-        if hasattr(submesh, "length"):
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
             length = self._get_boundary_submesh_length("left", child.domain)
         else:
             length = 1
@@ -1304,7 +1304,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                         )
 
                         additive = -dx0 * bcs[child][symbol.side][0]
-                        if hasattr(submesh, "length"):
+                        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                             additive_multiplicative = self._get_boundary_submesh_length(
                                 "left", child.domain
                             )
@@ -1333,7 +1333,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                             ([a, b], ([0, 0], [0, 1])), shape=(1, prim_pts)
                         )
                         additive = alpha * bcs[child][symbol.side][0]
-                        if hasattr(submesh, "length"):
+                        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                             additive_multiplicative = self._get_boundary_submesh_length(
                                 "left", child.domain
                             )
@@ -1376,7 +1376,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                             ([1], ([0], [prim_pts - 1])), shape=(1, prim_pts)
                         )
                         additive = dxN * bcs[child][symbol.side][0]
-                        if hasattr(submesh, "length"):
+                        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                             multiplicative = self._get_boundary_submesh_length(
                                 "right", child.domain
                             )
@@ -1412,7 +1412,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                         )
 
                         additive = alpha * bcs[child][symbol.side][0]
-                        if hasattr(submesh, "length"):
+                        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                             additive_multiplicative = self._get_boundary_submesh_length(
                                 "right", child.domain
                             )
@@ -1465,7 +1465,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                     )
                     additive = pybamm.Scalar(0)
                     additive_multiplicative = pybamm.Scalar(1)
-                    if hasattr(submesh, "length"):
+                    if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                         multiplicative = 1 / self._get_boundary_submesh_length(
                             "left", child.domain
                         )
@@ -1482,7 +1482,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                     )
                     additive = pybamm.Scalar(0)
                     additive_multiplicative = pybamm.Scalar(1)
-                    if hasattr(submesh, "length"):
+                    if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                         multiplicative = 1 / self._get_boundary_submesh_length(
                             "left", child.domain
                         )
@@ -1502,7 +1502,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                     )
                     additive = pybamm.Scalar(0)
                     additive_multiplicative = pybamm.Scalar(1)
-                    if hasattr(submesh, "length"):
+                    if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                         multiplicative = 1 / self._get_boundary_submesh_length(
                             "right", child.domain
                         )
@@ -1523,7 +1523,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                     )
                     additive = pybamm.Scalar(0)
                     additive_multiplicative = pybamm.Scalar(1)
-                    if hasattr(submesh, "length"):
+                    if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                         multiplicative = 1 / self._get_boundary_submesh_length(
                             "right", child.domain
                         )
@@ -1570,7 +1570,7 @@ class FiniteVolume(pybamm.SpatialMethod):
             nodes = mesh.edges
         else:
             nodes = mesh.nodes
-        if hasattr(mesh, "length"):
+        if isinstance(mesh, pybamm.SymbolicSubMesh1D):
             domain = discretised_child.domain
             raise NotImplementedError(
                 f"The symbolic submesh does not support `EvaluateAt` because we are unable to find the position of the node in the symbolic submesh. Please use one of the other submeshes for domain {domain}"
@@ -1974,7 +1974,7 @@ class FiniteVolume(pybamm.SpatialMethod):
                 matrix_D2 = self._block_diagonal(sub_matrix_D2, second_dim_repeats)
                 D2 = pybamm.Matrix(matrix_D2) @ array
                 # Compute weight beta
-                if hasattr(submesh, "length"):
+                if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                     d_edges = self._get_d_edges_symbolic_mesh(
                         discretised_symbol.domains["primary"]
                     )
@@ -2029,18 +2029,18 @@ class FiniteVolume(pybamm.SpatialMethod):
                 dx0 = pybamm.Scalar(
                     submesh.nodes[0] - submesh.edges[0]
                 )  # first edge to node
-                if hasattr(submesh, "length"):
+                if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                     dx0 = dx0 * self._get_boundary_submesh_length(
                         "left", discretised_symbol.domain
                     )
                 dxN = pybamm.Scalar(
                     submesh.edges[-1] - submesh.nodes[-1]
                 )  # last node to edge
-                if hasattr(submesh, "length"):
+                if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                     dxN = dxN * self._get_boundary_submesh_length(
                         "right", discretised_symbol.domain
                     )
-                if hasattr(submesh, "length"):
+                if isinstance(submesh, pybamm.SymbolicSubMesh1D):
                     d_nodes = self._get_d_nodes_symbolic_mesh(discretised_symbol.domain)
                 else:
                     d_nodes = pybamm.Vector(submesh.d_nodes)
