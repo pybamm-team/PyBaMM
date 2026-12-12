@@ -119,6 +119,17 @@ class TestFunctionParameter:
         assert myfun(x).print_name == "myfun"
         assert _myfun(x).print_name is None
 
+    def test_diff_without_print_name(self):
+        # A parameter with no print name stays without one when differentiated
+        t = pybamm.t
+        param = pybamm.FunctionParameter("my function", {"t": t}, print_name=None)
+        derivative = param.diff(t)
+        assert derivative.print_name is None
+        assert derivative.to_equation() == sympy.Symbol("my function'")
+
+        param.print_name = "f"
+        assert param.diff(t).print_name == "f'"
+
     def test_function_parameter_to_equation(self):
         func = pybamm.FunctionParameter("test", {"x": pybamm.Scalar(1)})
         func1 = pybamm.FunctionParameter("func", {"var": pybamm.Variable("var")})

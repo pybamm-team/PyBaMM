@@ -164,6 +164,14 @@ class TestConcatenations:
         assert not isinstance(derivative, pybamm.ConcatenationVariable)
         assert derivative == pybamm.concatenation(a.diff(pybamm.t), b.diff(pybamm.t))
 
+    def test_concatenation_variable_without_print_name(self):
+        # A child without a print name leaves the concatenation without one
+        a = pybamm.Variable("a_n", domain="negative electrode")
+        b = pybamm.Variable("a_s", domain="separator")
+        assert pybamm.ConcatenationVariable(a, b).print_name == "a"
+        b.print_name = None
+        assert pybamm.ConcatenationVariable(a, b).print_name is None
+
     def test_concatenation_simplify(self):
         # Primary broadcast
         var = pybamm.Variable("var", "current collector")

@@ -2,6 +2,7 @@
 # Tests for the Function classes
 #
 
+import itertools
 import re
 
 import casadi
@@ -323,9 +324,8 @@ class TestInterpolant:
     def test_diff(self):
         x = np.linspace(0, 1, 200)
         y = pybamm.StateVector(slice(0, 2))
-        # linear (derivative should be 2)
-        # linear interpolator cannot be differentiated
-        for interpolator in ["cubic", "pchip"]:
+        # derivative should be 2
+        for interpolator in ["linear", "cubic", "pchip"]:
             interp_diff = pybamm.Interpolant(
                 x, 2 * x, y, interpolator=interpolator
             ).diff(y)
@@ -360,6 +360,8 @@ class TestInterpolant:
             match=r"differentiation not implemented for functions with more than one child",
         ):
             interp.diff(var1)
+        with pytest.raises(NotImplementedError, match=r"N-D interpolants"):
+            pybamm.Interpolant(x, z, (var1, var2), _num_derivatives=1)
 
     @pytest.fixture
     def assert_casadi_matches_evaluate(self):
@@ -436,30 +438,344 @@ class TestInterpolant:
             interp.diff(child), casadi_child, np.array([0.4])
         )
 
-    def test_diff_to_casadi_pchip_third_derivative(
-        self, assert_casadi_matches_evaluate
-    ):
-        # pchip uses a Horner polynomial, not a b-spline, so its (nonzero,
-        # piecewise-constant) third derivative converts correctly, unlike cubic.
-        x = np.linspace(0, 1, 50)
-        y = pybamm.StateVector(slice(0, 1))
-        casadi_y = casadi.MX.sym("y", 1)
-        third = pybamm.Interpolant(x, x**3, y, interpolator="pchip")
-        for _ in range(3):
-            third = third.diff(y)
-        assert_casadi_matches_evaluate(third, casadi_y, np.array([0.3673]))
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    @pytest.mark.parametrize("vector_valued", [False, True])
+    def test_derivatives_follow_the_interpolant(self, interpolator, vector_valued):
+        # Each derivative matches a finite difference of the one below it, inside
+        # and outside the data, and CasADi and Rust match evaluate()
+        from pybamm.rust import ExprGraph
 
-    def test_diff_to_casadi_cubic_degree_zero_raises(self):
-        # A cubic differentiated three times is a degree-0 spline that CasADi
-        # mis-evaluates, so it must raise rather than return wrong values (#5582).
-        x = np.linspace(0, 1, 50)
-        y = pybamm.StateVector(slice(0, 1))
-        casadi_y = casadi.MX.sym("y", 1)
-        third = pybamm.Interpolant(x, x**3, y, interpolator="cubic")
+        rng = np.random.default_rng(0)
+        x = np.concatenate([[0.0], np.sort(rng.uniform(0, 10, 7)), [10.0]])
+        y = rng.normal(size=(9, 2) if vector_valued else 9)
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        points = np.concatenate([[-2.0, -0.3, 10.4, 12.0], x, (x[:-1] + x[1:]) / 2])
+
+        def evaluate(symbol, point):
+            return symbol.evaluate(y=np.array([point])).ravel()
+
+        symbols = [pybamm.Interpolant(x, y, child, interpolator=interpolator)]
         for _ in range(3):
-            third = third.diff(y)
-        with pytest.raises(NotImplementedError, match="degree-0"):
-            third.to_casadi(y=casadi_y)
+            symbols.append(symbols[-1].diff(child))
+        h = 1e-6
+        for lower, symbol in itertools.pairwise(symbols):
+            for point in points[~np.isin(points, x)]:
+                finite_difference = (
+                    evaluate(lower, point + h) - evaluate(lower, point - h)
+                ) / (2 * h)
+                np.testing.assert_allclose(
+                    evaluate(symbol, point), finite_difference, rtol=1e-4, atol=1e-4
+                )
+        for symbol in symbols:
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            graph = ExprGraph()
+            compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
+            for point in points:
+                expected = evaluate(symbol, point)
+                np.testing.assert_allclose(
+                    np.array(f(point)).ravel(), expected, rtol=1e-10, atol=1e-10
+                )
+                np.testing.assert_allclose(
+                    np.asarray(compiled(0.0, np.array([point]), np.array([]))).ravel(),
+                    expected,
+                    rtol=1e-10,
+                    atol=1e-10,
+                )
+
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
+    @pytest.mark.parametrize("ndim", [2, 3])
+    def test_nd_to_casadi_and_rust_match_evaluate(self, interpolator, ndim):
+        # Inside, at and outside the data, on a non-uniform grid, for scalar and
+        # vector children
+        from pybamm.rust import ExprGraph
+
+        rng = np.random.default_rng(1)
+        x = [
+            np.concatenate([[0.0], np.sort(rng.uniform(0, 1, 4 + axis)), [1.0]])
+            for axis in range(ndim)
+        ]
+        data = rng.normal(size=[len(xi) for xi in x])
+        n = 12
+        points = np.concatenate(
+            [rng.uniform(-0.4, 1.4, (n - 2, ndim)), [[0.0] * ndim, [1.0] * ndim]]
+        )
+        y = points.T.ravel()
+        children = [pybamm.StateVector(slice(a * n, (a + 1) * n)) for a in range(ndim)]
+        casadi_y = casadi.MX.sym("y", ndim * n)
+        interp = pybamm.Interpolant(x, data, children, interpolator=interpolator)
+        expected = interp.evaluate(y=y).ravel()
+
+        converted = interp.to_casadi(y=casadi_y)
+        assert converted.shape == (n, 1)
+        f = casadi.Function("f", [casadi_y], [converted])
+        np.testing.assert_allclose(
+            np.array(f(y)).ravel(), expected, rtol=1e-10, atol=1e-10
+        )
+        scalar_children = [pybamm.StateVector(slice(a, a + 1)) for a in range(ndim)]
+        scalar_interp = pybamm.Interpolant(
+            x, data, scalar_children, interpolator=interpolator
+        )
+        graph = ExprGraph()
+        compiled = graph.compile(scalar_interp.to_rust(graph, {}), n_states=ndim)
+        for point, value in zip(points, expected, strict=True):
+            np.testing.assert_allclose(
+                np.asarray(compiled(0.0, point, np.array([]))).ravel(),
+                value,
+                rtol=1e-10,
+                atol=1e-10,
+            )
+
+    @pytest.mark.parametrize(
+        ("x", "data", "value"),
+        [
+            ([2.0], [3.0], 3.0),
+            # all at one x: a step, so the last value is taken
+            ([2.0, 2.0, 2.0], [3.0, 5.0, 1.0], 1.0),
+        ],
+    )
+    def test_linear_single_x_is_a_constant(self, x, data, value):
+        from pybamm.rust import ExprGraph
+
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        interp = pybamm.Interpolant(np.array(x), np.array(data), child)
+        points = [-1.0, 2.0, 7.0]
+        for symbol, expected in ((interp, value), (interp.diff(child), 0.0)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            graph = ExprGraph()
+            compiled = graph.compile(symbol.to_rust(graph, {}), n_states=1)
+            for point in points:
+                for result in (
+                    symbol.evaluate(y=np.array([point])),
+                    f(point),
+                    compiled(0.0, np.array([point]), np.array([])),
+                ):
+                    np.testing.assert_array_equal(np.ravel(result), [expected])
+        # without extrapolation it is only defined at its x
+        bounded = pybamm.Interpolant(
+            np.array(x), np.array(data), child, extrapolate=False
+        )
+        np.testing.assert_array_equal(
+            bounded.evaluate(y=np.array([7.0])).item(), np.nan
+        )
+        assert bounded.diff(child).evaluate(y=np.array([2.0])).item() == 0.0
+
+    def test_linear_values_and_extrapolation(self):
+        # Building the linear interpolant on a degree-1 spline must not change
+        # its values, nor its NaN / linear behaviour outside the data
+        x = np.array([0.0, 0.5, 2.0, 3.0])
+        y = np.array([1.0, 3.0, 2.0, 6.0])
+        child = pybamm.StateVector(slice(0, 5))
+        points = np.array([0.0, 0.25, 0.5, 1.0, 3.0])
+        np.testing.assert_allclose(
+            pybamm.Interpolant(x, y, child).evaluate(y=points)[:, 0],
+            np.interp(points, x, y),
+        )
+        outside = np.array([-1.0, 4.0, 0.5, 2.5, 3.0])
+        extrapolated = pybamm.Interpolant(x, y, child, extrapolate=True)
+        np.testing.assert_allclose(
+            extrapolated.evaluate(y=outside)[:, 0],
+            [-3.0, 6 + 4.0, 3.0, 4.0, 6.0],
+        )
+        bounded = pybamm.Interpolant(x, y, child, extrapolate=False)
+        np.testing.assert_allclose(
+            bounded.evaluate(y=outside)[:, 0],
+            [np.nan, np.nan, 3.0, 4.0, 6.0],
+        )
+        # derivatives keep the extrapolation behaviour
+        np.testing.assert_allclose(
+            bounded.diff(child).evaluate(y=outside)[:, 0],
+            [np.nan, np.nan, -1 / 1.5, 4.0, 4.0],
+        )
+        np.testing.assert_allclose(
+            extrapolated.diff(child).evaluate(y=outside)[:, 0],
+            [4.0, 4.0, -1 / 1.5, 4.0, 4.0],
+        )
+
+    def test_linear_diff(self, assert_casadi_matches_evaluate):
+        # 1D linear interpolants can be differentiated any number of times: the
+        # first derivative is the piecewise-constant slope, the second is zero
+        x = np.array([0.0, 0.5, 2.0, 3.0])
+        y = np.array([1.0, 3.0, 2.0, 6.0])
+        child = pybamm.StateVector(slice(0, 3))
+        casadi_child = casadi.MX.sym("y", 3)
+        points = np.array([0.25, 1.0, 2.5])
+        interp = pybamm.Interpolant(x, y, child)
+
+        first = interp.diff(child)
+        np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [4.0, -1 / 1.5, 4.0])
+        second = first.diff(child)
+        np.testing.assert_allclose(second.evaluate(y=points)[:, 0], 0.0)
+
+        for derivative in (first, second, second.diff(child)):
+            assert_casadi_matches_evaluate(derivative, casadi_child, points)
+        # beside and on the knots the slope is that of the segment holding x
+        knots = np.array([0.5, 2.0, 3.0])
+        assert_casadi_matches_evaluate(first, casadi_child, knots)
+        # outside the data the end segments' slope continues
+        assert_casadi_matches_evaluate(first, casadi_child, np.array([-1.0, 4.0, 9.0]))
+
+    def test_linear_diff_with_a_step(self, assert_casadi_matches_evaluate):
+        # A repeated x is a step: right-continuous, with zero slope either side
+        x = np.array([0.0, 1.0, 1.0, 3.0])
+        y = np.array([0.0, 1.0, 5.0, 5.0])
+        child = pybamm.StateVector(slice(0, 4))
+        casadi_child = casadi.MX.sym("y", 4)
+        points = np.array([0.5, 1.0, 2.0, 3.0])
+        interp = pybamm.Interpolant(x, y, child)
+        np.testing.assert_allclose(interp.evaluate(y=points)[:, 0], [0.5, 5, 5, 5])
+        first = interp.diff(child)
+        # the zero-width segment of the step has no slope of its own
+        np.testing.assert_array_equal(first.x[0], [0.0, 1.0, 1.0, 3.0])
+        np.testing.assert_allclose(first.evaluate(y=points)[:, 0], [1.0, 0, 0, 0])
+        assert_casadi_matches_evaluate(first, casadi_child, points)
+
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    def test_to_casadi_matches_evaluate_beside_the_knots(self, interpolator):
+        # Points within ulps of a knot pick the same segment as evaluate, which
+        # matters where a derivative or a step jumps there
+        x = np.linspace(-3.0, 3.0, 41) ** 3
+        knots = x if interpolator != "linear" else np.repeat(x, 2)
+        data = np.cos(np.arange(len(knots), dtype=float))
+        points = np.concatenate(
+            [x, np.nextafter(x, -np.inf), np.nextafter(x, np.inf), [-40.0, 40.0]]
+        )
+        child = pybamm.StateVector(slice(0, len(points)))
+        casadi_child = casadi.MX.sym("y", len(points))
+        interp = pybamm.Interpolant(knots, data, child, interpolator=interpolator)
+        for symbol in (interp, interp.diff(child), interp.diff(child).diff(child)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            np.testing.assert_allclose(
+                np.ravel(f(points)),
+                np.ravel(symbol.evaluate(y=points)),
+                rtol=1e-12,
+                atol=1e-12,
+            )
+
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
+    def test_to_casadi_holds_a_large_table_as_function_data(self, interpolator):
+        # An MX constant is copied into the work vector on every call
+        x = np.linspace(0.0, 1.0, 100_000)
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        interp = pybamm.Interpolant(x, np.sin(x), child, interpolator=interpolator)
+        for symbol in (interp, interp.diff(child)):
+            f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
+            assert f.sz_w() < 100
+
+    @pytest.mark.parametrize("extrapolate", [True, False])
+    @pytest.mark.parametrize(
+        ("x", "data"),
+        [
+            ([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 5.0, 6.0]),
+            ([0.0, 1.0, 1.0], [0.0, 1.0, 5.0]),
+            ([0.0, 0.0, 1.0, 2.0, 2.0], [2.0, 0.0, 1.0, 4.0, 9.0]),
+        ],
+    )
+    def test_linear_symbolic_y_steps_match_fixed_data(self, x, data, extrapolate):
+        points = np.array([-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0])
+        child = pybamm.StateVector(slice(0, len(points)))
+        inputs = {f"v{i}": value for i, value in enumerate(data)}
+        values = pybamm.numpy_concatenation(
+            *[pybamm.InputParameter(name) for name in inputs]
+        )
+        symbolic = pybamm.Interpolant(
+            np.array(x), values, child, extrapolate=extrapolate
+        )
+        fixed = pybamm.Interpolant(
+            np.array(x), np.array(data), child, extrapolate=extrapolate
+        )
+        expected = fixed.evaluate(y=points)
+        np.testing.assert_array_equal(
+            symbolic.evaluate(y=points, inputs=inputs), expected
+        )
+        # CasADi ignores extrapolate
+        casadi_y = casadi.MX.sym("y", len(points))
+        casadi_inputs = {name: casadi.MX.sym(name) for name in inputs}
+        f = casadi.Function(
+            "f",
+            [casadi_y, *casadi_inputs.values()],
+            [symbolic.to_casadi(y=casadi_y, inputs=casadi_inputs)],
+        )
+        unbounded = pybamm.Interpolant(np.array(x), np.array(data), child)
+        np.testing.assert_allclose(
+            np.array(f(points, *inputs.values())), unbounded.evaluate(y=points)
+        )
+
+    def test_linear_step_at_an_end(self, assert_casadi_matches_evaluate):
+        # A step at an end takes the later value at its x, like any step, and
+        # holds its outer value outside the data
+        child = pybamm.StateVector(slice(0, 5))
+        casadi_child = casadi.MX.sym("y", 5)
+        points = np.array([-1.0, 0.0, 1.0, 2.0, 3.0])
+        for x, y, expected, slopes in [
+            ([0.0, 0.0, 2.0], [1.0, 3.0, 5.0], [1, 3, 4, 5, 6], [0, 1, 1, 1, 1]),
+            ([0.0, 2.0, 2.0], [1.0, 3.0, 5.0], [0, 1, 2, 5, 5], [1, 1, 1, 0, 0]),
+        ]:
+            interp = pybamm.Interpolant(np.array(x), np.array(y), child)
+            np.testing.assert_allclose(interp.evaluate(y=points)[:, 0], expected)
+            assert_casadi_matches_evaluate(interp, casadi_child, points)
+            first = interp.diff(child)
+            np.testing.assert_allclose(first.evaluate(y=points)[:, 0], slopes)
+            assert_casadi_matches_evaluate(first, casadi_child, points)
+
+    def test_linear_diff_vector_valued(self, assert_casadi_matches_evaluate):
+        x = np.array([0.0, 1.0, 3.0])
+        data = np.column_stack([[0.0, 2.0, 2.0], [1.0, 0.0, 4.0]])
+        child = pybamm.StateVector(slice(0, 1))
+        casadi_child = casadi.MX.sym("y", 1)
+        first = pybamm.Interpolant(x, data, child).diff(child)
+        np.testing.assert_allclose(first.evaluate(y=np.array([2.0]))[:, 0], [0.0, 2.0])
+        assert_casadi_matches_evaluate(first, casadi_child, np.array([2.0]))
+        assert_casadi_matches_evaluate(first.diff(child), casadi_child, np.array([2.0]))
+
+    def test_linear_diff_json_round_trip(self):
+        child = pybamm.StateVector(slice(0, 1))
+        x = np.linspace(0, 1, 5)
+        derivative = pybamm.Interpolant(x, x**2, child).diff(child)
+        restored = pybamm.Interpolant._from_json(
+            derivative.to_json() | {"children": [child]}
+        )
+        np.testing.assert_allclose(
+            restored.evaluate(y=np.array([0.3])), derivative.evaluate(y=np.array([0.3]))
+        )
+
+    def test_piecewise_constant_derivative_in_a_solution(self):
+        # A piecewise-constant derivative still depends on its child structurally,
+        # so the solution's time interpolation updates the state it reads
+        x = np.linspace(0.0, 1.0, 11)
+        y = np.sin(3 * x) + x
+        model = pybamm.BaseModel()
+        state = pybamm.Variable("state")
+        interp = pybamm.Interpolant(x, y, state)
+        model.rhs = {state: pybamm.Scalar(0.1)}
+        model.initial_conditions = {state: pybamm.Scalar(0.05)}
+        model.variables = {"state": state, "slope": interp.diff(state)}
+        solution = pybamm.Simulation(model).solve([0, 8])
+        t = np.array([1.0, 4.0, 7.0])
+        child = pybamm.StateVector(slice(0, 1))
+        slope = pybamm.Interpolant(x, y, child).diff(child)
+        expected = [
+            slope.evaluate(y=np.array([v])).item() for v in solution["state"](t)
+        ]
+        np.testing.assert_allclose(solution["slope"](t), expected, rtol=1e-12)
+
+    def test_ecm_example_open_circuit_voltage_time_derivative(self):
+        # The OCV of ECM_Example is a 1D linear interpolant of the state of
+        # charge, so its time derivative must process
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = pybamm.ParameterValues("ECM_Example")
+        derivative = parameter_values.process_symbol(
+            model.variables["Open-circuit voltage [V]"].diff(pybamm.t)
+        )
+        (interpolant,) = [
+            node
+            for node in derivative.pre_order()
+            if isinstance(node, pybamm.Interpolant)
+        ]
+        assert interpolant.interpolator == "linear"
+        assert interpolant._num_derivatives == 1
 
     def test_processing(self):
         x = np.linspace(0, 1, 200)

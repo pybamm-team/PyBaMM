@@ -1311,34 +1311,112 @@ def _refuse_symbolic_values(equation):
         )
 
 
+def _check_exportable(equation):
+    """Raise for an Interpolant ``interp1d`` cannot represent exactly."""
+    _refuse_symbolic_values(equation)
+    dim = equation.dimension
+    if dim > 2:
+        raise NotImplementedError(
+            f"DiffSL export for {dim}D Interpolant not implemented"
+        )
+    if (dim == 1 and equation.function.c.shape[0] > 2) or (
+        dim == 2 and equation.interpolator != "linear"
+    ):
+        # interp1d is piecewise linear; refuse rather than export a different curve
+        raise NotImplementedError(
+            f"DiffSL export for {equation.interpolator} Interpolant "
+            f"'{equation.name}' not implemented: DiffSL interpolates linearly. "
+            "Build it with interpolator='linear', or use another solver."
+        )
+    if dim == 1 and np.asarray(equation.y)[0].size > 1:
+        raise NotImplementedError(
+            f"DiffSL export for vector-valued Interpolant '{equation.name}' "
+            "not implemented"
+        )
+
+
+def _linear_tables(equation):
+    """The piecewise-linear tables a 1D or 2D Interpolant is exported as, each as
+    (breakpoints, continuous values, (x, jump) of each step, end slopes).
+
+    1D is the Interpolant's own piecewise polynomial, so its derivatives and steps
+    are included; 2D is one table per row along the inner axis. ``interp1d``
+    needs strictly increasing breakpoints, so steps are split off as jumps.
+    """
+    if equation.dimension == 1:
+        polynomials = [equation.function]
+    else:
+        x0 = np.asarray(equation.x[0]).ravel()
+        x1 = np.asarray(equation.x[1]).ravel()
+        polynomials = [
+            pybamm.Interpolant._linear_polynomial(x1, row, True)
+            for row in np.asarray(equation.y).reshape(len(x0), len(x1))
+        ]
+    tables = []
+    for polynomial in polynomials:
+        coefficients = polynomial.c.reshape(polynomial.c.shape[:2])  # scalar y
+        x = polynomial.x
+        starts = coefficients[-1]
+        slopes = coefficients[-2] if len(coefficients) > 1 else np.zeros_like(starts)
+        ends = starts + slopes * np.diff(x)
+        jumps = starts[1:] - ends[:-1]
+        # Round-off in the slopes leaves jumps of a few ulps at continuous knots
+        scale = np.max(np.abs(np.concatenate([starts, ends])))
+        jumps[np.abs(jumps) <= 64 * np.finfo(np.float64).eps * scale] = 0.0
+        # Continuous values: the data, less the jumps before each knot
+        shift = np.concatenate([[0.0], np.cumsum(jumps)])
+        values = np.append(starts - shift, ends[-1] - shift[-1])
+        steps = [(x[i + 1], jump) for i, jump in enumerate(jumps) if jump != 0]
+        tables.append((x, values, steps, (slopes[0], slopes[-1])))
+    return tables
+
+
 def _interpolant_data_tensors(equation, float_precision=20):
     """Constant tensors an Interpolant needs for ``interp1d``, as (name, block).
 
     Declared up front by ``to_diffeq``; ``_interpolant_to_diffeq`` references the
-    same (content-hashed) names. 1D needs its x and y; 2D needs the shared inner
-    (x1) axis plus one y tensor per x0 row (the outer x0 blend uses inline
-    breakpoints). Higher dimensions have no ``interp2d`` yet, so none are
-    declared and the emit path raises.
+    same (content-hashed) names. Higher dimensions have no ``interp2d`` yet, so
+    none are declared and the emit path raises.
     """
-    _refuse_symbolic_values(equation)
-    dim = equation.dimension
-    if dim == 1:
-        x = np.asarray(equation.x[0]).ravel()
-        y = np.asarray(equation.y).ravel()
-        data = [(_interp_tensor_name("x", x), x), (_interp_tensor_name("y", y), y)]
-    elif dim == 2:
-        x0 = np.asarray(equation.x[0]).ravel()
-        x1 = np.asarray(equation.x[1]).ravel()
-        y_2d = np.asarray(equation.y).reshape(len(x0), len(x1))
-        data = [(_interp_tensor_name("x", x1), x1)]
-        data += [
-            (_interp_tensor_name("y", y_2d[i, :]), y_2d[i, :]) for i in range(len(x0))
-        ]
-    else:
-        return []
+    try:
+        _check_exportable(equation)
+    except NotImplementedError:
+        return []  # the emit path raises
+    data = {}
+    for x, values, _, _ in _linear_tables(equation):
+        if x[0] != x[-1]:  # a constant needs no table
+            data[_interp_tensor_name("x", x)] = x
+            data[_interp_tensor_name("y", values)] = values
     return [
-        (name, _interp_tensor_block(name, vals, float_precision)) for name, vals in data
+        (name, _interp_tensor_block(name, vals, float_precision))
+        for name, vals in data.items()
     ]
+
+
+def _linear_table_to_diffeq(table, q, float_precision):
+    """A piecewise-linear table at ``q``: ``interp1d`` plus a jump at each step
+    (``heaviside(0)`` is 1, so a step takes its later value, as ``evaluate``
+    does), and the end segments continued outside the data, where ``interp1d``
+    would hold the end values."""
+    x, values, steps, (first_slope, last_slope) = table
+
+    def number(value):
+        return f"{value:.{float_precision}g}"
+
+    if x[0] == x[-1]:
+        return number(values[0])
+    xs = _interp_tensor_name("x", x)
+    ys = _interp_tensor_name("y", values)
+    terms = [
+        f"interp1d({xs}_i, {ys}_i, {q})",
+        f"{number(first_slope)} * min({q} - {number(x[0])}, 0)",
+        f"{number(last_slope)} * max({q} - {number(x[-1])}, 0)",
+    ]
+    terms += [
+        f"{number(jump)} * heaviside({q} - {number(position)})"
+        for position, jump in steps
+    ]
+    return "(" + " + ".join(terms) + ")"
 
 
 def _interpolant_to_diffeq(
@@ -1350,14 +1428,14 @@ def _interpolant_to_diffeq(
 ):
     """Convert a pybamm.Interpolant to a DiffSL expression using ``interp1d``.
 
-    DiffSL's ``interp1d(xs, ys, q)`` does piecewise-linear interpolation with
-    endpoint clamping -- the same as ``numpy.interp`` and pybamm's own linear
-    interpolant -- over table data declared as constant tensors (see
-    ``_interpolant_data_tensors``). 2D is successive 1D: interpolate along the
-    inner axis at each outer breakpoint, then linearly blend those along the
-    outer axis (until DiffSL gains an ``interp2d``).
+    DiffSL's ``interp1d(xs, ys, q)`` interpolates linearly over table data
+    declared as constant tensors (see ``_interpolant_data_tensors``), so only
+    piecewise-linear Interpolants are exported. 2D is successive 1D: interpolate
+    along the inner axis at each outer breakpoint, then blend those linearly
+    along the outer axis (until DiffSL gains an ``interp2d``). Outside the data
+    the edge segments continue, as in ``evaluate``.
     """
-    _refuse_symbolic_values(equation)
+    _check_exportable(equation)
     args = [
         _equation_to_diffeq(
             child,
@@ -1368,38 +1446,27 @@ def _interpolant_to_diffeq(
         )
         for child in equation.children
     ]
-
-    dim = equation.dimension
-    if dim == 1:
-        xs = _interp_tensor_name("x", np.asarray(equation.x[0]).ravel())
-        ys = _interp_tensor_name("y", np.asarray(equation.y).ravel())
-        return f"interp1d({xs}_i, {ys}_i, {args[0]})"
-    elif dim == 2:
-        x0 = np.asarray(equation.x[0]).ravel()
-        x1 = np.asarray(equation.x[1]).ravel()
-        y_2d = np.asarray(equation.y).reshape(len(x0), len(x1))
-        x1s = _interp_tensor_name("x", x1)
-        rows = [
-            f"interp1d({x1s}_i, {_interp_tensor_name('y', y_2d[i, :])}_i, {args[1]})"
-            for i in range(len(x0))
-        ]
-        # Linear blend of the per-row interpolations along x0 (clamped to
-        # range), equivalent to bilinear interpolation.
-        x0_lo = f"{x0[0]:.{float_precision}g}"
-        x0_hi = f"{x0[-1]:.{float_precision}g}"
-        clamped0 = f"max(min({args[0]}, {x0_hi}), {x0_lo})"
-        terms = [rows[0]]
-        for i in range(len(x0) - 1):
-            dx = x0[i + 1] - x0[i]
-            xi = f"{x0[i]:.{float_precision}g}"
-            dxi = f"{dx:.{float_precision}g}"
-            weight = f"(max(min(({clamped0} - {xi}), {dxi}), 0) / {dxi})"
-            terms.append(f"({weight} * ({rows[i + 1]} - {rows[i]}))")
-        return "(" + " + ".join(terms) + ")"
-    else:
-        raise NotImplementedError(
-            f"DiffSL export for {dim}D Interpolant not implemented"
+    tables = _linear_tables(equation)
+    if equation.dimension == 1:
+        return _linear_table_to_diffeq(tables[0], args[0], float_precision)
+    x0 = np.asarray(equation.x[0]).ravel()
+    rows = [
+        _linear_table_to_diffeq(table, args[1], float_precision) for table in tables
+    ]
+    # Linear blend of the rows along x0; the first and last weights are unbounded
+    # so the edge cells continue outside the data
+    terms = [rows[0]]
+    for i in range(len(x0) - 1):
+        weight = (
+            f"(({args[0]} - {x0[i]:.{float_precision}g}) "
+            f"/ {x0[i + 1] - x0[i]:.{float_precision}g})"
         )
+        if i < len(x0) - 2:
+            weight = f"min({weight}, 1)"
+        if i > 0:
+            weight = f"max({weight}, 0)"
+        terms.append(f"({weight} * ({rows[i + 1]} - {rows[i]}))")
+    return "(" + " + ".join(terms) + ")"
 
 
 def _equation_to_diffeq(

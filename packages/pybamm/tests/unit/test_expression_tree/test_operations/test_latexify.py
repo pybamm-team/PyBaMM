@@ -70,6 +70,15 @@ class TestLatexify:
         assert "coefficient" in func_spme
         assert "diffusivity" in func_spme
 
+    def test_latexify_without_print_name(self):
+        # A variable without a print name is written with its name, also in its
+        # boundary conditions
+        model = pybamm.lithium_ion.SPM()
+        var = next(var for var in model.rhs if var in model.boundary_conditions)
+        var.print_name = None
+        latex = str(model.latexify())
+        assert f"\\nabla {var.name} = " in latex
+
     def test_latexify_other_variables(self, ode_model):
         model_spme = pybamm.lithium_ion.SPMe()
         func_spme = str(
