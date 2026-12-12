@@ -29,6 +29,17 @@ class TestScikitFiniteElement3D:
                 ["negative electrode"], region="entire"
             )
 
+    def test_boundary_integral_vector_unknown_region(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot take a boundary integral over region 'x_side'; "
+            r"expected 'entire' or a boundary name of the mesh, such as 'x_min'",
+        ):
+            spatial_method.boundary_integral_vector(["negative electrode"], "x_side")
+
     def test_discretise_equations_pouch(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch", include_particles=False)
         spatial_methods = {

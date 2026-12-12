@@ -494,6 +494,11 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             integration_vector = skfem.asm(
                 integral_form, getattr(mesh, f"{region}_basis")
             )
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot take a boundary integral over region '{region}'; expected "
+                "'entire' or a boundary name of the mesh, such as 'x_min'"
+            )
 
         return pybamm.Matrix(integration_vector[np.newaxis, :])
 
