@@ -12,7 +12,7 @@ import numpy.typing as npt
 import scipy.sparse
 
 import pybamm
-from pybamm.type_definitions import ChildValue, DomainType
+from pybamm.type_definitions import ChildValue, DomainType, RustSymbols
 
 DUMMY_INPUT_PARAMETER_VALUE = np.nan
 
@@ -95,7 +95,7 @@ class InputParameter(pybamm.Symbol):
         return casadi.MX(self._base_evaluate(inputs=inputs))
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         # A model's graph fixes its inputs; another would shift the stacked inputs
         input_names = getattr(rust_symbols, "input_names", None)

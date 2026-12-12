@@ -15,6 +15,7 @@ from pybamm.type_definitions import (
     ChildValue,
     DomainsType,
     DomainType,
+    RustSymbols,
     SympyExpression,
 )
 
@@ -140,7 +141,7 @@ class Time(IndependentVariable):
         return casadi.MX(t)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         return graph.time()
 

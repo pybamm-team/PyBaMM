@@ -12,7 +12,7 @@ import pybamm
 from pybamm.expression_tree.tensor_field import TensorField
 
 if TYPE_CHECKING:  # pragma: no cover
-    from pybamm.type_definitions import DomainsType
+    from pybamm.type_definitions import DomainsType, RustSymbols
 
 
 class VectorField(TensorField):
@@ -127,7 +127,7 @@ class VectorField(TensorField):
         )
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         return graph.concat(self._children_to_rust(graph, rust_symbols))
 

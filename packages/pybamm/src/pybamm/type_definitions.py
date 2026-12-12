@@ -26,6 +26,9 @@ ChildSymbol: TypeAlias = Numeric | npt.NDArray[Any] | pybamm.Symbol
 # A SymPy expression, or a plain number (an unnamed scalar), from ``to_equation``
 SympyExpression: TypeAlias = "sympy.Expr | float"
 
+# Rust expressions already built, by symbol id (and a tag for a second form)
+RustSymbols: TypeAlias = "dict[int | tuple[int, str], pybamm.rust.Expr]"
+
 DomainType: TypeAlias = Sequence[str] | str | None
 AuxiliaryDomainType: TypeAlias = dict[str, str | Sequence[str]] | None
 DomainsType: TypeAlias = Mapping[str, Sequence[str] | str] | None

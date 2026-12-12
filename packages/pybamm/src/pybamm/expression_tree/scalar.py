@@ -11,7 +11,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import ChildValue, Numeric, SympyExpression
+from pybamm.type_definitions import ChildValue, Numeric, RustSymbols, SympyExpression
 
 
 class Scalar(pybamm.Symbol):
@@ -81,7 +81,7 @@ class Scalar(pybamm.Symbol):
         return casadi.MX(self._value)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         return graph.scalar(float(self.value))
 

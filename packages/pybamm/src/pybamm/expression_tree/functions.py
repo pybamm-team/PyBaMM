@@ -13,7 +13,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
-from pybamm.type_definitions import ChildValue, Numeric, SympyExpression
+from pybamm.type_definitions import ChildValue, Numeric, RustSymbols, SympyExpression
 
 
 def _array_sqrt(value: ChildValue) -> ChildValue:
@@ -205,7 +205,7 @@ class Function(pybamm.Symbol):
         return self._casadi_evaluate(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, *converted_children)

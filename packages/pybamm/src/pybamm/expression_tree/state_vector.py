@@ -18,6 +18,7 @@ from pybamm.type_definitions import (
     ChildValue,
     DomainsType,
     DomainType,
+    RustSymbols,
 )
 
 
@@ -401,7 +402,7 @@ class StateVector(StateVectorBase):
         return casadi.vertcat(*[y[y_slice] for y_slice in self.y_slices])
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         exprs = [graph.state_vector(s.start, s.stop) for s in self._y_slices]
         if len(exprs) == 1:
@@ -509,7 +510,7 @@ class StateVectorDot(StateVectorBase):
         return casadi.vertcat(*[y_dot[y_slice] for y_slice in self.y_slices])
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         exprs = [graph.state_vector_dot(s.start, s.stop) for s in self._y_slices]
         if len(exprs) == 1:

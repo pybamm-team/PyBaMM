@@ -19,6 +19,7 @@ from pybamm.type_definitions import (
     DomainsType,
     DomainType,
     Numeric,
+    RustSymbols,
     SympyExpression,
 )
 from pybamm.util import import_optional_dependency, is_sparse
@@ -141,7 +142,7 @@ class UnaryOperator(pybamm.Symbol):
         return self._casadi_evaluate(converted_child)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         (child,) = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, child)

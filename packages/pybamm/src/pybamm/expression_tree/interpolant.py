@@ -7,7 +7,7 @@ import itertools
 import math
 import numbers
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ParamSpec, Self
 
 import casadi
 import numpy as np
@@ -18,7 +18,10 @@ import pybamm
 if TYPE_CHECKING:  # pragma: no cover
     from scipy.interpolate import PPoly
 
-    from pybamm.type_definitions import ChildValue, SympyExpression
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
+
+# The arguments a Rust table builder takes
+_BuildArguments = ParamSpec("_BuildArguments")
 
 
 class Interpolant(pybamm.Function):
@@ -547,7 +550,7 @@ class Interpolant(pybamm.Function):
         return result
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         if self.y is None:
@@ -626,13 +629,16 @@ class Interpolant(pybamm.Function):
         )
 
     def _rust_table(
-        self, build: Callable[..., pybamm.rust.Expr], *args: Any
+        self,
+        build: Callable[_BuildArguments, pybamm.rust.Expr],
+        *args: _BuildArguments.args,
+        **kwargs: _BuildArguments.kwargs,
     ) -> pybamm.rust.Expr:
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
         from pybamm.rust import InvalidInputError
 
         try:
-            return build(*args)
+            return build(*args, **kwargs)
         except InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "

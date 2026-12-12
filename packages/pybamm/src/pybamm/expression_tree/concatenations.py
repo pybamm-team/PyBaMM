@@ -18,7 +18,7 @@ import pybamm
 from pybamm.util import is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
-    from pybamm.type_definitions import ChildValue, SympyExpression
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
 
 # private: ``concatenations`` is star-imported into pybamm
 _Converted = TypeVar("_Converted")
@@ -284,7 +284,7 @@ class NumpyConcatenation(Concatenation):
         return casadi.vertcat(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = [
             self._child_to_rust(child, graph, rust_symbols) for child in self.children
@@ -295,7 +295,7 @@ class NumpyConcatenation(Concatenation):
     def _child_to_rust(
         child: pybamm.Symbol,
         graph: pybamm.rust.ExprGraph,
-        rust_symbols: dict[Any, Any],
+        rust_symbols: RustSymbols,
     ) -> pybamm.rust.Expr:
         """
         Allocate ``child`` into a Rust graph, without the column that holds a scalar.
@@ -557,7 +557,7 @@ class DomainConcatenation(Concatenation):
         return casadi.vertcat(*pieces)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return graph.concat(self._ordered_child_pieces(converted_children, graph.index))
@@ -672,7 +672,7 @@ class SparseStack(Concatenation):
         return casadi.vertcat(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return graph.concat(converted_children)

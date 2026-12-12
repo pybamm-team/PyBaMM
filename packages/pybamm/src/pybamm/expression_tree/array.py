@@ -17,6 +17,7 @@ from pybamm.type_definitions import (
     ChildValue,
     DomainsType,
     DomainType,
+    RustSymbols,
     SparseMatrix,
     SympyExpression,
 )
@@ -159,7 +160,7 @@ class Array(pybamm.Symbol):
         return casadi.MX(to_casadi_dm(self._entries))
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         entries = self.evaluate()
         # The Rust sparse node is only valid as a matmul's left operand, so a sparse
@@ -184,7 +185,7 @@ class Array(pybamm.Symbol):
         return graph.array(entries.flatten())
 
     def _to_rust_matmul_left(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         entries = self.evaluate()
         if not is_sparse(entries):

@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover
         ChildValue,
         DomainsType,
         DomainType,
+        RustSymbols,
         SympyExpression,
     )
 
@@ -1548,7 +1549,7 @@ class Symbol:
         ]
 
     def to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any] | None = None
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols | None = None
     ) -> pybamm.rust.Expr:
         """
         Allocate this expression into a Rust expression graph.
@@ -1570,7 +1571,7 @@ class Symbol:
         return self._to_rust_inner(graph, rust_symbols)
 
     def _to_rust_inner(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         cached = rust_symbols.get(self.id, None)
         if cached is not None:
@@ -1580,7 +1581,7 @@ class Symbol:
         return result
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         raise NotImplementedError(
             f"Cannot convert symbol of type '{type(self).__name__}' to the Rust "
@@ -1588,7 +1589,7 @@ class Symbol:
         )
 
     def _to_rust_matmul_left(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """
         Allocate this expression as the left operand of a matrix product.
@@ -1599,7 +1600,7 @@ class Symbol:
         return self._to_rust_inner(graph, rust_symbols)
 
     def _children_to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> list[pybamm.rust.Expr]:
         return [child._to_rust_inner(graph, rust_symbols) for child in self.children]
 

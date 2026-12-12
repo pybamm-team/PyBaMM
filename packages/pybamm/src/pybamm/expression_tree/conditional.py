@@ -12,7 +12,7 @@ import pybamm
 from pybamm.util import is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
-    from pybamm.type_definitions import ChildValue, SympyExpression
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
 
 
 class Conditional(pybamm.Symbol):
@@ -215,7 +215,7 @@ class Conditional(pybamm.Symbol):
         return switch(index, *shared)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_selector = self.selector._to_rust_inner(graph, rust_symbols)
         converted_branches = [

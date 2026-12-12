@@ -25,6 +25,7 @@ from pybamm.type_definitions import (
     ChildSymbol,
     ChildValue,
     Numeric,
+    RustSymbols,
     SympyExpression,
 )
 from pybamm.util import is_sparse
@@ -103,7 +104,7 @@ def _sparse_column_entries(symbol: pybamm.Symbol) -> csr_matrix | None:
 
 
 def _sparse_column_product_to_rust(
-    product: BinaryOperator, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+    product: BinaryOperator, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
 ) -> pybamm.rust.Expr | None:
     """
     Lower an element-wise product with a sparse constant column as a sparse matrix
@@ -144,7 +145,7 @@ def _sparse_column_product_to_rust(
 def _sparse_column_numerator_to_rust(
     operator: BinaryOperator,
     graph: pybamm.rust.ExprGraph,
-    rust_symbols: dict[Any, Any],
+    rust_symbols: RustSymbols,
 ) -> pybamm.rust.Expr | None:
     """
     Lower an operator that is zero wherever its left operand is, such as a quotient,
@@ -346,7 +347,7 @@ class BinaryOperator(pybamm.Symbol):
         return self._casadi_evaluate(converted_left, converted_right)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         left, right = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, left, right)
@@ -666,7 +667,7 @@ class Multiplication(BinaryOperator):
         return left * right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         product = _sparse_column_product_to_rust(self, graph, rust_symbols)
@@ -858,7 +859,7 @@ class MatrixMultiplication(BinaryOperator):
         return left @ right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         left = self.left._to_rust_matmul_left(graph, rust_symbols)
@@ -938,7 +939,7 @@ class Division(BinaryOperator):
         return left / right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         quotient = _sparse_column_numerator_to_rust(self, graph, rust_symbols)
@@ -1023,7 +1024,7 @@ class Inner(BinaryOperator):
             return left * right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         product = _sparse_column_product_to_rust(self, graph, rust_symbols)
@@ -1383,7 +1384,7 @@ class Modulo(BinaryOperator):
         return left % right
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Symbol._to_rust()`."""
         remainder = _sparse_column_numerator_to_rust(self, graph, rust_symbols)
