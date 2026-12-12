@@ -1165,6 +1165,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             sub_matrix = vstack(
                 [bottom_vector, eye((n_tb - 1) * n_lr, dtype=np.float64), top_vector]
             )
+        else:
+            raise pybamm.DiscretisationError(
+                "Cannot add Neumann values for boundary condition types "
+                f"{(lbc_type, rbc_type, tbc_type, bbc_type)}; expected at least "
+                "one Neumann boundary condition"
+            )
 
         # repeat matrix for secondary dimensions
         matrix = self._block_diagonal(sub_matrix, second_dim_repeats)

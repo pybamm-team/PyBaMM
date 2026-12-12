@@ -1330,6 +1330,22 @@ class TestFiniteVolume2D:
                 child, integration_variable=[spatial_variable]
             )
 
+    def test_add_neumann_values_without_neumann(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        symbol = pybamm.Variable("symbol", domain=["negative electrode"])
+        discretised_gradient = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"expected at least one Neumann boundary condition",
+        ):
+            fin_vol.add_neumann_values(
+                symbol, discretised_gradient, {}, ["negative electrode"]
+            )
+
 
 def _mesh_with_current_collector():
     x = pybamm.SpatialVariable("x", ["negative electrode", "separator"], direction="lr")
