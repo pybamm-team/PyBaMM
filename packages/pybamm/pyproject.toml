@@ -346,3 +346,26 @@ missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
 implicitly-defined-attribute = "error"
 uninitialized-instance-variable = "error"
 possibly-uninitialized-attribute = "error"
+
+# Typed with the late package; listed before the strict entry, since the first match wins
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/serialise.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/diffsl.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
