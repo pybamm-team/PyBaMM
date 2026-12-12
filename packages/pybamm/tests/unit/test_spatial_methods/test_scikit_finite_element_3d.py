@@ -421,6 +421,21 @@ class TestScikitFiniteElement3D:
             result = boundary_val_disc.evaluate(None, constant_y)
             np.testing.assert_allclose(result, 1, rtol=1e-6, atol=1e-6)
 
+    def test_boundary_value_or_flux_unsupported_operator(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="negative electrode")
+        child = pybamm.Vector(np.ones(mesh["negative electrode"].npts))
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary operator 'BoundaryMeshSize'; "
+            r"expected BoundaryValue or BoundaryGradient",
+        ):
+            spatial_method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(var, "x_min"), child
+            )
+
     def test_boundary_integral_3d(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch")
         disc = pybamm.Discretisation(

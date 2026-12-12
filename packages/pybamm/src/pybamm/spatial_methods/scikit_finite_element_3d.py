@@ -536,6 +536,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             raise NotImplementedError(
                 "Boundary gradient not implemented for 3D finite elements"
             )  # pragma: no cover
+        else:
+            raise pybamm.DiscretisationError(
+                "Cannot take the boundary value or flux of boundary operator "
+                f"'{type(symbol).__name__}'; expected BoundaryValue or "
+                "BoundaryGradient"
+            )
 
     def mass_matrix(self, symbol, boundary_conditions):
         """
