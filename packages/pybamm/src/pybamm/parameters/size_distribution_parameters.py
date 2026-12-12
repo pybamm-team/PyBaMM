@@ -5,9 +5,10 @@
 import numpy as np
 
 import pybamm
+from pybamm.type_definitions import Numeric
 
 
-def _mean_radius(param, name):
+def _mean_radius(param: pybamm.ParameterValues, name: str) -> pybamm.Parameter:
     """Return the radius parameter ``name``, so the distribution follows its value."""
     if name not in param:
         raise KeyError(
@@ -16,7 +17,11 @@ def _mean_radius(param, name):
     return pybamm.Parameter(name)
 
 
-def _to_area_weighted_mean(R_av, sd, input_as):
+Radius = pybamm.Symbol | Numeric
+RadiiValue = Radius | None
+
+
+def _to_area_weighted_mean(R_av: Radius, sd: float, input_as: str) -> Radius:
     """Convert a lognormal mean radius from number or volume weighting to area weighting."""
     # Power-weighting a lognormal by R**k keeps sigma_ln (and relative sd) fixed and
     # shifts the mean by exp(k * sigma_ln**2) = (1 + sd**2)**k.
@@ -27,7 +32,13 @@ def _to_area_weighted_mean(R_av, sd, input_as):
     return R_av / (1 + sd**2)
 
 
-def _radius_limits(R_av_in, R_av_a, sd, R_min, R_max):
+def _radius_limits(
+    R_av_in: Radius,
+    R_av_a: Radius,
+    sd: float,
+    R_min: RadiiValue,
+    R_max: RadiiValue,
+) -> tuple[Radius, Radius]:
     """Scale explicit limits by the input mean and default limits by the area-weighted mean."""
     r_min = np.max([0, 1 - sd * 5]) * R_av_a if R_min is None else R_min * R_av_in
     r_max = (1 + sd * 5) * R_av_a if R_max is None else R_max * R_av_in
@@ -35,35 +46,35 @@ def _radius_limits(R_av_in, R_av_a, sd, R_min, R_max):
 
 
 def get_size_distribution_parameters(
-    param,
-    R_n_av=None,
-    R_n_av_prim=None,
-    R_n_av_sec=None,
-    R_p_av=None,
-    R_p_av_prim=None,
-    R_p_av_sec=None,
-    sd_n=0.3,
-    sd_n_prim=0.3,
-    sd_n_sec=0.3,
-    sd_p=0.3,
-    sd_p_prim=0.3,
-    sd_p_sec=0.3,
-    R_min_n=None,
-    R_min_n_prim=None,
-    R_min_n_sec=None,
-    R_min_p=None,
-    R_min_p_prim=None,
-    R_min_p_sec=None,
-    R_max_n=None,
-    R_max_n_prim=None,
-    R_max_n_sec=None,
-    R_max_p=None,
-    R_max_p_prim=None,
-    R_max_p_sec=None,
-    working_electrode="both",
-    composite="neither",
-    input_as="area",
-):
+    param: pybamm.ParameterValues,
+    R_n_av: RadiiValue = None,
+    R_n_av_prim: RadiiValue = None,
+    R_n_av_sec: RadiiValue = None,
+    R_p_av: RadiiValue = None,
+    R_p_av_prim: RadiiValue = None,
+    R_p_av_sec: RadiiValue = None,
+    sd_n: float = 0.3,
+    sd_n_prim: float = 0.3,
+    sd_n_sec: float = 0.3,
+    sd_p: float = 0.3,
+    sd_p_prim: float = 0.3,
+    sd_p_sec: float = 0.3,
+    R_min_n: RadiiValue = None,
+    R_min_n_prim: RadiiValue = None,
+    R_min_n_sec: RadiiValue = None,
+    R_min_p: RadiiValue = None,
+    R_min_p_prim: RadiiValue = None,
+    R_min_p_sec: RadiiValue = None,
+    R_max_n: RadiiValue = None,
+    R_max_n_prim: RadiiValue = None,
+    R_max_n_sec: RadiiValue = None,
+    R_max_p: RadiiValue = None,
+    R_max_p_prim: RadiiValue = None,
+    R_max_p_sec: RadiiValue = None,
+    working_electrode: str = "both",
+    composite: str = "neither",
+    input_as: str = "area",
+) -> pybamm.ParameterValues:
     """
     A convenience method to add standard area-weighted particle-size distribution
     parameter values to a parameter set. A lognormal distribution is assumed for
@@ -142,10 +153,10 @@ def get_size_distribution_parameters(
             )
 
             # Area-weighted particle-size distribution
-            def f_a_dist_n_prim(R):
+            def f_a_dist_n_prim(R: pybamm.Symbol) -> pybamm.Symbol:
                 return lognormal(R, R_n_av_prim_a, sd_n_prim * R_n_av_prim_a)
 
-            def f_a_dist_n_sec(R):
+            def f_a_dist_n_sec(R: pybamm.Symbol) -> pybamm.Symbol:
                 return lognormal(R, R_n_av_sec_a, sd_n_sec * R_n_av_sec_a)
 
             param.update(
@@ -169,7 +180,7 @@ def get_size_distribution_parameters(
             )
 
             # Area-weighted particle-size distribution
-            def f_a_dist_n(R):
+            def f_a_dist_n(R: pybamm.Symbol) -> pybamm.Symbol:
                 return lognormal(R, R_n_av_a, sd_n * R_n_av_a)
 
             param.update(
@@ -196,10 +207,10 @@ def get_size_distribution_parameters(
         )
 
         # Area-weighted particle-size distribution
-        def f_a_dist_p_prim(R):
+        def f_a_dist_p_prim(R: pybamm.Symbol) -> pybamm.Symbol:
             return lognormal(R, R_p_av_prim_a, sd_p_prim * R_p_av_prim_a)
 
-        def f_a_dist_p_sec(R):
+        def f_a_dist_p_sec(R: pybamm.Symbol) -> pybamm.Symbol:
             return lognormal(R, R_p_av_sec_a, sd_p_sec * R_p_av_sec_a)
 
         param.update(
@@ -222,7 +233,7 @@ def get_size_distribution_parameters(
         r_min_p, r_max_p = _radius_limits(R_p_av_in, R_p_av_a, sd_p, R_min_p, R_max_p)
 
         # Area-weighted particle-size distribution
-        def f_a_dist_p(R):
+        def f_a_dist_p(R: pybamm.Symbol) -> pybamm.Symbol:
             return lognormal(R, R_p_av_a, sd_p * R_p_av_a)
 
         param.update(
@@ -236,7 +247,11 @@ def get_size_distribution_parameters(
     return param
 
 
-def lognormal(x, x_av, sd):
+def lognormal(
+    x: pybamm.Symbol | Numeric,
+    x_av: pybamm.Symbol | Numeric,
+    sd: pybamm.Symbol | Numeric,
+) -> pybamm.Symbol:
     """
     A PyBaMM lognormal distribution for use with particle-size distribution models.
     The independent variable is x, range 0 < x < Inf, with mean x_av and standard

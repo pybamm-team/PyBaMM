@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import ItemsView, Iterator, KeysView, ValuesView
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
@@ -296,19 +296,19 @@ class ParameterStore:
 
             self._data[key] = value
 
-    def keys(self):
+    def keys(self) -> KeysView[str]:
         """Return parameter keys."""
         return self._data.keys()
 
-    def values(self):
+    def values(self) -> ValuesView[Any]:
         """Return parameter values."""
         return self._data.values()
 
-    def items(self):
+    def items(self) -> ItemsView[str, Any]:
         """Return parameter items."""
         return self._data.items()
 
-    def pop(self, key: str, *args) -> Any:
+    def pop(self, key: str, *args: Any) -> Any:
         """
         Remove and return a parameter value.
 

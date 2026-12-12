@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import pybamm
+from pybamm.type_definitions import Numeric
 
-from .base_parameters import BaseParameters
+from .base_parameters import ModelOptionsParameters
 
 
-class ElectricalParameters(BaseParameters):
+class ElectricalParameters(ModelOptionsParameters):
     """
     Standard electrical parameters
     """
@@ -33,7 +34,7 @@ class ElectricalParameters(BaseParameters):
 
         self._set_parameters()
 
-    def R_contact(self, T):
+    def R_contact(self, T: pybamm.Symbol | Numeric) -> pybamm.Symbol:
         """
         "Contact resistance [Ohm]" as a function of cell temperature ``T`` [K].
 
@@ -45,6 +46,16 @@ class ElectricalParameters(BaseParameters):
         return pybamm.FunctionParameter(
             "Contact resistance [Ohm]", {"Temperature [K]": T}
         )
+
+    geo: pybamm.GeometricParameters
+    Q: pybamm.Parameter
+    n_cells: pybamm.Parameter
+    voltage_low_cut: pybamm.Parameter
+    voltage_high_cut: pybamm.Parameter
+    ocp_soc_0: pybamm.Parameter
+    ocp_soc_100: pybamm.Parameter
+    current_with_time: pybamm.FunctionParameter
+    current_density_with_time: pybamm.Symbol
 
 
 electrical_parameters = ElectricalParameters()

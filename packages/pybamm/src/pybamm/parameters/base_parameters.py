@@ -10,6 +10,7 @@ import pybamm
 from pybamm.type_definitions import BatteryModelOptionsLike, OptionValues
 
 T = TypeVar("T")
+MainT = TypeVar("MainT", bound="BaseParameters")
 
 
 class BaseParameters:
@@ -29,11 +30,12 @@ class BaseParameters:
     phase_name: str = ""
     phase_prefactor: str = ""
 
-    def __getattribute__(self, name):
+    def __getattribute__(self, name: str) -> Any:
         """
         Raise more informative error to users when they try to access a
         non-existent attribute, which may have recently changed name
         """
+        # Attribute access is dynamic: any attribute may be a parameter
         try:
             return super().__getattribute__(name)
         except AttributeError as e:
@@ -118,11 +120,31 @@ class BaseParameters:
         domain = self.domain
         return domain, domain.capitalize()
 
+
+class PhaseParameters(BaseParameters, Generic[MainT]):
+    """
+    Base class for the parameters of one particle phase.
+
+    Parameters
+    ----------
+    phase : str
+        The phase name, such as ``"primary"``.
+    main_param : BaseParameters
+        The group the phase belongs to, whose options name the phase.
+    """
+
+    phase: str
+    main_param: MainT
+
+    def __init__(self, phase: str, main_param: MainT) -> None:
+        self.phase = phase
+        self.main_param = main_param
+
     def set_phase_name(self) -> None:
         """
-        Set ``phase_name`` and ``phase_prefactor`` from the group's ``phase``: both
-        empty for the only phase of an electrode, otherwise, for example,
-        ``"primary "`` and ``"Primary: "``.
+        Set ``phase_name`` and ``phase_prefactor`` from ``phase``: both empty for
+        the only phase of an electrode, otherwise, for example, ``"primary "`` and
+        ``"Primary: "``.
         """
         if (
             self.phase == "primary"
@@ -167,10 +189,12 @@ class ConditionalParameter(Generic[T]):
     so it pickles as a plain attribute.
     """
 
+    name: str
+
     def __init__(self) -> None:
         self.name = ""
 
-    def __set_name__(self, owner: type, name: str) -> None:
+    def __set_name__(self, owner: type[object], name: str) -> None:
         self.name = name
 
     @overload

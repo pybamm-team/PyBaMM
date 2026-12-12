@@ -4,24 +4,40 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any, Generic, Literal, Self, TypeVar, overload
+from typing import (
+    Any,
+    Generic,
+    Literal,
+    Self,
+    TypeAlias,
+    TypeVar,
+    overload,
+)
 
 import numpy as np
 
 import pybamm
+from pybamm.type_definitions import Numeric
 
 from .base_parameters import (
     BaseParameters,
     ConditionalParameter,
     ModelOptionsParameters,
     NullParameters,
+    PhaseParameters,
 )
 from .electrical_parameters import ElectricalParameters
-from .geometric_parameters import GeometricParameters
-from .thermal_parameters import ThermalParameters
+from .geometric_parameters import (
+    ElectrodeGeometricParameters,
+    GeometricParameters,
+    ParticleGeometricParameters,
+    SeparatorGeometricParameters,
+)
+from .thermal_parameters import DomainThermalParameters, ThermalParameters
 
 PrimT = TypeVar("PrimT")
 SecT = TypeVar("SecT")
+SymbolInput: TypeAlias = pybamm.Symbol | Numeric
 
 
 class LithiumIonParameters(ModelOptionsParameters):
@@ -37,7 +53,7 @@ class LithiumIonParameters(ModelOptionsParameters):
     """
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
-        self.options = options
+        self._set_options(options)
 
         # Get geometric, electrical and thermal parameters
         self.geo = pybamm.GeometricParameters(options)
@@ -159,7 +175,7 @@ class LithiumIonParameters(ModelOptionsParameters):
 
         self._set_parameters()
 
-    def chi(self, c_e, T):
+    def chi(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """
         Thermodynamic factor:
             (1-2*t_plus) is for Nernst-Planck,
@@ -168,7 +184,7 @@ class LithiumIonParameters(ModelOptionsParameters):
         """
         return (2 * (1 - self.t_plus(c_e, T))) * (self.thermodynamic_factor(c_e, T))
 
-    def chiRT_over_Fc(self, c_e, T):
+    def chiRT_over_Fc(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """
         chi * (1 + Theta * T) / c,
         as it appears in the electrolyte potential equation
@@ -177,31 +193,33 @@ class LithiumIonParameters(ModelOptionsParameters):
         c_e = pybamm.maximum(c_e, tol)
         return (self.R * T / self.F) * self.chi(c_e, T) / c_e
 
-    def t_plus(self, c_e, T):
+    def t_plus(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Cation transference number"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         return pybamm.FunctionParameter("Cation transference number", inputs)
 
-    def thermodynamic_factor(self, c_e, T):
+    def thermodynamic_factor(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Thermodynamic factor"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         return pybamm.FunctionParameter("Thermodynamic factor", inputs)
 
-    def D_e(self, c_e, T):
+    def D_e(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Dimensional diffusivity in electrolyte"""
         tol = pybamm.settings.tolerances["D_e__c_e"]
         c_e = pybamm.maximum(c_e, tol)
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         return pybamm.FunctionParameter("Electrolyte diffusivity [m2.s-1]", inputs)
 
-    def kappa_e(self, c_e, T):
+    def kappa_e(self, c_e: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Dimensional electrolyte conductivity"""
         tol = pybamm.settings.tolerances["kappa_e__c_e"]
         c_e = pybamm.maximum(c_e, tol)
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         return pybamm.FunctionParameter("Electrolyte conductivity [S.m-1]", inputs)
 
-    def j0_Li_metal(self, c_e, c_Li, T):
+    def j0_Li_metal(
+        self, c_e: SymbolInput, c_Li: SymbolInput, T: SymbolInput
+    ) -> pybamm.Symbol:
         """Dimensional exchange-current density for lithium metal electrode [A.m-2]"""
         inputs = {
             "Electrolyte concentration [mol.m-3]": c_e,
@@ -256,6 +274,12 @@ class LithiumIonParameters(ModelOptionsParameters):
     voltage_high_cut: pybamm.Parameter
     ocp_soc_0: pybamm.Parameter
     ocp_soc_100: pybamm.Parameter
+    n: ElectrodeLithiumIonParameters
+    s: SeparatorLithiumIonParameters
+    p: ElectrodeLithiumIonParameters
+    domain_params: dict[
+        str, ElectrodeLithiumIonParameters | SeparatorLithiumIonParameters
+    ]
     epsilon_init: pybamm.Symbol
     V_bar_Li: pybamm.Parameter
     c_e_init: pybamm.Parameter
@@ -273,10 +297,6 @@ class LithiumIonParameters(ModelOptionsParameters):
 
 
 class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
-    prim: PrimT
-    sec: SecT
-    phase_params: dict[str, PrimT | SecT]
-
     """
     Lithium-ion parameters for one domain of the cell. Creating this class creates an
     :class:`ElectrodeLithiumIonParameters` or a :class:`SeparatorLithiumIonParameters`.
@@ -325,7 +345,7 @@ class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
         self.h_cc = self.therm.h_cc
         self.h_tab = self.therm.h_tab
 
-    def C_dl(self, T):
+    def C_dl(self, T: SymbolInput) -> pybamm.Symbol:
         """Dimensional double-layer capacity [F.m-2]"""
         inputs = {"Temperature [K]": T}
         Domain = self.domain.capitalize()
@@ -333,7 +353,7 @@ class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
             f"{Domain} electrode double-layer capacity [F.m-2]", inputs
         )
 
-    def sigma(self, sto, T):
+    def sigma(self, sto: SymbolInput | None, T: SymbolInput) -> pybamm.Symbol:
         """
         Dimensional electrical conductivity in electrode. Optionally a function of
         the electrode (surface) stoichiometry in addition to temperature; pass
@@ -349,7 +369,7 @@ class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
             f"{Domain} electrode conductivity [S.m-1]", inputs
         )
 
-    def LAM_rate_current(self, i, T):
+    def LAM_rate_current(self, i: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """
         Dimensional rate of loss of active material as a function of applied current
         density
@@ -360,8 +380,20 @@ class DomainLithiumIonParameters(BaseParameters, Generic[PrimT, SecT]):
             f"{Domain} electrode current-driven LAM rate", inputs
         )
 
+    domain: str
+    main_param: LithiumIonParameters
+    geo: ElectrodeGeometricParameters | SeparatorGeometricParameters
+    therm: DomainThermalParameters
+    b_e: pybamm.Symbol
+    tau_e: pybamm.Symbol
+    L: pybamm.Symbol
+    rho_c_p: Callable[[pybamm.Symbol], pybamm.Symbol]
+    lambda_: Callable[[pybamm.Symbol], pybamm.Symbol]
+    h_cc: Callable[[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    h_tab: pybamm.Parameter
 
-class ParticleLithiumIonParameters(BaseParameters):
+
+class ParticleLithiumIonParameters(PhaseParameters[LithiumIonParameters]):
     # A planar electrode has no particles
     R = ConditionalParameter[pybamm.FunctionParameter]()
     R_typ = ConditionalParameter[pybamm.FunctionParameter]()
@@ -395,10 +427,9 @@ class ParticleLithiumIonParameters(BaseParameters):
     a_typ = ConditionalParameter[pybamm.Symbol]()
 
     def __init__(self, phase: str, domain_param: ElectrodeLithiumIonParameters) -> None:
+        super().__init__(phase, domain_param.main_param)
         self.domain_param = domain_param
         self.domain = domain_param.domain
-        self.main_param = domain_param.main_param
-        self.phase = phase
         self.set_phase_name()
         if self.phase == "primary":
             self.geo = domain_param.geo.prim
@@ -406,7 +437,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             self.geo = domain_param.geo.sec
         else:
             raise pybamm.OptionError(f"Unknown particle phase '{phase}'")
-        self.options = getattr(self.main_param.options, self.domain)
+        self._set_options(getattr(self.main_param.options, self.domain))
 
         main = self.main_param
         domain, Domain = self.domain_Domain
@@ -631,7 +662,9 @@ class ParticleLithiumIonParameters(BaseParameters):
 
         self._set_parameters()
 
-    def hysteresis_decay(self, sto, T, lithiation=None):
+    def hysteresis_decay(
+        self, sto: SymbolInput, T: SymbolInput, lithiation: str | None = None
+    ) -> pybamm.Symbol:
         """
         Rate at which the open-circuit potential approaches the lithiation
         or delithiation branch when it exhibits hysteresis.
@@ -652,7 +685,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
-    def k_cr(self, T):
+    def k_cr(self, T: SymbolInput) -> pybamm.Symbol:
         """
         Cracking rate for the electrode;
         """
@@ -662,7 +695,9 @@ class ParticleLithiumIonParameters(BaseParameters):
             f"{phase_prefactor}{Domain} electrode cracking rate", {"Temperature [K]": T}
         )
 
-    def D(self, c_s, T, lithiation=None):
+    def D(
+        self, c_s: SymbolInput, T: SymbolInput, lithiation: str | None = None
+    ) -> pybamm.Symbol:
         """
         Dimensional diffusivity in particle. In the parameter sets this is defined as
         a function of stoichiometry (dimensionless), but in the models we use it as a
@@ -686,7 +721,13 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
-    def j0(self, c_e, c_s_surf, T, lithiation=None):
+    def j0(
+        self,
+        c_e: pybamm.Symbol,
+        c_s_surf: pybamm.Symbol,
+        T: pybamm.Symbol,
+        lithiation: str | None = None,
+    ) -> pybamm.Symbol:
         """Dimensional exchange-current density [A.m-2]"""
         tol = pybamm.settings.tolerances["j0__c_e"]
         c_e = pybamm.maximum(c_e, tol)
@@ -736,7 +777,9 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
-    def j0_stripping(self, c_e, c_Li, T):
+    def j0_stripping(
+        self, c_e: pybamm.Symbol, c_Li: pybamm.Symbol, T: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """Dimensional exchange-current density for stripping [A.m-2]"""
         tol = pybamm.settings.tolerances["j0__c_e"]
         c_e = pybamm.maximum(c_e, tol)
@@ -762,7 +805,9 @@ class ParticleLithiumIonParameters(BaseParameters):
             post_processor=regulariser,
         )
 
-    def j0_plating(self, c_e, c_Li, T):
+    def j0_plating(
+        self, c_e: pybamm.Symbol, c_Li: pybamm.Symbol, T: pybamm.Symbol
+    ) -> pybamm.Symbol:
         """Dimensional exchange-current density for plating [A.m-2]"""
         tol = pybamm.settings.tolerances["j0__c_e"]
         c_e = pybamm.maximum(c_e, tol)
@@ -787,7 +832,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             post_processor=regulariser,
         )
 
-    def dead_lithium_decay_rate(self, L_sei):
+    def dead_lithium_decay_rate(self, L_sei: SymbolInput) -> pybamm.Symbol:
         """Dimensional dead lithium decay rate [s-1]"""
         Domain = self.domain.capitalize()
         inputs = {f"{Domain} {self.phase_name}SEI thickness [m]": L_sei}
@@ -795,7 +840,9 @@ class ParticleLithiumIonParameters(BaseParameters):
             f"{self.phase_prefactor}Dead lithium decay rate [s-1]", inputs
         )
 
-    def U(self, sto, T, lithiation=None):
+    def U(
+        self, sto: SymbolInput, T: SymbolInput, lithiation: str | None = None
+    ) -> pybamm.Symbol:
         """
         Dimensional open-circuit potential [V], calculated as
         U(x,T) = U_ref(x) + dUdT(x) * (T - T_ref). See the documentation for
@@ -831,7 +878,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             out.print_name = r"U_\mathrm{p}(c^\mathrm{surf}_\mathrm{s,p}, T)"
         return out
 
-    def dUdT(self, sto):
+    def dUdT(self, sto: SymbolInput) -> pybamm.Symbol:
         """
         Dimensional entropic change of the open-circuit potential [V.K-1].
 
@@ -851,7 +898,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
-    def X_j(self, T, index):
+    def X_j(self, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Available host sites indexed by reaction j"
         inputs = {"Temperature [K]": T}
         domain = self.domain
@@ -861,7 +908,7 @@ class ParticleLithiumIonParameters(BaseParameters):
         )
         return Xj
 
-    def U0_j(self, T, index):
+    def U0_j(self, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Equilibrium potential indexed by reaction j"
         inputs = {"Temperature [K]": T}
         domain = self.domain
@@ -871,7 +918,7 @@ class ParticleLithiumIonParameters(BaseParameters):
         )
         return U0j
 
-    def w_j(self, T, index):
+    def w_j(self, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Order parameter indexed by reaction j"
         inputs = {"Temperature [K]": T}
         domain = self.domain
@@ -881,7 +928,7 @@ class ParticleLithiumIonParameters(BaseParameters):
         )
         return wj
 
-    def alpha_bv_j(self, T, index):
+    def alpha_bv_j(self, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Dimensional Butler-Volmer exchange-current density indexed by reaction j"
         inputs = {"Temperature [K]": T}
         domain = self.domain
@@ -892,7 +939,7 @@ class ParticleLithiumIonParameters(BaseParameters):
         )
         return alpha_bv_j
 
-    def x_j(self, U, T, index):
+    def x_j(self, U: SymbolInput, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Fractional occupancy of site j as a function of potential"
         f = self.main_param.F / (self.main_param.R * T)
         U0j = self.U0_j(T, index)
@@ -902,7 +949,7 @@ class ParticleLithiumIonParameters(BaseParameters):
         xj = Xj / (1 + pybamm.exp(f * (U - U0j) / wj))
         return xj
 
-    def dxdU_j(self, U, T, index):
+    def dxdU_j(self, U: SymbolInput, T: SymbolInput, index: int) -> pybamm.Symbol:
         "Derivative of fractional occupancy of site j as a function of potential [V-1]"
         f = self.main_param.F / (self.main_param.R * T)
         U0j = self.U0_j(T, index)
@@ -913,7 +960,9 @@ class ParticleLithiumIonParameters(BaseParameters):
         dxjdU = -(f / wj) * (Xj * e) / (1 + e) ** 2
         return dxjdU
 
-    def j0_j(self, c_e, U, T, index):
+    def j0_j(
+        self, c_e: SymbolInput, U: SymbolInput, T: SymbolInput, index: int
+    ) -> pybamm.Symbol:
         "Exchange-current density index by reaction j [A.m-2]"
         domain = self.domain
         Electrode = domain.capitalize()
@@ -951,27 +1000,27 @@ class ParticleLithiumIonParameters(BaseParameters):
         )
         return j0_j
 
-    def x(self, U, T):
+    def x(self, U: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         "Stoichiometry as a function of potential (for use with MSMR models)"
         N = int(self.options["number of MSMR reactions"])
         # Equation 6, Baker et al 2018
-        x = 0
+        x = pybamm.Scalar(0)
         for i in range(N):
             x += self.x_j(U, T, i)
         return x
 
-    def dxdU(self, U, T):
+    def dxdU(self, U: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """
         Differential stoichiometry as a function of potential (for use with MSMR models)
         """
         N = int(self.options["number of MSMR reactions"])
         # Equation 25, Baker et al 2018
-        dxdU = 0
+        dxdU = pybamm.Scalar(0)
         for i in range(N):
             dxdU += self.dxdU_j(U, T, i)
         return dxdU
 
-    def t_change(self, sto):
+    def t_change(self, sto: SymbolInput) -> pybamm.Symbol:
         """
         Volume change for the electrode; sto should be R-averaged
         """
@@ -983,7 +1032,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             },
         )
 
-    def Omega(self, sto, T):
+    def Omega(self, sto: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Dimensional partial molar volume of Li in solid solution [m3.mol-1]"""
         _domain, Domain = self.domain_Domain
         inputs = {
@@ -995,7 +1044,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
-    def E(self, sto, T):
+    def E(self, sto: SymbolInput, T: SymbolInput) -> pybamm.Symbol:
         """Dimensional Young's modulus"""
         _domain, Domain = self.domain_Domain
         inputs = {
@@ -1006,7 +1055,7 @@ class ParticleLithiumIonParameters(BaseParameters):
             f"{self.phase_prefactor}{Domain} electrode Young's modulus [Pa]", inputs
         )
 
-    def beta_LAM(self, T, direction=None):
+    def beta_LAM(self, T: SymbolInput, direction: str | None = None) -> pybamm.Symbol:
         """Dimensional LAM constant proportional term [s-1]"""
         _domain, Domain = self.domain_Domain
         if direction is None:
@@ -1021,6 +1070,41 @@ class ParticleLithiumIonParameters(BaseParameters):
             inputs,
         )
 
+    domain_param: ElectrodeLithiumIonParameters
+    domain: str
+    geo: ParticleGeometricParameters
+    ne: pybamm.Symbol
+    mhc_lambda: pybamm.Parameter
+    alpha_bv: pybamm.Parameter
+    V_bar_sei: pybamm.Parameter
+    j0_sei: pybamm.Parameter
+    R_sei: pybamm.Parameter
+    D_sol: pybamm.Parameter
+    c_sol: pybamm.Parameter
+    U_sei: pybamm.Parameter
+    kappa_inner: pybamm.Parameter
+    D_li: pybamm.Parameter
+    c_li_0: pybamm.Parameter
+    kappa_Li_ion: pybamm.Parameter
+    L_sei_0: pybamm.Parameter
+    L_sei_cr0: pybamm.Parameter
+    L_tunneling: pybamm.Parameter
+    beta_tunnelling: pybamm.Parameter
+    E_sei: pybamm.Parameter
+    alpha_SEI: pybamm.Parameter
+    z_sei: pybamm.Parameter
+    c_ec_0: pybamm.Parameter
+    D_ec: pybamm.Parameter
+    k_sei: pybamm.Parameter
+    c_Li_typ: pybamm.Parameter
+    c_plated_Li_0: pybamm.Parameter
+    alpha_plating: pybamm.Parameter
+    alpha_stripping: pybamm.Symbol
+    c_e_init: pybamm.Parameter
+    n_Li_init: pybamm.Symbol
+    Q_Li_init: pybamm.Symbol
+    U_init: pybamm.Symbol
+
 
 class ElectrodeLithiumIonParameters(
     DomainLithiumIonParameters[
@@ -1028,6 +1112,10 @@ class ElectrodeLithiumIonParameters(
     ]
 ):
     """Lithium-ion parameters for an electrode."""
+
+    prim: ParticleLithiumIonParameters
+    sec: ParticleLithiumIonParameters | NullParameters
+    phase_params: dict[str, ParticleLithiumIonParameters | NullParameters]
 
     # A planar electrode has no porosity and no particles
     epsilon_init = ConditionalParameter[pybamm.FunctionParameter]()
@@ -1118,11 +1206,30 @@ class ElectrodeLithiumIonParameters(
 
         self._set_parameters()
 
+    rho_c_p_cc: Callable[[pybamm.Symbol], pybamm.Symbol]
+    lambda_cc: Callable[[pybamm.Symbol], pybamm.Symbol]
+    L_cc: pybamm.Symbol
+    L_tab: pybamm.Symbol
+    centre_y_tab: pybamm.Symbol
+    centre_z_tab: pybamm.Symbol
+    A_tab: pybamm.Symbol
+    sigma_cc: pybamm.Parameter
+    n_Li_init: pybamm.Symbol
+    Q_Li_init: pybamm.Symbol
+    b_s: pybamm.Symbol
+    tau_s: pybamm.Symbol
+    u_init: pybamm.Parameter
+    beta_utilisation: pybamm.Parameter
+
 
 class SeparatorLithiumIonParameters(
     DomainLithiumIonParameters[NullParameters, NullParameters]
 ):
     """Lithium-ion parameters for the separator."""
+
+    prim: NullParameters
+    sec: NullParameters
+    phase_params: dict[str, NullParameters]
 
     def __init__(self, domain: str, main_param: LithiumIonParameters) -> None:
         super().__init__(domain, main_param)
@@ -1146,8 +1253,11 @@ class SeparatorLithiumIonParameters(
 
         self._set_parameters()
 
+    epsilon_init: pybamm.FunctionParameter
+    epsilon_inactive: pybamm.Symbol
 
-def U_asymptote_approaching_zero(sto):
+
+def U_asymptote_approaching_zero(sto: SymbolInput) -> pybamm.Symbol:
     """
     OCP asymptote approaching zero as sto -> 0. This function's hyperparameters
     are tuned to provide a barrier of 1 mV at sto = 0.001 and 1000 mV at sto = 0.
@@ -1181,7 +1291,7 @@ def U_asymptote_approaching_zero(sto):
     return a * out
 
 
-def U_asymptotes(sto):
+def U_asymptotes(sto: SymbolInput) -> pybamm.Symbol:
     """
     Applies a smooth function to the OCP to ensure it approaches a large positive value
     as sto -> 0 and a large negative value as sto -> 1. This will not affect the OCP

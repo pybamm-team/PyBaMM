@@ -3,16 +3,31 @@
 #
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Generic, Literal, Self, TypeVar, overload
 
 import pybamm
+from pybamm.type_definitions import Numeric
 
-from .base_parameters import BaseParameters, NullParameters
+from .base_parameters import (
+    BaseParameters,
+    ModelOptionsParameters,
+    NullParameters,
+    PhaseParameters,
+)
+from .electrical_parameters import ElectricalParameters
+from .geometric_parameters import (
+    ElectrodeGeometricParameters,
+    GeometricParameters,
+    ParticleGeometricParameters,
+    SeparatorGeometricParameters,
+)
+from .thermal_parameters import DomainThermalParameters, ThermalParameters
 
 PrimT = TypeVar("PrimT")
 
 
-class LeadAcidParameters(BaseParameters):
+class LeadAcidParameters(ModelOptionsParameters):
     """
     Standard Parameters for lead-acid battery models
     """
@@ -178,22 +193,33 @@ class LeadAcidParameters(BaseParameters):
 
         self._set_parameters()
 
-    def t_plus(self, c_e, T):
+    def t_plus(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Transference number"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e}
         return pybamm.FunctionParameter("Cation transference number", inputs)
 
-    def D_e(self, c_e, T):
+    def D_e(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Dimensional diffusivity in electrolyte."""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e}
         return pybamm.FunctionParameter("Electrolyte diffusivity [m2.s-1]", inputs)
 
-    def kappa_e(self, c_e, T):
+    def kappa_e(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Dimensional electrolyte conductivity."""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e}
         return pybamm.FunctionParameter("Electrolyte conductivity [S.m-1]", inputs)
 
-    def c_T(self, c_e, c_ox=0, c_hy=0):
+    def c_T(
+        self,
+        c_e: pybamm.Symbol | Numeric,
+        c_ox: pybamm.Symbol | Numeric = 0,
+        c_hy: pybamm.Symbol | Numeric = 0,
+    ) -> pybamm.Symbol:
         """
         Total liquid molarity [mol.m-3], from thermodynamics. c_k in [mol.m-3].
         """
@@ -204,21 +230,29 @@ class LeadAcidParameters(BaseParameters):
             + (self.V_w - self.V_hy) * c_hy
         ) / self.V_w
 
-    def m(self, c_e):
+    def m(self, c_e: pybamm.Symbol | Numeric) -> pybamm.Symbol:
         """
         Dimensional electrolyte molar mass [mol.kg-1], from thermodynamics.
         c_e in [mol.m-3].
         """
         return c_e * self.V_w / ((1 - c_e * self.V_e) * self.M_w)
 
-    def chiRT_over_Fc(self, c_e, T):
+    def chiRT_over_Fc(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """
         chi * RT/F / c,
         as it appears in the electrolyte potential equation
         """
         return self.chi(c_e, T) * self.R * T / c_e / self.F
 
-    def chi(self, c_e, T, c_ox=0, c_hy=0):
+    def chi(
+        self,
+        c_e: pybamm.Symbol | Numeric,
+        T: pybamm.Symbol | Numeric,
+        c_ox: pybamm.Symbol | Numeric = 0,
+        c_hy: pybamm.Symbol | Numeric = 0,
+    ) -> pybamm.Symbol:
         """Thermodynamic factor"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e}
         chi = pybamm.FunctionParameter("Darken thermodynamic factor", inputs)
@@ -228,16 +262,94 @@ class LeadAcidParameters(BaseParameters):
             / (self.V_w * self.c_T(c_e, c_ox, c_hy))
         )
 
+    geo: GeometricParameters
+    elec: ElectricalParameters
+    therm: ThermalParameters
+    R: pybamm.Constant
+    F: pybamm.Constant
+    k_b: pybamm.Constant
+    q_e: pybamm.Constant
+    T_ref: pybamm.Parameter
+    T_init: pybamm.Parameter
+    T_amb: Callable[[pybamm.Symbol, pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    h_edge: Callable[[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    h_total: pybamm.Parameter
+    R_core_surface: pybamm.Parameter
+    rho_c_p_eff: Callable[[pybamm.Symbol], pybamm.Symbol]
+    L_x: pybamm.Symbol
+    L_y: pybamm.Parameter
+    L_z: pybamm.Parameter
+    A_cc: pybamm.Symbol
+    A_cooling: pybamm.Symbol
+    V_cell: pybamm.Symbol
+    L: pybamm.Symbol
+    W: pybamm.Parameter
+    H: pybamm.Parameter
+    delta: pybamm.Symbol
+    current_with_time: pybamm.FunctionParameter
+    current_density_with_time: pybamm.Symbol
+    Q: pybamm.Parameter
+    R_contact: Callable[[pybamm.Symbol], pybamm.Symbol]
+    n_electrodes_parallel: pybamm.Parameter
+    n_cells: pybamm.Parameter
+    voltage_low_cut: pybamm.Parameter
+    voltage_high_cut: pybamm.Parameter
+    c_e_init: pybamm.Parameter
+    c_e_init_av: pybamm.Symbol
+    V_w: pybamm.Parameter
+    V_plus: pybamm.Parameter
+    V_minus: pybamm.Parameter
+    V_e: pybamm.Symbol
+    nu_plus: pybamm.Parameter
+    nu_minus: pybamm.Parameter
+    nu: pybamm.Symbol
+    c_ox_init: pybamm.Parameter
+    c_ox_typ: pybamm.Symbol
+    V_Pb: pybamm.Parameter
+    V_PbO2: pybamm.Parameter
+    V_PbSO4: pybamm.Parameter
+    s_plus_Ox: pybamm.Parameter
+    s_w_Ox: pybamm.Parameter
+    s_ox_Ox: pybamm.Parameter
+    ne_Ox: pybamm.Parameter
+    U_Ox: pybamm.Parameter
+    s_plus_Hy: pybamm.Parameter
+    s_hy_Hy: pybamm.Parameter
+    ne_Hy: pybamm.Parameter
+    U_Hy: pybamm.Parameter
+    M_w: pybamm.Parameter
+    M_plus: pybamm.Parameter
+    M_minus: pybamm.Parameter
+    M_e: pybamm.Symbol
+    D_ox: pybamm.Parameter
+    D_hy: pybamm.Parameter
+    V_ox: pybamm.Parameter
+    V_hy: pybamm.Parameter
+    M_ox: pybamm.Parameter
+    M_hy: pybamm.Parameter
+    R_sei: pybamm.Symbol
+    n: ElectrodeLeadAcidParameters
+    s: SeparatorLeadAcidParameters
+    p: ElectrodeLeadAcidParameters
+    domain_params: dict[str, ElectrodeLeadAcidParameters | SeparatorLeadAcidParameters]
+    Q_e_max: pybamm.Symbol
+    capacity: pybamm.Symbol
+    q_init: pybamm.Parameter
+    ocv_init: pybamm.Symbol
+    epsilon_init: pybamm.Symbol
+    thermal_voltage: pybamm.Symbol
+    I_typ: pybamm.Symbol
+    a_j_scale: pybamm.Symbol
 
-class PhaseLeadAcidParameters(BaseParameters):
+
+class PhaseLeadAcidParameters(PhaseParameters[LeadAcidParameters]):
     def __init__(self, phase: str, domain_param: ElectrodeLeadAcidParameters) -> None:
         if phase != "primary":
             raise pybamm.OptionError(f"Unknown phase '{phase}'")
-        self.phase = phase
+        super().__init__(phase, domain_param.main_param)
 
         self.domain_param = domain_param
         self.domain = domain_param.domain
-        self.main_param = domain_param.main_param
         self.geo = domain_param.geo.prim
         self.phase_name = phase
 
@@ -276,7 +388,9 @@ class PhaseLeadAcidParameters(BaseParameters):
 
         self._set_parameters()
 
-    def U(self, c_e, T):
+    def U(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Dimensional open-circuit voltage [V]"""
         inputs = {"Electrolyte molar mass [mol.kg-1]": self.main_param.m(c_e)}
         Domain = self.domain.capitalize()
@@ -284,7 +398,9 @@ class PhaseLeadAcidParameters(BaseParameters):
             f"{Domain} electrode open-circuit potential [V]", inputs
         )
 
-    def j0(self, c_e, T):
+    def j0(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Dimensional exchange-current density [A.m-2]"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         Domain = self.domain.capitalize()
@@ -292,7 +408,9 @@ class PhaseLeadAcidParameters(BaseParameters):
             f"{Domain} electrode exchange-current density [A.m-2]", inputs
         )
 
-    def j0_Ox(self, c_e, T):
+    def j0_Ox(
+        self, c_e: pybamm.Symbol | Numeric, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """Dimensional oxygen electrode exchange-current density [A.m-2]"""
         inputs = {"Electrolyte concentration [mol.m-3]": c_e, "Temperature [K]": T}
         Domain = self.domain.capitalize()
@@ -300,11 +418,19 @@ class PhaseLeadAcidParameters(BaseParameters):
             f"{Domain} electrode oxygen exchange-current density [A.m-2]", inputs
         )
 
+    domain_param: ElectrodeLeadAcidParameters
+    domain: str
+    geo: ParticleGeometricParameters
+    a: pybamm.FunctionParameter
+    epsilon_s: pybamm.Symbol
+    s_plus_S: pybamm.Symbol
+    ne_S: pybamm.Symbol
+    ne: pybamm.Symbol
+    alpha_bv: pybamm.Parameter
+    U_init: pybamm.Symbol
+
 
 class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
-    prim: PrimT
-    phase_params: dict[str, PrimT]
-
     """
     Lead-acid parameters for one domain of the cell. Creating this class creates an
     :class:`ElectrodeLeadAcidParameters` or a :class:`SeparatorLeadAcidParameters`.
@@ -351,7 +477,7 @@ class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
         self.h_cc = self.therm.h_cc
         self.h_tab = self.therm.h_tab
 
-    def C_dl(self, T):
+    def C_dl(self, T: pybamm.Symbol | Numeric) -> pybamm.Symbol:
         """Dimensional double-layer capacity [F.m-2]"""
         inputs = {"Temperature [K]": T}
         Domain = self.domain.capitalize()
@@ -359,7 +485,9 @@ class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
             f"{Domain} electrode double-layer capacity [F.m-2]", inputs
         )
 
-    def sigma(self, sto, T):
+    def sigma(
+        self, sto: pybamm.Symbol | Numeric | None, T: pybamm.Symbol | Numeric
+    ) -> pybamm.Symbol:
         """
         Dimensional electrical conductivity [S.m-1]. ``sto`` is accepted for a uniform
         call signature with the lithium-ion electrode parameters but is unused here.
@@ -370,9 +498,22 @@ class DomainLeadAcidParameters(BaseParameters, Generic[PrimT]):
             f"{Domain} electrode conductivity [S.m-1]", inputs
         )
 
+    domain: str
+    main_param: LeadAcidParameters
+    geo: ElectrodeGeometricParameters | SeparatorGeometricParameters
+    therm: DomainThermalParameters
+    L: pybamm.Symbol
+    rho_c_p: Callable[[pybamm.Symbol], pybamm.Symbol]
+    lambda_: Callable[[pybamm.Symbol], pybamm.Symbol]
+    h_cc: Callable[[pybamm.Symbol, pybamm.Symbol], pybamm.Symbol]
+    h_tab: pybamm.Parameter
+
 
 class ElectrodeLeadAcidParameters(DomainLeadAcidParameters[PhaseLeadAcidParameters]):
     """Lead-acid parameters for an electrode."""
+
+    prim: PhaseLeadAcidParameters
+    phase_params: dict[str, PhaseLeadAcidParameters]
 
     def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
         super().__init__(domain, main_param)
@@ -439,9 +580,32 @@ class ElectrodeLeadAcidParameters(DomainLeadAcidParameters[PhaseLeadAcidParamete
 
         self._set_parameters()
 
+    L_cc: pybamm.Symbol
+    rho_c_p_cc: Callable[[pybamm.Symbol], pybamm.Symbol]
+    lambda_cc: Callable[[pybamm.Symbol], pybamm.Symbol]
+    L_tab: pybamm.Symbol
+    centre_y_tab: pybamm.Symbol
+    centre_z_tab: pybamm.Symbol
+    A_tab: pybamm.Symbol
+    b_e: pybamm.Symbol
+    b_s: pybamm.Symbol
+    xi: pybamm.Symbol
+    d: pybamm.Symbol
+    eps_max: pybamm.Symbol
+    epsilon_init: pybamm.Symbol
+    epsilon_inactive: pybamm.Symbol
+    DeltaVsurf: pybamm.Symbol
+    DeltaVliq: pybamm.Symbol
+    DeltaV: pybamm.Symbol
+    Q_max: pybamm.Symbol
+    sigma_cc: pybamm.Symbol
+
 
 class SeparatorLeadAcidParameters(DomainLeadAcidParameters[NullParameters]):
     """Lead-acid parameters for the separator."""
+
+    prim: NullParameters
+    phase_params: dict[str, NullParameters]
 
     def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
         super().__init__(domain, main_param)
@@ -455,3 +619,8 @@ class SeparatorLeadAcidParameters(DomainLeadAcidParameters[NullParameters]):
         self.epsilon_inactive = pybamm.Scalar(0)
 
         self._set_parameters()
+
+    eps_max: pybamm.Symbol
+    epsilon_init: pybamm.Symbol
+    b_e: pybamm.Symbol
+    epsilon_inactive: pybamm.Symbol

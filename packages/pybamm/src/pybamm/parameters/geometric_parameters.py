@@ -8,7 +8,11 @@ from typing import Any, Literal, Self, overload
 
 import pybamm
 
-from .base_parameters import BaseParameters, ModelOptionsParameters
+from .base_parameters import (
+    BaseParameters,
+    ModelOptionsParameters,
+    PhaseParameters,
+)
 
 
 class GeometricParameters(ModelOptionsParameters):
@@ -17,7 +21,7 @@ class GeometricParameters(ModelOptionsParameters):
     """
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
-        self.options = options
+        self._set_options(options)
         self.n = ElectrodeGeometricParameters("negative", self)
         self.s = SeparatorGeometricParameters("separator", self)
         self.p = ElectrodeGeometricParameters("positive", self)
@@ -63,6 +67,24 @@ class GeometricParameters(ModelOptionsParameters):
 
         self._set_parameters()
 
+    n: ElectrodeGeometricParameters
+    s: SeparatorGeometricParameters
+    p: ElectrodeGeometricParameters
+    domain_params: dict[
+        str, ElectrodeGeometricParameters | SeparatorGeometricParameters
+    ]
+    L_x: pybamm.Symbol
+    L: pybamm.Symbol
+    L_Li: pybamm.Parameter
+    L_y: pybamm.Parameter
+    L_z: pybamm.Parameter
+    r_inner: pybamm.Parameter
+    r_outer: pybamm.Parameter
+    n_electrodes_parallel: pybamm.Parameter
+    A_cc: pybamm.Symbol
+    A_cooling: pybamm.Symbol
+    V_cell: pybamm.Symbol
+
 
 class DomainGeometricParameters(BaseParameters):
     """
@@ -98,6 +120,9 @@ class DomainGeometricParameters(BaseParameters):
     def __init__(self, domain: str, main_param: GeometricParameters) -> None:
         self.domain = domain
         self.main_param = main_param
+
+    domain: str
+    main_param: GeometricParameters
 
 
 class ElectrodeGeometricParameters(DomainGeometricParameters):
@@ -138,6 +163,20 @@ class ElectrodeGeometricParameters(DomainGeometricParameters):
 
         self._set_parameters()
 
+    prim: ParticleGeometricParameters
+    sec: ParticleGeometricParameters
+    phase_params: dict[str, ParticleGeometricParameters]
+    L_cc: pybamm.Symbol
+    L: pybamm.Symbol
+    L_tab: pybamm.Symbol
+    centre_y_tab: pybamm.Symbol
+    centre_z_tab: pybamm.Symbol
+    A_tab: pybamm.Symbol
+    b_e: pybamm.Symbol
+    b_s: pybamm.Symbol
+    tau_e: pybamm.Symbol
+    tau_s: pybamm.Symbol
+
 
 class SeparatorGeometricParameters(DomainGeometricParameters):
     """Geometric parameters for the separator."""
@@ -152,14 +191,18 @@ class SeparatorGeometricParameters(DomainGeometricParameters):
 
         self._set_parameters()
 
+    phase_params: dict[str, ParticleGeometricParameters]
+    L: pybamm.Symbol
+    b_e: pybamm.Symbol
+    tau_e: pybamm.Symbol
 
-class ParticleGeometricParameters(BaseParameters):
+
+class ParticleGeometricParameters(PhaseParameters[GeometricParameters]):
     def __init__(
         self, domain: str, phase: str, main_param: GeometricParameters
     ) -> None:
+        super().__init__(phase, main_param)
         self.domain = domain
-        self.phase = phase
-        self.main_param = main_param
         self.set_phase_name()
 
         Domain = domain.capitalize()
@@ -180,7 +223,7 @@ class ParticleGeometricParameters(BaseParameters):
         self._set_parameters()
 
     @property
-    def R_typ(self):
+    def R_typ(self) -> pybamm.FunctionParameter:
         # evaluate the typical particle radius
         # in the middle of the electrode
         main = self.main_param
@@ -198,7 +241,7 @@ class ParticleGeometricParameters(BaseParameters):
         )
 
     @property
-    def R(self):
+    def R(self) -> pybamm.FunctionParameter:
         if self.domain == "negative":
             x = pybamm.standard_spatial_vars.x_n
         elif self.domain == "positive":
@@ -212,7 +255,7 @@ class ParticleGeometricParameters(BaseParameters):
             f"{self.phase_prefactor}{Domain} particle radius [m]", inputs
         )
 
-    def f_a_dist(self, R):
+    def f_a_dist(self, R: pybamm.Symbol) -> pybamm.FunctionParameter:
         """
         Dimensional electrode area-weighted particle-size distribution
         """
@@ -231,6 +274,11 @@ class ParticleGeometricParameters(BaseParameters):
             "area-weighted particle-size distribution [m-1]",
             inputs,
         )
+
+    domain: str
+    a: pybamm.Parameter
+    R_min: pybamm.Parameter
+    R_max: pybamm.Parameter
 
 
 geometric_parameters = GeometricParameters()

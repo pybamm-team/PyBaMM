@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import textwrap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from importlib.util import find_spec
 from typing import Any, ClassVar, Self, final
 
@@ -42,7 +42,7 @@ def _entry_point_is_available(entry_point: importlib.metadata.EntryPoint) -> boo
 
 
 @final
-class EntryPoint(Mapping):
+class EntryPoint(Mapping[str, Any]):
     """
     A mapping interface for accessing PyBaMM models and parameter sets through entry points.
 
@@ -102,7 +102,7 @@ class EntryPoint(Mapping):
         return registry
 
     @staticmethod
-    def get_entries(group_name):
+    def get_entries(group_name: str) -> list[importlib.metadata.EntryPoint]:
         """Return the entry points registered to ``group_name``, sorted by name"""
         # Without sorting, the order depends on which installed package is found first
         return sorted(
@@ -110,14 +110,14 @@ class EntryPoint(Mapping):
             key=lambda entry: entry.name,
         )
 
-    def _get_class(self, key) -> Callable:
+    def _get_class(self, key: str) -> Callable[..., Any]:
         """Return the class without instantiating it"""
         return self._load_entry_point(key)
 
-    def __getitem__(self, key) -> dict:
+    def __getitem__(self, key: str) -> Any:
         return self._load_entry_point(key)()
 
-    def _load_entry_point(self, key) -> Callable:
+    def _load_entry_point(self, key: str) -> Callable[..., Any]:
         """Check that ``key`` is a registered ``parameter_sets`` or ``models` ,
         and return the entry point for the parameter set/model, loading it needed."""
         if key not in self._all_entries:
@@ -128,13 +128,15 @@ class EntryPoint(Mapping):
             entry_point = self._all_entries[key] = entry_point.load()
         return entry_point
 
-    def __contains__(self, key) -> bool:
+    def __contains__(self, key: object) -> bool:
         return key in self._all_entries
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return self._all_entries.__iter__()
 
-    def items(self):
+    # Deliberately lazy, unlike Mapping's views: entries load one at a time, and those
+    # missing an optional dependency are skipped
+    def items(self) -> Iterator[tuple[str, Any]]:  # pyrefly: ignore[bad-override]
         """Yield ``(name, value)`` pairs, skipping entries whose optional
         dependencies are not installed."""
         for key in self:
@@ -143,7 +145,7 @@ class EntryPoint(Mapping):
             except ModuleNotFoundError as error:
                 pybamm.logger.info(f"Skipping '{key}': {error}")
 
-    def values(self):
+    def values(self) -> Iterator[Any]:  # pyrefly: ignore[bad-override]
         """Yield values, skipping entries whose optional dependencies are not
         installed."""
         yield from (value for _, value in self.items())
@@ -151,11 +153,11 @@ class EntryPoint(Mapping):
     def __len__(self) -> int:
         return len(self._all_entries)
 
-    def get_docstring(self, key):
+    def get_docstring(self, key: str) -> str:
         """Return the docstring for the ``key`` parameter set or model, or ``""``"""
         return textwrap.dedent(self._load_entry_point(key).__doc__ or "")
 
-    def __getattribute__(self, name):
+    def __getattribute__(self, name: str) -> Any:
         return super().__getattribute__(name)
 
 
@@ -166,7 +168,7 @@ parameter_sets = EntryPoint(group="pybamm_parameter_sets")
 models = EntryPoint(group="pybamm_models")
 
 
-def Model(model: str, *args, **kwargs):
+def Model(model: str, *args: Any, **kwargs: Any) -> Any:
     """
     Returns the loaded model object
     Note: This feature is in its experimental phase.
