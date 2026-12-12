@@ -603,6 +603,32 @@ class TestFiniteVolume:
         assert c_s_n_surf_disc.domain == ["negative electrode"]
         assert c_s_p_surf_disc.domain == ["positive electrode"]
 
+    @pytest.mark.parametrize(
+        "operator", [pybamm.BoundaryValue, pybamm.BoundaryGradient]
+    )
+    def test_boundary_value_or_flux_unknown_side(self, operator):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(mesh)
+        child = pybamm.Variable("var", domain=["negative electrode"])
+        symbol = operator(child, "middle")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary (value|gradient) on side 'middle'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, child)
+
+    def test_boundary_value_or_flux_unknown_operator(self):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(mesh)
+        child = pybamm.Variable("var", domain=["negative electrode"])
+        symbol = pybamm.BoundaryOperator("boundary value", child, "left")
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"boundary operator 'BoundaryOperator'"
+        ):
+            fin_vol.boundary_value_or_flux(symbol, child)
+
     def test_delta_function(self):
         mesh = get_mesh_for_testing()
         spatial_methods = {"macroscale": pybamm.FiniteVolume()}

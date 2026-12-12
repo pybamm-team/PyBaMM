@@ -1451,6 +1451,11 @@ class FiniteVolume(pybamm.SpatialMethod):
                     multiplicative = pybamm.Scalar(1)
                 else:
                     raise NotImplementedError
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary value on side '{symbol.side}'; "
+                    "expected 'left' or 'right'"
+                )
 
         elif isinstance(symbol, pybamm.BoundaryGradient):
             if use_bcs and pybamm.has_bc_of_form(child, symbol.side, bcs, "Neumann"):
@@ -1534,6 +1539,17 @@ class FiniteVolume(pybamm.SpatialMethod):
                         multiplicative = pybamm.Scalar(1)
                 else:
                     raise NotImplementedError
+            else:
+                raise pybamm.DiscretisationError(
+                    f"Cannot take the boundary gradient on side '{symbol.side}'; "
+                    "expected 'left' or 'right'"
+                )
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot take the boundary value or flux of boundary operator "
+                f"'{type(symbol).__name__}'; expected BoundaryValue, "
+                "BoundaryGradient or BoundaryMeshSize"
+            )
 
         # Generate full matrix from the submatrix
         matrix = self._block_diagonal(sub_matrix, repeats)
