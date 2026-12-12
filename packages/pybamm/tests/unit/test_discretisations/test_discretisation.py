@@ -20,6 +20,32 @@ from tests import (
 from tests.shared import SpatialMethodForTesting, pickle_with_state
 
 
+def _missing_operator_setup(case):
+    if case == "upwind_downwind_finite_volume_2d":
+        mesh = get_2p1d_mesh_for_testing(include_particles=False, ypts=4, zpts=3)
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            spatial_method = pybamm.FiniteVolume2D()
+        disc = pybamm.Discretisation(mesh, {"current collector": spatial_method})
+        variable = pybamm.Variable("var", domain="current collector")
+        disc.set_variable_slices([variable])
+        return disc, pybamm.UpwindDownwind("upwind", variable)
+
+    disc = get_discretisation_for_testing()
+    variable = pybamm.Variable("var", domain=["negative electrode"])
+    disc.set_variable_slices([variable])
+    symbols = {
+        "upwind_downwind": pybamm.UpwindDownwind("upwind", variable),
+        "upwind_downwind_2d": pybamm.UpwindDownwind2D(variable, "upwind", "upwind"),
+        "node_to_edge_2d": pybamm.NodeToEdge2D(variable, "lr"),
+        "one_dimensional_integral": pybamm.OneDimensionalIntegral(
+            variable, ["negative electrode"], "lr"
+        ),
+        "boundary_mass": pybamm.BoundaryMass(variable),
+        "definite_integral_vector": pybamm.DefiniteIntegralVector(variable),
+    }
+    return disc, symbols[case]
+
+
 class TestDiscretise:
     def test_concatenate_in_order(self):
         a = pybamm.Variable("a")
@@ -95,6 +121,38 @@ class TestDiscretise:
                 pybamm.DiscretisationError, match=r"has no primary domain"
             ):
                 disc.process_symbol(symbol)
+
+    @pytest.mark.parametrize(
+        ("case", "method_name", "operator"),
+        [
+            ("upwind_downwind", "SpatialMethodForTesting", "upwind_or_downwind"),
+            (
+                "upwind_downwind_finite_volume_2d",
+                "FiniteVolume2D",
+                "upwind_or_downwind",
+            ),
+            ("upwind_downwind_2d", "SpatialMethodForTesting", "upwind_or_downwind"),
+            ("node_to_edge_2d", "SpatialMethodForTesting", "node_to_edge"),
+            (
+                "one_dimensional_integral",
+                "SpatialMethodForTesting",
+                "one_dimensional_integral",
+            ),
+            ("boundary_mass", "SpatialMethodForTesting", "boundary_mass_matrix"),
+            (
+                "definite_integral_vector",
+                "SpatialMethodForTesting",
+                "definite_integral_matrix",
+            ),
+        ],
+    )
+    def test_spatial_method_without_operator(self, case, method_name, operator):
+        disc, symbol = _missing_operator_setup(case)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=rf"{method_name} does not implement {operator}",
+        ):
+            disc.process_symbol(symbol)
 
     def test_bounds_and_y_slices_explicit_not_set(self):
         disc = pybamm.Discretisation()

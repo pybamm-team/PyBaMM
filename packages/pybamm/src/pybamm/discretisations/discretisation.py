@@ -1256,9 +1256,18 @@ class Discretisation:
         return self._child_spatial_method(symbol).mass_matrix(symbol.child, self.bcs)
 
     def _disc_boundary_mass(self, symbol, disc_children):
-        return self._child_spatial_method(symbol).boundary_mass_matrix(
-            symbol.child, self.bcs
-        )
+        spatial_method = self._child_spatial_method(symbol)
+        if not isinstance(
+            spatial_method,
+            pybamm.FiniteVolumeUnstructured
+            | pybamm.ScikitFiniteElement
+            | pybamm.ScikitFiniteElement3D,
+        ):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"boundary_mass_matrix, which {symbol.name!r} needs"
+            )
+        return spatial_method.boundary_mass_matrix(symbol.child, self.bcs)
 
     def _disc_indefinite_integral(self, symbol, disc_children):
         return self._child_spatial_method(symbol).indefinite_integral(
@@ -1283,12 +1292,29 @@ class Discretisation:
         return out.with_domains(symbol)
 
     def _disc_definite_integral_vector(self, symbol, disc_children):
-        return self._child_spatial_method(symbol).definite_integral_matrix(
+        spatial_method = self._child_spatial_method(symbol)
+        if not isinstance(
+            spatial_method,
+            pybamm.FiniteVolume
+            | pybamm.FiniteVolumeUnstructured
+            | pybamm.ScikitFiniteElement
+            | pybamm.ScikitFiniteElement3D,
+        ):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"definite_integral_matrix, which {symbol.name!r} needs"
+            )
+        return spatial_method.definite_integral_matrix(
             symbol.child, vector_type=symbol.vector_type
         )
 
     def _disc_one_dimensional_integral(self, symbol, disc_children):
         spatial_method = self.spatial_methods[symbol.integration_domain[0]]
+        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"one_dimensional_integral, which {symbol.name!r} needs"
+            )
         return spatial_method.one_dimensional_integral(
             symbol,
             symbol.child,
@@ -1337,7 +1363,13 @@ class Discretisation:
         )
 
     def _disc_upwind_downwind_2d(self, symbol, disc_children):
-        return self._require_spatial_method(symbol).upwind_or_downwind(
+        spatial_method = self._require_spatial_method(symbol)
+        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"upwind_or_downwind for two dimensions, which {symbol.name!r} needs"
+            )
+        return spatial_method.upwind_or_downwind(
             symbol.child,
             disc_children[0],
             self.bcs,
@@ -1346,13 +1378,25 @@ class Discretisation:
         )
 
     def _disc_node_to_edge_2d(self, symbol, disc_children):
-        return self._require_spatial_method(symbol).node_to_edge(
+        spatial_method = self._require_spatial_method(symbol)
+        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"node_to_edge, which {symbol.name!r} needs"
+            )
+        return spatial_method.node_to_edge(
             disc_children[0], method="arithmetic", direction=symbol.direction
         )
 
     def _disc_upwind_downwind(self, symbol, disc_children):
         direction = symbol.name  # upwind or downwind
-        return self._require_spatial_method(symbol).upwind_or_downwind(
+        spatial_method = self._require_spatial_method(symbol)
+        if not isinstance(spatial_method, pybamm.FiniteVolume):
+            raise pybamm.DiscretisationError(
+                f"{type(spatial_method).__name__} does not implement "
+                f"upwind_or_downwind, which {symbol.name!r} needs"
+            )
+        return spatial_method.upwind_or_downwind(
             symbol.child, disc_children[0], self.bcs, direction
         )
 
