@@ -540,7 +540,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         flux plus the non-orthogonal cross term, which is built from the
         BC-aware Green-Gauss gradient so it stays fully implicit."""
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
@@ -1461,7 +1461,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         from BC-carrying gradients are rejected (see the raise below).
         """
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)

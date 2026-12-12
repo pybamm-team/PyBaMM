@@ -120,6 +120,25 @@ class TestSubmeshKind:
         ):
             method.spatial_variable(symbol)
 
+    def test_laplacian_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.Variable("var", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            method.laplacian(symbol, pybamm.Vector(np.zeros(mesh.npts)), {})
+
+    def test_divergence_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.Variable("var", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            flux = [pybamm.Vector(np.zeros(mesh.npts))]
+            method.divergence(symbol, flux, {})
+
     def test_internal_neumann_condition_mixed_mesh_kinds(self):
         structured = pybamm.SubMesh1D(np.array([0.0, 0.5]), "cartesian")
         unstructured = _make_2d_mesh(2, 2, x_range=(0.5, 1.0))
