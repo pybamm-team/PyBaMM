@@ -898,6 +898,8 @@ class Integral(SpatialOperator):
         given_domains, given_name = domains, name
         if not isinstance(integration_variable, list):
             integration_variable = [integration_variable]
+        if not integration_variable:
+            raise TypeError("integration_variable must not be empty")
 
         name = "integral"
         for var in integration_variable:
