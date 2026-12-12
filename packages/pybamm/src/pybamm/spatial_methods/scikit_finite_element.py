@@ -398,6 +398,11 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
         elif region == "positive tab":
             # assemble over positive tab facets
             integration_vector = skfem.asm(integral_form, mesh.positive_tab_basis)
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot take a boundary integral over region '{region}'; "
+                "expected 'entire', 'negative tab' or 'positive tab'"
+            )
 
         return pybamm.Matrix(integration_vector[np.newaxis, :])
 
