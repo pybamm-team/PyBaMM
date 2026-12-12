@@ -1093,3 +1093,19 @@ class TestBinaryOperators:
         bin = pybamm.BinaryOperator("binary test", a, b)
         with pytest.raises(NotImplementedError):
             bin._t_discon(None, None, None, None)
+
+    def test_backend_hooks_raise_by_default(self):
+        left, right = pybamm.Scalar(1), pybamm.Scalar(2)
+        operator = pybamm.BinaryOperator("test", left, right)
+        with pytest.raises(NotImplementedError, match=r"implement _binary_new_copy"):
+            operator._binary_new_copy(left, right)
+        with pytest.raises(NotImplementedError, match=r"implement _casadi_evaluate"):
+            operator._casadi_evaluate(casadi.MX.sym("a"), casadi.MX.sym("b"))
+        with pytest.raises(NotImplementedError, match=r"implement _sympy_operator"):
+            operator._sympy_operator(sympy.Symbol("a"), sympy.Symbol("b"))
+
+    def test_tensor_product_has_no_casadi_form(self):
+        # CasADi has no outer product; this returned a NumPy array of CasADi symbols
+        product = pybamm.TensorProduct(pybamm.Scalar(1), pybamm.Scalar(2))
+        with pytest.raises(NotImplementedError, match=r"TensorProduct.*CasADi"):
+            product.to_casadi()

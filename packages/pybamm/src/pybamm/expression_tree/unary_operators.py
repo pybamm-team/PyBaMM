@@ -107,9 +107,12 @@ class UnaryOperator(pybamm.Symbol):
         )
 
     def _casadi_evaluate(self, child):
-        """CasADi analog of :meth:`_unary_evaluate`. Override in subclasses where the
-        CasADi function differs from the numpy one."""
-        return self._unary_evaluate(child)
+        """CasADi analog of :meth:`_unary_evaluate`. Override in subclasses that can
+        be converted to CasADi."""
+        raise NotImplementedError(
+            f"{self.__class__} does not implement _casadi_evaluate for the CasADi "
+            "backend."
+        )
 
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
@@ -160,8 +163,11 @@ class UnaryOperator(pybamm.Symbol):
         return self.child.is_constant()
 
     def _sympy_operator(self, child):
-        """Apply appropriate SymPy operators."""
-        return self._unary_evaluate(child)
+        """Apply the SymPy operator. Override in subclasses that have one."""
+        raise NotImplementedError(
+            f"{self.__class__} does not implement _sympy_operator for the SymPy "
+            "backend."
+        )
 
     def to_equation(self):
         """Convert the node and its subtree into a SymPy equation."""

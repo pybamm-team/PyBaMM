@@ -278,12 +278,11 @@ class BinaryOperator(pybamm.Symbol):
         Performs the overloaded binary operation on the two symbols `left` and `right`,
         to create a binary class instance after performing appropriate simplifying
         checks.
-
-        Default behaviour for _binary_new_copy copies the behaviour of `_binary_evaluate`,
-        but since `left` and `right` are symbols this creates a new symbol instead of
-        returning a value.
         """
-        return self._binary_evaluate(left, right)
+        raise NotImplementedError(
+            f"{self.__class__} does not implement _binary_new_copy for the symbol "
+            "backend."
+        )
 
     def evaluate(
         self,
@@ -314,9 +313,12 @@ class BinaryOperator(pybamm.Symbol):
         )
 
     def _casadi_evaluate(self, left, right):
-        """CasADi analog of :meth:`_binary_evaluate`. Override in subclasses where the
-        CasADi function differs from the numpy one."""
-        return self._binary_evaluate(left, right)
+        """CasADi analog of :meth:`_binary_evaluate`. Override in subclasses that can
+        be converted to CasADi."""
+        raise NotImplementedError(
+            f"{self.__class__} does not implement _casadi_evaluate for the CasADi "
+            "backend."
+        )
 
     def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
         """See :meth:`pybamm.Symbol._to_casadi()`."""
@@ -358,8 +360,11 @@ class BinaryOperator(pybamm.Symbol):
         return self._cached_is_constant
 
     def _sympy_operator(self, left, right):
-        """Apply appropriate SymPy operators."""
-        return self._binary_evaluate(left, right)
+        """Apply the SymPy operator. Override in subclasses that have one."""
+        raise NotImplementedError(
+            f"{self.__class__} does not implement _sympy_operator for the SymPy "
+            "backend."
+        )
 
     def to_equation(self):
         """Convert the node and its subtree into a SymPy equation."""

@@ -1,6 +1,7 @@
 #
 # Tests for the Unary Operator classes
 #
+import casadi
 import numpy as np
 import pytest
 import scipy.sparse
@@ -948,3 +949,10 @@ class TestUnaryOperators:
         assert expr.to_json() == expr_json
 
         assert pybamm.ExplicitTimeIntegral._from_json(expr_json) == expr
+
+    def test_backend_hooks_raise_by_default(self):
+        operator = pybamm.UnaryOperator("test", pybamm.Scalar(1))
+        with pytest.raises(NotImplementedError, match=r"implement _casadi_evaluate"):
+            operator._casadi_evaluate(casadi.MX.sym("a"))
+        with pytest.raises(NotImplementedError, match=r"implement _sympy_operator"):
+            operator._sympy_operator(sympy.Symbol("a"))
