@@ -448,7 +448,7 @@ class VTKQuickPlot:
             panel_nodes = _mesh_vertices(panel_mesh)
             dim = panel_nodes.shape[1]
             # column k of the vertex array is drawn on VTK axis k
-            axis_names = getattr(panel_mesh, "axis_names", None) or (
+            axis_names = getattr(panel_mesh, "resolved_axis_names", None) or (
                 ("x", "z") if dim == 2 else ("x", "y", "z")
             )
             axis_columns = {axis: k for k, axis in enumerate(axis_names)}

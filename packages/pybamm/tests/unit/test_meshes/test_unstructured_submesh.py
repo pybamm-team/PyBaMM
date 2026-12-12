@@ -209,9 +209,14 @@ class TestUnstructuredSubMesh:
 
     def test_axis_names(self):
         nodes, elements = _unit_square_two_triangles()
-        assert UnstructuredSubMesh(nodes, elements).axis_names == ["x", "z"]
-        box = _hex_grid(*[np.linspace(0, 1, 2)] * 3)
-        assert UnstructuredSubMesh(*box).axis_names == ["x", "y", "z"]
+        unknown = UnstructuredSubMesh(nodes, elements)
+        assert unknown.axis_names is None
+        assert unknown.resolved_axis_names == ["x", "z"]
+        box = UnstructuredSubMesh(*_hex_grid(*[np.linspace(0, 1, 2)] * 3))
+        assert box.axis_names is None
+        assert box.resolved_axis_names == ["x", "y", "z"]
+        y_z = UnstructuredSubMesh(nodes, elements, axis_names=("y", "z"))
+        assert y_z.axis_names == y_z.resolved_axis_names == ["y", "z"]
         with pytest.raises(pybamm.GeometryError, match="axis_names"):
             UnstructuredSubMesh(nodes, elements, axis_names=["x", "y", "z"])
 
@@ -824,6 +829,20 @@ class TestFileGenerators:
         # File meshes get no guessed tags: boundary names must come from the
         # mesh file (boundary_mapping) or be set explicitly
         assert sub.boundary_faces == {}
+
+    def test_user_supplied_records_axis_names(self, tmp_path):
+        pytest.importorskip("meshio")
+        path = tmp_path / "square.vtu"
+        self._write_two_triangle_vtu(path)
+        gen = UserSuppliedUnstructuredMesh(str(path))
+
+        x_n = pybamm.SpatialVariable("x_n", ["negative electrode"], direction="lr")
+        z = pybamm.SpatialVariable("z", ["current collector"], direction="tb")
+        lims = {x_n: {"min": 0.0, "max": 1.0}, z: {"min": 0.0, "max": 1.0}}
+        assert gen(lims, {}).axis_names == ["x", "z"]
+
+        # one variable for a 2D mesh says nothing about the second column
+        assert gen({"x_n": {"min": 0.0, "max": 1.0}}, {}).axis_names is None
 
     def test_user_supplied_subdomain_filtering(self, tmp_path):
         """subdomain_mapping selects only the cells with the matching tag."""
@@ -1593,10 +1612,20 @@ class TestMeshIntegration:
 
     def test_combine_different_axis_names_raises(self):
         nodes, elements = _unit_square_two_triangles()
-        x_z = UnstructuredSubMesh(nodes, elements)
+        x_z = UnstructuredSubMesh(nodes, elements, axis_names=["x", "z"])
         y_z = UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
         with pytest.raises(pybamm.GeometryError, match="different axis names"):
             UnstructuredSubMesh.combine([x_z, y_z])
+
+    def test_combine_unknown_axis_names_take_the_known_ones(self):
+        nodes, elements = _unit_square_two_triangles()
+        unknown = UnstructuredSubMesh(nodes, elements)
+        neighbour = nodes + np.array([1.0, 0.0])
+        y_z = UnstructuredSubMesh(neighbour, elements, axis_names=["y", "z"])
+        assert UnstructuredSubMesh.combine([unknown, y_z]).axis_names == ["y", "z"]
+        unknown_neighbour = UnstructuredSubMesh(neighbour, elements)
+        combined = UnstructuredSubMesh.combine([unknown, unknown_neighbour])
+        assert combined.axis_names is None
 
     def test_combine_disconnected_domains_raises(self):
         """A non-conforming interface must raise, not solve silently to garbage."""
@@ -1923,6 +1952,16 @@ class TestUnstructuredSubMeshSerialisation:
             *_unit_square_two_triangles(), axis_names=["y", "z"]
         )
         assert self._round_trip(submesh).axis_names == ["y", "z"]
+
+    def test_round_trip_keeps_unknown_axis_names(self):
+        submesh = UnstructuredSubMesh(*_unit_square_two_triangles())
+        snippet = submesh.to_json()
+        assert snippet["axis_names"] is None
+        assert self._round_trip(submesh).axis_names is None
+
+        # files saved before axis_names existed load with them unknown
+        del snippet["axis_names"]
+        assert UnstructuredSubMesh._from_json(snippet).axis_names is None
 
     def test_round_trip_triangles(self):
         submesh = UnstructuredSubMesh(*_unit_square_two_triangles())

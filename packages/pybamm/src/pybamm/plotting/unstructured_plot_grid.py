@@ -40,7 +40,7 @@ def plot_grid(
     vertices = variable.mesh.vertices
     return {
         name: np.linspace(vertices[:, k].min(), vertices[:, k].max(), n_points)
-        for k, name in enumerate(variable.mesh.axis_names)
+        for k, name in enumerate(variable.mesh.resolved_axis_names)
     }
 
 

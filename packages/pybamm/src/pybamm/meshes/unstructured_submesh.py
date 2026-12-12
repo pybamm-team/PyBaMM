@@ -76,7 +76,12 @@ class UnstructuredSubMesh(SubMesh):
         :meth:`detect_box_boundaries` for a hand-built axis-aligned box.
     axis_names : list of str or None, optional
         Spatial-variable name of each coordinate column, e.g. ``["y", "z"]``.
-        If ``None``, columns are ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D.
+        Generators take the leading token of each spatial variable's name
+        (``x_n`` -> ``"x"``) and ignore its ``direction``. Names are compared
+        verbatim, so neighbouring meshes pair only if their names match.
+        ``None`` means the mesh's plane is unknown: it is then read as
+        ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D (see
+        :attr:`resolved_axis_names`), and may pair with a mesh in any plane.
     """
 
     def __init__(
@@ -112,20 +117,28 @@ class UnstructuredSubMesh(SubMesh):
         self._compute_face_geometry()
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
-        if axis_names is None:
-            axis_names = ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
-        if len(axis_names) != self.dimension:
-            raise pybamm.GeometryError(
-                f"axis_names {axis_names} do not match the mesh dimension "
-                f"{self.dimension}"
-            )
-        self.axis_names = list(axis_names)
+        if axis_names is not None:
+            if len(axis_names) != self.dimension:
+                raise pybamm.GeometryError(
+                    f"axis_names {axis_names} do not match the mesh dimension "
+                    f"{self.dimension}"
+                )
+            axis_names = list(axis_names)
+        self.axis_names = axis_names
 
         self.npts = len(self.elements)
         self.npts_lr = self.npts
         self.npts_tb = 1
         self.internal_boundaries = []
         self.interface_data = {}
+
+    @property
+    def resolved_axis_names(self):
+        """:attr:`axis_names`, or ``["x", "z"]`` (2D) / ``["x", "y", "z"]``
+        (3D) when they are unknown."""
+        if self.axis_names is not None:
+            return self.axis_names
+        return ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
 
     def to_json(self):
         """
@@ -511,7 +524,10 @@ class UnstructuredSubMesh(SubMesh):
                 f"types: {sorted(t.value for t in element_types)}. All domains "
                 f"must use the same element type."
             )
-        axis_names = {tuple(sm.axis_names) for sm in submeshes}
+        axis_names = {
+            tuple(sm.axis_names) for sm in submeshes if sm.axis_names is not None
+        }
+        # welding by coincident coordinates would join different places
         if len(axis_names) > 1:
             raise pybamm.GeometryError(
                 "Cannot combine unstructured submeshes with different axis "
@@ -542,7 +558,7 @@ class UnstructuredSubMesh(SubMesh):
             combined_nodes,
             combined_elements,
             coord_sys=submeshes[0].coord_sys,
-            axis_names=submeshes[0].axis_names,
+            axis_names=list(axis_names.pop()) if axis_names else None,
         )
 
         # The combined mesh starts with no tags: every tag is propagated from
@@ -953,7 +969,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
             nodes,
             elements,
             coord_sys=self.coord_sys,
-            axis_names=[var.name.split("_")[0] for var in spatial_vars],
+            axis_names=_axis_names(spatial_vars),
         )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
@@ -983,7 +999,12 @@ class UnstructuredMeshGenerator(MeshGenerator):
             nodes, elements = _hex_to_tet(x_edges, y_edges, z_edges)
         else:
             raise pybamm.GeometryError(f"Unsupported 3D element_type: {etype!r}")
-        submesh = UnstructuredSubMesh(nodes, elements, coord_sys=self.coord_sys)
+        submesh = UnstructuredSubMesh(
+            nodes,
+            elements,
+            coord_sys=self.coord_sys,
+            axis_names=_axis_names(spatial_vars),
+        )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
         return submesh
@@ -1101,8 +1122,15 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         if compact_nodes.shape[1] == 3 and np.allclose(compact_nodes[:, 2], 0):
             compact_nodes = compact_nodes[:, :2]
 
+        spatial_vars, _ = UnstructuredMeshGenerator._parse_lims(lims)
         submesh = UnstructuredSubMesh(
-            compact_nodes, compact_elements, coord_sys=self.coord_sys
+            compact_nodes,
+            compact_elements,
+            coord_sys=self.coord_sys,
+            # lims that don't name every column leave the plane unknown
+            axis_names=_axis_names(spatial_vars)
+            if len(spatial_vars) == compact_nodes.shape[1]
+            else None,
         )
 
         if self.boundary_mapping:
@@ -1504,6 +1532,25 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
         }
 
     return result
+
+
+def _axis_names(spatial_vars):
+    """Axis name of each spatial variable: its leading name token (e.g.
+    ``x_n`` -> ``"x"``)."""
+    return [var.name.split("_")[0] for var in spatial_vars]
+
+
+def _share_coordinate_frame(a_mesh, b_mesh):
+    """Whether two submeshes' vertex columns can describe the same space.
+
+    Meshes of different dimension never can; meshes whose known axis names
+    differ (e.g. an x-z and a y-z plane) cannot either.
+    """
+    if a_mesh.dimension != b_mesh.dimension:
+        return False
+    a_axes = a_mesh.axis_names
+    b_axes = b_mesh.axis_names
+    return a_axes is None or b_axes is None or a_axes == b_axes
 
 
 # ======================================================================
