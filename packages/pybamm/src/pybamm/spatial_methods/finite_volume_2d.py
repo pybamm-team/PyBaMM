@@ -1,8 +1,11 @@
 #
 # Finite Volume discretisation class
 #
+from __future__ import annotations
+
 import warnings
-from typing import Literal
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numpy as np
 from scipy.sparse import (
@@ -17,6 +20,16 @@ from scipy.sparse import (
 )
 
 import pybamm
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    IntegrationDimension,
+    SubMeshName,
+    SymbolDomains,
+)
+
+if TYPE_CHECKING:
+    from pybamm.type_definitions import SparseMatrix
 
 
 class FiniteVolume2D(pybamm.SpatialMethod):
@@ -38,7 +51,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         Default is "linear" for the value and quadratic for the gradient.
     """
 
-    def __init__(self, options=None):
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
         warnings.warn(
             "FiniteVolume2D is deprecated and will be removed in a future release. "
             "Use pybamm.FiniteVolumeUnstructured instead; see "
@@ -49,7 +62,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         super().__init__(options)
 
     @classmethod
-    def _without_warning(cls, options=None):
+    def _without_warning(cls, options: dict[str, Any] | None = None) -> Self:
         """Construct an instance without emitting the deprecation warning."""
         # A subclass's own constructor must run, so it warns like any other use
         if cls is not FiniteVolume2D:
@@ -59,7 +72,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         return instance
 
     @staticmethod
-    def _edge_direction(symbol):
+    def _edge_direction(symbol: pybamm.Symbol) -> Literal["lr", "tb"]:
         """lr/tb direction for edge-averaging binary-op children."""
         directions = FiniteVolume2D._edge_directions(symbol)
         if len(directions) != 1:
@@ -69,7 +82,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         return directions.pop()
 
     @staticmethod
-    def _edge_directions(symbol):
+    def _edge_directions(symbol: pybamm.Symbol) -> set[Literal["lr", "tb"]]:
         """Directions of the edge-valued leaves (Component, Magnitude, NodeToEdge2D)."""
         if not symbol.evaluates_on_edges("primary"):
             return set()
@@ -85,7 +98,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             *(FiniteVolume2D._edge_directions(child) for child in symbol.children)
         )
 
-    def build(self, mesh):
+    def build(self, mesh: pybamm.Mesh) -> None:
         super().build(mesh)
 
         # add npts_for_broadcast to mesh domains for this particular discretisation
@@ -110,7 +123,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         "this direction."
                     )
 
-    def spatial_variable(self, symbol):
+    def spatial_variable(self, symbol: pybamm.SpatialVariable) -> pybamm.Symbol:
         """
         Creates a discretised spatial variable compatible with
         the FiniteVolume method.
@@ -155,11 +168,17 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             raise ValueError(f"Direction {symbol_direction} not supported")
         return pybamm.Vector(entries, domains=symbol.domains)
 
-    def _gradient(self, symbol, discretised_symbol, boundary_conditions, direction):
+    def _gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+        direction: Literal["lr", "tb"],
+    ) -> pybamm.Symbol:
         """
         Gradient with a specific direction (lr or tb)
         """
-        domain = symbol.domain
+        domain: Sequence[SubMeshName] = symbol.domain
 
         # Add Dirichlet boundary conditions, if defined
         if direction == "lr":
@@ -197,7 +216,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return grad
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Matrix-vector multiplication to implement the gradient operator.
         See :meth:`pybamm.SpatialMethod.gradient`
@@ -210,7 +234,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         grad = pybamm.VectorField(grad_lr, grad_tb)
         return grad
 
-    def gradient_matrix(self, domain, domains, direction):
+    def gradient_matrix(
+        self,
+        domain: Sequence[SubMeshName],
+        domains: SymbolDomains,
+        direction: Literal["lr", "tb"],
+    ) -> pybamm.Matrix:
         """
         Gradient matrix for finite volumes in the appropriate domain.
         Equivalent to grad(y) = (y[1:] - y[:-1])/dx
@@ -249,7 +278,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         matrix = self._block_diagonal(sub_matrix, second_dim_repeats)
         return pybamm.Matrix(matrix)
 
-    def divergence(self, symbol, discretised_symbol, boundary_conditions):
+    def divergence(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Matrix-vector multiplication to implement the divergence operator.
         See :meth:`pybamm.SpatialMethod.divergence`
 
@@ -281,7 +315,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 "rank-2 TensorField"
             )
 
-    def _divergence_of_vector(self, symbol, discretised_symbol):
+    def _divergence_of_vector(
+        self, symbol: pybamm.Symbol, discretised_symbol: pybamm.VectorField
+    ) -> pybamm.Symbol:
         """Divergence of a vector field (edge-evaluated), returning a scalar."""
         divergence_matrix_lr = self.divergence_matrix(symbol.domains, "lr")
         divergence_matrix_tb = self.divergence_matrix(symbol.domains, "tb")
@@ -294,7 +330,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return div_lr + div_tb
 
-    def _divergence_of_tensor_row(self, symbol, component_lr, component_tb):
+    def _divergence_of_tensor_row(
+        self,
+        symbol: pybamm.Symbol,
+        component_lr: pybamm.Symbol,
+        component_tb: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Divergence of a tensor row (node-evaluated components), returning a scalar.
 
         Computes d(component_lr)/dx + d(component_tb)/dy.
@@ -317,7 +358,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return div_lr + div_tb
 
-    def divergence_matrix(self, domains, direction):
+    def divergence_matrix(
+        self, domains: SymbolDomains, direction: Literal["lr", "tb"]
+    ) -> pybamm.Matrix:
         """
         Divergence with a specific direction (lr or tb)
         """
@@ -337,8 +380,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         return pybamm.Matrix(sub_matrix)
 
     def integral(
-        self, child, discretised_child, integration_dimension, integration_variable
-    ):
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.SpatialVariable],
+    ) -> pybamm.Symbol:
         """matrix-vector product to implement the integral operator."""
         integration_matrix = self.definite_integral_matrix(
             child,
@@ -366,7 +413,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         )
         return pybamm.Matrix(integration_matrix) @ discretised_child
 
-    def laplacian(self, symbol, discretised_symbol, boundary_conditions):
+    def laplacian(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Laplacian operator, implemented as div(grad(.))
         See :meth:`pybamm.SpatialMethod.laplacian`
@@ -406,11 +458,11 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
     def definite_integral_matrix(
         self,
-        child,
-        vector_type="row",
-        integration_dimension="primary",
-        integration_variable=None,
-    ):
+        child: pybamm.Symbol,
+        vector_type: str = "row",
+        integration_dimension: IntegrationDimension = "primary",
+        integration_variable: list[pybamm.SpatialVariable] | None = None,
+    ) -> SparseMatrix:
         if integration_variable is None:
             raise ValueError("Integration variable must be provided for 2D integration")
 
@@ -463,14 +515,19 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return sub_matrix
 
-    def one_dimensional_integral_matrix(self, child, direction, domains=None):
+    def one_dimensional_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        direction: Literal["lr", "tb"],
+        domains: list[str] | None = None,
+    ) -> SparseMatrix:
         """
         One-dimensional integral matrix for finite volumes in the appropriate domain.
         Equivalent to int(y) = sum(y[i] * dx[i])
         """
         domain = domains or child.domain
         submesh = self._submesh(domain, pybamm.SubMesh2D)
-        domains = child.domains
+        child_domains = child.domains
 
         # Create vector of ones for primary domain submesh
         if direction == "lr":
@@ -479,15 +536,20 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             d_edges = submesh.d_edges_lr
 
         # repeat matrix for each node in secondary dimensions
-        second_dim_repeats = self._get_auxiliary_domain_repeats(domains)
+        second_dim_repeats = self._get_auxiliary_domain_repeats(child_domains)
         # generate full matrix from the submatrix
         matrix = self._block_diagonal(d_edges, second_dim_repeats)
 
         return matrix
 
     def one_dimensional_integral(
-        self, symbol, child, discretised_child, integration_domain, direction
-    ):
+        self,
+        symbol: pybamm.Symbol,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_domain: list[str],
+        direction: Literal["lr", "tb"],
+    ) -> pybamm.Symbol:
         """
         Edge integral operator, implemented as int(grad(.))
         See :meth:`pybamm.SpatialMethod.edge_integral`
@@ -509,7 +571,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         integral_matrix = self._block_diagonal(integral_matrix, second_dim_repeats)
         return pybamm.Matrix(integral_matrix) @ discretised_child
 
-    def boundary_integral(self, child, discretised_child, region):
+    def boundary_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        region: str | None,
+    ) -> pybamm.Symbol:
         """
         Boundary integral operator, implemented as int(grad(.))
         See :meth:`pybamm.SpatialMethod.boundary_integral`
@@ -533,21 +600,36 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         integral_matrix = self._block_diagonal(integral_matrix, second_dim_repeats)
         return pybamm.Matrix(integral_matrix) @ boundary_value
 
-    def indefinite_integral(self, child, discretised_child, direction):
+    def indefinite_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        direction: Literal["forward", "backward"],
+    ) -> pybamm.Symbol:
         raise NotImplementedError
 
-    def indefinite_integral_matrix_edges(self, domains, direction):
+    def indefinite_integral_matrix_edges(
+        self, domains: SymbolDomains, direction: Literal["forward", "backward"]
+    ) -> pybamm.Symbol:
         raise NotImplementedError
 
-    def indefinite_integral_matrix_nodes(self, domains, direction):
+    def indefinite_integral_matrix_nodes(
+        self, domains: SymbolDomains, direction: Literal["forward", "backward"]
+    ) -> pybamm.Symbol:
         raise NotImplementedError
 
-    def delta_function(self, symbol, discretised_symbol):
+    def delta_function(
+        self, symbol: pybamm.DeltaFunction, discretised_symbol: pybamm.Symbol
+    ) -> pybamm.Symbol:
         raise NotImplementedError
 
     def internal_neumann_condition(
-        self, left_symbol_disc, right_symbol_disc, left_mesh, right_mesh
-    ):
+        self,
+        left_symbol_disc: pybamm.Symbol,
+        right_symbol_disc: pybamm.Symbol,
+        left_mesh: pybamm.SubMesh,
+        right_mesh: pybamm.SubMesh,
+    ) -> pybamm.Symbol:
         """
         A method to find the internal Neumann conditions between two symbols
         on adjacent subdomains.
@@ -625,8 +707,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         return dy_r - dy_l
 
     def add_ghost_nodes(
-        self, symbol, discretised_symbol, bcs, *, use_boundary_value=False
-    ):
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        bcs: BoundaryConditionsOf,
+        *,
+        use_boundary_value: bool = False,
+    ) -> tuple[pybamm.Symbol, Sequence[SubMeshName]]:
         """
         Add ghost nodes to a symbol.
 
@@ -661,7 +748,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             discretised_symbol, with appropriate ghost nodes concatenated at each end.
 
         """
-        domain = symbol.domain
+        domain: Sequence[SubMeshName] = symbol.domain
         submesh = self._submesh(domain, pybamm.SubMesh2D)
 
         # Prepare sizes and empty bcs_vector
@@ -680,32 +767,33 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             raise ValueError(f"No boundary conditions have been provided for {symbol}")
 
         # Allow to only pass one boundary condition (for upwind/downwind)
-        lbc_value, lbc_type = bcs.get("left", (None, None))
-        rbc_value, rbc_type = bcs.get("right", (None, None))
-        tbc_value, tbc_type = bcs.get("top", (None, None))
-        bbc_value, bbc_type = bcs.get("bottom", (None, None))
+        lbc = bcs.get("left", (None, None))
+        rbc = bcs.get("right", (None, None))
+        tbc = bcs.get("top", (None, None))
+        bbc = bcs.get("bottom", (None, None))
 
         # Add ghost node(s) to domain where necessary and count number of
         # Dirichlet boundary conditions
         # [left, top, n, bottom, right]
         n_bcs = 0
 
-        if tbc_type == "Dirichlet" and bbc_type != "Dirichlet":
-            domain = [(d + "_top ghost cell", d) for d in domain]
+        if tbc[1] == "Dirichlet" and bbc[1] != "Dirichlet":
+            domain = [(d + "_top ghost cell", d) for d in symbol.domain]
             n_bcs += 1
-        elif tbc_type != "Dirichlet" and bbc_type == "Dirichlet":
-            domain = [(d, d + "_bottom ghost cell") for d in domain]
+        elif tbc[1] != "Dirichlet" and bbc[1] == "Dirichlet":
+            domain = [(d, d + "_bottom ghost cell") for d in symbol.domain]
             n_bcs += 1
-        elif tbc_type == "Dirichlet" and bbc_type == "Dirichlet":
+        elif tbc[1] == "Dirichlet" and bbc[1] == "Dirichlet":
             domain = [
-                (d + "_top ghost cell", d, d + "_bottom ghost cell") for d in domain
+                (d + "_top ghost cell", d, d + "_bottom ghost cell")
+                for d in symbol.domain
             ]
             n_bcs += 2
 
-        if lbc_type == "Dirichlet":
+        if lbc[1] == "Dirichlet":
             domain = [domain[0] + "_left ghost cell", *domain]
             n_bcs += 1
-        if rbc_type == "Dirichlet":
+        if rbc[1] == "Dirichlet":
             domain = [*domain, domain[-1] + "_right ghost cell"]
             n_bcs += 1
 
@@ -716,7 +804,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             bc_factor, node_coefficient = 2, -1.0
 
         # Calculate values for ghost nodes for any Dirichlet boundary conditions
-        if lbc_type == "Dirichlet":
+        if lbc[1] == "Dirichlet":
             # Create matrix to extract the leftmost column of values
             lbc_sub_matrix = coo_matrix(([1.0], ([0], [0])), shape=(n_lr + n_bcs, 1))
             lbc_matrix = self._block_diagonal(lbc_sub_matrix, second_dim_repeats)
@@ -726,13 +814,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 ]
                 * n_tb
             )
-            if lbc_value.evaluates_to_number():
+            if lbc[0].evaluates_to_number():
                 left_ghost_constant = (
-                    bc_factor * lbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+                    bc_factor * lbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 )
                 lbc_vector = pybamm.Matrix(lbc_matrix) @ left_ghost_constant
             else:
-                left_ghost_constant = bc_factor * lbc_value
+                left_ghost_constant = bc_factor * lbc[0]
                 row_indices = np.arange(0, (n_lr + n_bcs) * n_tb, n_lr + n_bcs)
                 col_indices = np.arange(0, n_tb)
                 new_lbc_sub_matrix = coo_matrix(
@@ -747,7 +835,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         else:
             # Use consistent shape based on whether we have lr or tb Dirichlet BCs
-            if lbc_type == "Dirichlet" or rbc_type == "Dirichlet":
+            if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
                 lbc_vector = pybamm.Vector(
                     np.zeros((n_lr + n_bcs) * second_dim_repeats * n_tb)
                 )
@@ -757,7 +845,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 )
 
         # Calculate values for ghost nodes for any Dirichlet boundary conditions
-        if rbc_type == "Dirichlet":
+        if rbc[1] == "Dirichlet":
             # Create matrix to extract the leftmost column of values
             rbc_sub_matrix = coo_matrix(
                 ([1.0], ([n_lr + n_bcs - 1], [0])), shape=(n_lr + n_bcs, 1)
@@ -769,13 +857,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 ]
                 * n_tb
             )
-            if rbc_value.evaluates_to_number():
+            if rbc[0].evaluates_to_number():
                 right_ghost_constant = (
-                    bc_factor * rbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+                    bc_factor * rbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 )
                 rbc_vector = pybamm.Matrix(rbc_matrix) @ right_ghost_constant
             else:
-                right_ghost_constant = bc_factor * rbc_value
+                right_ghost_constant = bc_factor * rbc[0]
                 row_indices = np.arange(
                     n_lr + n_bcs - 1, (n_lr + n_bcs) * n_tb, n_lr + n_bcs
                 )
@@ -792,7 +880,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         else:
             # Use consistent shape based on whether we have lr or tb Dirichlet BCs
-            if lbc_type == "Dirichlet" or rbc_type == "Dirichlet":
+            if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
                 rbc_vector = pybamm.Vector(
                     np.zeros((n_lr + n_bcs) * second_dim_repeats * n_tb)
                 )
@@ -802,7 +890,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 )
 
         # Calculate values for ghost nodes for any Dirichlet boundary conditions
-        if bbc_type == "Dirichlet":
+        if bbc[1] == "Dirichlet":
             # Create matrix to extract the leftmost column of values
             row_indices = np.arange(0, n_lr)
             col_indices = np.zeros(len(row_indices))
@@ -812,13 +900,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
             bbc_matrix = self._block_diagonal(bbc_sub_matrix, second_dim_repeats)
 
-            if bbc_value.evaluates_to_number():
+            if bbc[0].evaluates_to_number():
                 bottom_ghost_constant = (
-                    bc_factor * bbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+                    bc_factor * bbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 )
                 bbc_vector = pybamm.Matrix(bbc_matrix) @ bottom_ghost_constant
             else:
-                bottom_ghost_constant = bc_factor * bbc_value
+                bottom_ghost_constant = bc_factor * bbc[0]
                 new_col_indices = np.arange(0, n_lr)
                 new_bbc_sub_matrix = coo_matrix(
                     (np.ones(n_lr), (row_indices, new_col_indices)),
@@ -832,7 +920,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         else:
             # Use consistent shape based on whether we have lr or tb Dirichlet BCs
-            if lbc_type == "Dirichlet" or rbc_type == "Dirichlet":
+            if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
                 bbc_vector = pybamm.Vector(
                     np.zeros((n_lr + n_bcs) * second_dim_repeats * n_tb)
                 )
@@ -842,7 +930,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 )
 
         # Calculate values for ghost nodes for any Dirichlet boundary conditions
-        if tbc_type == "Dirichlet":
+        if tbc[1] == "Dirichlet":
             # Create matrix to extract the leftmost column of values
             row_indices = np.arange(
                 (n_lr * (n_tb + n_bcs)) - n_lr, n_lr * (n_tb + n_bcs)
@@ -854,13 +942,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
             tbc_matrix = self._block_diagonal(tbc_sub_matrix, second_dim_repeats)
 
-            if tbc_value.evaluates_to_number():
+            if tbc[0].evaluates_to_number():
                 top_ghost_constant = (
-                    bc_factor * tbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+                    bc_factor * tbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 )
                 tbc_vector = pybamm.Matrix(tbc_matrix) @ top_ghost_constant
             else:
-                top_ghost_constant = bc_factor * tbc_value
+                top_ghost_constant = bc_factor * tbc[0]
                 new_col_indices = np.arange(0, n_lr)
                 new_tbc_sub_matrix = coo_matrix(
                     (np.ones(n_lr), (row_indices, new_col_indices)),
@@ -874,7 +962,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         else:
             # Use consistent shape based on whether we have lr or tb Dirichlet BCs
-            if lbc_type == "Dirichlet" or rbc_type == "Dirichlet":
+            if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
                 tbc_vector = pybamm.Vector(
                     np.zeros((n_lr + n_bcs) * second_dim_repeats * n_tb)
                 )
@@ -891,20 +979,20 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         # Make matrix to calculate ghost nodes
         # coo_matrix takes inputs (data, (row, col)) and puts data[i] at the point
         # (row[i], col[i]) for each index of data.
-        if lbc_type == "Dirichlet":
+        if lbc[1] == "Dirichlet":
             left_ghost_vector = coo_matrix(
                 ([node_coefficient], ([0], [0])), shape=(1, n_lr)
             )
         else:
             left_ghost_vector = None
-        if rbc_type == "Dirichlet":
+        if rbc[1] == "Dirichlet":
             right_ghost_vector = coo_matrix(
                 ([node_coefficient], ([0], [n_lr - 1])), shape=(1, n_lr)
             )
         else:
             right_ghost_vector = None
 
-        if bbc_type == "Dirichlet":
+        if bbc[1] == "Dirichlet":
             row_indices = np.arange(0, n_lr)
             col_indices = np.arange(0, n_lr)
             bottom_ghost_vector = coo_matrix(
@@ -913,7 +1001,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
         else:
             bottom_ghost_vector = None
-        if tbc_type == "Dirichlet":
+        if tbc[1] == "Dirichlet":
             row_indices = np.arange(0, n_lr)
             col_indices = np.arange(n - n_lr, n)
             top_ghost_vector = coo_matrix(
@@ -923,14 +1011,14 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         else:
             top_ghost_vector = None
 
-        if lbc_type == "Dirichlet" or rbc_type == "Dirichlet":
+        if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
             sub_matrix = vstack(
-                [left_ghost_vector, eye(n_lr, dtype=np.float64), right_ghost_vector]
+                [left_ghost_vector, eye(n_lr, dtype=np.float64), right_ghost_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
             )
             sub_matrix = block_diag((sub_matrix,) * n_tb)
         else:
             sub_matrix = vstack(
-                [
+                [  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
                     left_ghost_vector,
                     bottom_ghost_vector,
                     eye(n, dtype=np.float64),
@@ -947,7 +1035,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return new_symbol, domain
 
-    def add_neumann_values(self, symbol, discretised_gradient, bcs, domain):
+    def add_neumann_values(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_gradient: pybamm.Symbol,
+        bcs: BoundaryConditionsOf,
+        domain: Sequence[SubMeshName],
+    ) -> pybamm.Symbol:
         """
         Add the known values of the gradient from Neumann boundary conditions to
         the discretised gradient.
@@ -984,34 +1078,34 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         n_tb = submesh.npts_tb
         second_dim_repeats = self._get_auxiliary_domain_repeats(symbol.domains)
 
-        lbc_value, lbc_type = bcs.get("left", (None, None))
-        rbc_value, rbc_type = bcs.get("right", (None, None))
-        tbc_value, tbc_type = bcs.get("top", (None, None))
-        bbc_value, bbc_type = bcs.get("bottom", (None, None))
+        lbc = bcs.get("left", (None, None))
+        rbc = bcs.get("right", (None, None))
+        tbc = bcs.get("top", (None, None))
+        bbc = bcs.get("bottom", (None, None))
 
         # Count number of Neumann boundary conditions
         n_bcs = 0
-        if lbc_type == "Neumann":
+        if lbc[1] == "Neumann":
             n_bcs += 1
-        if rbc_type == "Neumann":
+        if rbc[1] == "Neumann":
             n_bcs += 1
-        if tbc_type == "Neumann":
+        if tbc[1] == "Neumann":
             n_bcs += 1
-        if bbc_type == "Neumann":
+        if bbc[1] == "Neumann":
             n_bcs += 1
 
         # Add any values from Neumann boundary conditions to the bcs vector
-        if lbc_type == "Neumann" and lbc_value != 0:
+        if lbc[1] == "Neumann" and lbc[0] != 0:
             lbc_sub_matrix = coo_matrix(
                 ([1.0], ([0], [0])), shape=(n_lr - 1 + n_bcs, 1)
             )
             lbc_matrix = self._block_diagonal(lbc_sub_matrix, second_dim_repeats)
             lbc_matrix = vstack([lbc_matrix] * n_tb)
-            if lbc_value.evaluates_to_number():
-                left_bc = lbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+            if lbc[0].evaluates_to_number():
+                left_bc = lbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 lbc_vector = pybamm.Matrix(lbc_matrix) @ left_bc
             else:
-                left_bc = lbc_value
+                left_bc = lbc[0]
                 row_indices = np.arange(0, (n_lr - 1 + n_bcs) * n_tb, n_lr + n_bcs - 1)
                 col_indices = np.arange(0, n_tb)
                 new_lbc_sub_matrix = coo_matrix(
@@ -1022,30 +1116,30 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                     left_bc = left_bc * pybamm.Vector(np.ones(n_tb))
                 lbc_vector = pybamm.Matrix(new_lbc_sub_matrix) @ left_bc
 
-        elif lbc_type == "Dirichlet" or (lbc_type == "Neumann" and lbc_value == 0):
+        elif lbc[1] == "Dirichlet" or (lbc[1] == "Neumann" and lbc[0] == 0):
             lbc_vector = pybamm.Vector(
                 np.zeros((n_lr - 1 + n_bcs) * second_dim_repeats * n_tb)
             )
-        elif lbc_type is None and rbc_type is None:
+        elif lbc[1] is None and rbc[1] is None:
             lbc_vector = pybamm.Vector(
                 np.zeros((n_tb - 1 + n_bcs) * second_dim_repeats * n_lr)
             )
         else:
             raise ValueError(
-                f"boundary condition must be Dirichlet or Neumann, not '{rbc_type}'"
+                f"boundary condition must be Dirichlet or Neumann, not '{rbc[1]}'"
             )
 
-        if rbc_type == "Neumann" and rbc_value != 0:
+        if rbc[1] == "Neumann" and rbc[0] != 0:
             rbc_sub_matrix = coo_matrix(
                 ([1.0], ([n_lr + n_bcs - 2], [0])), shape=(n_lr - 1 + n_bcs, 1)
             )
             rbc_matrix = self._block_diagonal(rbc_sub_matrix, second_dim_repeats)
             rbc_matrix = vstack([rbc_matrix] * n_tb)
-            if rbc_value.evaluates_to_number():
-                right_bc = rbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+            if rbc[0].evaluates_to_number():
+                right_bc = rbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 rbc_vector = pybamm.Matrix(rbc_matrix) @ right_bc
             else:
-                right_bc = rbc_value
+                right_bc = rbc[0]
                 row_indices = np.arange(
                     n_lr + n_bcs - 2, (n_lr + n_bcs - 1) * n_tb, n_lr + n_bcs - 1
                 )
@@ -1058,21 +1152,21 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                     right_bc = right_bc * pybamm.Vector(np.ones(n_tb))
                 rbc_vector = pybamm.Matrix(new_rbc_sub_matrix) @ right_bc
 
-        elif rbc_type == "Dirichlet" or (rbc_type == "Neumann" and rbc_value == 0):
+        elif rbc[1] == "Dirichlet" or (rbc[1] == "Neumann" and rbc[0] == 0):
             rbc_vector = pybamm.Vector(
                 np.zeros((n_lr - 1 + n_bcs) * second_dim_repeats * n_tb)
             )
-        elif rbc_type is None and lbc_type is None:
+        elif rbc[1] is None and lbc[1] is None:
             rbc_vector = pybamm.Vector(
                 np.zeros((n_tb - 1 + n_bcs) * second_dim_repeats * n_lr)
             )
         else:
             raise ValueError(
-                f"boundary condition must be Dirichlet or Neumann, not '{rbc_type}'"
+                f"boundary condition must be Dirichlet or Neumann, not '{rbc[1]}'"
             )
 
         # Add any values from Neumann boundary conditions to the bcs vector
-        if bbc_type == "Neumann" and bbc_value != 0:
+        if bbc[1] == "Neumann" and bbc[0] != 0:
             row_indices = np.arange(0, n_lr)
             col_indices = np.zeros(len(row_indices))
             vals = np.ones(len(row_indices))
@@ -1080,11 +1174,11 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 (vals, (row_indices, col_indices)), shape=((n_tb - 1 + n_bcs) * n_lr, 1)
             )
             bbc_matrix = self._block_diagonal(bbc_sub_matrix, second_dim_repeats)
-            if bbc_value.evaluates_to_number():
-                bottom_bc = bbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+            if bbc[0].evaluates_to_number():
+                bottom_bc = bbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 bbc_vector = pybamm.Matrix(bbc_matrix) @ bottom_bc
             else:
-                bottom_bc = bbc_value
+                bottom_bc = bbc[0]
                 new_col_indices = np.arange(0, n_lr)
                 new_bbc_sub_matrix = coo_matrix(
                     (np.ones(n_lr), (row_indices, new_col_indices)),
@@ -1094,21 +1188,21 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                     bottom_bc = bottom_bc * pybamm.Vector(np.ones(n_lr))
                 bbc_vector = pybamm.Matrix(new_bbc_sub_matrix) @ bottom_bc
 
-        elif bbc_type == "Dirichlet" or (bbc_type == "Neumann" and bbc_value == 0):
+        elif bbc[1] == "Dirichlet" or (bbc[1] == "Neumann" and bbc[0] == 0):
             bbc_vector = pybamm.Vector(
                 np.zeros((n_tb - 1 + n_bcs) * second_dim_repeats * n_lr)
             )
-        elif bbc_type is None and tbc_type is None:
+        elif bbc[1] is None and tbc[1] is None:
             bbc_vector = pybamm.Vector(
                 np.zeros((n_lr - 1 + n_bcs) * second_dim_repeats * n_tb)
             )
         else:
             raise ValueError(
-                f"boundary condition must be Dirichlet or Neumann, not '{tbc_type}'"
+                f"boundary condition must be Dirichlet or Neumann, not '{tbc[1]}'"
             )
 
         # Add any values from Neumann boundary conditions to the bcs vector
-        if tbc_type == "Neumann" and tbc_value != 0:
+        if tbc[1] == "Neumann" and tbc[0] != 0:
             row_indices = np.arange(
                 (n_lr * (n_tb - 1 + n_bcs)) - n_lr, n_lr * (n_tb - 1 + n_bcs)
             )
@@ -1118,11 +1212,11 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 (vals, (row_indices, col_indices)), shape=((n_tb - 1 + n_bcs) * n_lr, 1)
             )
             tbc_matrix = self._block_diagonal(tbc_sub_matrix, second_dim_repeats)
-            if tbc_value.evaluates_to_number():
-                top_bc = tbc_value * pybamm.Vector(np.ones(second_dim_repeats))
+            if tbc[0].evaluates_to_number():
+                top_bc = tbc[0] * pybamm.Vector(np.ones(second_dim_repeats))
                 tbc_vector = pybamm.Matrix(tbc_matrix) @ top_bc
             else:
-                top_bc = tbc_value
+                top_bc = tbc[0]
                 new_col_indices = np.arange(0, n_lr)
                 new_tbc_sub_matrix = coo_matrix(
                     (np.ones(n_lr), (row_indices, new_col_indices)),
@@ -1131,17 +1225,17 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                 if top_bc.shape == (1, 1):
                     top_bc = top_bc * pybamm.Vector(np.ones(n_lr))
                 tbc_vector = pybamm.Matrix(new_tbc_sub_matrix) @ top_bc
-        elif tbc_type == "Dirichlet" or (tbc_type == "Neumann" and tbc_value == 0):
+        elif tbc[1] == "Dirichlet" or (tbc[1] == "Neumann" and tbc[0] == 0):
             tbc_vector = pybamm.Vector(
                 np.zeros((n_tb - 1 + n_bcs) * second_dim_repeats * n_lr)
             )
-        elif tbc_type is None and bbc_type is None:
+        elif tbc[1] is None and bbc[1] is None:
             tbc_vector = pybamm.Vector(
                 np.zeros((n_lr - 1 + n_bcs) * second_dim_repeats * n_tb)
             )
         else:
             raise ValueError(
-                f"boundary condition must be Dirichlet or Neumann, not '{bbc_type}'"
+                f"boundary condition must be Dirichlet or Neumann, not '{bbc[1]}'"
             )
 
         bcs_vector = lbc_vector + rbc_vector + tbc_vector + bbc_vector
@@ -1154,36 +1248,36 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         # which the known Neumann values will be added. E.g. in 1D if the left
         # boundary condition is Dirichlet and the right Neumann, this matrix will
         # act to append a zero to the end of the discretised gradient
-        if lbc_type == "Neumann":
+        if lbc[1] == "Neumann":
             left_vector = csr_matrix((1, n_lr - 1))
         else:
             left_vector = None
-        if rbc_type == "Neumann":
+        if rbc[1] == "Neumann":
             right_vector = csr_matrix((1, n_lr - 1))
         else:
             right_vector = None
-        if tbc_type == "Neumann":
+        if tbc[1] == "Neumann":
             top_vector = csr_matrix((n_lr, (n_tb - 1) * n_lr))
         else:
             top_vector = None
-        if bbc_type == "Neumann":
+        if bbc[1] == "Neumann":
             bottom_vector = csr_matrix((n_lr, (n_tb - 1) * n_lr))
         else:
             bottom_vector = None
 
-        if lbc_type == "Neumann" or rbc_type == "Neumann":
+        if lbc[1] == "Neumann" or rbc[1] == "Neumann":
             sub_matrix = vstack(
-                [left_vector, eye(n_lr - 1, dtype=np.float64), right_vector]
+                [left_vector, eye(n_lr - 1, dtype=np.float64), right_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
             )
             sub_matrix = block_diag((sub_matrix,) * n_tb)
-        elif tbc_type == "Neumann" or bbc_type == "Neumann":
+        elif tbc[1] == "Neumann" or bbc[1] == "Neumann":
             sub_matrix = vstack(
-                [bottom_vector, eye((n_tb - 1) * n_lr, dtype=np.float64), top_vector]
+                [bottom_vector, eye((n_tb - 1) * n_lr, dtype=np.float64), top_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
             )
         else:
             raise pybamm.DiscretisationError(
                 "Cannot add Neumann values for boundary condition types "
-                f"{(lbc_type, rbc_type, tbc_type, bbc_type)}; expected at least "
+                f"{(lbc[1], rbc[1], tbc[1], bbc[1])}; expected at least "
                 "one Neumann boundary condition"
             )
 
@@ -1194,7 +1288,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return new_gradient
 
-    def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
+    def boundary_value_or_flux(
+        self,
+        symbol: pybamm.BoundaryOperator,
+        discretised_child: pybamm.Symbol,
+        bcs: BoundaryConditions | None = None,
+    ) -> pybamm.Symbol:
         """
         Uses extrapolation to get the boundary value or flux of a variable in the
         Finite Volume Method.
@@ -1249,7 +1348,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         # Node spacings are looked up lazily so that coarse meshes only fail when
         # the requested extrapolation actually needs the missing nodes
-        def node_spacing(direction, index):
+        def node_spacing(direction: Literal["lr", "tb"], index: int) -> np.float64:
             d_nodes = getattr(submesh, f"d_nodes_{direction}")
             required_npts = index + 2 if index >= 0 else 1 - index
             if len(d_nodes) + 1 < required_npts:
@@ -2023,7 +2122,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return boundary_value
 
-    def evaluate_at(self, symbol, discretised_child, position):
+    def evaluate_at(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        position: pybamm.Scalar,
+    ) -> pybamm.Symbol:
         """
         Returns the symbol evaluated at a given position in space.
 
@@ -2043,7 +2147,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         """
         raise NotImplementedError
 
-    def _inner(self, left, right, disc_left, disc_right):
+    def _inner(
+        self,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         # 1) Ensure both operands are vector fields; if not, treat scalar as same in both directions
         if not isinstance(disc_left, pybamm.VectorField):
             disc_left = pybamm.VectorField(disc_left, disc_left)
@@ -2066,7 +2176,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         out = pybamm.simplify_if_constant(left_lr * right_lr + left_tb * right_tb)
         return out
 
-    def _tensor_product(self, left, right, disc_left, disc_right):
+    def _tensor_product(
+        self,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Compute tensor (outer) product of two vector fields.
 
         Returns a rank-2 TensorField where T[i,j] = left[i] * right[j].
@@ -2105,7 +2221,14 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         # 4) Return as rank-2 TensorField
         return TensorField([[t00, t01], [t10, t11]], domain=disc_left.domain)
 
-    def process_binary_operators(self, bin_op, left, right, disc_left, disc_right):
+    def process_binary_operators(
+        self,
+        bin_op: pybamm.BinaryOperator,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Discretise binary operators in model equations.  Performs appropriate
         averaging of diffusivities if one of the children is a gradient operator, so
         that discretised sizes match up. For this averaging we use the harmonic
@@ -2323,7 +2446,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
 
         return out
 
-    def concatenation(self, disc_children):
+    def concatenation(self, disc_children: list[pybamm.Symbol]) -> pybamm.Symbol:
         """Discrete concatenation, taking `edge_to_node` for children that evaluate on
         edges.
         See :meth:`pybamm.SpatialMethod.concatenation`
@@ -2368,14 +2491,19 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                     tb_mesh_points * sum(lr_mesh_points),
                 ),
             )
+            repeats = self._get_auxiliary_domain_repeats(disc_children[-1].domains)
             block_mat = self._block_diagonal(block_mat, repeats)
             matrix = pybamm.Matrix(block_mat)
-            repeats = self._get_auxiliary_domain_repeats(disc_children[0].domains)
             return matrix @ pybamm.domain_concatenation(disc_children, self.mesh)
         else:
             return pybamm.domain_concatenation(disc_children, self.mesh)
 
-    def edge_to_node(self, discretised_symbol, method="arithmetic", direction="lr"):
+    def edge_to_node(
+        self,
+        discretised_symbol: pybamm.Symbol,
+        method: Literal["arithmetic", "harmonic"] = "arithmetic",
+        direction: Literal["lr", "tb"] = "lr",
+    ) -> pybamm.Symbol:
         """
         Convert a discretised symbol evaluated on the cell edges to a discretised symbol
         evaluated on the cell nodes.
@@ -2383,7 +2511,12 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         """
         return self.shift(discretised_symbol, "edge to node", method, direction)
 
-    def node_to_edge(self, discretised_symbol, method="arithmetic", direction="lr"):
+    def node_to_edge(
+        self,
+        discretised_symbol: pybamm.Symbol,
+        method: Literal["arithmetic", "harmonic"] = "arithmetic",
+        direction: Literal["lr", "tb"] = "lr",
+    ) -> pybamm.Symbol:
         """
         Convert a discretised symbol evaluated on the cell nodes to a discretised symbol
         evaluated on the cell edges.
@@ -2394,7 +2527,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             new_symbol = new_symbol._replace(_edges_direction=direction)
         return new_symbol
 
-    def shift(self, discretised_symbol, shift_key, method, direction="lr"):
+    def shift(
+        self,
+        discretised_symbol: pybamm.Symbol,
+        shift_key: Literal["edge to node", "node to edge"],
+        method: Literal["arithmetic", "harmonic"],
+        direction: Literal["lr", "tb"] = "lr",
+    ) -> pybamm.Symbol:
         """
         Convert a discretised symbol evaluated at edges/nodes, to a discretised symbol
         evaluated at nodes/edges. Can be the arithmetic mean or the harmonic mean.
@@ -2425,7 +2564,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             `shift_key = "edge to node"`)
         """
 
-        def arithmetic_mean(array, direction):
+        def arithmetic_mean(
+            array: pybamm.Symbol, direction: Literal["lr", "tb"]
+        ) -> pybamm.Symbol:
             """Calculate the arithmetic mean of an array using matrix multiplication"""
             # Create appropriate submesh by combining submeshes in domain
             submesh = self._submesh(array.domain, pybamm.SubMesh2D)
@@ -2516,7 +2657,9 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             matrix = self._block_diagonal(sub_matrix, second_dim_repeats)
             return pybamm.Matrix(matrix) @ array
 
-        def harmonic_mean(array, direction):
+        def harmonic_mean(
+            array: pybamm.Symbol, direction: Literal["lr", "tb"]
+        ) -> pybamm.Symbol:
             """
             Calculate the harmonic mean of an array using matrix multiplication.
             The harmonic mean is computed as
@@ -2733,8 +2876,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         return out
 
     def upwind_or_downwind(
-        self, symbol, discretised_symbol, bcs, lr_direction, tb_direction
-    ):
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        bcs: BoundaryConditions,
+        lr_direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None,
+    ) -> pybamm.Symbol:
         """
         Implement an upwinding operator. Currently, this requires the symbol to have
         a Dirichlet boundary condition on the left side or bottom side (for upwinding) or
