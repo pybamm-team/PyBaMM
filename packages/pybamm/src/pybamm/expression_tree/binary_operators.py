@@ -936,11 +936,8 @@ class Equality(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
-        # numpy 1.25 deprecation warning: extract value from numpy arrays
-        if isinstance(right, np.ndarray):
-            return int(left == right.item())
-        else:
-            return int(left == right)
+        result = np.asarray(left == right, dtype=float)
+        return result.item() if result.ndim == 0 else result
 
     def _rust_node(self, graph, left, right):
         """See :meth:`pybamm.BinaryOperator._rust_node()`."""

@@ -344,6 +344,18 @@ class TestBinaryOperators:
         assert str(equal) == "1.0 == y[0:1]"
         assert equal.diff(b) == 0
 
+    def test_equality_array_children_is_elementwise(self):
+        left = pybamm.StateVector(slice(0, 2))
+        right = pybamm.StateVector(slice(2, 4))
+        equal = pybamm.Equality(left, right)
+        np.testing.assert_array_equal(
+            equal.evaluate(y=np.array([1.0, 2.0, 1.0, 3.0])), [[1.0], [0.0]]
+        )
+        single = pybamm.Equality(
+            pybamm.StateVector(slice(0, 1)), pybamm.StateVector(slice(1, 2))
+        )
+        np.testing.assert_array_equal(single.evaluate(y=np.array([1.0, 1.0])), [[1.0]])
+
     def test_equality_to_casadi(self):
         a = pybamm.InputParameter("a")
         b = pybamm.InputParameter("b")
