@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Self, TypeVar
 
 import numpy as np
@@ -916,7 +916,9 @@ class MeshGenerator:
         lims: dict[str, GeometryValue],
         npts: int | dict[str, int | None] | None,
     ) -> pybamm.SubMesh:
-        return self.submesh_type(lims, npts, **self.submesh_params)
+        # Submesh classes take different arguments, so the call is checked at run time
+        build: Callable[..., pybamm.SubMesh] = self.submesh_type
+        return build(lims, npts, **self.submesh_params)
 
     def __repr__(self) -> str:
         return f"Generator for {self.submesh_type.__name__}"
