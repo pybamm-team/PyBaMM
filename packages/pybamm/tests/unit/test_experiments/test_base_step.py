@@ -146,6 +146,11 @@ def test_non_positive_string_time_in_step(time):
             "1 B",
             "units must be 'A', 'V', 'W', 'Ohm', or 'C'",
         ),
+        (
+            pybamm.experiment.step.base_step._convert_electric,
+            "4.2",
+            "units must be 'A', 'V', 'W', 'Ohm', or 'C'",
+        ),
     ],
 )
 def test_base_step_conversion_helpers_raise_for_invalid_inputs(
