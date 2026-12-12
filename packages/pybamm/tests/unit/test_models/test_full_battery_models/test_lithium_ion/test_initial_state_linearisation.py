@@ -248,7 +248,9 @@ class TestLinearisedInitialState:
             inplace=False,
             differentiable=True,
         )
-        numeric = parameter_values.set_initial_state(0.4, inplace=False)
+        numeric = pybamm.lithium_ion.set_initial_state(
+            0.4, parameter_values, inplace=False
+        )
         key = "Initial concentration in negative electrode [mol.m-3]"
         assert isinstance(result[key], float)
         np.testing.assert_allclose(result[key], numeric[key], rtol=1e-12)

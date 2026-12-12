@@ -6,6 +6,9 @@ import contextlib
 import pytest
 
 import pybamm
+from pybamm.models.full_battery_models.lithium_ion.util import (
+    _initial_state_parameters,
+)
 
 
 class TestBaseLithiumIonModel:
@@ -109,6 +112,112 @@ class TestBaseLithiumIonModel:
         assert (
             "Negative electrode primary phase capacity [A.h]" in model.summary_variables
         )
+
+    @pytest.mark.parametrize(
+        ("options", "parameter_set"),
+        [
+            ({}, "Chen2020"),
+            ({"working electrode": "positive"}, "Xu2019"),
+            ({"particle phases": ("2", "1")}, "Chen2020_composite"),
+        ],
+    )
+    def test_set_initial_state(self, options, parameter_set):
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = pybamm.ParameterValues(parameter_set)
+        expected = pybamm.lithium_ion.set_initial_state(
+            0.4, parameter_values, options=model.options, inplace=False
+        )
+        names = _initial_state_parameters(model.param, model.options)
+        cache = {}
+        for kwargs in [{}, {"cache": cache}, {"cache": cache}]:
+            result = model.set_initial_state(
+                0.4, parameter_values, inplace=False, **kwargs
+            )
+            for name in names:
+                assert result[name] == pytest.approx(expected[name], rel=1e-6)
+
+        # the cached electrode SOH solver is rebuilt for another OCV branch
+        solver = cache["esoh_solver"]
+        model.set_initial_state(0.6, parameter_values, inplace=False, cache=cache)
+        assert cache["esoh_solver"] is solver
+        model.set_initial_state(
+            0.6, parameter_values, direction="charge", inplace=False, cache=cache
+        )
+        assert cache["esoh_solver"] is not solver
+
+    @pytest.mark.parametrize(
+        ("options", "parameter_set", "kind", "length"),
+        [
+            ({}, "Chen2020", "standard", 6),
+            ({"working electrode": "positive"}, "Xu2019", "half_cell", 4),
+            (
+                {"working electrode": "positive", "particle phases": ("1", "2")},
+                "Xu2019",
+                "half_cell",
+                5,
+            ),
+            ({"particle phases": ("2", "2")}, "Chen2020_composite", "composite", 8),
+            (
+                {
+                    "particle phases": ("2", "1"),
+                    "open-circuit potential": (
+                        ("single", "one-state hysteresis"),
+                        "single",
+                    ),
+                },
+                "Chen2020_composite",
+                "composite",
+                8,
+            ),
+        ],
+    )
+    def test_compute_esoh_fingerprint_is_deprecated(
+        self, options, parameter_set, kind, length
+    ):
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = pybamm.ParameterValues(parameter_set)
+        if options.get("particle phases", ("1", "1"))[1] == "2":
+            # Give the positive electrode two identical phases
+            positive = {
+                k: v
+                for k, v in pybamm.ParameterValues("Chen2020").items()
+                if "positive" in k.lower()
+            }
+            parameter_values.update(
+                {
+                    f"{phase}: {k}": v
+                    for k, v in positive.items()
+                    for phase in ("Primary", "Secondary")
+                }
+            )
+        if "open-circuit potential" in options:
+            parameter_values.update(
+                {
+                    "Secondary: Negative particle lithiation hysteresis decay rate": 10,
+                    "Secondary: Negative particle delithiation hysteresis decay "
+                    "rate": 10,
+                    "Secondary: Initial hysteresis state in negative electrode": 0.5,
+                }
+            )
+        with pytest.warns(DeprecationWarning, match=r"compute_esoh_fingerprint"):
+            fingerprint = pybamm.lithium_ion.compute_esoh_fingerprint(
+                parameter_values, model.param, model.options, {}
+            )
+        assert fingerprint[0] == kind
+        assert len(fingerprint) == length
+
+    def test_get_initial_state_input_names(self):
+        model = pybamm.lithium_ion.SPM()
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update(
+            {
+                "Negative electrode thickness [m]": "[input]",
+                "Current function [A]": "[input]",
+            }
+        )
+        names = model.get_initial_state_input_names(0.4, parameter_values)
+        assert "Negative electrode thickness [m]" in names
+        assert "Current function [A]" not in names
 
     def test_per_phase_particle_mechanics(self):
         model = pybamm.lithium_ion.DFN(

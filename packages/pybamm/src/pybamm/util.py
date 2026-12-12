@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import gc
 import importlib.metadata
 import importlib.util
@@ -451,6 +452,7 @@ def get_parameters_filepath(path):
         return os.path.join(pybamm.__path__[0], path)
 
 
+@functools.cache
 def has_jax():
     """
     Check if jax and jaxlib are installed with the correct versions

@@ -1485,6 +1485,55 @@ class BaseModel:
 
         self.build_model_equations()
 
+    def set_initial_state(
+        self,
+        initial_value,
+        parameter_values,
+        direction=None,
+        inputs=None,
+        inplace=True,
+        differentiable: bool | list[str] = False,
+        cache=None,
+    ):
+        """
+        Set the parameters representing the initial state from an initial SOC or
+        voltage. Models that support it override this method.
+
+        Parameters
+        ----------
+        initial_value : float or str
+            Initial SOC, or voltage as a string ending in "V".
+        parameter_values : :class:`pybamm.ParameterValues`
+            The parameter values.
+        direction : str, optional
+            The OCV branch to use. Can be "charge" or "discharge".
+        inputs : dict, optional
+            Input parameters.
+        inplace : bool, optional
+            If True, update ``parameter_values`` in place. Otherwise, return a new
+            set of parameter values. Default is True.
+        differentiable : bool or list of str, optional
+            The inputs, or True for all of them, that the initial state is
+            expressed in so that it carries its derivatives. Default is False.
+        cache : dict, optional
+            State the model may keep between calls with the same parameter values.
+
+        Returns
+        -------
+        :class:`pybamm.ParameterValues`
+            The parameter values with the initial state set.
+
+        Raises
+        ------
+        NotImplementedError
+            Always, for a model that does not override this method.
+        """
+        raise NotImplementedError(
+            f"'{self.name}' does not implement `set_initial_state`, so its initial "
+            "state cannot be set from an initial SOC or voltage. Set it in the "
+            "parameter values instead."
+        )
+
     def set_initial_conditions_from(
         self,
         solution,

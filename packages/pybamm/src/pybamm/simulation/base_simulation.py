@@ -157,8 +157,8 @@ class BaseSimulation:
         self._cache_esoh = cache_esoh
         self._esoh_fingerprint = None
         self._initial_state_input_names = None
-        self._initial_soc_solver = None
-        self._initial_soc_solver_key = None
+        # The parameter values fingerprint, and the model's initial state cache for them
+        self._initial_state_cache = (None, {})
         self._mesh = None
         self._disc = None
         self._solution = None
@@ -247,45 +247,16 @@ class BaseSimulation:
     def _compute_esoh_fingerprint(
         self, initial_soc, direction, inputs, sensitivity_inputs=(), pv_fp=None
     ):
-        """Compute a fingerprint of all eSOH-relevant state to detect changes.
-
-        Delegates to the model-specific fingerprint function in
-        ``pybamm.lithium_ion.compute_esoh_fingerprint``, which evaluates the
-        exact quantities that determine the eSOH result for this model type,
-        and adds the values of every input the initial state depends on.
-        Falls back to raw inputs if the model-specific evaluation fails.
-        """
-        pv = self._unprocessed_parameter_values
-        # Hash the full parameter store as a safety net: the model-specific
-        # fingerprint only evaluates a handful of scalar quantities, so it
-        # cannot detect changes to non-numeric parameters such as OCP
-        # functions that also affect the eSOH result.
+        """Fingerprint the parameter values and the values of every input the
+        initial state depends on, or of every input if those are unknown."""
         if pv_fp is None:
-            pv_fp = self._pv_fingerprint(pv)
-
-        if not isinstance(self._model.param, pybamm.LithiumIonParameters):
-            # No eSOH: the inputs the initial state depends on are added below
-            evals = ()
-        else:
-            try:
-                evals = pybamm.lithium_ion.compute_esoh_fingerprint(
-                    pv, self._model.param, self._model.options, inputs
-                )
-            except (
-                KeyError,
-                AttributeError,
-                TypeError,
-                ValueError,
-                pybamm.ModelError,
-            ):
-                evals = self._normalize_inputs(inputs) if inputs else ()
-
+            pv_fp = self._pv_fingerprint(self._unprocessed_parameter_values)
         names = self._get_initial_state_input_names(initial_soc, direction, pv_fp)
         dependencies = (
             self._initial_state_input_values(names, inputs),
             sensitivity_inputs,
         )
-        return (initial_soc, direction, pv_fp, (evals, dependencies))
+        return (initial_soc, direction, pv_fp, dependencies)
 
     def _get_initial_state_input_names(self, initial_soc, direction, pv_fp=None):
         """Names of the inputs the initial state depends on, or None if unknown."""
@@ -296,29 +267,10 @@ class BaseSimulation:
         key = (pv_fp, is_voltage, direction)
         cached = getattr(self, "_initial_state_input_names", None)
         if cached is None or cached[0] != key:
-            param = self._model.param
             try:
-                if isinstance(param, pybamm.LithiumIonParameters):
-                    names = pybamm.lithium_ion.get_initial_state_input_names(
-                        initial_soc,
-                        pv,
-                        param,
-                        self._model.options,
-                        direction=direction,
-                    )
-                elif isinstance(param, pybamm.EcmParameters):
-                    # The initial SoC only depends on inputs through the OCV
-                    names = set()
-                    if is_voltage:
-                        soc = pybamm.InputParameter("Initial SoC")
-                        ocv = pv.process_symbol(param.ocv(soc))
-                        names = {
-                            node.name
-                            for node in ocv.pre_order()
-                            if isinstance(node, pybamm.InputParameter)
-                        } - {soc.name}
-                else:
-                    names = None
+                names = self._unprocessed_model.get_initial_state_input_names(
+                    initial_soc, pv, direction=direction
+                )
             except (
                 KeyError,
                 AttributeError,
@@ -341,13 +293,7 @@ class BaseSimulation:
     def _initial_state_sensitivity_inputs(self, names, inputs, calculate_sensitivities):
         """
         The inputs, sorted, that sensitivities are requested for and the initial
-        state depends on.
-
-        Raises
-        ------
-        :class:`pybamm.ModelError`
-            If there are any, but the initial state of this model cannot carry its
-            derivatives with respect to inputs.
+        state depends on, or all those requested if the dependencies are unknown.
         """
         if calculate_sensitivities is True:
             requested = set(inputs or {})
@@ -355,62 +301,9 @@ class BaseSimulation:
             requested = set(calculate_sensitivities)
         else:
             return ()
-        lithium_ion = isinstance(self._model.param, pybamm.LithiumIonParameters)
-        if names is None:
-            # Only a lithium-ion initial state can be linearised, so other models
-            # with unknown dependencies, such as lead-acid, are left as they are
-            return tuple(sorted(requested)) if lithium_ion else ()
-        overlap = tuple(sorted(requested & names))
-        if overlap and not lithium_ion:
-            raise pybamm.ModelError(
-                "Sensitivities cannot include the dependence of the initial state "
-                f"set by initial_soc on the inputs {list(overlap)} for "
-                f"'{self._model.name}'. Set the initial state in the parameter "
-                "values instead."
-            )
-        return overlap
-
-    def _create_esoh_solver(self, direction, initial_soc, pv):
-        """Create the appropriate eSOH solver/sim for this model type."""
-        options = self._model.options
-        param = self._model.param
-
-        if options.get("open-circuit potential") == "MSMR" or (
-            options.get("working electrode") != "positive"
-            and not pybamm.lithium_ion.check_if_composite(options, "positive")
-            and not pybamm.lithium_ion.check_if_composite(options, "negative")
-        ):
-            return pybamm.lithium_ion.ElectrodeSOHSolver(
-                pv,
-                param=param,
-                options=options,
-            )
-        elif options.get("working electrode") == "positive":
-            model = pybamm.lithium_ion.ElectrodeSOHHalfCell(
-                "ElectrodeSOH",
-                direction=direction,
-                options=options,
-            )
-            return pybamm.Simulation(model, parameter_values=pv)
-        else:
-            if isinstance(initial_soc, str) and initial_soc.strip().endswith("V"):
-                initialization_method = "voltage"
-            else:
-                initialization_method = "SOC"
-            model = pybamm.lithium_ion.ElectrodeSOHComposite(
-                options,
-                direction,
-                initialization_method=initialization_method,
-            )
-            from pybamm.models.full_battery_models.lithium_ion.electrode_soh import (
-                get_esoh_default_solver,
-            )
-
-            return pybamm.Simulation(
-                model,
-                parameter_values=pv,
-                solver=get_esoh_default_solver(),
-            )
+        if names is not None:
+            requested &= names
+        return tuple(sorted(requested))
 
     def _group_by_initial_state(self, names, inputs_list):
         """Indices of the input sets, grouped by the initial state they give."""
@@ -449,11 +342,14 @@ class BaseSimulation:
         :class:`pybamm.SolverError`
             If ``inputs`` is a list of input sets that give different initial
             states.
+        NotImplementedError
+            If the model does not implement ``set_initial_state``.
         :class:`pybamm.ModelError`
             If sensitivities are requested for an input that the initial state
             depends on and this model's initial state cannot carry derivatives, as
             for an equivalent circuit model, or cannot be differentiated.
         """
+        model = self._unprocessed_model
         pv_fp = self._pv_fingerprint(self._unprocessed_parameter_values)
         names = self._get_initial_state_input_names(initial_soc, direction, pv_fp)
         if isinstance(inputs, list):
@@ -481,68 +377,22 @@ class BaseSimulation:
 
         self._needs_ic_rebuild = True
 
-        param = self._model.param
-        options = self._model.options
-
-        if isinstance(param, pybamm.EcmParameters):
-            # Dispatch on the model, not the parameter values, which lose their
-            # ECM tag when rebuilt from a dict
-            self._parameter_values = pybamm.equivalent_circuit.set_initial_state(
-                initial_soc,
-                self._unprocessed_parameter_values,
-                direction=direction,
-                param=param,
-                inplace=False,
-                options=options,
-                inputs=inputs,
-            )
-        elif self._cache_esoh and isinstance(param, pybamm.LithiumIonParameters):
-            # The solver holds a copy of the parameter values, so rebuild it when
-            # they or the initial hysteresis states change
-            from pybamm.models.full_battery_models.lithium_ion.initial_state import (
-                _set_hysteresis_branches,
-            )
-
-            esoh_pv = self._unprocessed_parameter_values.copy()
-            _set_hysteresis_branches(esoh_pv, direction, options)
-            key = (
-                pv_fp,
-                direction,
-                isinstance(initial_soc, str) and initial_soc.strip().endswith("V"),
-                tuple(
-                    (name, esoh_pv[name])
-                    for name in esoh_pv
-                    if "Initial hysteresis state" in name
-                ),
-            )
-            if self._initial_soc_solver is None or key != self._initial_soc_solver_key:
-                self._initial_soc_solver = self._create_esoh_solver(
-                    direction, initial_soc, esoh_pv
-                )
-                self._initial_soc_solver_key = key
-            self._parameter_values = pybamm.lithium_ion.set_initial_state(
-                initial_soc,
-                self._unprocessed_parameter_values,
-                direction=direction,
-                param=param,
-                inplace=False,
-                options=options,
-                inputs=inputs,
-                esoh_solver=self._initial_soc_solver,
-                differentiable=differentiable,
-            )
-        else:
-            self._parameter_values = (
-                self._unprocessed_parameter_values.set_initial_state(
-                    initial_soc,
-                    direction=direction,
-                    param=param,
-                    inplace=False,
-                    options=options,
-                    inputs=inputs,
-                    differentiable=differentiable,
-                )
-            )
+        cache = None
+        if self._cache_esoh:
+            # The model may keep state, such as a solver, while the parameter
+            # values are unchanged
+            if self._initial_state_cache[0] != pv_fp:
+                self._initial_state_cache = (pv_fp, {})
+            cache = self._initial_state_cache[1]
+        self._parameter_values = model.set_initial_state(
+            initial_soc,
+            self._unprocessed_parameter_values,
+            direction=direction,
+            inputs=inputs,
+            inplace=False,
+            differentiable=differentiable,
+            cache=cache,
+        )
 
         # Save solved initial SOC in case we need to re-build the model
         self._built_initial_soc = initial_soc

@@ -1,8 +1,16 @@
+import warnings
+
 import pybamm
 
-from .electrode_soh import ElectrodeSOHSolver
-from .electrode_soh_composite import get_initial_stoichiometries_composite
-from .electrode_soh_half_cell import _solve_initial_stoichiometry_half_cell
+from .electrode_soh import ElectrodeSOHSolver, get_esoh_default_solver
+from .electrode_soh_composite import (
+    ElectrodeSOHComposite,
+    get_initial_stoichiometries_composite,
+)
+from .electrode_soh_half_cell import (
+    ElectrodeSOHHalfCell,
+    _solve_initial_stoichiometry_half_cell,
+)
 from .initial_state_linearisation import _linearise_initial_state
 from .util import (
     _has_hysteresis,
@@ -65,6 +73,49 @@ def _set_hysteresis_branches(parameter_values, direction, options):
                     parameter_values, electrode, direction, options, phase
                 )
     return has_hysteresis
+
+
+def _cached_esoh_solver(
+    cache, initial_value, parameter_values, param, options, direction
+):
+    """The electrode SOH solver held in ``cache`` for this initial state, built if
+    it is missing or was built for another direction, kind of initial value or
+    initial hysteresis states."""
+    # The solver holds a copy of the parameter values, so it is built with the
+    # initial hysteresis states that `set_initial_state` sets
+    esoh_pv = parameter_values.copy()
+    _set_hysteresis_branches(esoh_pv, direction, options)
+    is_voltage = isinstance(initial_value, str) and initial_value.strip().endswith("V")
+    key = (
+        direction,
+        is_voltage,
+        tuple(
+            (name, esoh_pv[name])
+            for name in esoh_pv
+            if "Initial hysteresis state" in name
+        ),
+    )
+    if cache.get("key") != key:
+        variant = _initial_state_variant(options)
+        if variant == "half-cell":
+            model = ElectrodeSOHHalfCell(
+                "ElectrodeSOH", direction=direction, options=options
+            )
+            solver = pybamm.Simulation(model, parameter_values=esoh_pv)
+        elif variant == "composite":
+            model = ElectrodeSOHComposite(
+                options,
+                direction,
+                initialization_method="voltage" if is_voltage else "SOC",
+            )
+            solver = pybamm.Simulation(
+                model, parameter_values=esoh_pv, solver=get_esoh_default_solver()
+            )
+        else:
+            solver = ElectrodeSOHSolver(esoh_pv, param=param, options=options)
+        cache["key"] = key
+        cache["esoh_solver"] = solver
+    return cache["esoh_solver"]
 
 
 def set_initial_state(
@@ -299,6 +350,9 @@ def _fingerprint_hysteresis(pv, param, options, inputs):
 def compute_esoh_fingerprint(parameter_values, param, options, inputs):
     """Evaluate the quantities that determine the eSOH result for this model type.
 
+    .. deprecated:: 27.1
+        No longer used by :class:`pybamm.Simulation`; will be removed in 27.3.
+
     Routes to a model-specific helper based on the electrode SOH formulation that
     :func:`set_initial_state` solves.
 
@@ -318,6 +372,13 @@ def compute_esoh_fingerprint(parameter_values, param, options, inputs):
     tuple
         Hashable tuple of evaluated scalar quantities.
     """
+    warnings.warn(
+        "`pybamm.lithium_ion.compute_esoh_fingerprint` is deprecated and will be "
+        "removed in 27.3. `Simulation` keys its cached initial state on the inputs "
+        "that `get_initial_state_input_names` names instead.",
+        DeprecationWarning,
+        stacklevel=pybamm.util.user_stacklevel(),
+    )
     options = options or {}
     inputs = inputs or {}
 

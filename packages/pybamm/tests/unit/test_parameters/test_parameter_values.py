@@ -252,11 +252,27 @@ class TestParameterValues:
         assert "'zzzz'" in str(excinfo.value)
         assert "best matches" not in str(excinfo.value)
 
+    def test_set_initial_state_is_deprecated(self):
+        param = pybamm.ParameterValues("Chen2020")
+        expected = pybamm.lithium_ion.set_initial_state(0.4, param, inplace=False)
+        with pytest.warns(
+            DeprecationWarning, match=r"ParameterValues.set_initial_state"
+        ):
+            result = param.set_initial_state(0.4, inplace=False)
+        key = "Initial concentration in negative electrode [mol.m-3]"
+        assert result[key] == pytest.approx(expected[key])
+
+        # an equivalent circuit parameter set still sets its initial SoC
+        param = pybamm.ParameterValues("ECM_Example")
+        with pytest.warns(DeprecationWarning):
+            result = param.set_initial_state(0.3, inplace=False)
+        assert result["Initial SoC"] == 0.3
+
     def test_set_initial_stoichiometries(self):
         param = pybamm.ParameterValues("Chen2020")
-        param.set_initial_state(0.4)
-        param_0 = param.set_initial_state(0, inplace=False)
-        param_100 = param.set_initial_state(1, inplace=False)
+        pybamm.lithium_ion.set_initial_state(0.4, param)
+        param_0 = pybamm.lithium_ion.set_initial_state(0, param, inplace=False)
+        param_100 = pybamm.lithium_ion.set_initial_state(1, param, inplace=False)
 
         # check that the stoichiometry of param is linearly interpolated between
         # the min and max stoichiometries
@@ -274,8 +290,8 @@ class TestParameterValues:
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param[input_param]
         param[input_param] = "[input]"
-        param_0_inputs = param.set_initial_state(
-            0, inplace=False, inputs={input_param: input_value}
+        param_0_inputs = pybamm.lithium_ion.set_initial_state(
+            0, param, inplace=False, inputs={input_param: input_value}
         )
         assert (
             abs(
@@ -289,14 +305,14 @@ class TestParameterValues:
         param = pybamm.lithium_ion.DFN(
             {"working electrode": "positive"}
         ).default_parameter_values
-        param.set_initial_state(
-            0.4, inplace=True, options={"working electrode": "positive"}
+        pybamm.lithium_ion.set_initial_state(
+            0.4, param, inplace=True, options={"working electrode": "positive"}
         )
-        param_0 = param.set_initial_state(
-            0, inplace=False, options={"working electrode": "positive"}
+        param_0 = pybamm.lithium_ion.set_initial_state(
+            0, param, inplace=False, options={"working electrode": "positive"}
         )
-        param_100 = param.set_initial_state(
-            1, inplace=False, options={"working electrode": "positive"}
+        param_100 = pybamm.lithium_ion.set_initial_state(
+            1, param, inplace=False, options={"working electrode": "positive"}
         )
 
         y = param["Initial concentration in positive electrode [mol.m-3]"]
@@ -308,22 +324,22 @@ class TestParameterValues:
         param_t = pybamm.lithium_ion.DFN(
             {"working electrode": "positive"}
         ).default_parameter_values
-        param_t.set_initial_state(
-            0.4, inplace=True, options={"working electrode": "positive"}
+        pybamm.lithium_ion.set_initial_state(
+            0.4, param_t, inplace=True, options={"working electrode": "positive"}
         )
         y = param_t["Initial concentration in positive electrode [mol.m-3]"]
         param_0 = pybamm.lithium_ion.DFN(
             {"working electrode": "positive"}
         ).default_parameter_values
-        param_0.set_initial_state(
-            0, inplace=True, options={"working electrode": "positive"}
+        pybamm.lithium_ion.set_initial_state(
+            0, param_0, inplace=True, options={"working electrode": "positive"}
         )
         y_0 = param_0["Initial concentration in positive electrode [mol.m-3]"]
         param_100 = pybamm.lithium_ion.DFN(
             {"working electrode": "positive"}
         ).default_parameter_values
-        param_100.set_initial_state(
-            1, inplace=True, options={"working electrode": "positive"}
+        pybamm.lithium_ion.set_initial_state(
+            1, param_100, inplace=True, options={"working electrode": "positive"}
         )
         y_100 = param_100["Initial concentration in positive electrode [mol.m-3]"]
         assert y == pytest.approx(y_0 - 0.4 * (y_0 - y_100))
@@ -332,8 +348,9 @@ class TestParameterValues:
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param[input_param]
         param[input_param] = "[input]"
-        param_0_inputs = param.set_initial_state(
+        param_0_inputs = pybamm.lithium_ion.set_initial_state(
             0,
+            param,
             inplace=False,
             options={"working electrode": "positive"},
             inputs={input_param: input_value},
@@ -346,7 +363,9 @@ class TestParameterValues:
         # test error
         param = pybamm.ParameterValues("Chen2020")
         with pytest.raises(OptionError, match=r"working electrode"):
-            param.set_initial_state(0.1, options={"working electrode": "negative"})
+            pybamm.lithium_ion.set_initial_state(
+                0.1, param, options={"working electrode": "negative"}
+            )
 
     def test_set_initial_ocps(self):
         options = {
@@ -356,8 +375,12 @@ class TestParameterValues:
             "intercalation kinetics": "MSMR",
         }
         param_100 = pybamm.ParameterValues("MSMR_Example")
-        param_100.set_initial_state(1, inplace=True, options=options)
-        param_0 = param_100.set_initial_state(0, inplace=False, options=options)
+        pybamm.lithium_ion.set_initial_state(
+            1, param_100, inplace=True, options=options
+        )
+        param_0 = pybamm.lithium_ion.set_initial_state(
+            0, param_100, inplace=False, options=options
+        )
 
         Un_0 = param_0["Initial voltage in negative electrode [V]"]
         Up_0 = param_0["Initial voltage in positive electrode [V]"]
@@ -371,8 +394,9 @@ class TestParameterValues:
         input_param = "Maximum concentration in positive electrode [mol.m-3]"
         input_value = param_100[input_param]
         param_100[input_param] = "[input]"
-        param_0_inputs = param_100.set_initial_state(
+        param_0_inputs = pybamm.lithium_ion.set_initial_state(
             0,
+            param_100,
             inplace=False,
             options=options,
             inputs={input_param: input_value},
