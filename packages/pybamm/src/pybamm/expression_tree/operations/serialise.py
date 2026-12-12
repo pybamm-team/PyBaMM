@@ -216,7 +216,7 @@ class Serialise:
             "name": model.name,
             "options": model.options,
             "convert_to_format": model.convert_to_format,
-            "bounds": [bound.tolist() for bound in model.bounds],  # type: ignore[attr-defined]
+            "bounds": [bound.tolist() for bound in model.bounds],
             "concatenated_rhs": encode(model._concatenated_rhs),
             "concatenated_algebraic": encode(model._concatenated_algebraic),
             "concatenated_initial_conditions": encode(

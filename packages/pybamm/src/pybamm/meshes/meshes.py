@@ -828,6 +828,8 @@ class SubMesh:
     """
 
     supports_symbolic_limits = False
+    # Set by each subclass
+    coord_sys: str | None = None
 
     # Set by each subclass, through npts and dimension
     _npts: int | None = None
