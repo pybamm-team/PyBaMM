@@ -112,9 +112,7 @@ def _cached_esoh_solver(
                 model, parameter_values=esoh_pv, solver=get_esoh_default_solver()
             )
         else:
-            solver = ElectrodeSOHSolver(
-                esoh_pv, direction=direction, param=param, options=options
-            )
+            solver = ElectrodeSOHSolver(esoh_pv, param=param, options=options)
         cache["key"] = key
         cache["esoh_solver"] = solver
     return cache["esoh_solver"]
@@ -273,7 +271,6 @@ def _solve_initial_state(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,

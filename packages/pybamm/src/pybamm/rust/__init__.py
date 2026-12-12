@@ -8,9 +8,12 @@ from pybamm.rust._core import (
     CompiledModel,
     Expr,
     ExprGraph,
+    IntegrationError,
+    InvalidInputError,
     PreparedSolver,
     SolveOutcome,
     SolverStatistics,
+    UnsupportedExpressionError,
     default_solver_options,
 )
 
@@ -20,8 +23,11 @@ __all__ = [
     "CompiledModel",
     "Expr",
     "ExprGraph",
+    "IntegrationError",
+    "InvalidInputError",
     "PreparedSolver",
     "SolveOutcome",
     "SolverStatistics",
+    "UnsupportedExpressionError",
     "default_solver_options",
 ]

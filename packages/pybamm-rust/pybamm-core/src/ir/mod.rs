@@ -473,6 +473,7 @@ pub struct TypedIr {
     instructions: Vec<Instruction>,
     root_slot: Slot,
     buffer_size: usize,
+    estimated_element_count: usize,
     consts: ConstPool,
 }
 
@@ -552,6 +553,12 @@ impl TypedIr {
     #[inline]
     pub const fn buffer_size(&self) -> usize {
         self.buffer_size
+    }
+
+    /// Scalar elements processed by the instruction stream, including all conditional branches.
+    #[inline]
+    pub const fn estimated_element_count(&self) -> usize {
+        self.estimated_element_count
     }
 
     #[inline]
@@ -694,10 +701,16 @@ impl IRBuilder {
 
     /// The finished tape, whose result is `root`'s slot.
     fn finish(self, root: NodeId, buffer_size: usize) -> TypedIr {
+        let estimated_element_count = self
+            .instructions
+            .iter()
+            .map(|instruction| instruction_element_count(instruction, &self.consts))
+            .fold(0, usize::saturating_add);
         TypedIr {
             root_slot: self.slot_for(root),
             instructions: self.instructions,
             buffer_size,
+            estimated_element_count,
             consts: self.consts,
         }
     }
@@ -1739,6 +1752,25 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
         Instruction::Dispatch { .. } => return None,
     };
     Some(extent)
+}
+
+/// Approximate instruction work by its output width or the size of its reduction.
+fn instruction_element_count(instruction: &Instruction, consts: &ConstPool) -> usize {
+    match *instruction {
+        Instruction::MaxReduce { src_len, .. } | Instruction::MinReduce { src_len, .. } => {
+            src_len.index()
+        },
+        Instruction::ReduceArgSelect { len, .. } => len.index(),
+        Instruction::MatMul { csr_idx, .. } => {
+            let matrix = &consts.csr_data[csr_idx.index()];
+            matrix.data.len().max(matrix.shape.rows)
+        },
+        Instruction::DenseMatMul { rows, cols, .. } => {
+            rows.index().saturating_mul(cols.index().max(1))
+        },
+        _ => instruction_dst_extent(instruction, consts).map_or(1, Slot::len_usize),
+    }
+    .max(1)
 }
 
 /// Hand each slot range `instr` reads to `visit`, with exact widths.
