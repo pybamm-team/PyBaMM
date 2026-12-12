@@ -87,6 +87,17 @@ class TestScikitFemGenerator3D:
         with pytest.raises(pybamm.GeometryError, match=r"geom_type must be one of"):
             ScikitFemGenerator3D("invalid_type", h=0.3)
 
+    def test_symbolic_limit(self):
+        geometry = {
+            pybamm.standard_spatial_vars.x: {"min": 0, "max": pybamm.Scalar(1)},
+            pybamm.standard_spatial_vars.y: {"min": 0, "max": 2},
+            pybamm.standard_spatial_vars.z: {"min": 0, "max": 3},
+        }
+        with pytest.raises(
+            pybamm.GeometryError, match=r"The limit 'max' of 'x' is the symbol"
+        ):
+            pybamm.ScikitFemGenerator3D("pouch", h=0.3)(geometry, None)
+
     @pytest.mark.parametrize(
         "generator",
         [

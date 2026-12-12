@@ -712,7 +712,7 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
                 "pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh for one that does."
             )
         flux_points = self.gauss_rule(2 * n_interior)[0]
-        self._set_edges(radius * np.append(flux_points, 1.0), coord_sys, tabs)
+        self._set_edges(float(radius) * np.append(flux_points, 1.0), coord_sys, tabs)
 
     def _read_sphere(
         self,

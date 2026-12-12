@@ -76,6 +76,25 @@ class TestScikitFiniteElement2DSubMesh:
         mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
         assert mesh["current collector"].dimension == 2
 
+    def test_symbolic_tab_position(self):
+        lims = {
+            "y": {"min": 0, "max": 1},
+            "z": {"min": 0, "max": 1},
+            "tabs": {
+                "negative": {
+                    "y_centre": 0.5,
+                    "z_centre": pybamm.Scalar(1),
+                    "width": 0.1,
+                },
+                "positive": {"y_centre": 0.5, "z_centre": 0, "width": 0.1},
+            },
+        }
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"The position 'z_centre' of tab 'negative' is the symbol",
+        ):
+            pybamm.ScikitUniform2DSubMesh(lims, {"y": 4, "z": 4})
+
     def test_init_failure(self):
         submesh_types = {
             "negative electrode": pybamm.Uniform1DSubMesh,

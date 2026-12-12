@@ -776,6 +776,16 @@ class TestUnstructuredMeshGenerator:
             mesh.face_centroids[faces, 1], round(z_centre), atol=1e-12
         )
 
+    def test_symbolic_tab_position_raises(self):
+        tabs = {
+            "negative": {"y_centre": 0.5, "z_centre": 1.0, "width": pybamm.Scalar(0.3)}
+        }
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"The position 'width' of tab 'negative' is the symbol",
+        ):
+            self._current_collector(tabs, 4)
+
     def test_zero_width_tab_raises(self):
         tabs = {"negative": {"y_centre": 0.5, "z_centre": 1.0, "width": 0.0}}
         with pytest.raises(pybamm.GeometryError, match="no boundary faces under"):

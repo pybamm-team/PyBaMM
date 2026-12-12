@@ -7,7 +7,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.geometry.geometry import spatial_limits
+from pybamm.geometry.geometry import numeric_limit, spatial_limits
 from pybamm.type_definitions import DomainGeometry
 from pybamm.util import import_optional_dependency
 
@@ -234,11 +234,12 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
 
         lims_dict: dict[str, tuple[float, float]] = {}
         for var, lim in lims.items():
+            name = var.name if isinstance(var, pybamm.SpatialVariable) else var
             var_lims = spatial_limits(var, lim)
-            if isinstance(var, pybamm.SpatialVariable):
-                lims_dict[var.name] = (var_lims["min"], var_lims["max"])
-            else:
-                lims_dict[var] = (float(var_lims["min"]), float(var_lims["max"]))
+            lims_dict[name] = (
+                numeric_limit(f"The limit 'min' of '{name}'", var_lims["min"]),
+                numeric_limit(f"The limit 'max' of '{name}'", var_lims["max"]),
+            )
 
         if self.geom_type == "pouch":
             x_lim = lims_dict["x"]

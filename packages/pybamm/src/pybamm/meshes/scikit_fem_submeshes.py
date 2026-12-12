@@ -9,8 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.geometry.geometry import spatial_limits, tab_positions
-from pybamm.type_definitions import DomainGeometry, GeometryLimits, Numeric
+from pybamm.geometry.geometry import numeric_tabs, spatial_limits
+from pybamm.type_definitions import DomainGeometry, Numeric
 from pybamm.util import import_optional_dependency
 
 from .meshes import SubMesh
@@ -38,7 +38,7 @@ class ScikitSubMesh2D(SubMesh):
         self,
         edges: dict[str, npt.NDArray[np.float64]],
         coord_sys: str | None,
-        tabs: dict[str, GeometryLimits] | None,
+        tabs: dict[str, dict[str, float]] | None,
     ) -> None:
         skfem = import_optional_dependency("skfem")
         self.edges = edges
@@ -86,7 +86,7 @@ class ScikitSubMesh2D(SubMesh):
 
     def read_lims(
         self, lims: DomainGeometry
-    ) -> tuple[list[pybamm.SpatialVariable], dict[str, GeometryLimits] | None]:
+    ) -> tuple[list[pybamm.SpatialVariable], dict[str, dict[str, float]] | None]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
@@ -110,14 +110,14 @@ class ScikitSubMesh2D(SubMesh):
                 "spatial variables should have the same coordinate system, "
                 f"but have coordinate systems {spatial_vars[0].coord_sys} and {spatial_vars[1].coord_sys}"
             )
-        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        tabs = None if raw_tabs is None else numeric_tabs(raw_tabs)
         return spatial_vars, tabs
 
     def on_boundary(
         self,
         y: npt.NDArray[np.float64],
         z: npt.NDArray[np.float64],
-        tab: GeometryLimits,
+        tab: dict[str, float],
     ) -> list[bool | np.bool_]:
         """
         A method to get the degrees of freedom corresponding to the subdomains

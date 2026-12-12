@@ -37,6 +37,43 @@ def spatial_limits(
     return checked
 
 
+def numeric_limit(description: str, value: GeometryLimit) -> float:
+    """
+    Return a limit or tab position as a float.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If the value is a symbol: :class:`pybamm.Mesh` evaluates them first.
+    """
+    if isinstance(value, pybamm.Symbol):
+        raise pybamm.GeometryError(
+            f"{description} is the symbol {value.name!r}, but must be a number here. "
+            "pybamm.Mesh evaluates the symbols in a geometry before building submeshes."
+        )
+    return float(value)
+
+
+def numeric_tabs(
+    tabs: dict[str, GeometryLimit | GeometryLimits],
+) -> dict[str, dict[str, float]]:
+    """
+    Return the positions of each tab as floats.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If a tab is not a dict of positions, or a position is a symbol.
+    """
+    return {
+        tab: {
+            name: numeric_limit(f"The position '{name}' of tab '{tab}'", value)
+            for name, value in positions.items()
+        }
+        for tab, positions in tab_positions(tabs).items()
+    }
+
+
 def tab_positions(
     tabs: dict[str, GeometryLimit | GeometryLimits],
 ) -> dict[str, GeometryLimits]:

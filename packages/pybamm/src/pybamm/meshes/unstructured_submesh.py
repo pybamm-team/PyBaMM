@@ -9,8 +9,8 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.geometry.geometry import spatial_limits, tab_positions
-from pybamm.type_definitions import DomainGeometry, GeometryLimit, GeometryLimits
+from pybamm.geometry.geometry import numeric_tabs, spatial_limits
+from pybamm.type_definitions import DomainGeometry, GeometryLimit
 
 from .meshes import MeshGenerator, SubMesh
 
@@ -972,7 +972,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
                     "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
                 )
         raw_tabs = lims.get("tabs")
-        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        tabs = None if raw_tabs is None else numeric_tabs(raw_tabs)
         dim = len(spatial_vars)
         if dim == 2:
             return self._generate_2d(spatial_vars, spatial_lims, npts, tabs)
@@ -1023,7 +1023,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
         spatial_vars: list[pybamm.SpatialVariable],
         spatial_lims: list[dict[str, GeometryLimit]],
         npts: dict[str, int],
-        tabs: dict[str, GeometryLimits] | None = None,
+        tabs: dict[str, dict[str, float]] | None = None,
     ) -> pybamm.UnstructuredSubMesh:
         var_x, var_z = spatial_vars
         lim_x, lim_z = spatial_lims
@@ -1859,7 +1859,7 @@ def _match_facets_to_boundary_faces(
 
 
 def _locate_tabs(
-    tabs: dict[str, GeometryLimits],
+    tabs: dict[str, dict[str, float]],
     spatial_vars: list[pybamm.SpatialVariable],
     edges: list[npt.NDArray[np.float64]],
 ) -> list[dict[str, Any]]:
@@ -1875,7 +1875,7 @@ def _locate_tabs(
     edge_tol = 1e-6 * np.max(upper - lower)
     located = []
     for name, tab in tabs.items():
-        centre = np.array([float(tab[f"{var.name}_centre"]) for var in spatial_vars])
+        centre = np.array([tab[f"{var.name}_centre"] for var in spatial_vars])
         on_lower = np.isclose(centre, lower, rtol=0, atol=edge_tol)
         on_upper = np.isclose(centre, upper, rtol=0, atol=edge_tol)
         if (on_lower | on_upper).sum() != 1:
@@ -1884,7 +1884,7 @@ def _locate_tabs(
             )
         normal = int(np.argmax(on_lower | on_upper))
         along = 1 - normal
-        half_width = float(tab["width"]) / 2
+        half_width = tab["width"] / 2
         ends = np.clip(
             [centre[along] - half_width, centre[along] + half_width],
             lower[along],
