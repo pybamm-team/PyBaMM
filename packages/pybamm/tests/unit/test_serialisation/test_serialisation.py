@@ -925,6 +925,30 @@ class TestSerialise:
         loaded = Serialise.load_custom_model(payload)
         assert loaded.options == model.options
 
+    def test_flux_boundary_condition_round_trip(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u", domain="rod")
+        flux = -pybamm.grad(u)
+        model.rhs = {u: -pybamm.div(flux)}
+        model.initial_conditions = {u: pybamm.Scalar(1)}
+        model.boundary_conditions = {
+            u: {
+                "left": (pybamm.Scalar(0), ("Flux", flux)),
+                "right": (pybamm.Scalar(1), "Dirichlet"),
+            }
+        }
+        model.variables = {"u": u}
+
+        payload = Serialise.serialise_custom_model(model)
+        loaded = Serialise.load_custom_model(payload)
+
+        (conditions,) = loaded.boundary_conditions.values()
+        value, (boundary_type, loaded_flux) = conditions["left"]
+        assert value == pybamm.Scalar(0)
+        assert boundary_type == "Flux"
+        assert loaded_flux == flux
+        assert conditions["right"] == (pybamm.Scalar(1), "Dirichlet")
+
     def test_serialise_records_base_class_mro(self, tmp_path):
         from pybamm.models.full_battery_models.lithium_ion.base_lithium_ion_model import (
             BaseModel as LiIonBaseModel,

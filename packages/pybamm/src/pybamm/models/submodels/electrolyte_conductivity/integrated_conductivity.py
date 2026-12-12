@@ -75,24 +75,20 @@ class Integrated(BaseElectrolyteConductivity):
         chi_av_p = pybamm.PrimaryBroadcast(chi_av, "positive electrode")
 
         # electrolyte current
-        i_e_n = i_boundary_cc * x_n / L_n
-        i_e_s = pybamm.PrimaryBroadcast(i_boundary_cc, "separator")
-        i_e_p = i_boundary_cc * (L_x - x_p) / L_p
+        i_e_n = i_boundary_cc * x_n_edge / L_n
+        i_e_s = pybamm.PrimaryBroadcastToEdges(i_boundary_cc, "separator")
+        i_e_p = i_boundary_cc * (L_x - x_p_edge) / L_p
         i_e = pybamm.concatenation(i_e_n, i_e_s, i_e_p)
-
-        i_e_n_edge = i_boundary_cc * x_n_edge / L_n
-        i_e_s_edge = pybamm.PrimaryBroadcastToEdges(i_boundary_cc, "separator")
-        i_e_p_edge = i_boundary_cc * (L_x - x_p_edge) / L_p
 
         # electrolyte potential
         indef_integral_n = pybamm.IndefiniteIntegral(
-            i_e_n_edge / (self.param.kappa_e(c_e_n, T_av_n) * tor_n), x_n
+            i_e_n / (self.param.kappa_e(c_e_n, T_av_n) * tor_n), x_n
         )
         indef_integral_s = pybamm.IndefiniteIntegral(
-            i_e_s_edge / (self.param.kappa_e(c_e_s, T_av_s) * tor_s), x_s
+            i_e_s / (self.param.kappa_e(c_e_s, T_av_s) * tor_s), x_s
         )
         indef_integral_p = pybamm.IndefiniteIntegral(
-            i_e_p_edge / (self.param.kappa_e(c_e_p, T_av_p) * tor_p), x_p
+            i_e_p / (self.param.kappa_e(c_e_p, T_av_p) * tor_p), x_p
         )
 
         integral_n = indef_integral_n
