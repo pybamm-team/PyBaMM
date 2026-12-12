@@ -957,6 +957,12 @@ class Equality(BinaryOperator):
         """
         return pybamm.Equality(left, right)
 
+    def _sympy_operator(self, left, right):
+        """Override :meth:`pybamm.BinaryOperator._sympy_operator`"""
+        import sympy
+
+        return sympy.Eq(left, right)
+
 
 class _Heaviside(BinaryOperator):
     """

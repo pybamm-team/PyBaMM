@@ -957,6 +957,11 @@ class TestBinaryOperators:
             sympy.Symbol("a") ** 2 + sympy.Symbol("b") ** 2
         )
 
+        # Test Equality
+        assert pybamm.Equality(a, b).to_equation() == sympy.Eq(
+            sympy.Symbol("a"), sympy.Symbol("b")
+        )
+
     def test_to_json(self, mocker):
         # Test Addition
         add_json = {
