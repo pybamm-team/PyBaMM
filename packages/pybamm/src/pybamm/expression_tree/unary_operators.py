@@ -1156,9 +1156,16 @@ class DefiniteIntegralVector(SpatialOperator):
 
     _json_extra_fields = ("vector_type",)
 
-    def __init__(self, child: pybamm.Symbol, vector_type: str = "row") -> None:
+    def __init__(
+        self, child: pybamm.Symbol, vector_type: Literal["row", "column"] = "row"
+    ) -> None:
+        if vector_type not in ("row", "column"):
+            raise pybamm.ModelError(
+                "DefiniteIntegralVector vector_type must be 'row' or 'column', "
+                f"not {vector_type!r}"
+            )
         name = "basis integral"
-        self.vector_type: str = vector_type
+        self.vector_type: Literal["row", "column"] = vector_type
         # integrating removes the domain
         super().__init__(name, child, domains=_EMPTY_DOMAINS)
 

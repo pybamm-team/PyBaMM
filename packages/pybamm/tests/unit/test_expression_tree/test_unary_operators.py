@@ -521,6 +521,12 @@ class TestUnaryOperators:
         with pytest.raises(pybamm.ModelError, match=r"or None, not 'y'"):
             pybamm.UpwindDownwind2D(a, None, "y")
 
+    def test_definite_integral_vector_checks_vector_type(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        assert pybamm.DefiniteIntegralVector(a, "column").vector_type == "column"
+        with pytest.raises(pybamm.ModelError, match=r"'row' or 'column', not 'col'"):
+            pybamm.DefiniteIntegralVector(a, "col")
+
     def test_upwind_downwind(self):
         # upwind of scalar symbol should fail
         a = pybamm.Symbol("a")
