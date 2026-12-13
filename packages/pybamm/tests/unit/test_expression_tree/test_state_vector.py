@@ -172,3 +172,38 @@ class TestStateVectorDot:
         np.testing.assert_array_equal(
             copied.evaluate(y=np.array([7.0]), y_dot=np.array([3.0])), [[3.0]]
         )
+
+
+class TestStateVectorJacobian:
+    @pytest.mark.parametrize("source_cls", [pybamm.StateVector, pybamm.StateVectorDot])
+    @pytest.mark.parametrize(
+        "variable_cls", [pybamm.StateVector, pybamm.StateVectorDot]
+    )
+    @pytest.mark.parametrize(
+        "source_ranges, variable_range",
+        [
+            ([(0, 2), (4, 6)], (0, 2)),
+            ([(0, 2), (4, 6), (8, 10)], (4, 6)),
+            ([(0, 2), (4, 6), (8, 10)], (1, 9)),
+            ([(1, 3), (3, 5), (6, 8)], (8, 11)),
+            ([(None, 2), (4, 4), (7, 9)], (None, 8)),
+            ([(0, 2), (4, 6)], (4, 4)),
+            ([(1, 1), (4, 4)], (0, 5)),
+        ],
+    )
+    def test_jacobian_keeps_all_evaluated_rows(
+        self, source_cls, variable_cls, source_ranges, variable_range
+    ):
+        source = source_cls(
+            *(slice(start, stop) for start, stop in source_ranges), name="source"
+        )
+        variable = variable_cls(slice(*variable_range), name="variable")
+        source_indices = [
+            index for start, stop in source_ranges for index in range(start or 0, stop)
+        ]
+        variable_indices = range(variable_range[0] or 0, variable_range[1])
+        expected = np.equal.outer(source_indices, variable_indices)
+        if source_cls is not variable_cls:
+            expected = np.zeros_like(expected)
+        jacobian = source.jac(variable).evaluate()
+        np.testing.assert_array_equal(jacobian.toarray(), expected)

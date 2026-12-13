@@ -8,7 +8,7 @@ import warnings
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, vstack
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.type_definitions import AuxiliaryDomainType, DomainsType, DomainType
@@ -211,11 +211,7 @@ class StateVectorBase(pybamm.Symbol):
             raise NotImplementedError(
                 "Jacobian only implemented for a single-slice StateVector"
             )
-        slices_size = self.y_slices[0].stop - self.y_slices[0].start
-        variable_size = variable.last_point - variable.first_point
-
-        # Return zeros of correct size since no entries match
-        return pybamm.Matrix(csr_matrix((slices_size, variable_size)))
+        return pybamm.Matrix(csr_matrix((self.size, variable.size)))
 
     def _jac_same_vector(self, variable: pybamm.StateVectorBase):
         """
@@ -232,35 +228,30 @@ class StateVectorBase(pybamm.Symbol):
             raise NotImplementedError(
                 "Jacobian only implemented for a single-slice StateVector"
             )
-        variable_y_indices = np.arange(variable.first_point, variable.last_point)
+        shape = (self.size, variable.size)
+        if not variable._index_ranges:
+            return pybamm.Matrix(csr_matrix(shape))
+        variable_start, variable_stop = variable._index_ranges[0]
 
-        jac = csr_matrix((0, np.size(variable_y_indices)))
-        for y_slice in self.y_slices:
-            # Get indices of state vectors
-            slice_indices = np.arange(y_slice.start, y_slice.stop)
+        rows = []
+        columns = []
+        offset = 0
+        for start, stop in self._index_ranges:
+            overlap_start = max(start, variable_start)
+            overlap_stop = min(stop, variable_stop)
+            if overlap_start < overlap_stop:
+                indices = np.arange(overlap_start, overlap_stop)
+                rows.append(offset + (indices - start))
+                columns.append(indices - variable_start)
+            offset += stop - start
 
-            # Return zeros of correct size if no entries match
-            if np.size(np.intersect1d(slice_indices, variable_y_indices)) == 0:
-                jac = csr_matrix((np.size(slice_indices), np.size(variable_y_indices)))
-            else:
-                # Populate entries corresponding to matching y slices, and shift so
-                # that the matrix is the correct size
-                row = np.intersect1d(slice_indices, variable_y_indices) - y_slice.start
-                col = (
-                    np.intersect1d(slice_indices, variable_y_indices)
-                    - variable.first_point
-                )
-                data = np.ones_like(row)
-                jac = vstack(
-                    [
-                        jac,
-                        csr_matrix(
-                            (data, (row, col)),
-                            shape=(np.size(slice_indices), np.size(variable_y_indices)),
-                        ),
-                    ]
-                )
-        return pybamm.Matrix(jac)
+        if not rows:
+            return pybamm.Matrix(csr_matrix(shape))
+        row = np.concatenate(rows)
+        column = np.concatenate(columns)
+        return pybamm.Matrix(
+            csr_matrix((np.ones(row.size), (row, column)), shape=shape)
+        )
 
     def create_copy(
         self,
