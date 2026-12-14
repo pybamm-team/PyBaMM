@@ -172,6 +172,8 @@ class ProcessedVariableTimeIntegral:
                         "More than one time integral node found in the variable"
                         f" {var.name}. Only one time integral node is allowed."
                     )
+        if sum_node is None:
+            return None
         if sum_node == var:
             post_sum_node = None
         else:
