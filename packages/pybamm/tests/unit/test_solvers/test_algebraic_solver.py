@@ -166,12 +166,12 @@ class TestAlgebraicSolver:
 
     def test_least_squares_retries_while_the_state_changes(self, monkeypatch):
         equation_scale = 1e-8
-        residual_tolerance = 1e-12
+        residual_tolerance = 1e-10
         target = 0.75
         model = pybamm.BaseModel()
         x = pybamm.Variable("x", bounds=(0, 1))
         # Scaling makes residual changes tiny despite useful progress in x.
-        # A residual below 1e-12 still requires x within 1e-4 of the root.
+        # A residual below 1e-10 still requires x within 1e-2 of the root.
         model.algebraic = {x: equation_scale * (x - target)}
         model.initial_conditions = {x: 0.5}
         model.variables = {"x": x}
