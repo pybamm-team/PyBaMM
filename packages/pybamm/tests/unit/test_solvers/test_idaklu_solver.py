@@ -3356,8 +3356,7 @@ class TestIDAKLUSolver:
 
         solver = pybamm.IDAKLUSolver()
         solver.set_up(model)
-        with pytest.warns(DeprecationWarning, match="BaseModel.jacobian_sparsity"):
-            J = solver.get_jacobian_sparsity()
+        J = solver.get_jacobian_sparsity()
 
         assert J.shape == (2, 2)
         assert J.nnz > 0
@@ -3365,10 +3364,7 @@ class TestIDAKLUSolver:
 
     def test_get_jacobian_sparsity_not_set_up(self):
         solver = pybamm.IDAKLUSolver()
-        with (
-            pytest.warns(DeprecationWarning),
-            pytest.raises(pybamm.SolverError, match="Solver not set up"),
-        ):
+        with pytest.raises(pybamm.SolverError, match="Solver not set up"):
             solver.get_jacobian_sparsity()
 
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
@@ -3390,16 +3386,14 @@ class TestIDAKLUSolver:
         import matplotlib
 
         matplotlib.use("Agg")
-        with pytest.warns(DeprecationWarning, match="BaseModel.spy"):
-            ax = solver.spy(show_plot=False)
+        ax = solver.spy(show_plot=False)
         assert ax is not None
         assert "nnz" in ax.get_title()
 
         import matplotlib.pyplot as plt
 
         _, existing_axes = plt.subplots(1, 2)
-        with pytest.warns(DeprecationWarning):
-            ax = solver.spy(ax=existing_axes[1], show_plot=False)
+        ax = solver.spy(ax=existing_axes[1], show_plot=False)
         assert ax is existing_axes[1]
         assert "nnz" in ax.get_title()
         plt.close("all")

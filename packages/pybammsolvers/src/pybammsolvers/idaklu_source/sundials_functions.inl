@@ -107,17 +107,29 @@ inline void set_identity_rows(int n, const sunrealtype *id, const sunrealtype *v
 }
 
 // Replace the differential rows of a CSC matrix's data with identity rows
-inline void set_identity_rows_csc(int n, const sunrealtype *id,
-                                  const int64_t *colptrs, const int64_t *rowvals,
-                                  sunrealtype *data)
+template<class Index>
+void set_identity_rows_csc(Index n, const sunrealtype *id, const Index *colptrs,
+                           const Index *rowvals, sunrealtype *data)
 {
-  for (int col = 0; col < n; col++) {
-    for (int64_t k = colptrs[col]; k < colptrs[col + 1]; k++) {
+  for (Index col = 0; col < n; col++) {
+    for (Index k = colptrs[col]; k < colptrs[col + 1]; k++) {
       if (is_differential(id[rowvals[k]])) {
         data[k] = rowvals[k] == col ? 1.0 : 0.0;
       }
     }
   }
+}
+
+// The state to linearise about: IDA's, or the one set while its linear solver
+// is driven outside IDA (where IDA's yy is unset), with its t and cj
+template<class T>
+const sunrealtype *linearisation_point(T *f, N_Vector yy, sunrealtype &tt,
+                                       sunrealtype &cj)
+{
+  if (f->linearisation_y == nullptr) return NV_DATA(yy);
+  tt = f->linearisation_t;
+  cj = f->linearisation_cj;
+  return f->linearisation_y;
 }
 
 template<class T>
@@ -127,14 +139,7 @@ int jtimes_eval(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
 {
   DEBUG("jtimes_eval");
   auto *p_python_functions = static_cast<T *>(user_data);
-  // IDA's yy is unset when its linear solver is driven outside IDA
-  const sunrealtype *y = p_python_functions->linearisation_y;
-  if (y != nullptr) {
-    tt = p_python_functions->linearisation_t;
-    cj = p_python_functions->linearisation_cj;
-  } else {
-    y = NV_DATA(yy);
-  }
+  const sunrealtype *y = linearisation_point(p_python_functions, yy, tt, cj);
 
   const int ns = p_python_functions->number_of_states;
   const sunrealtype *identity_rows = p_python_functions->linearisation_id;
@@ -539,13 +544,7 @@ int precon_setup_matrix(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
 {
   DEBUG("precon_setup_matrix");
   auto *f = static_cast<T *>(user_data);
-  const sunrealtype *y = f->linearisation_y;
-  if (y != nullptr) {
-    tt = f->linearisation_t;
-    cj = f->linearisation_cj;
-  } else {
-    y = NV_DATA(yy);
-  }
+  const sunrealtype *y = linearisation_point(f, yy, tt, cj);
   sunrealtype *jac_data = f->get_tmp_sparse_jacobian_data();
   f->jac_times_cjmass->m_arg[0] = &tt;
   f->jac_times_cjmass->m_arg[1] = y;
@@ -554,7 +553,7 @@ int precon_setup_matrix(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
   f->jac_times_cjmass->m_res[0] = jac_data;
   (*f->jac_times_cjmass)();
   if (f->linearisation_id != nullptr) {
-    set_identity_rows_csc(f->number_of_states, f->linearisation_id,
+    set_identity_rows_csc<int64_t>(f->number_of_states, f->linearisation_id,
                           f->jac_times_cjmass_colptrs.data(),
                           f->jac_times_cjmass_rowvals.data(), jac_data);
   }

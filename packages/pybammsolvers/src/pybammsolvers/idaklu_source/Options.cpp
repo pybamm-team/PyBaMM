@@ -1,5 +1,4 @@
 #include "Options.hpp"
-#include "RustPreconditioner.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <cmath>
@@ -151,10 +150,7 @@ SetupOptions::SetupOptions(py::dict &py_opts)
                 "tree in the \"_preconditioner\" option"
             );
         }
-        auto analysis = claim_block_analysis(py_opts["_preconditioner"]);
-        make_preconditioner = [analysis]() -> std::unique_ptr<Preconditioner> {
-            return std::make_unique<RustPreconditioner>(analysis);
-        };
+        block_analysis = claim_block_analysis(py_opts["_preconditioner"]);
     }
 }
 

@@ -6,7 +6,6 @@ import json
 
 import numpy as np
 import pytest
-from scipy.sparse import csc_matrix
 
 import pybamm
 import pybamm.rust
@@ -38,7 +37,9 @@ def build_dfn(preconditioner=None):
         pybamm.lithium_ion.DFN(), var_pts=VAR_PTS, preconditioner=preconditioner
     )
     sim.build()
-    return sim.built_model, csc_matrix(sim.built_model.jacobian_sparsity())
+    solver = pybamm.IDAKLUSolver()
+    solver.set_up(sim.built_model)
+    return sim.built_model, solver.get_jacobian_sparsity()
 
 
 class TestBlockSolvers:

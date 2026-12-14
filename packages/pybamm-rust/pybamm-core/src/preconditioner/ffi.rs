@@ -170,12 +170,7 @@ unsafe extern "C" fn setup(preconditioner: *mut c_void, data: *const f64, n: i64
     let Ok(n) = usize::try_from(n) else {
         return ERROR_LENGTH;
     };
-    if preconditioner
-        .analysis()
-        .read_entries()
-        .last()
-        .is_some_and(|&last| last >= n)
-    {
+    if !preconditioner.analysis().reads_within(n) {
         return ERROR_LENGTH;
     }
     // SAFETY: `data` holds `n` values the caller does not write during the call.

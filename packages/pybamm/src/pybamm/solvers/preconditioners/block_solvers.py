@@ -10,6 +10,10 @@ COMPOSITIONS = ("additive", "multiplicative")
 SCHUR_COMPLEMENTS = ("exact", "diagonal", "none")
 
 
+def _is_integer(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 @dataclass(frozen=True)
 class Stage:
     """
@@ -37,9 +41,7 @@ class Stage:
     schur_complement: str = "exact"
 
     def __post_init__(self):
-        if self.index is not None and (
-            isinstance(self.index, bool) or not isinstance(self.index, int)
-        ):
+        if self.index is not None and not _is_integer(self.index):
             raise pybamm.OptionError(
                 f"A preconditioner stage must be an integer, not {self.index!r}."
             )
@@ -86,8 +88,8 @@ class BlockSolver:
         """
         The solver's settings for the block preconditioner backend.
 
-        Built-in solvers name a backend kernel, e.g. ``{"solver": "ilu", "fill":
-        1}``. A solver implemented as a plugin returns ``{"solver": "external",
+        Built-in solvers name a backend kernel after their class, with their
+        settings, e.g. ``{"solver": "ilu", "fill": 1}``. A solver implemented as a plugin returns ``{"solver": "external",
         "capsule": capsule, "options": options}``, where ``capsule`` is a Python
         capsule named ``"pybamm_block_solver"`` holding the C interface in
         ``pybamm.preconditioners.get_include()/pybamm_block_solver.h``, and ``options`` a
@@ -97,9 +99,11 @@ class BlockSolver:
         -------
         dict
         """
-        raise NotImplementedError(
-            f"{type(self).__name__} does not define its specification."
-        )
+        if type(self) is BlockSolver:
+            raise NotImplementedError("BlockSolver does not define its specification.")
+        settings = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
+        del settings["stage"]
+        return {"solver": type(self).__name__.lower(), **settings}
 
     def to_json(self) -> dict[str, Any]:
         """The solver's fields, for :meth:`to_config`."""
@@ -140,9 +144,6 @@ class BlockSolver:
 class LU(BlockSolver):
     """Sparse direct LU factorisation of the block, with partial pivoting."""
 
-    def specification(self) -> dict[str, Any]:
-        return {"solver": "lu"}
-
 
 @dataclass(frozen=True)
 class ILU(BlockSolver):
@@ -161,23 +162,17 @@ class ILU(BlockSolver):
 
     def __post_init__(self):
         super().__post_init__()
-        if isinstance(self.fill, bool) or not isinstance(self.fill, int):
+        if not _is_integer(self.fill):
             raise pybamm.OptionError(
                 f"The ILU fill level must be an integer, not {self.fill!r}."
             )
         if self.fill < 0:
             raise pybamm.OptionError("The ILU fill level must be non-negative.")
 
-    def specification(self) -> dict[str, Any]:
-        return {"solver": "ilu", "fill": self.fill}
-
 
 @dataclass(frozen=True)
 class Jacobi(BlockSolver):
     """Inverse of the diagonal of the block."""
-
-    def specification(self) -> dict[str, Any]:
-        return {"solver": "jacobi"}
 
 
 @dataclass(frozen=True)
@@ -185,6 +180,3 @@ class Tridiagonal(BlockSolver):
     """
     Inverse of the tridiagonal part of the block, in the order of its states.
     """
-
-    def specification(self) -> dict[str, Any]:
-        return {"solver": "tridiagonal"}

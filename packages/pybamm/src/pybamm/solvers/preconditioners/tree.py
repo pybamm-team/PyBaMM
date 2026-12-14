@@ -33,7 +33,16 @@ class Leaf:
 
 
 @dataclass(frozen=True, eq=False)
-class Additive:
+class _Composite:
+    children: tuple[Node, ...]
+
+    @property
+    def indices(self) -> npt.NDArray[np.int64]:
+        return _union(self.children)
+
+
+@dataclass(frozen=True, eq=False)
+class Additive(_Composite):
     """
     Blocks solved independently of each other (block Jacobi).
 
@@ -43,15 +52,9 @@ class Additive:
         The blocks.
     """
 
-    children: tuple[Node, ...]
-
-    @property
-    def indices(self) -> npt.NDArray[np.int64]:
-        return np.sort(np.concatenate([child.indices for child in self.children]))
-
 
 @dataclass(frozen=True, eq=False)
-class Multiplicative:
+class Multiplicative(_Composite):
     """
     Blocks solved in order, each after subtracting its coupling to the blocks
     before it (block Gauss-Seidel).
@@ -61,12 +64,6 @@ class Multiplicative:
     children : tuple
         The blocks, in the order they are solved.
     """
-
-    children: tuple[Node, ...]
-
-    @property
-    def indices(self) -> npt.NDArray[np.int64]:
-        return np.sort(np.concatenate([child.indices for child in self.children]))
 
 
 @dataclass(frozen=True, eq=False)
@@ -89,10 +86,16 @@ class Schur:
     schur_complement: str = "exact"
 
     @property
+    def children(self) -> tuple[Node, Node]:
+        return (self.eliminated, self.complement)
+
+    @property
     def indices(self) -> npt.NDArray[np.int64]:
-        return np.sort(
-            np.concatenate([self.eliminated.indices, self.complement.indices])
-        )
+        return _union(self.children)
+
+
+def _union(nodes) -> npt.NDArray[np.int64]:
+    return np.sort(np.concatenate([node.indices for node in nodes]))
 
 
 Node = Leaf | Additive | Multiplicative | Schur
@@ -193,6 +196,24 @@ def compile_tree(
     return node
 
 
+def _to_dict(node: Node, leaf_fields) -> dict[str, Any]:
+    if isinstance(node, Leaf):
+        return {"type": "leaf", **leaf_fields(node)}
+    out = {
+        "type": type(node).__name__.lower(),
+        "children": [_to_dict(child, leaf_fields) for child in node.children],
+    }
+    if isinstance(node, Schur):
+        out["schur_complement"] = node.schur_complement
+    return out
+
+
+def _runs(indices: npt.NDArray[np.int64]) -> list[list[int]]:
+    # Blocks are mostly contiguous, so runs keep a million-state tree small
+    breaks = np.flatnonzero(np.diff(indices) != 1) + 1
+    return [[int(r[0]), int(r[-1]) + 1] for r in np.split(indices, breaks) if len(r)]
+
+
 def tree_to_config(node: Node) -> dict[str, Any]:
     """
     Serialise a compiled tree to a JSON-compatible dict.
@@ -207,32 +228,14 @@ def tree_to_config(node: Node) -> dict[str, Any]:
     dict
         The tree, with each block's indices as runs ``[start, stop)``.
     """
-    if isinstance(node, Leaf):
-        indices = np.asarray(node.indices, dtype=np.int64)
-        # Blocks are mostly contiguous, so runs keep a million-state tree small
-        breaks = np.flatnonzero(np.diff(indices) != 1) + 1
-        runs = [
-            [int(run[0]), int(run[-1]) + 1]
-            for run in np.split(indices, breaks)
-            if len(run)
-        ]
-        return {
-            "type": "leaf",
-            "runs": runs,
-            "solver": node.solver.to_config(),
-            "variables": list(node.variables),
-        }
-    if isinstance(node, Schur):
-        return {
-            "type": "schur",
-            "eliminated": tree_to_config(node.eliminated),
-            "complement": tree_to_config(node.complement),
-            "schur_complement": node.schur_complement,
-        }
-    return {
-        "type": "additive" if isinstance(node, Additive) else "multiplicative",
-        "children": [tree_to_config(child) for child in node.children],
-    }
+    return _to_dict(
+        node,
+        lambda leaf: {
+            "runs": _runs(np.asarray(leaf.indices, dtype=np.int64)),
+            "solver": leaf.solver.to_config(),
+            "variables": list(leaf.variables),
+        },
+    )
 
 
 def tree_from_config(config: dict[str, Any]) -> Node:
@@ -251,27 +254,19 @@ def tree_from_config(config: dict[str, Any]) -> Node:
     """
     kind = config["type"]
     if kind == "leaf":
-        runs = config["runs"]
-        indices = (
-            np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in runs])
-            if runs
-            else np.zeros(0, dtype=np.int64)
-        )
+        indices = [np.arange(a, b, dtype=np.int64) for a, b in config["runs"]]
         return Leaf(
-            indices,
+            np.concatenate([np.zeros(0, dtype=np.int64), *indices]),
             BlockSolver.from_config(config["solver"]),
             tuple(config["variables"]),
         )
+    composite = {"additive": Additive, "multiplicative": Multiplicative}
+    if kind not in (*composite, "schur"):
+        raise pybamm.OptionError(f"Unknown preconditioner tree node type '{kind}'.")
+    children = tuple(tree_from_config(child) for child in config["children"])
     if kind == "schur":
-        return Schur(
-            tree_from_config(config["eliminated"]),
-            tree_from_config(config["complement"]),
-            config["schur_complement"],
-        )
-    if kind in ("additive", "multiplicative"):
-        children = tuple(tree_from_config(child) for child in config["children"])
-        return Additive(children) if kind == "additive" else Multiplicative(children)
-    raise pybamm.OptionError(f"Unknown preconditioner tree node type '{kind}'.")
+        return Schur(*children, config["schur_complement"])
+    return composite[kind](children)
 
 
 def specification(node: Node) -> dict[str, Any]:
@@ -288,25 +283,13 @@ def specification(node: Node) -> dict[str, Any]:
     -------
     dict
     """
-    if isinstance(node, Leaf):
-        return {
-            "type": "leaf",
-            "indices": node.indices.astype(np.int64),
-            **node.solver.specification(),
-        }
-    if isinstance(node, Schur):
-        return {
-            "type": "schur",
-            "schur_complement": node.schur_complement,
-            "children": [
-                specification(node.eliminated),
-                specification(node.complement),
-            ],
-        }
-    return {
-        "type": "multiplicative" if isinstance(node, Multiplicative) else "additive",
-        "children": [specification(child) for child in node.children],
-    }
+    return _to_dict(
+        node,
+        lambda leaf: {
+            "indices": leaf.indices.astype(np.int64),
+            **leaf.solver.specification(),
+        },
+    )
 
 
 def _state_indices(model, variables) -> npt.NDArray[np.int64]:
@@ -337,9 +320,8 @@ def describe(node: Node, indent: str = "") -> str:
     if isinstance(node, Leaf):
         names = ", ".join(node.variables)
         return f"{indent}{node.solver} on {len(node.indices)} states: {names}"
-    if isinstance(node, Additive | Multiplicative):
-        kind = "additive" if isinstance(node, Additive) else "multiplicative"
-        lines = [f"{indent}{kind}"]
+    if isinstance(node, _Composite):
+        lines = [f"{indent}{type(node).__name__.lower()}"]
         lines += [describe(child, indent + "  ") for child in node.children]
         return "\n".join(lines)
     return "\n".join(

@@ -261,7 +261,7 @@ void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
 
   if (setup_opts.preconditioner == "block") {
     DEBUG("\tsetting block preconditioner");
-    functions->preconditioner = setup_opts.make_preconditioner();
+    functions->preconditioner = std::make_unique<Preconditioner>(setup_opts.block_analysis);
     CheckErrors(IDASetPreconditioner(
       ida_mem, guarded_precon_setup_matrix<ExprSet>, guarded_precon_solve_matrix<ExprSet>),
       "IDASetPreconditioner");

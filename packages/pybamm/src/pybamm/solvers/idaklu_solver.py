@@ -415,7 +415,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
 
-    def _block_options(self, model, options: dict, pattern: csc_matrix) -> dict:
+    def _block_options(self, model, options: dict, indptr, indices) -> dict:
         """The solver options, with the model's block preconditioner analysed on
         the iteration matrix when the linear solver applies it.
 
@@ -425,8 +425,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
             The discretised model.
         options : dict
             The solver options.
-        pattern : :class:`scipy.sparse.csc_matrix`
-            Pattern of the iteration matrix, in the solver's CSC order.
+        indptr, indices : array-like
+            CSC pattern of the iteration matrix, in the solver's order.
 
         Returns
         -------
@@ -434,6 +434,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
         """
         if not (self._block_linear_solver or self._block_preconditioned):
             return options
+        n = len(indptr) - 1
+        pattern = csc_matrix((np.ones(len(indices)), indices, indptr), shape=(n, n))
         analysis = pybamm.preconditioners.analyse(
             _compiled_preconditioner(model), pattern
         )
@@ -587,12 +589,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
         compiled : :class:`pybamm.rust.CompiledModel`
             The model's ``CompiledModel``.
         """
-        indptr, indices = compiled.csc_sparsity_pattern()
-        n_states = compiled.n_states
-        pattern = csc_matrix(
-            (np.ones(len(indices)), indices, indptr), shape=(n_states, n_states)
+        options = self._block_options(
+            model, self._rust_options(), *compiled.csc_sparsity_pattern()
         )
-        options = self._block_options(model, self._rust_options(), pattern)
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
 
@@ -884,15 +883,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
                     casadi_to_idaklu_function(fns[f"dvar_dp:{key}"])
                 )
 
-        pattern = csc_matrix(
-            (
-                np.ones(jac_times_cjmass_nnz),
-                jac_times_cjmass_rowvals,
-                jac_times_cjmass_colptrs,
-            ),
-            shape=(len(y0), len(y0)),
+        cpp_options = self._block_options(
+            model, self._options, jac_times_cjmass_colptrs, jac_times_cjmass_rowvals
         )
-        cpp_options = self._block_options(model, self._options, pattern)
 
         self._setup["solver"] = idaklu.create_casadi_solver_group(
             number_of_states=self._setup["number_of_states"],
@@ -1572,31 +1565,40 @@ class IDAKLUSolver(pybamm.BaseSolver):
         return new_sol
 
     def get_jacobian_sparsity(self) -> csc_matrix:
-        """
-        Sparsity pattern of the iteration matrix that IDA factorises, ``J - cj * M``.
+        """Get the sparsity pattern of the iteration matrix that IDA factorizes.
 
-        .. deprecated::
-            Use :meth:`pybamm.BaseModel.jacobian_sparsity` on the discretised model.
+        This is the pattern of ``J - cj * M``, where ``J`` is the Jacobian of the
+        model residuals with respect to the states, ``M`` is the mass matrix and
+        ``cj`` is IDA's step-size-dependent scalar. It is the union of the patterns
+        of ``J`` and ``M``, so every differential state has a diagonal entry even
+        where ``J`` has none.
 
         Returns
         -------
         :class:`scipy.sparse.csc_matrix`
-            The pattern, with every stored entry set to 1.
+            The sparsity pattern of ``J - cj * M``, with every stored entry set to 1.
         """
-        warnings.warn(
-            "IDAKLUSolver.get_jacobian_sparsity is deprecated; use "
-            "BaseModel.jacobian_sparsity on the discretised model.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._iteration_sparsity()
+        setup = getattr(self, "_setup", None)
+        if setup is None:
+            raise pybamm.SolverError("Solver not set up. Call set_up() first.")
+        if "rust_model" in setup:
+            rust_model = setup["rust_model"]
+            indptr, indices = rust_model.csc_sparsity_pattern()
+            nnz = rust_model.nnz
+            n = rust_model.n_states
+        else:
+            indptr = setup["jac_times_cjmass_colptrs"]
+            indices = setup["jac_times_cjmass_rowvals"]
+            nnz = setup["jac_times_cjmass_nnz"]
+            n = setup["number_of_states"]
+        data = np.ones(nnz)
+        return csc_matrix((data, indices, indptr), shape=(n, n))
 
     def spy(self, ax=None, *, show_plot=None, **kwargs):
-        """
-        Plot the sparsity pattern of the iteration matrix.
+        """Plot the sparsity pattern of the Jacobian, delineating differential
+        and algebraic states.
 
-        .. deprecated::
-            Use :meth:`pybamm.BaseModel.spy` on the discretised model.
+        Requires matplotlib (imported on call).
 
         Parameters
         ----------
@@ -1609,46 +1611,42 @@ class IDAKLUSolver(pybamm.BaseSolver):
 
         Returns
         -------
-        :class:`matplotlib.axes.Axes`
+        ax : :class:`matplotlib.axes.Axes`
         """
-        warnings.warn(
-            "IDAKLUSolver.spy is deprecated; use BaseModel.spy on the discretised "
-            "model.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        plt = pybamm.import_optional_dependency("matplotlib.pyplot")
-        pattern = self._iteration_sparsity()
-        n = pattern.shape[0]
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError as e:
+            raise ImportError(
+                "matplotlib is required for IDAKLUSolver.spy. "
+                "Install it with: pip install matplotlib"
+            ) from e
+
+        if show_plot is None:
+            show_plot = True
+
+        J = self.get_jacobian_sparsity()
+
+        n = J.shape[0]
+        nnz = J.nnz
         n_rhs = int(self._setup["ids"].sum())
+        n_alg = n - n_rhs
+        sparsity = 100.0 * (1 - nnz / (n * n) if n > 0 else 0.0)
         created_figure = ax is None
         if created_figure:
-            figure, ax = plt.subplots(1, 1)
-        ax.spy(pattern, **kwargs)
+            fig, ax = plt.subplots(1, 1)
+
+        ax.spy(J, **kwargs)
+
         ax.set_xlabel("State index")
         ax.set_ylabel("Equation index")
-        sparse_percent = 100.0 * (1 - pattern.nnz / (n * n)) if n > 0 else 0.0
-        ax.set_title(
-            f"{pattern.nnz} nnz, {sparse_percent:.2f}% sparse\n{n} states: {n_rhs} "
-            f"differential and {n - n_rhs} algebraic",
-            fontsize=10,
-        )
-        if created_figure:
-            figure.tight_layout()
-        if show_plot is None or show_plot:
-            plt.show()
-        return ax
 
-    def _iteration_sparsity(self) -> csc_matrix:
-        setup = getattr(self, "_setup", None)
-        if setup is None:
-            raise pybamm.SolverError("Solver not set up. Call set_up() first.")
-        if "rust_model" in setup:
-            rust_model = setup["rust_model"]
-            indptr, indices = rust_model.csc_sparsity_pattern()
-            nnz, n = rust_model.nnz, rust_model.n_states
-        else:
-            indptr = setup["jac_times_cjmass_colptrs"]
-            indices = setup["jac_times_cjmass_rowvals"]
-            nnz, n = setup["jac_times_cjmass_nnz"], setup["number_of_states"]
-        return csc_matrix((np.ones(nnz), indices, indptr), shape=(n, n))
+        info = f"{nnz} nnz, {sparsity:.2f}% sparse"
+        info += f"\n{n} states: {n_rhs} differential and {n_alg} algebraic"
+        ax.set_title(info, fontsize=10)
+        if created_figure:
+            fig.tight_layout()
+
+        if show_plot:
+            plt.show()
+
+        return ax

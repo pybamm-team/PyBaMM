@@ -44,7 +44,8 @@ public:
   template<typename ... Args>
   IDAKLUSolverOpenMP_Block(Args&& ... args) : Base(std::forward<Args>(args) ...)
   {
-    Base::functions->preconditioner = Base::setup_opts.make_preconditioner();
+    Base::functions->preconditioner =
+      std::make_unique<Preconditioner>(Base::setup_opts.block_analysis);
     Base::LS = SUNLinSol_Preconditioner(
       Base::functions->preconditioner.get(), Base::sunctx);
     Base::Initialize();

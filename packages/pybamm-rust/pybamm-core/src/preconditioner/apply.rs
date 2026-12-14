@@ -34,6 +34,18 @@ fn gather(values: &mut [f64], slots: &[usize], source: &[f64]) {
     }
 }
 
+fn take(local: &mut [f64], x: &[f64], positions: &[usize]) {
+    for (value, &i) in local.iter_mut().zip(positions) {
+        *value = x[i];
+    }
+}
+
+fn put(x: &mut [f64], local: &[f64], positions: &[usize]) {
+    for (&value, &i) in local.iter().zip(positions) {
+        x[i] = value;
+    }
+}
+
 /// A block preconditioner: one per solver, from an analysis they share.
 #[derive(Debug)]
 pub struct BlockPreconditioner {
@@ -486,13 +498,9 @@ impl Composite {
             }
             let position = &data.positions[c];
             let local = &mut self.local[..position.len()];
-            for (value, &i) in local.iter_mut().zip(position) {
-                *value = x[i];
-            }
+            take(local, x, position);
             child.solve(child_data, local);
-            for (&value, &i) in local.iter().zip(position) {
-                x[i] = value;
-            }
+            put(x, local, position);
         }
     }
 }
@@ -557,12 +565,8 @@ impl Schur {
 
     fn solve(&mut self, data: &SchurData, x: &mut [f64]) {
         let (e, c) = (&data.eliminated_positions, &data.remaining_positions);
-        for (value, &i) in self.x0.iter_mut().zip(e) {
-            *value = x[i];
-        }
-        for (value, &i) in self.x1.iter_mut().zip(c) {
-            *value = x[i];
-        }
+        take(&mut self.x0, x, e);
+        take(&mut self.x1, x, c);
         self.eliminated.solve(&data.eliminated, &mut self.x0);
         for k in 0..self.m10.len() {
             self.x1[data.m10.row[k]] -= self.m10[k] * self.x0[data.m10.col[k]];
@@ -573,11 +577,10 @@ impl Schur {
             self.t[data.m01.row[k]] += self.m01[k] * self.x1[data.m01.col[k]];
         }
         self.eliminated.solve(&data.eliminated, &mut self.t);
-        for ((&i, &x0), &t) in e.iter().zip(&self.x0).zip(&self.t) {
-            x[i] = x0 - t;
+        for (x0, &t) in self.x0.iter_mut().zip(&self.t) {
+            *x0 -= t;
         }
-        for (&i, &x1) in c.iter().zip(&self.x1) {
-            x[i] = x1;
-        }
+        put(x, &self.x0, e);
+        put(x, &self.x1, c);
     }
 }

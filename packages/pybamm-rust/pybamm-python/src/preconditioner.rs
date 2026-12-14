@@ -247,12 +247,7 @@ impl PyBlockPreconditioner {
         let data = arrays::readonly(matrix_data)?;
         let data = data.as_slice()?;
         let mut preconditioner = self.lock()?;
-        if preconditioner
-            .analysis()
-            .read_entries()
-            .last()
-            .is_some_and(|&last| last >= data.len())
-        {
+        if !preconditioner.analysis().reads_within(data.len()) {
             return Err(InvalidInputError::new_err(
                 "matrix_data is shorter than the pattern the preconditioner was analysed on",
             ));

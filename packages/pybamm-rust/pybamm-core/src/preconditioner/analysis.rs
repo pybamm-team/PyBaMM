@@ -190,6 +190,14 @@ pub struct Coupling {
 }
 
 impl Coupling {
+    fn permuted(&self, order: &[usize]) -> Self {
+        Self {
+            row: permuted(&self.row, order),
+            col: permuted(&self.col, order),
+            slot: permuted(&self.slot, order),
+        }
+    }
+
     fn of(block: &Block) -> Self {
         let mut coupling = Self::default();
         block.for_each_entry(|r, c, slot| {
@@ -347,6 +355,12 @@ impl BlockAnalysis {
     pub fn read_entries(&self) -> &[usize] {
         &self.read_entries
     }
+
+    /// Whether `n` values of the iteration matrix's CSC data hold every position the tree reads.
+    #[must_use]
+    pub fn reads_within(&self, n: usize) -> bool {
+        self.read_entries.last().is_none_or(|&last| last < n)
+    }
 }
 
 fn lower(
@@ -415,11 +429,7 @@ fn lower(
     if multiplicative {
         let (ptr, order) = group(&sweep_child, positions.len());
         sweep_ptr = ptr;
-        sweep = Coupling {
-            row: permuted(&sweep.row, &order),
-            col: permuted(&sweep.col, &order),
-            slot: permuted(&sweep.slot, &order),
-        };
+        sweep = sweep.permuted(&order);
     }
     let mut exact = decoupled;
     let mut lowered = Vec::with_capacity(children.len());
@@ -564,7 +574,6 @@ fn lower_ilu(p: &Block, fill: usize) -> LeafData {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn lower_schur(
     complement: SchurComplement,
     p: &Block,
@@ -590,37 +599,13 @@ fn lower_schur(
 
     let mut update_row = Vec::new();
     let mut update_col = Vec::new();
-    let mut data = SchurData {
-        eliminated: Box::new(NodeData::Leaf(LeafData {
-            size: 0,
-            kind: LeafKind::Jacobi,
-            gather: Vec::new(),
-            exact: true,
-        })),
-        remaining: Box::new(NodeData::Leaf(LeafData {
-            size: 0,
-            kind: LeafKind::Jacobi,
-            gather: Vec::new(),
-            exact: true,
-        })),
-        eliminated_positions: Vec::new(),
-        remaining_positions: Vec::new(),
-        m01: Coupling::default(),
-        m10: Coupling::default(),
-        s_gather: Vec::new(),
-        colour_ptr: Vec::new(),
-        colour_row: Vec::new(),
-        colour_slot: Vec::new(),
-        update_ptr: Vec::new(),
-        update_s: Vec::new(),
-        update_m10: Vec::new(),
-        update_state: Vec::new(),
-        diagonal_s: Vec::new(),
-        diagonal_m10: Vec::new(),
-        diagonal_m01: Vec::new(),
-        diagonal_m00: Vec::new(),
-        exact: false,
-    };
+    // Exact: the M01 colouring and the complement updates, grouped by colour
+    let mut colours = Coupling::default();
+    let (mut colour_ptr, mut update_ptr) = (Vec::new(), Vec::new());
+    let (mut update_m10, mut update_state) = (Vec::new(), Vec::new());
+    // Diagonal: the M10, M01 and M00 positions of each update
+    let (mut diagonal_m10, mut diagonal_m01, mut diagonal_m00) =
+        (Vec::new(), Vec::new(), Vec::new());
     match complement {
         SchurComplement::Exact => {
             // M00^-1 couples only states in one connected component of M00, so columns of
@@ -663,13 +648,10 @@ fn lower_schur(
             let number_of_colours = colour.iter().max().map_or(0, |&k| k + 1);
 
             let entry_colour: Vec<usize> = coupling01.col.iter().map(|&j| colour[j]).collect();
-            let (colour_ptr, order) = group(&entry_colour, number_of_colours);
-            data.colour_ptr = colour_ptr;
-            data.colour_row = permuted(&coupling01.row, &order);
-            data.colour_slot = permuted(&coupling01.slot, &order);
+            let order;
+            (colour_ptr, order) = group(&entry_colour, number_of_colours);
+            colours = coupling01.permuted(&order);
 
-            let mut update_m10 = Vec::new();
-            let mut update_state = Vec::new();
             let mut update_colour = Vec::new();
             for q in 0..coupling10.row.len() {
                 let i = coupling10.col[q];
@@ -684,12 +666,12 @@ fn lower_schur(
             for (&col, &row) in update_col.iter().zip(&update_row) {
                 s_entries.push((col, row));
             }
-            let (update_ptr, order) = group(&update_colour, number_of_colours);
-            data.update_ptr = update_ptr;
+            let order;
+            (update_ptr, order) = group(&update_colour, number_of_colours);
             update_row = permuted(&update_row, &order);
             update_col = permuted(&update_col, &order);
-            data.update_m10 = permuted(&update_m10, &order);
-            data.update_state = permuted(&update_state, &order);
+            update_m10 = permuted(&update_m10, &order);
+            update_state = permuted(&update_state, &order);
         },
         SchurComplement::Diagonal => {
             let mut m00_diagonal = vec![NO_SLOT; m00.rows];
@@ -709,9 +691,9 @@ fn lower_schur(
                 for &(j, slot01) in &m01_rows[i] {
                     update_row.push(coupling10.row[q]);
                     update_col.push(j);
-                    data.diagonal_m10.push(coupling10.slot[q]);
-                    data.diagonal_m01.push(slot01);
-                    data.diagonal_m00.push(m00_diagonal[i]);
+                    diagonal_m10.push(coupling10.slot[q]);
+                    diagonal_m01.push(slot01);
+                    diagonal_m00.push(m00_diagonal[i]);
                     s_entries.push((j, coupling10.row[q]));
                 }
             }
@@ -720,18 +702,18 @@ fn lower_schur(
     }
 
     let s = Block::assemble(nc, &mut s_entries);
-    data.s_gather = vec![NO_SLOT; s.nnz()];
-    m11.for_each_entry(|r, col, slot| data.s_gather[s.position(r, col)] = slot);
+    let mut s_gather = vec![NO_SLOT; s.nnz()];
+    m11.for_each_entry(|r, col, slot| s_gather[s.position(r, col)] = slot);
     let targets: Vec<usize> = update_row
         .iter()
         .zip(&update_col)
         .map(|(&r, &col)| s.position(r, col))
         .collect();
-    if complement == SchurComplement::Exact {
-        data.update_s = targets;
+    let (update_s, diagonal_s) = if complement == SchurComplement::Exact {
+        (targets, Vec::new())
     } else {
-        data.diagonal_s = targets;
-    }
+        (Vec::new(), targets)
+    };
 
     let remaining_indices = child_indices.pop().expect("two children");
     let eliminated_indices = child_indices.pop().expect("two children");
@@ -747,14 +729,27 @@ fn lower_schur(
         },
         SchurComplement::None => exact &= m01.nnz() == 0 || m10.nnz() == 0,
     }
-    data.exact = exact;
-    data.eliminated = Box::new(eliminated);
-    data.remaining = Box::new(remaining);
-    data.eliminated_positions = eliminated_positions;
-    data.remaining_positions = remaining_positions;
-    data.m01 = coupling01;
-    data.m10 = coupling10;
-    Ok(NodeData::Schur(Box::new(data)))
+    Ok(NodeData::Schur(Box::new(SchurData {
+        eliminated: Box::new(eliminated),
+        remaining: Box::new(remaining),
+        eliminated_positions,
+        remaining_positions,
+        m01: coupling01,
+        m10: coupling10,
+        s_gather,
+        colour_ptr,
+        colour_row: colours.row,
+        colour_slot: colours.slot,
+        update_ptr,
+        update_s,
+        update_m10,
+        update_state,
+        diagonal_s,
+        diagonal_m10,
+        diagonal_m01,
+        diagonal_m00,
+        exact,
+    })))
 }
 
 /// Positions a node reads in its source array. A Schur complement's second child reads the

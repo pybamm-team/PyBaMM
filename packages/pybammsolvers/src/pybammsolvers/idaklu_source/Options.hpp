@@ -15,8 +15,8 @@ struct SetupOptions {
   bool using_iterative_solver;
   std::string jacobian;
   std::string preconditioner; // "none", "BBDP" or "block"
-  // For "block": makes each solver's preconditioner
-  PreconditionerFactory make_preconditioner;
+  // For "block": the analysis each solver's preconditioner applies
+  std::shared_ptr<PybammRustAnalysisHandle> block_analysis;
   int precon_half_bandwidth;
   int precon_half_bandwidth_keep;
   int num_threads;

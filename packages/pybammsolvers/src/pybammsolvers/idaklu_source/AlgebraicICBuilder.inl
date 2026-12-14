@@ -67,17 +67,10 @@ template <class ExprSet>
 void IDAKLUSolverOpenMP<ExprSet>::SetIdentityRows(SUNMatrix A, const sunrealtype* id_data) {
   const SUNMatrix_ID type = SUNMatGetID(A);
   if (type == SUNMATRIX_SPARSE) {
-    sunindextype* colptrs = SUNSparseMatrix_IndexPointers(A);
-    sunindextype* rowvals = SUNSparseMatrix_IndexValues(A);
-    sunrealtype* data = SUNSparseMatrix_Data(A);
     // IDAKLU's sparse matrices are CSC
-    for (sunindextype col = 0; col < number_of_states; col++) {
-      for (sunindextype k = colptrs[col]; k < colptrs[col + 1]; k++) {
-        if (is_differential(id_data[rowvals[k]])) {
-          data[k] = rowvals[k] == col ? SUN_RCONST(1.0) : SUN_RCONST(0.0);
-        }
-      }
-    }
+    set_identity_rows_csc<sunindextype>(
+      number_of_states, id_data, SUNSparseMatrix_IndexPointers(A),
+      SUNSparseMatrix_IndexValues(A), SUNSparseMatrix_Data(A));
   } else if (type == SUNMATRIX_DENSE) {
     for (sunindextype col = 0; col < number_of_states; col++) {
       for (sunindextype row = 0; row < number_of_states; row++) {

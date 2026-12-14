@@ -119,7 +119,6 @@ pybind11_add_module(idaklu
         src/pybammsolvers/idaklu_source/Options.cpp
         src/pybammsolvers/idaklu_source/Preconditioner.hpp
         src/pybammsolvers/idaklu_source/Preconditioner.cpp
-        src/pybammsolvers/idaklu_source/RustPreconditioner.hpp
         src/pybammsolvers/idaklu_source/StandaloneNewtonSolver.hpp
         src/pybammsolvers/idaklu_source/StandaloneNewtonSolver.cpp
         # IDAKLU expressions / function evaluation [abstract]
