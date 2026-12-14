@@ -35,7 +35,7 @@ class TapeInstruction:
     reads : tuple of tuple of int
         ``(offset, length)`` of each buffer window it reads.
     deps : tuple of int
-        Earlier instructions whose writes it reads.
+        Writer of each non-empty read, in operand order, including repeated writers.
     node : int, optional
         The graph node it lowers, when known.
     """

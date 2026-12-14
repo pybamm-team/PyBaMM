@@ -10,7 +10,22 @@ use crate::eval::{CompiledExpr, SplitCompiledExpr};
 use crate::ir::{GraphError, infer_sizes, validate_widths};
 use crate::node::Node;
 use crate::simplify::{copy_reachable, simplify_pipeline_tracking};
-use crate::tangent::{Wrt, derivative_wrt_time, tangent_wrt, tangent_wrt_subset};
+use crate::tangent::{Wrt, derivative_wrt_time, tangent_wrt, tangent_wrt_subset, tangents_wrt};
+
+/// A concatenation can exceed the tape index range even when each child fits.
+pub(crate) fn check_joined_width(
+    mut widths: impl Iterator<Item = usize>,
+) -> Result<(), GraphError> {
+    widths
+        .try_fold(0_usize, usize::checked_add)
+        .filter(|&width| u32::try_from(width).is_ok())
+        .ok_or_else(|| {
+            GraphError::Invalid(
+                "the roots' joined width is past the tape's u32 index range".to_owned(),
+            )
+        })?;
+    Ok(())
+}
 
 /// Roots that [`validate`](crate::validate) accepts, copied out of their arena with only the
 /// nodes they reach.
@@ -32,8 +47,7 @@ impl ValidatedRoots {
         Ok(validated)
     }
 
-    /// Validate every family's roots of `arena` in one walk, then copy what each family
-    /// reaches on its own, so each simplifies apart from the others.
+    /// Validate the roots and each family's fused width before copying any family.
     pub fn families<const N: usize>(
         arena: &Arena,
         families: [&[NodeId]; N],
@@ -42,10 +56,12 @@ impl ValidatedRoots {
             arena,
             families.iter().flat_map(|roots| roots.iter().copied()),
         )?;
+        for roots in families {
+            check_joined_width(roots.iter().map(|&root| widths.measured(root)))?;
+        }
         Ok(families.map(|roots| {
-            let (copy, moved) = copy_reachable(arena, roots);
             let mut copied = roots.to_vec();
-            moved.remap(&mut copied);
+            let copy = copy_roots(arena, &mut copied);
             // Measured before simplifying, which can drop a read the caller's buffers must cover.
             let each = ReadExtents::of_each(&copy);
             let reads = copied.iter().map(|root| each[root.index()]).collect();
@@ -59,32 +75,21 @@ impl ValidatedRoots {
     }
 
     /// The roots joined, in order, into one `Concat` root of the copy.
-    ///
-    /// # Errors
-    /// If the joined width is past the tape's `u32` index range.
-    pub fn concatenated(self) -> Result<Self, GraphError> {
+    #[must_use]
+    pub fn concatenated(self) -> Self {
         let Self {
             mut arena,
             roots,
             output_lens,
             reads,
         } = self;
-        let width = output_lens
-            .iter()
-            .try_fold(0_usize, |sum, &len| sum.checked_add(len))
-            .filter(|&width| u32::try_from(width).is_ok())
-            .ok_or_else(|| {
-                GraphError::Invalid(
-                    "the roots' joined width is past the tape's u32 index range".to_owned(),
-                )
-            })?;
         let root = arena.alloc(Node::Concat(roots));
-        Ok(Self {
+        Self {
             arena,
             roots: vec![root],
-            output_lens: vec![width],
+            output_lens: vec![output_lens.iter().sum()],
             reads: vec![union_of(&reads)],
-        })
+        }
     }
 
     /// The width of root `index`: the rows its tape writes.
@@ -146,11 +151,13 @@ impl ValidatedRoots {
             reads,
         }
     }
+}
 
-    /// The copy as built, and each root's node in it.
-    pub(crate) fn into_parts(self) -> (Arena, Vec<NodeId>) {
-        (self.arena, self.roots)
-    }
+/// Copy a set of roots together and point each at its copy.
+pub(crate) fn copy_roots(arena: &Arena, roots: &mut [NodeId]) -> Arena {
+    let (copy, moved) = copy_reachable(arena, roots);
+    moved.remap(roots);
+    copy
 }
 
 /// What any of `reads` reads.
@@ -198,21 +205,6 @@ impl SimplifiedRoots {
             output_len: self.output_lens.iter().sum(),
             reads: union_of(&self.reads),
         }
-    }
-
-    /// Every root's tangent with respect to `wrt`, followed by the roots `keep` names,
-    /// simplified together as [`Simplified::tangent`] simplifies one tangent.
-    pub(crate) fn tangents_keeping(&self, wrt: Wrt, keep: &[usize]) -> (Arena, Vec<NodeId>) {
-        let kept: Vec<NodeId> = keep.iter().map(|&index| self.roots[index]).collect();
-        let (dag, nodes) = derive(self.dag.arena(), &self.roots, &kept, |arena, node| {
-            tangent_wrt(arena, node, wrt)
-        });
-        (dag.into_parts().0, nodes)
-    }
-
-    /// The simplified graph, and each root's node in it.
-    pub(crate) fn into_parts(self) -> (Arena, Vec<NodeId>) {
-        (self.dag.into_parts().0, self.roots)
     }
 }
 
@@ -298,9 +290,12 @@ impl<'f> Simplified<'f> {
 /// `primal`, already simplified, differentiated by `differentiate` and simplified again.
 fn tangent_graph(
     primal: DagRef<'_>,
-    differentiate: impl FnMut(&mut Arena, NodeId) -> NodeId,
+    differentiate: impl FnOnce(&mut Arena, NodeId) -> NodeId,
 ) -> Dag {
-    derive(primal.arena(), &[primal.root()], &[], differentiate).0
+    derive(primal.arena(), &[primal.root()], &[], |arena, roots| {
+        roots[0] = differentiate(arena, roots[0]);
+    })
+    .0
 }
 
 /// The tangent of `primal` as given, not simplified first, derived as every tape's is: for
@@ -310,28 +305,31 @@ pub(crate) fn tangent_of_unsimplified(primal: DagRef<'_>, wrt: Wrt) -> Dag {
     tangent_graph(primal, |arena, node| tangent_wrt(arena, node, wrt))
 }
 
-/// Each of `of`, nodes of the simplified `arena`, differentiated, then simplified together with
-/// `keep` carried along; returns the tangents then the kept nodes, as they land.
-///
+/// Differentiate simplified roots together, carrying the named primals through the rewrites.
+pub(crate) fn tangents_keeping(
+    arena: &Arena,
+    roots: &[NodeId],
+    keep: &[NodeId],
+    wrt: Wrt,
+) -> (Arena, Vec<NodeId>) {
+    let (dag, nodes) = derive(arena, roots, keep, |arena, roots| {
+        tangents_wrt(arena, roots, wrt);
+    });
+    (dag.into_parts().0, nodes)
+}
+
 /// The one place a tangent is derived, so a derivative tape and an inspection of it agree.
 fn derive(
     arena: &Arena,
     of: &[NodeId],
     keep: &[NodeId],
-    mut differentiate: impl FnMut(&mut Arena, NodeId) -> NodeId,
+    differentiate: impl FnOnce(&mut Arena, &mut [NodeId]),
 ) -> (Dag, Vec<NodeId>) {
-    let sources: Vec<NodeId> = of.iter().chain(keep).copied().collect();
-    let (mut copy, moved) = copy_reachable(arena, &sources);
-    let mut tracked: Vec<NodeId> = of
-        .iter()
-        .map(|&node| differentiate(&mut copy, moved.rebuilt(node)))
-        .collect();
-    tracked.extend(keep.iter().map(|&node| moved.rebuilt(node)));
-    let root = match *tracked.as_slice() {
-        [lone] => lone,
-        _ => copy.alloc(Node::Concat(tracked.clone())),
-    };
-    let dag = simplify_pipeline_tracking(Dag::new(copy, root), &mut tracked);
+    let mut tracked: Vec<NodeId> = of.iter().chain(keep).copied().collect();
+    let mut copy = copy_roots(arena, &mut tracked);
+    differentiate(&mut copy, &mut tracked[..of.len()]);
+    // Tracking keeps every other root alive without a synthetic concatenation.
+    let dag = simplify_pipeline_tracking(Dag::new(copy, tracked[0]), &mut tracked);
     (dag, tracked)
 }
 
@@ -449,8 +447,7 @@ mod tests {
 
         let joined = ValidatedRoots::new(&arena, &roots)
             .expect("valid roots")
-            .concatenated()
-            .expect("narrow enough");
+            .concatenated();
         let concat = arena.alloc(Node::Concat(roots.to_vec()));
         let in_place = ValidatedRoots::new(&arena, &[concat]).expect("valid concat");
 
@@ -470,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn concatenated_refuses_a_width_past_the_tape_index_range() {
+    fn validation_refuses_a_family_past_the_tape_index_range() {
         let half = 1_usize << 31;
         let mut arena = Arena::new();
         let low = arena.alloc(Node::StateVector {
@@ -481,9 +478,9 @@ mod tests {
             start: 1,
             end: half + 1,
         });
-        let roots = ValidatedRoots::new(&arena, &[low, high]).expect("each fits");
+        ValidatedRoots::families(&arena, [&[low][..], &[high]]).expect("each fits");
         assert!(matches!(
-            roots.concatenated(),
+            ValidatedRoots::new(&arena, &[low, high]),
             Err(GraphError::Invalid(message)) if message.contains("u32 index range")
         ));
     }
@@ -547,7 +544,12 @@ mod tests {
         let alone = simplified(&arena, &roots);
         let with_tracked = simplified(&arena, &[roots[0], roots[1], exp]);
         for wrt in [Wrt::States, Wrt::Params] {
-            let (together, nodes) = with_tracked.tangents_keeping(wrt, &[2]);
+            let (together, nodes) = tangents_keeping(
+                with_tracked.dag.arena(),
+                &with_tracked.roots,
+                &with_tracked.roots[2..],
+                wrt,
+            );
             assert_eq!(nodes.len(), 4, "three tangents, then the kept node");
             for (index, &tangent) in nodes[..2].iter().enumerate() {
                 let own = alone.root(index).split_tangent_tape(wrt);

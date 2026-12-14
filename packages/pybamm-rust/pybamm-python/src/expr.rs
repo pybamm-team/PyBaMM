@@ -823,8 +823,9 @@ impl ExprGraph {
         // Simplifying and differentiating are compile-scale work.
         let staged =
             py.detach(|| pybamm_core::inspect::stage(arena, &root_ids, &tracked_ids, stage))?;
+        let vp_len = graph.params.index_extent();
         drop(graph);
-        Ok(DagView::new(staged))
+        Ok(DagView::new(staged, vp_len))
     }
 
     /// Compile an expression into an immutable, shareable `CompiledFunction`.

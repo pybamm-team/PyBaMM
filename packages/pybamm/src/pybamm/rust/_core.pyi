@@ -155,8 +155,8 @@ class DagView:
         """The value of each node the roots reach at one point, in :meth:`nodes` order;
         ``None`` for a constant matrix.
 
-        A tangent stage also reads the seeds ``vy`` (states) or ``vp`` (parameters, by
-        registration index).
+        A tangent stage also reads ``vy`` (states) or ``vp`` (one value per parameter registered
+        when the view was built, shared by all components of a vector parameter).
         """
 
     def tape(self) -> _Tape:
@@ -164,8 +164,8 @@ class DagView:
         into primal and tangent sections.
 
         Each instruction is ``(op, detail, writes, reads, deps, node)``: windows are
-        ``(offset, length)``, ``writes`` is ``None`` for a ``Dispatch``, ``deps`` are the
-        earlier instructions it reads from, and ``node`` the node it lowers, when known.
+        ``(offset, length)``, ``writes`` is ``None`` for a ``Dispatch``, ``deps`` gives the writer
+        of each non-empty read in order, and ``node`` the node it lowers, when known.
         """
 
 @final

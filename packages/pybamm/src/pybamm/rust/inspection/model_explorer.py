@@ -236,12 +236,13 @@ def _tape_node(tape: TapeView, instruction: TapeInstruction) -> dict:
         if node.names:
             attrs["names"] = "\n".join(node.names)
         attrs |= _value_attrs(node)
+    positions = (i for i, (_, width) in enumerate(instruction.reads) if width)
     return _node(
         instruction.index,
         instruction.op,
         tape.namespace(instruction),
         attrs,
-        list(enumerate(instruction.deps)),
+        list(zip(positions, instruction.deps, strict=True)),
         instruction.category,
     )
 

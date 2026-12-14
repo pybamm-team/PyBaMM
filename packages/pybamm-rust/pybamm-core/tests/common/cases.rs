@@ -32,6 +32,7 @@ pub struct TangentCase {
 ///
 /// A `ZeroVector` leaf, which only the rewrite passes build, goes in as an all-zero `Array`,
 /// which zero propagation folds back to one.
+// Each integration test crate uses a different subset of these shared case builders.
 #[allow(dead_code)]
 pub fn simplified_roots(arena: &Arena, root: NodeId) -> SimplifiedRoots {
     let mut buildable = Arena::new();
@@ -51,16 +52,16 @@ pub fn simplified_roots(arena: &Arena, root: NodeId) -> SimplifiedRoots {
         .simplify()
 }
 
+// Only derivative tests need to build the case's simplified graph and its tangents.
+#[allow(dead_code)]
 impl TangentCase {
     /// The case's graph as a model's is simplified; see [`simplified_roots`].
-    #[allow(dead_code)]
     pub fn simplified_roots(&self) -> SimplifiedRoots {
         simplified_roots(&self.arena, self.root)
     }
 
     /// The case's state tangent as a model derives it, then as `tangent_wrt` builds it,
     /// unsimplified, with shapes simplification would fold away.
-    #[allow(dead_code)]
     pub fn state_tangents(&self) -> [Dag; 2] {
         let production = self.simplified_roots().root(0).tangent(Wrt::States);
         let mut raw = self.arena.clone();

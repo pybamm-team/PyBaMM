@@ -29,6 +29,11 @@ pub fn tangent_wrt(arena: &mut Arena, expr: NodeId, wrt: Wrt) -> NodeId {
     differentiate_root(arena, expr, DiffMode::Tangent(wrt), None)
 }
 
+/// Replace each root with its tangent, sharing derivatives of common subexpressions.
+pub(crate) fn tangents_wrt(arena: &mut Arena, roots: &mut [NodeId], wrt: Wrt) {
+    differentiate_roots(arena, roots, DiffMode::Tangent(wrt), None);
+}
+
 /// Build the partial derivative `d expr/dt`, holding states and inputs fixed.
 #[must_use]
 pub fn derivative_wrt_time(arena: &mut Arena, expr: NodeId) -> NodeId {
@@ -60,15 +65,25 @@ pub(crate) fn tangent_wrt_subset(
 /// Differentiate `expr`, seeding only states in `state_filter` when one is given.
 fn differentiate_root(
     arena: &mut Arena,
-    expr: NodeId,
+    mut expr: NodeId,
     mode: DiffMode,
     state_filter: Option<&[usize]>,
 ) -> NodeId {
-    let mut pending = arena.topological_order(expr);
+    differentiate_roots(arena, std::slice::from_mut(&mut expr), mode, state_filter);
+    expr
+}
+
+fn differentiate_roots(
+    arena: &mut Arena,
+    roots: &mut [NodeId],
+    mode: DiffMode,
+    state_filter: Option<&[usize]>,
+) {
+    let mut pending = arena.topological_order_of(roots.iter().copied());
     let widths = infer_sizes(arena, &pending);
     // The order's buffer, one slot per reachable node, becomes the work stack.
     pending.clear();
-    pending.push(expr);
+    pending.extend(roots.iter().rev().copied());
     let mut walk = Differentiator {
         mode,
         state_filter,
@@ -85,10 +100,7 @@ fn differentiate_root(
             walk.memo.insert(id, derivative);
         }
     }
-    *walk
-        .memo
-        .get(expr)
-        .expect("the walk ends with `expr` differentiated")
+    walk.memo.remap(roots);
 }
 
 /// Forward-mode rules, walked with an explicit stack so graph depth is bounded by the heap.
@@ -615,6 +627,10 @@ impl Differentiator<'_> {
                 })
             },
 
+            // An empty reduction is a constant infinity, with no element to select.
+            Node::MaxReduce(a) | Node::MinReduce(a) if self.widths[a.index()] == 0 => {
+                arena.alloc(Node::Scalar(0.0))
+            },
             // Ties go to the first occurrence, matching the primal.
             Node::MaxReduce(a) => {
                 let [da] = self.ready([a])?;
@@ -652,6 +668,25 @@ mod tests {
     };
     use crate::simplify::{cse, dce, simplify, simplify_pipeline};
     use crate::zero_propagate::zero_propagate;
+
+    #[test]
+    fn tracking_a_chain_derives_each_node_once() {
+        let mut arena = Arena::new();
+        let mut node = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let mut roots = vec![node];
+        for _ in 0..1200 {
+            node = arena.alloc(Node::Sin(node));
+            roots.push(node);
+        }
+        roots.reverse();
+        let before = arena.len();
+        tangents_wrt(&mut arena, &mut roots, Wrt::States);
+        // One seed, then one cosine and one product per sine, before CSE.
+        assert_eq!(arena.len() - before, 1 + 2 * (before - 1));
+        for pair in roots.windows(2) {
+            assert!(matches!(arena[pair[0]], Node::Mul(_, child) if child == pair[1]));
+        }
+    }
 
     /// Run the tangent pipeline end to end and return the compiled tape.
     fn compile_tangent_pipeline(arena: &Arena, root: NodeId, wrt_params: bool) -> CompiledExpr {
@@ -1122,6 +1157,17 @@ mod tests {
         };
         let r = ty.eval_with_tangent(&mut s, 0.0, &[7.0], &[], &[], &tangent);
         assert_eq!(r, &[0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn raw_empty_extrema_have_no_arg_to_differentiate() {
+        let mut arena = Arena::new();
+        let empty = arena.alloc(Node::Concat(vec![]));
+        for reduction in [Node::MinReduce(empty), Node::MaxReduce(empty)] {
+            let root = arena.alloc(reduction);
+            let tangent = tangent_wrt(&mut arena, root, Wrt::States);
+            assert_eq!(arena[tangent].as_scalar(), Some(0.0));
+        }
     }
 
     #[test]

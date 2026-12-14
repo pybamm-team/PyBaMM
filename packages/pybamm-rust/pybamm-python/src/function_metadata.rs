@@ -39,6 +39,16 @@ pub struct FunctionMetadata {
     pub(crate) name: Option<String>,
 }
 
+/// A direction seeds each registered parameter once, regardless of packed width.
+pub fn check_vp_length(name: &str, len: usize, expected: usize) -> PyResult<()> {
+    if len != expected {
+        return Err(InvalidInputError::new_err(format!(
+            "{name}: expected vp of length {expected} (one direction per input index), got {len}"
+        )));
+    }
+    Ok(())
+}
+
 impl FunctionMetadata {
     pub(crate) fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or("<anonymous>")
@@ -244,14 +254,7 @@ impl FunctionMetadata {
 
     /// Reject a parameter-direction vector that is not [`vp_len`](Self::vp_len) long.
     pub(crate) fn check_vp(&self, len: usize) -> PyResult<()> {
-        let vp_len = self.vp_len();
-        if len != vp_len {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: expected vp of length {vp_len} (one direction per input index), got {len}",
-                self.display_name()
-            )));
-        }
-        Ok(())
+        check_vp_length(self.display_name(), len, self.vp_len())
     }
 
     /// Validate the trajectory `what`, of shape `(n_rows, n_cols)`, against `n_states` and

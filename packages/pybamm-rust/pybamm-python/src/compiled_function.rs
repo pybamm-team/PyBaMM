@@ -194,8 +194,8 @@ impl CompiledFunction {
             let lens = (0..ids.len())
                 .map(|index| outputs.output_len(index))
                 .collect();
-            // Joined in the copy and checked first, so a refused call leaves the graph as it was.
-            let source = outputs.concatenated()?;
+            // Join the copy first so a refused call leaves the graph as it was.
+            let source = outputs.concatenated();
             let metadata = request.metadata(&g, &source)?;
             let layout = OutputLayout::new(names, lens, metadata.output_len)?;
             // Kept in the graph, which `_rebuild` and the derivatives compile from.

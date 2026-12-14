@@ -57,6 +57,8 @@ so its tape can be shorter.
 
 .. autofunction:: pybamm.rust.inspection.model_views
 
+.. autodata:: pybamm.rust.inspection.Stage
+
 .. autoclass:: pybamm.rust.inspection.GraphView
   :members:
 

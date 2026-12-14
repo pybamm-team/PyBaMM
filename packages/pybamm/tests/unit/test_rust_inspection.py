@@ -22,6 +22,7 @@ from pybamm.rust.inspection import (
     show_model_explorer,
     write_model_explorer,
 )
+from tests import get_discretisation_for_testing
 
 
 def _sample_graph():
@@ -140,6 +141,54 @@ class TestDagView:
         assert by_kind["Index"] is not None
         assert by_kind["Index"].size == 0
 
+    def test_gathered_values_must_fit_the_tape(self):
+        graph = ExprGraph()
+        wide = graph.scalar(1.0)
+        for _ in range(31):
+            wide = graph.concat([wide, wide])
+        view = graph.view([graph.index(wide, 0, 1)])
+        with pytest.raises(pybamm.rust.InvalidInputError, match="u32 index range"):
+            view.node_values(0.0, [], [], [])
+
+    def test_tracked_aliases_do_not_add_to_the_output_width(self):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 2**31)
+        for stage in ("built", "simplified", "jvp_y"):
+            view = graph.view([y], stage, [y, y])
+            assert view.tracked[0] == view.tracked[1]
+            assert view.tape()["output"][1] == 2**31
+
+    def test_individually_valid_nodes_can_exhaust_tape_offsets(self):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 2**31)
+        root = graph.index(graph.add(graph.exp(y), y), 0, 1)
+        with pytest.raises(
+            pybamm.rust.InvalidInputError, match=r"buffer.*u32 index range"
+        ):
+            graph.view([root]).tape()
+
+    @pytest.mark.parametrize(
+        "op, identity", [("min_reduce", np.inf), ("max_reduce", -np.inf)]
+    )
+    def test_empty_extremum_is_constant(self, op, identity):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 1)
+        root = getattr(graph, op)(graph.index(y, 1, 1))
+        for stage, value in [
+            ("built", identity),
+            ("simplified", identity),
+            ("jvp_y", 0.0),
+        ]:
+            view = graph.view([root], stage)
+            values = view.node_values(0.0, [2.0], [], [], vy=[1.0])
+            np.testing.assert_array_equal(values[-1], [value])
+        compiled = graph.compile(root)
+        np.testing.assert_array_equal(compiled(0.0, [2.0], []), [identity])
+        np.testing.assert_array_equal(compiled.jvp(0.0, [2.0], [], [1.0]), [0.0])
+        np.testing.assert_array_equal(
+            compiled.jacobian()(0.0, [2.0], []).toarray(), [[0.0]]
+        )
+
     def test_repr_counts_the_nodes_it_lists(self):
         graph, root = _sample_graph()
         # Tracked, but out of the root's reach, so the view lists it nowhere
@@ -190,6 +239,21 @@ class TestDagView:
         np.testing.assert_allclose(values[at], 2 * y_values)
         assert view.tracked_tangents == view.roots
 
+    def test_jvp_p_uses_one_seed_per_registered_input(self):
+        graph = ExprGraph()
+        p = graph.input_parameter("p", 2)
+        root = graph.mul(p, graph.state_vector(0, 2))
+        view = graph.view([root], "jvp_p")
+        compiled = graph.compile(root)
+        graph.input_parameter("registered later")
+        y, inputs = [1.0, 3.0], [4.0, 5.0]
+        with pytest.raises(pybamm.rust.InvalidInputError, match="vp of length 1"):
+            view.node_values(0.0, y, [], inputs, vp=[1.0, 0.0])
+        values = view.node_values(0.0, y, [], inputs, vp=[2.0])
+        np.testing.assert_array_equal(
+            values[-1], compiled.jvp(0.0, y, inputs, [0.0, 0.0], [2.0])
+        )
+
     def test_tape_dependencies_point_at_earlier_writers(self):
         graph, root = _sample_graph()
         tape = graph.view([root]).tape()
@@ -211,6 +275,41 @@ class TestDagView:
 
 
 class TestGraphView:
+    def test_name_iterators_label_both_primal_and_tangent(self):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 1)
+        view = GraphView.from_graph(
+            graph, {"root": graph.exp(y)}, stage="jvp_y", names=[(y, iter(["x"]))]
+        )
+        names = {node.kind: node.names for node in view.nodes.values()}
+        assert names["StateVector"] == ("x",)
+        assert names["TangentStateVector"] == ("∂ x",)
+
+    def test_equations_with_the_same_name_keep_separate_roots(self):
+        model = pybamm.BaseModel()
+        negative = pybamm.Variable("x", domain="negative electrode")
+        positive = pybamm.Variable("x", domain="positive electrode")
+        numbered = pybamm.Variable("x (1)", domain="separator")
+        model.rhs = {negative: -negative, positive: -2 * positive}
+        model.algebraic = {numbered: numbered - 3}
+        model.initial_conditions = {negative: 1, positive: 2, numbered: 3}
+        get_discretisation_for_testing(xpts=3).process_model(model)
+        view = model_views(model, stages=("built",))["built"]
+        states = {
+            node.name: node.values
+            for node in view.nodes.values()
+            if node.kind == "StateVector"
+        }
+        for block, name, initial, expected in [
+            ("algebraic", "x (1)", 3.0, 0.0),
+            ("rhs", "x (2)", 1.0, -1.0),
+            ("rhs", "x (3)", 2.0, -4.0),
+        ]:
+            np.testing.assert_array_equal(states[name], [initial] * 3)
+            np.testing.assert_array_equal(
+                view.nodes[view.roots[f"{block}: {name}"]].values, [expected] * 3
+            )
+
     def test_one_root_per_equation(self, spm_views):
         view = spm_views["built"]
         labels = " | ".join(view.roots)
@@ -327,6 +426,13 @@ class TestGraphView:
         model = sim.built_model
         with pytest.raises(pybamm.SolverError, match="No value"):
             model_views(model)
+        with pytest.raises(pybamm.SolverError, match="No value"):
+            model_views(model, inputs={"Current function [A]": None})
+        for invalid in (np.array([1j]), [[1], [2, 3]]):
+            with pytest.raises(
+                pybamm.SolverError, match=r"Current function.*real numbers"
+            ):
+                model_views(model, inputs={"Current function [A]": invalid})
         with pytest.raises(pybamm.SolverError, match="no input parameters"):
             model_views(model, inputs={"Current function [A]": 1.0, "extra": 1.0})
         with pytest.raises(pybamm.SolverError, match="expects 1"):
@@ -403,6 +509,44 @@ class TestGraphView:
         view = model_views(_input_model(), inputs={"k": 2.0}, stages=("jvp_p",))
         assert "zeros[3]" in view["jvp_p"].folded_constants().values()
         assert "zeros[3]" in view["jvp_p"].to_dot()
+
+    def test_vector_input_has_one_direction_across_all_cells(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y", domain="negative electrode")
+        rate = pybamm.InputParameter("rate", domain="negative electrode")
+        model.rhs = {y: -rate * y}
+        model.initial_conditions = {y: 2}
+        get_discretisation_for_testing(xpts=3).process_model(model)
+        inputs = {"rate": [1.0, 2.0, 3.0]}
+        with pytest.raises(pybamm.rust.InvalidInputError, match="vp of length 1"):
+            model_views(model, inputs, stages=("jvp_p",), vp=[1.0, 0.0, 0.0])
+        view = model_views(model, inputs, stages=("jvp_p",), vp=[3.0])["jvp_p"]
+        np.testing.assert_array_equal(
+            view.nodes[view.roots["rhs: y"]].values, [-6.0] * 3
+        )
+
+    @pytest.mark.parametrize("initial", [[3.0], np.array(3.0)])
+    def test_loaded_model_reads_inputs_in_equations_and_initial_conditions(
+        self, tmp_path, initial
+    ):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("rate") * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        loaded = _reloaded(model, tmp_path / "decay")
+        views = model_views(
+            loaded,
+            inputs={"rate": 2.0, "initial": initial},
+            stages=("built", "jvp_p"),
+            vp=[0.0, 4.0],
+        )
+        for stage, expected in [("built", -6.0), ("jvp_p", -12.0)]:
+            view = views[stage]
+            np.testing.assert_array_equal(
+                view.nodes[view.roots["residual"]].values, [expected]
+            )
 
     def test_a_loaded_model_is_viewed_on_its_residual(self, tmp_path):
         model = pybamm.BaseModel()
@@ -606,6 +750,33 @@ class TestModelExplorer:
             for graph_id, data in json.loads(path.read_text()).items():
                 ids = {node["id"] for node in graphs[graph_id]}
                 assert set(data["results"]) <= ids
+
+    def test_tape_edges_preserve_read_positions_and_repeated_writers(self, tmp_path):
+        graph = ExprGraph()
+        y = graph.state_vector(0, 1)
+        roots = {
+            "reversed": graph.sub(graph.exp(y), y),
+            "repeated": graph.sub(y, y),
+            "empty": graph.concat([y, graph.index(y, 0, 0), y]),
+        }
+        tapes = {
+            name: GraphView.from_graph(graph, {name: root}).tape()
+            for name, root in roots.items()
+        }
+        path, _ = write_model_explorer(tapes, tmp_path)
+        operands = {}
+        for exported in json.loads(path.read_text())["graphs"]:
+            nodes = {node["id"]: node for node in exported["nodes"]}
+            root = exported["nodes"][-1]
+            operands[exported["id"].split(" ", 1)[1]] = [
+                (edge["targetNodeInputId"], nodes[edge["sourceNodeId"]]["label"])
+                for edge in root["incomingEdges"]
+            ]
+        assert operands == {
+            "reversed": [("0", "Exp"), ("1", "LoadStateVector")],
+            "repeated": [("0", "LoadStateVector"), ("1", "LoadStateVector")],
+            "empty": [("0", "LoadStateVector"), ("2", "LoadStateVector")],
+        }
 
     def test_edges_keep_their_operand_positions(self, tmp_path):
         view = GraphView(_binary_nodes(), {"2/y": 2, "y/2": 3})

@@ -17,6 +17,7 @@ use pybamm_core::{NodeId, ReadExtents, TangentInputs};
 use crate::arrays::RealVector;
 use crate::errors::{BindingResult, InvalidInputError};
 use crate::expr::check_lengths;
+use crate::function_metadata::check_vp_length;
 
 /// Each stage's Python name.
 const STAGES: [(&str, Stage); 4] = [
@@ -47,11 +48,13 @@ pub fn parse_stage(name: &str) -> PyResult<Stage> {
 #[derive(Debug)]
 pub struct DagView {
     graph: StagedGraph,
+    // A rewrite can drop unused parameters, but their indices still belong to the seed.
+    vp_len: usize,
 }
 
 impl DagView {
-    pub(crate) const fn new(graph: StagedGraph) -> Self {
-        Self { graph }
+    pub(crate) const fn new(graph: StagedGraph, vp_len: usize) -> Self {
+        Self { graph, vp_len }
     }
 }
 
@@ -108,8 +111,8 @@ impl DagView {
     /// The value of each node the roots reach at one point, in `nodes` order; `None` for a
     /// constant matrix.
     ///
-    /// A tangent stage also reads the seeds `vy` (states) or `vp` (parameters, by
-    /// registration index).
+    /// A tangent stage also reads `vy` (states) or `vp` (one value per parameter registered
+    /// when the view was built, shared by all components of a vector parameter).
     #[pyo3(signature = (t, y, y_dot, inputs, vy = None, vp = None))]
     #[allow(clippy::too_many_arguments)]
     fn node_values<'py>(
@@ -128,6 +131,9 @@ impl DagView {
             vy.as_ref().map(RealVector::values),
             vp.as_ref().map(RealVector::values),
         );
+        if let (Stage::Tangent(Wrt::Params), Some(seed)) = (self.graph.stage, &vp) {
+            check_vp_length("node_values", seed.len(), self.vp_len)?;
+        }
         let extents = ReadExtents::scan_all(arena, roots.iter().copied());
         check_lengths(
             "node_values",
@@ -150,7 +156,7 @@ impl DagView {
             dp: vp.as_deref(),
         };
         // Compiling every node as an output is compile-scale work.
-        let values = py.detach(|| node_values(arena, roots, &point, &seeds));
+        let values = py.detach(|| node_values(arena, roots, &point, &seeds))?;
         Ok(values
             .ids
             .iter()
@@ -166,11 +172,11 @@ impl DagView {
     /// primal and tangent sections.
     ///
     /// Each instruction is `(op, detail, writes, reads, deps, node)`: windows are
-    /// `(offset, length)`, `writes` is `None` for a `Dispatch`, `deps` are the earlier
-    /// instructions it reads from, and `node` the node it lowers, when known.
-    fn tape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    /// `(offset, length)`, `writes` is `None` for a `Dispatch`, `deps` gives the writer of
+    /// each non-empty read in order, and `node` the node it lowers, when known.
+    fn tape<'py>(&self, py: Python<'py>) -> BindingResult<Bound<'py, PyDict>> {
         let split = matches!(self.graph.stage, Stage::Tangent(_));
-        let tape = py.detach(|| summarise_tape(&self.graph.arena, self.graph.roots[0], split));
+        let tape = py.detach(|| summarise_tape(&self.graph.arena, self.graph.roots[0], split))?;
         let instructions: Vec<_> = tape
             .instructions
             .into_iter()

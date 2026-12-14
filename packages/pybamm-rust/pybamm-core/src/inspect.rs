@@ -2,19 +2,20 @@
 //! compilation, the value each node takes at one point, and the tape it lowers to.
 //!
 //! [`stage`] validates its roots and derives each stage as [`derivation`](crate::derivation)
-//! derives
-//! the compiled tapes. Every other function expects a graph [`validate`](crate::validate)
+//! derives the compiled tapes. Every other function expects a graph [`validate`](crate::validate)
 //! accepts, or one [`stage`] built, and panics on anything else.
 
-use crate::arena::{Arena, DagRef, NodeId};
-use crate::derivation::ValidatedRoots;
+use rustc_hash::FxHashMap;
+
+use crate::arena::{Arena, Dag, DagRef, NodeId};
+use crate::derivation::{check_joined_width, copy_roots, tangents_keeping};
 use crate::eval::{CompiledExpr, TangentInputs};
 use crate::ir::{
     BroadcastKind, GraphError, Instruction, Slot, TypedIr, infer_sizes, instruction_dst_extent,
-    instruction_src_extents,
+    instruction_src_extents, validate,
 };
 use crate::node::Node;
-use crate::simplify::copy_reachable;
+use crate::simplify::{copy_reachable, simplify_pipeline_tracking};
 use crate::tangent::Wrt;
 
 /// A form a graph takes on its way to a compiled tape.
@@ -58,21 +59,19 @@ pub fn stage(
     stage: Stage,
 ) -> Result<StagedGraph, GraphError> {
     assert!(!roots.is_empty(), "a staged graph needs at least one root");
-    let all: Vec<NodeId> = roots.iter().chain(tracked).copied().collect();
-    let validated = ValidatedRoots::new(arena, &all)?;
-    let (arena, members) = match stage {
-        Stage::Built => validated.into_parts(),
-        Stage::Simplified => validated.simplify().into_parts(),
-        Stage::Tangent(wrt) => {
-            let keep: Vec<usize> = (roots.len()..all.len()).collect();
-            let (arena, mut nodes) = validated.simplify().tangents_keeping(wrt, &keep);
-            // Put the tracked nodes ahead of their tangents.
-            nodes[roots.len()..].rotate_right(tracked.len());
-            (arena, nodes)
-        },
-    };
+    // A view tracks independent nodes. Only a tape that joins their values needs a fused width.
+    let mut members: Vec<NodeId> = roots.iter().chain(tracked).copied().collect();
+    validate(arena, members.iter().copied())?;
+    let mut arena = copy_roots(arena, &mut members);
+    if stage != Stage::Built {
+        let dag = simplify_pipeline_tracking(Dag::new(arena, members[0]), &mut members);
+        arena = dag.into_parts().0;
+    }
+    if let Stage::Tangent(wrt) = stage {
+        (arena, members) = tangents_keeping(&arena, &members, &members[roots.len()..], wrt);
+    }
     let (roots, rest) = members.split_at(roots.len());
-    let (tracked, tracked_tangents) = rest.split_at(tracked.len());
+    let (tracked_tangents, tracked) = rest.split_at(rest.len() - tracked.len());
     Ok(StagedGraph {
         stage,
         arena,
@@ -141,6 +140,9 @@ pub struct EvalPoint<'a> {
 /// Every branch of a `Conditional` is evaluated, so a branch the selector skips can hold
 /// values the compiled tape never computes, NaN included.
 ///
+/// # Errors
+/// If the combined values exceed the tape's index range.
+///
 /// # Panics
 /// If a buffer or seed is shorter than the nodes read; check with
 /// [`ReadExtents`](crate::ReadExtents) first.
@@ -149,20 +151,17 @@ pub fn node_values(
     roots: &[NodeId],
     point: &EvalPoint<'_>,
     tangent: &TangentInputs<'_>,
-) -> NodeValues {
+) -> Result<NodeValues, GraphError> {
     let ids = arena.topological_order_of(roots.iter().copied());
     let widths = infer_sizes(arena, &ids);
     let has_value = |id: NodeId| !is_matrix(&arena[id]);
+    let mut outputs: Vec<NodeId> = ids.iter().copied().filter(|&id| has_value(id)).collect();
+    check_joined_width(outputs.iter().map(|id| widths[id.index()]))?;
     // Only the reached nodes, so the gathering concat costs no more than the graph shown.
     let (mut gathered, moved) = copy_reachable(arena, roots);
-    let outputs: Vec<NodeId> = ids
-        .iter()
-        .copied()
-        .filter(|&id| has_value(id))
-        .map(|id| moved.rebuilt(id))
-        .collect();
+    moved.remap(&mut outputs);
     let root = gathered.alloc(Node::Concat(outputs));
-    let compiled = CompiledExpr::new(DagRef::new(&gathered, root));
+    let compiled = CompiledExpr::from_ir(TypedIr::try_from_dag(DagRef::new(&gathered, root))?);
     let mut scratch = vec![0.0; compiled.scratch_len()];
     let values = compiled
         .eval_with_tangent(
@@ -183,11 +182,11 @@ pub fn node_values(
         }
         indptr.push(end);
     }
-    NodeValues {
+    Ok(NodeValues {
         ids,
         indptr,
         values,
-    }
+    })
 }
 
 /// One instruction of a tape, as an inspection tool shows it.
@@ -201,7 +200,7 @@ pub struct InstructionSummary {
     pub writes: Option<Slot>,
     /// The buffer windows it reads.
     pub reads: Vec<Slot>,
-    /// The earlier instructions whose writes it reads, ascending.
+    /// One writer per non-empty read, in operand order, including repeated writers.
     pub deps: Vec<usize>,
     /// The node it lowers, when the tape was built from the graph as given.
     pub node: Option<NodeId>,
@@ -224,23 +223,33 @@ pub struct TapeSummary {
 ///
 /// Instructions inside a `Dispatch` block run only when their branch is taken, but count
 /// as writers here, so a dependency on one is conservative.
-pub fn summarise_tape(arena: &Arena, root: NodeId, split: bool) -> TapeSummary {
-    let traced = TypedIr::from_dag_traced(DagRef::new(arena, root), split);
+///
+/// # Errors
+/// If a buffer offset exceeds the tape's index range.
+pub fn summarise_tape(arena: &Arena, root: NodeId, split: bool) -> Result<TapeSummary, GraphError> {
+    let traced = TypedIr::from_dag_traced(DagRef::new(arena, root), split)?;
     let ir = &traced.ir;
     let consts = ir.consts();
-    let mut last_writer: Vec<Option<usize>> = vec![None; ir.buffer_size()];
+    // Track slots by start, so describing a wide vector never allocates its buffer.
+    let mut last_writer = FxHashMap::default();
     let mut instructions = Vec::with_capacity(ir.instructions().len());
     for (pc, instr) in ir.instructions().iter().enumerate() {
         let reads = instruction_src_extents(instr, consts);
-        let mut deps: Vec<usize> = reads
+        let deps = reads
             .iter()
-            .flat_map(|slot| last_writer[slot.bounds()].iter().flatten().copied())
+            .filter(|slot| slot.len_usize() != 0)
+            .map(|slot| {
+                // Only Index can start reading partway through its source slot.
+                let source = match *instr {
+                    Instruction::Index { src, .. } => src,
+                    _ => slot.offset,
+                };
+                last_writer[&source]
+            })
             .collect();
-        deps.sort_unstable();
-        deps.dedup();
         let writes = instruction_dst_extent(instr, consts);
-        if let Some(slot) = writes {
-            last_writer[slot.bounds()].fill(Some(pc));
+        if let Some(slot) = writes.filter(|slot| slot.len_usize() != 0) {
+            last_writer.insert(slot.offset, pc);
         }
         instructions.push(InstructionSummary {
             op: op_name(instr),
@@ -251,12 +260,12 @@ pub fn summarise_tape(arena: &Arena, root: NodeId, split: bool) -> TapeSummary {
             node: traced.origins.as_ref().map(|origins| origins[pc]),
         });
     }
-    TapeSummary {
+    Ok(TapeSummary {
         instructions,
         buffer_size: ir.buffer_size(),
         output: ir.root_slot(),
         tangent_start: traced.split.map(|split| split.primal_end),
-    }
+    })
 }
 
 /// The operation `instr` performs: the operator of an element-wise instruction, else the
@@ -500,7 +509,7 @@ mod tests {
     fn values_skip_matrices_and_match_each_node() {
         let (arena, root) = sample();
         let y = [0.0, 1.0];
-        let result = node_values(&arena, &[root], &at(&y), &NO_SEEDS);
+        let result = node_values(&arena, &[root], &at(&y), &NO_SEEDS).unwrap();
         let e = 1.0_f64.exp();
         assert_close(value_of(&result, NodeId::from(0)), &y);
         assert_close(value_of(&result, NodeId::from(1)), &[1.0, e]);
@@ -514,7 +523,7 @@ mod tests {
     fn values_leave_unreached_nodes_out() {
         let (mut arena, root) = sample();
         let stray = arena.alloc(Node::Scalar(7.0));
-        let result = node_values(&arena, &[root], &at(&[0.0, 1.0]), &NO_SEEDS);
+        let result = node_values(&arena, &[root], &at(&[0.0, 1.0]), &NO_SEEDS).unwrap();
         assert!(!result.ids.contains(&stray));
     }
 
@@ -549,7 +558,7 @@ mod tests {
             dp: None,
         };
         let roots = [tangent.roots[0], tangent.tracked[0]];
-        let values = node_values(&tangent.arena, &roots, &at(&[3.0]), &seeds);
+        let values = node_values(&tangent.arena, &roots, &at(&[3.0]), &seeds).unwrap();
         assert_close(value_of(&values, tangent.roots[0]), &[3.0]);
         // The primal product is still there, tracked, and so is its tangent.
         assert_close(value_of(&values, tangent.tracked[0]), &[9.0]);
@@ -559,7 +568,7 @@ mod tests {
     #[test]
     fn tape_dependencies_point_at_earlier_writers() {
         let (arena, root) = sample();
-        let tape = summarise_tape(&arena, root, false);
+        let tape = summarise_tape(&arena, root, false).unwrap();
         for (pc, instr) in tape.instructions.iter().enumerate() {
             assert!(instr.deps.iter().all(|&dep| dep < pc));
             assert!(instr.node.is_some());
@@ -585,11 +594,27 @@ mod tests {
     }
 
     #[test]
+    fn tape_tracks_slices_by_their_source_slot() {
+        let mut arena = Arena::new();
+        let end = 1 << 31;
+        let y = arena.alloc(Node::StateVector { start: 0, end });
+        let root = arena.alloc(Node::Index {
+            child: y,
+            start: end - 1,
+            end,
+        });
+        let tape = summarise_tape(&arena, root, false).unwrap();
+        let slice = &tape.instructions[1];
+        assert_eq!(slice.reads[0].bounds(), end - 1..end);
+        assert_eq!(slice.deps, [0]);
+    }
+
+    #[test]
     fn split_tape_marks_its_tangent_section() {
         let (arena, root, square) = foldable();
         let tangent =
             stage(&arena, &[root], &[square], Stage::Tangent(Wrt::States)).expect("valid roots");
-        let tape = summarise_tape(&tangent.arena, tangent.roots[0], true);
+        let tape = summarise_tape(&tangent.arena, tangent.roots[0], true).unwrap();
         let start = tape.tangent_start.unwrap();
         assert!(
             tape.instructions[start..]
@@ -609,7 +634,7 @@ mod tests {
     #[cfg(feature = "serialize")]
     #[test]
     fn stages_compile_the_residual_and_full_jacobian_action_tapes() {
-        use crate::{DagSnapshot, JacobianData};
+        use crate::{DagSnapshot, JacobianData, ValidatedRoots};
 
         // This DFN reads an input, so its parameter tangent is not all zeros.
         let bytes = include_bytes!("../benches/fixtures/solve/dfn.bin");
@@ -632,7 +657,7 @@ mod tests {
             .step_by(7)
             .collect();
         let tape_of = |staged: &StagedGraph, split: bool| {
-            TypedIr::from_dag_traced(DagRef::new(&staged.arena, staged.roots[0]), split)
+            TypedIr::from_dag_traced(DagRef::new(&staged.arena, staged.roots[0]), split).unwrap()
         };
 
         let staged = stage(arena, &roots, &tracked, Stage::Simplified).expect("valid roots");

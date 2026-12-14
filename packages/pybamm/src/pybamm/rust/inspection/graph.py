@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias, TypedDict, Unpack
 
 import numpy as np
 import numpy.typing as npt
@@ -39,6 +39,13 @@ EvalPoint: TypeAlias = tuple[
     npt.NDArray[np.float64],
     npt.NDArray[np.float64],
 ]
+
+
+class _DotOptions(TypedDict, total=False):
+    collapse_depth: int | None
+    fold_constants: bool
+    show_values: bool
+    font: str
 
 
 @dataclass(frozen=True, eq=False)
@@ -153,8 +160,9 @@ def model_views(
         Whether to name the nodes that compute model variables, which processes every
         variable of the model.
     vy, vp : array-like, optional
-        Seeds for the ``"jvp_y"`` and ``"jvp_p"`` values; ones by default, so a tangent
-        node holds the row sums of its Jacobian.
+        Seeds for ``"jvp_y"`` and ``"jvp_p"``, defaulting to ones. Supply one entry of
+        ``vy`` per state and one of ``vp`` per input name in alphabetical order.
+        All components of a vector input share its seed.
 
     Returns
     -------
@@ -286,7 +294,7 @@ class GraphView:
         -------
         :class:`GraphView`
         """
-        named = list(names)
+        named = [(expr, tuple(node_names)) for expr, node_names in names]
         view = graph.view(list(roots.values()), stage, [expr for expr, _ in named])
         labels: dict[int, list[str]] = {}
         for node_id, (_, node_names) in zip(view.tracked, named, strict=True):
@@ -588,7 +596,7 @@ class GraphView:
             f'color="{border}", fillcolor="{fill}"'
         )
 
-    def render(self, path: str | Path, **dot_options) -> Path:
+    def render(self, path: str | Path, **dot_options: Unpack[_DotOptions]) -> Path:
         """Render :meth:`to_dot` with Graphviz to ``path``, in the format its suffix names.
 
         Parameters
@@ -637,10 +645,22 @@ def _ordered_inputs(
     unknown = sorted(set(inputs) - set(names))
     if unknown:
         raise pybamm.SolverError(f"The model has no input parameters {unknown}")
-    missing = sorted(set(names) - set(inputs))
+    missing = [name for name in names if inputs.get(name) is None]
     if missing:
         raise pybamm.SolverError(f"No value for input parameters {missing}")
-    ordered = {name: inputs[name] for name in names}
+    # Initial conditions evaluate with scalar numbers or 1D arrays before packing.
+    ordered: dict[str, npt.ArrayLike] = {}
+    for name in names:
+        try:
+            value = np.asarray(inputs[name])
+        except (TypeError, ValueError) as error:
+            raise pybamm.SolverError(
+                f"Input '{name}' must be a regular array of real numbers"
+            ) from error
+        if value.dtype.kind not in "biuf":
+            raise pybamm.SolverError(f"Input '{name}' must contain real numbers")
+        values = value.astype(np.float64, copy=False).ravel()
+        ordered[name] = values.item() if values.size == 1 else values
     validate_rust_input_widths(model, ordered)
     return ordered
 
@@ -654,14 +674,23 @@ def _equations_and_states(
     """
     if model.y_slices is None:
         return {}, {}
-    equations = {
-        f"rhs: {variable.name}": equation for variable, equation in model.rhs.items()
-    } | {
-        f"algebraic: {variable.name}": equation
-        for variable, equation in model.algebraic.items()
-    }
+    equations = {}
+    names = {}
+    blocks = (("rhs", model.rhs), ("algebraic", model.algebraic))
+    counts = Counter(variable.name for _, mapping in blocks for variable in mapping)
+    suffixes: Counter[str] = Counter()
+    for block, mapping in blocks:
+        for variable, equation in mapping.items():
+            name = variable.name
+            if counts[name] > 1:
+                # Reserve existing names such as "x (1)" before numbering duplicates.
+                while name in counts:
+                    suffixes[variable.name] += 1
+                    name = f"{variable.name} ({suffixes[variable.name]})"
+            names[variable] = name
+            equations[f"{block}: {name}"] = equation
     states = {
-        (s.start, s.stop): variable.name
+        (s.start, s.stop): names.get(variable, variable.name)
         for variable, slices in model.y_slices.items()
         for s in slices
     }

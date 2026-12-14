@@ -60,6 +60,8 @@ impl TangentSweep {
     ///
     /// # Panics
     /// As [`Self::new`] does.
+    // Integration tests force every walk plan, including those the cost model skips.
+    #[doc(hidden)]
     pub fn with_lanes(
         tape: Arc<SplitCompiledExpr>,
         eight_from: Option<usize>,

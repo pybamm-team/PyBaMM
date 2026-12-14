@@ -101,6 +101,13 @@ fn simplify_node(
         Node::Floor(child) => fold_unary(arena, s(child), UnaryOp::Floor),
         Node::Ceiling(child) => fold_unary(arena, s(child), UnaryOp::Ceiling),
 
+        // Empty arrays are vacuously all-zero, but their extrema are the reduction identities.
+        Node::MaxReduce(child) if widths.of(arena, s(child)) == 0 => {
+            Some(arena.alloc(Node::Scalar(f64::NEG_INFINITY)))
+        },
+        Node::MinReduce(child) if widths.of(arena, s(child)) == 0 => {
+            Some(arena.alloc(Node::Scalar(f64::INFINITY)))
+        },
         Node::ReduceArgSelect { basis, .. }
             if is_zero(arena, s(basis)) || matches!(&arena[s(basis)], Node::ZeroVector { .. }) =>
         {
