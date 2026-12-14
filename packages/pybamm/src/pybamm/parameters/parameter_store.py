@@ -90,7 +90,6 @@ _CATEGORY_KEYWORDS: dict[ParameterCategory, list[str]] = {
         "temperature",
         "heat",
         "cooling",
-        "conductivity",
     ],
     ParameterCategory.KINETIC: [
         "exchange-current",

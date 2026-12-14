@@ -193,6 +193,18 @@ class TestDetectCategory:
     def test_detect_thermal(self):
         assert _detect_category("Reference temperature [K]") == "thermal"
 
+    @pytest.mark.parametrize(
+        ("name", "category"),
+        [
+            ("Negative current collector conductivity [S.m-1]", "electrical"),
+            ("SEI electron conductivity [S.m-1]", "electrical"),
+            ("Separator thermal conductivity [W.m-1.K-1]", "separator"),
+            ("Cell thermal conductivity [W.m-1.K-1]", "thermal"),
+        ],
+    )
+    def test_detect_conductivity(self, name, category):
+        assert _detect_category(name) == category
+
     def test_detect_other(self):
         assert _detect_category("Some random parameter") == "other"
 
