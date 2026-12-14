@@ -300,6 +300,13 @@ class TestElectrodeSOHHysteresis:
 
     def test_solver_error_reraised_after_feasibility_check(self, monkeypatch):
         parameter_values = self._hysteresis_parameter_values()
+        # reachable on the hysteresis branches but not on the equilibrium OCPs
+        parameter_values.update(
+            {
+                "Open-circuit voltage at 0% SOC [V]": 0.16,
+                "Open-circuit voltage at 100% SOC [V]": 5.41,
+            }
+        )
         param = pybamm.LithiumIonParameters(self.options)
         esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
             parameter_values, param=param, options=self.options
@@ -315,10 +322,9 @@ class TestElectrodeSOHHysteresis:
             "Q_p": parameter_values.evaluate(param.p.Q_init),
             "Q_Li": parameter_values.evaluate(param.Q_Li_particles_init),
         }
-        # the problem is feasible on the hysteresis branches, so the check passes
+        # the check passes only if it uses the branch each limit is solved on
         with pytest.raises(pybamm.SolverError, match=r"forced failure"):
             esoh_solver.solve(inputs)
-        assert set(esoh_solver.OCV_function) == {"0", "100"}
 
     def test_stoichiometry_limits_from_hysteresis_branches(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
