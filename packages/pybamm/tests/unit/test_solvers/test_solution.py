@@ -1586,8 +1586,7 @@ class TestSolution:
         monkeypatch.setattr(pybamm.Symbol, "pre_order", recording_pre_order)
 
         assert (
-            pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(var, nstates=1)
-            is None
+            pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(var, nstates=1) is None
         )
         assert len(yielded_nodes) == 3
         assert len({id(node) for node in yielded_nodes}) == len(yielded_nodes)
