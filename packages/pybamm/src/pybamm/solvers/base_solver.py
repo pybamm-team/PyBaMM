@@ -460,26 +460,12 @@ class BaseSolver:
                 model.concatenated_rhs, model.concatenated_algebraic
             )
 
-        conversion = None
-        if self._jacobian_free and model.convert_to_format == "casadi":
-            conversion = pybamm.CasadiConversion(
-                pybamm.JacobianSparsity(model.len_rhs_and_alg),
-                vars_for_processing["t_casadi"],
-                vars_for_processing["y_casadi"],
-                vars_for_processing["p_casadi"],
-            )
         (
             rhs_algebraic,
             jac_rhs_algebraic,
             jacp_rhs_algebraic,
             jac_rhs_algebraic_action,
-        ) = process(
-            rhs_algebraic,
-            "rhs_algebraic",
-            vars_for_processing,
-            conversion=conversion,
-            jacobian_entries=self._jacobian_entries,
-        )
+        ) = process(rhs_algebraic, "rhs_algebraic", vars_for_processing)
 
         model.rhs_eval = rhs
         model.algebraic_eval = algebraic
@@ -494,13 +480,6 @@ class BaseSolver:
         model.jac_algebraic_eval = jac_algebraic
         model.jac_algebraic_action_eval = jac_algebraic_action
         model.jacp_algebraic_eval = jacp_algebraic
-
-        # The rhs and algebraic functions with input-only values computed once
-        model.precomputed_input_evals = {}
-        if conversion is not None and model.use_jacobian:
-            model.precomputed_input_evals = conversion.precomputed_functions(
-                ["rhs_algebraic", "rhs_algebraic_jac", "rhs_algebraic_jac_action"]
-            )
 
         model.jac_rhs_algebraic_eval = jac_rhs_algebraic
         model.jac_rhs_algebraic_action_eval = jac_rhs_algebraic_action
@@ -835,33 +814,6 @@ class BaseSolver:
                 value = 0.0 if sizes[name] == 1 else np.zeros(sizes[name])
             values[name] = value
         return values
-
-    @property
-    def _jacobian_free(self) -> bool:
-        """
-        Whether the linear solver reads only part of the jacobian, with its products
-        with vectors from the jacobian action.
-        """
-        return False
-
-    def _jacobian_entries(self, model, sparsity):
-        """
-        Entries of the rhs and algebraic jacobian that the solver reads.
-
-        Parameters
-        ----------
-        model : :class:`pybamm.BaseModel`
-            The model being set up.
-        sparsity : :class:`scipy.sparse.spmatrix`
-            Structural sparsity pattern of the jacobian.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            Positions of the entries in the CSC data of ``sparsity``, or None for
-            every entry.
-        """
-        return
 
     @staticmethod
     def _get_vars_for_processing(model, inputs: dict):
@@ -2831,8 +2783,6 @@ def process(
     use_jacobian=None,
     return_jacp_stacked=None,
     use_state_derivatives=False,
-    conversion=None,
-    jacobian_entries=None,
 ):
     """
     Parameters
@@ -2851,13 +2801,6 @@ def process(
     use_state_derivatives: bool, optional
         whether the CasADi functions take the state derivatives, `y_dot`, as a
         fourth input; a Rust model refuses it. Default is False
-    conversion: :class:`pybamm.CasadiConversion`, optional
-        converts to CasADi with linear operators folded and input-only parts
-        hoisted, and builds the Jacobian from its structural sparsity
-    jacobian_entries: callable, optional
-        with ``conversion``, ``jacobian_entries(model, sparsity)`` gives the
-        positions, in the CSC data of the Jacobian's structural sparsity, of the
-        entries to compute; the rest are zero. Returns None for every entry.
 
     Returns
     -------
@@ -2994,18 +2937,7 @@ def process(
         if use_state_derivatives:
             y_dot_casadi = vars_for_processing["y_dot_casadi"]
             args.append(y_dot_casadi)
-        if conversion is None:
-            casadi_expression = symbol.to_casadi(
-                t_casadi, y_casadi, y_dot_casadi, p_casadi
-            )
-            function = casadi.Function
-        else:
-            # In time, the states and the input-only values a solver can precompute
-            casadi_expression = conversion.to_casadi(symbol)
-            function = conversion.function
-        func = function(name, args, [casadi_expression])
-        # Sensitivities differentiate through any input-only values too
-        expression_in_inputs = casadi_expression if conversion is None else func(*args)
+        casadi_expression = symbol.to_casadi(t_casadi, y_casadi, y_dot_casadi, p_casadi)
         # Add sensitivity vectors to the rhs and algebraic equations
         jacp = None
 
@@ -3023,7 +2955,7 @@ def process(
                 jacp = casadi.Function(
                     f"d{name}_dp",
                     args,
-                    [casadi.jacobian(expression_in_inputs, sensitivity_inputs_stacked)],
+                    [casadi.jacobian(casadi_expression, sensitivity_inputs_stacked)],
                 )
             else:
                 # WARNING, jacp for convert_to_format=casadi does not return a dict
@@ -3034,7 +2966,7 @@ def process(
                     args,
                     [
                         casadi.densify(
-                            casadi.jacobian(expression_in_inputs, p_casadi[pname])
+                            casadi.jacobian(casadi_expression, p_casadi[pname])
                         )
                         for pname in model.calculate_sensitivities
                     ],
@@ -3042,22 +2974,15 @@ def process(
 
         if use_jacobian:
             report(f"Calculating jacobian for {name} using CasADi")
-            sparsity = entries = None
-            if conversion is not None:
-                try:
-                    sparsity = conversion.jacobian_sparsity.pattern(symbol)
-                except NotImplementedError as error:
-                    report(f"Using CasADi's sparsity detection for {name}: {error}")
-                if sparsity is not None and jacobian_entries is not None:
-                    entries = jacobian_entries(model, sparsity)
             # The model owns how its jacobian is built (plain CasADi AD unless the model
             # has a switching control equation it must differentiate structurally).
-            jac_casadi = model.build_casadi_jacobian(
-                casadi_expression, y_casadi, sparsity, entries
+            jac_casadi = model.build_casadi_jacobian(casadi_expression, y_casadi)
+            jac = casadi.Function(
+                name + "_jac",
+                [t_casadi, y_casadi, p_casadi_stacked],
+                [jac_casadi],
             )
-            jac = function(
-                name + "_jac", [t_casadi, y_casadi, p_casadi_stacked], [jac_casadi]
-            )
+
             v = casadi.MX.sym(
                 "v",
                 model.len_rhs_and_alg,
@@ -3065,7 +2990,7 @@ def process(
             jac_action_casadi = casadi.densify(
                 casadi.jtimes(casadi_expression, y_casadi, v)
             )
-            jac_action = function(
+            jac_action = casadi.Function(
                 name + "_jac_action",
                 [t_casadi, y_casadi, p_casadi_stacked, v],
                 [jac_action_casadi],
@@ -3073,5 +2998,7 @@ def process(
         else:
             jac = None
             jac_action = None
+
+        func = casadi.Function(name, args, [casadi_expression])
 
     return func, jac, jacp, jac_action

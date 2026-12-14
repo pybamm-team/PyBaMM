@@ -19,7 +19,6 @@ from pybamm.solvers.preconditioners.tree import (
 )
 from pybamm.solvers.preconditioners.analysis import (
     analyse,
-    analyse_jacobian,
     get_include,
 )
 

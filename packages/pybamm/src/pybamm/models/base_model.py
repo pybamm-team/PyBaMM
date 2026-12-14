@@ -147,7 +147,6 @@ class BaseModel:
     jac_rhs_algebraic_eval: Callable[..., Any] | None
     jac_rhs_algebraic_action_eval: Callable[..., Any] | None
     jacp_rhs_algebraic_eval: Callable[..., Any] | None
-    precomputed_input_evals: dict[str, casadi.Function]
     terminate_events_eval: list[Callable[..., Any]]
     interpolant_extrapolation_events_eval: list[Callable[..., Any]]
     discontinuity_events_eval: list[tuple[_Heaviside | None, Callable[..., Any]]]
@@ -761,22 +760,18 @@ class BaseModel:
             residuals = pybamm.NumpyConcatenation(
                 self.concatenated_rhs, self.concatenated_algebraic
             )
-        try:
-            jacobian = pybamm.JacobianSparsity(self.len_rhs_and_alg).pattern(residuals)
-        except NotImplementedError:
-            # A node without a structural rule: CasADi detects the pattern instead
-            y = casadi.MX.sym("y", self.len_rhs_and_alg)
-            inputs = {
-                symbol.name: casadi.MX.sym(symbol.name, symbol.size)
-                for symbol in residuals.pre_order()
-                if isinstance(symbol, pybamm.InputParameter)
-            }
-            expression = residuals.to_casadi(casadi.MX.sym("t"), y, inputs=inputs)
-            detected = casadi.jacobian_sparsity(expression, y)
-            jacobian = scipy.sparse.csc_matrix(
-                (np.ones(detected.nnz()), detected.row(), detected.colind()),
-                shape=detected.shape,
-            )
+        y = casadi.MX.sym("y", self.len_rhs_and_alg)
+        inputs = {
+            symbol.name: casadi.MX.sym(symbol.name, symbol.size)
+            for symbol in residuals.pre_order()
+            if isinstance(symbol, pybamm.InputParameter)
+        }
+        expression = residuals.to_casadi(casadi.MX.sym("t"), y, inputs=inputs)
+        detected = casadi.jacobian_sparsity(expression, y)
+        jacobian = scipy.sparse.csc_matrix(
+            (np.ones(detected.nnz()), detected.row(), detected.colind()),
+            shape=detected.shape,
+        )
         pattern = scipy.sparse.csc_matrix(
             (jacobian != 0) + (self.mass_matrix.entries != 0), dtype=float
         )
@@ -824,42 +819,28 @@ class BaseModel:
             plt.show()
         return ax
 
-    def build_casadi_jacobian(self, expression, y, sparsity=None, entries=None):
-        """
-        Build the CasADi jacobian of a converted model ``expression`` w.r.t. ``y``.
+    def build_casadi_jacobian(self, expression, y):
+        """Build the CasADi jacobian of a converted model ``expression`` w.r.t. ``y``.
 
-        With a structural ``sparsity`` (see :class:`pybamm.JacobianSparsity`) the
-        jacobian is assembled by :func:`pybamm.casadi_jacobian`, with only the
-        given ``entries`` computed; without it, it is plain CasADi AD. The full
-        rhs+algebraic jacobian of a model with a switching control equation
-        (:attr:`switching_control_variables`) is computed in full: the control rows
-        on their own, restricted to the state columns they reference, and the
-        physics rhs and algebraic rows separately.
+        The solver calls this for every model in place of a bare ``casadi.jacobian``. It
+        is plain AD, except for the full rhs+algebraic jacobian of a model that has a
+        *switching control* equation -- a :class:`pybamm.Conditional` over per-step
+        control laws, recorded in :attr:`switching_control_variables` by the unified
+        experiment setup. CasADi turns that ``Conditional`` into a ``Switch`` and
+        differentiates it as a dense, full-bandwidth row inside the combined sweep.
 
-        Parameters
-        ----------
-        expression : :class:`casadi.MX`
-            The converted expression.
-        y : :class:`casadi.MX`
-            The state vector.
-        sparsity : :class:`scipy.sparse.spmatrix`, optional
-            Structural sparsity pattern of the jacobian.
-        entries : numpy.ndarray, optional
-            Positions, in the CSC data of ``sparsity``, of the entries to compute;
-            the rest are zero. Default is every entry.
-
-        Returns
-        -------
-        :class:`casadi.MX`
-            The jacobian.
+        Such a control residual is written against state variables (the current, and --
+        with "voltage as a state" -- the voltage), so its jacobian can only be nonzero in
+        those state columns. We differentiate those rows on their own and restrict them to
+        exactly those columns, and differentiate the physics block-wise (rhs and algebraic
+        separately, which CasADi handles efficiently). The result is identical to plain
+        AD -- only sparse on the control rows and cheaper to evaluate.
         """
         if (
             not self.switching_control_variables
             or expression.shape[0] != self.len_rhs_and_alg
         ):
-            if sparsity is None:
-                return casadi.jacobian(expression, y)
-            return pybamm.casadi_jacobian(expression, y, sparsity, entries)
+            return casadi.jacobian(expression, y)
 
         switch_columns = self._switching_control_columns()
         switch_rows = sorted(switch_columns)

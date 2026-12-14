@@ -92,7 +92,3 @@ Block preconditioner backend
 ----------------------------
 
 .. autofunction:: pybamm.preconditioners.analyse
-
-.. autofunction:: pybamm.preconditioners.analyse_jacobian
-
-.. autoclass:: pybamm.preconditioners.analysis.JacobianAnalysis

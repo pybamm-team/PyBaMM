@@ -136,7 +136,6 @@ _REBUILDABLE_STATE_KEYS = (
     "computed_dvar_dy_fcns",
     "computed_dvar_dp_fcns",
     "_time_integral_vars",
-    "_jacobian_analysis",
 )
 
 
@@ -412,7 +411,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         self.name = "IDA KLU solver"
         self._supports_interp = True
         self._supports_t_eval_discontinuities = True
-        self._jacobian_analysis = None
 
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
@@ -434,15 +432,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
         -------
         dict
         """
-        analysed, self._jacobian_analysis = self._jacobian_analysis, None
         if not (self._block_linear_solver or self._block_preconditioned):
             return options
-        if analysed is not None and (analysed.pattern != pattern).nnz == 0:
-            analysis = analysed.analysis
-        else:
-            analysis = pybamm.preconditioners.analyse(
-                _compiled_preconditioner(model), pattern
-            )
+        analysis = pybamm.preconditioners.analyse(
+            _compiled_preconditioner(model), pattern
+        )
         if self._block_linear_solver and not analysis.exact:
             raise pybamm.SolverError(
                 "The 'block' linear solver applies the model's preconditioner "
@@ -832,22 +826,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 strict=True,
             )
         )
-        precomputed = model.precomputed_input_evals
-        if precomputed:
-            # Input-only values are computed once per solve, after the inputs
-            jacobian = precomputed["rhs_algebraic_jac"]
-            extended = casadi.MX.sym("inputs", jacobian.size1_in(2))
-            fns["rhs_algebraic"] = precomputed["rhs_algebraic"]
-            fns["jac_rhs_algebraic_action"] = precomputed["rhs_algebraic_jac_action"]
-            fns["jac_times_cjmass"] = casadi.Function(
-                "jac_times_cjmass",
-                [t_casadi, y_casadi, extended, cj_casadi],
-                [
-                    jacobian(t_casadi, y_casadi, extended)
-                    - cj_casadi * to_casadi_dm(mass_matrix)
-                ],
-            )
-            fns["precompute"] = precomputed["precompute"]
         for key in self.output_variables:
             fns[f"var:{key}"] = self.computed_var_fcns[key]
             if has_sens:
@@ -906,10 +884,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
                     casadi_to_idaklu_function(fns[f"dvar_dp:{key}"])
                 )
 
-        precompute = {}
-        if "precompute" in fns:
-            precompute["precompute"] = casadi_to_idaklu_function(fns["precompute"])
-
         pattern = csc_matrix(
             (
                 np.ones(jac_times_cjmass_nnz),
@@ -947,7 +921,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
             alg_jac=self._setup["alg_jac"],
             upsampling_fcn=self._setup["upsampling_fcn"],
             events_read_yp=self._setup["events_read_yp"],
-            **precompute,
         )
 
         # C++ solver group now owns each casadi::Function via shared_ptr;
@@ -1027,7 +1000,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         # solver reads as "not yet set up" until the next solve().
         self._model_set_up = {}
         self.computed_var_fcns = {}
-        self._jacobian_analysis = None
 
     @property
     def options(self):
@@ -1113,24 +1085,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
             for soln, inputs_dict in zip(solns, inputs_list, strict=False)
         ]
-
-    def _jacobian_entries(self, model, sparsity):
-        """
-        See :meth:`pybamm.BaseSolver._jacobian_entries`. An iterative linear solver
-        with the block preconditioner reads only the entries the preconditioner
-        uses; its products with vectors come from the jacobian action.
-        """
-        if not self._block_preconditioned:
-            return None
-        # Kept for set-up, which analyses the same iteration matrix
-        self._jacobian_analysis = pybamm.preconditioners.analyse_jacobian(
-            _compiled_preconditioner(model), sparsity, model.mass_matrix.entries
-        )
-        return self._jacobian_analysis.entries
-
-    @property
-    def _jacobian_free(self) -> bool:
-        return self._block_preconditioned
 
     @property
     def _block_linear_solver(self) -> bool:

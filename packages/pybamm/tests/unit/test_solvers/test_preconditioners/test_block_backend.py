@@ -129,19 +129,3 @@ class TestBlockBackend:
         coo = csc_matrix(pattern).tocoo()
         same_block = block[coo.row] == block[coo.col]
         np.testing.assert_array_equal(read, np.flatnonzero(same_block))
-
-    def test_analyse_jacobian(self):
-        jacobian = csc_matrix(np.array([[0, 1, 1], [1, 1, 0], [0, 1, 1]]))
-        # The mass matrix adds the first state's diagonal entry
-        mass_matrix = csc_matrix(np.diag([1.0, 0.0, 0.0]))
-        tree = P.Additive(
-            (
-                P.Leaf(np.array([0, 1]), P.LU(), ("a",)),
-                P.Leaf(np.array([2]), P.LU(), ("b",)),
-            )
-        )
-        result = P.analyse_jacobian(tree, jacobian, mass_matrix)
-        assert result.pattern[0, 0]
-        assert result.pattern.nnz == jacobian.nnz + 1
-        # Within-block entries of J, in its CSC order: (1,0), (0,1), (1,1), (2,2)
-        np.testing.assert_array_equal(result.entries, [0, 1, 2, 5])

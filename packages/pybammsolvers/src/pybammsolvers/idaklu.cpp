@@ -97,6 +97,7 @@ void fill_casadi_dm_dense(
     casadi::DM(casadi::Sparsity::dense(nrow, ncol), nonzeros);
 }
 #endif
+
 IDAKLUSolverGroup *create_casadi_solver_group(
   int number_of_states,
   int number_of_parameters,
@@ -123,13 +124,8 @@ IDAKLUSolverGroup *create_casadi_solver_group(
   const CasadiFunctions::BaseFunctionType &alg_res,
   const CasadiFunctions::BaseFunctionType &alg_jac,
   const CasadiFunctions::BaseFunctionType &upsampling_fcn,
-  const std::vector<bool> &events_read_yp,
-  const py::object &precompute)
+  const std::vector<bool> &events_read_yp)
 {
-  // Optional: from the stacked inputs to values fixed for a solve
-  const auto precompute_fn = precompute.is_none()
-    ? CasadiFunctions::BaseFunctionType()
-    : precompute.cast<CasadiFunctions::BaseFunctionType>();
   auto setup_opts = SetupOptions(py_opts);
   auto solver_opts = SolverOptions(py_opts);
 
@@ -177,8 +173,7 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       alg_res,
       alg_jac,
       upsampling_fcn,
-      events_read_yp,
-      precompute_fn
+      events_read_yp
     );
     solvers.emplace_back(
       std::unique_ptr<IDAKLUSolver>(
@@ -344,7 +339,6 @@ PYBIND11_MODULE(idaklu, m)
     py::arg("alg_jac"),
     py::arg("upsampling_fcn"),
     py::arg("events_read_yp") = std::vector<bool>{},
-    py::arg("precompute") = py::none(),
     py::return_value_policy::take_ownership);
 
   m.def("create_rust_solver_group", &create_rust_solver_group,

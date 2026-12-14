@@ -53,7 +53,6 @@ public:
         alg_jac(alg_jac),
         tmp_state_vector(number_of_states),
         tmp_sparse_jacobian_data(jac_times_cjmass_nnz),
-        number_of_inputs(inputs_length),
         setup_opts(options)
       {};
 
@@ -81,11 +80,7 @@ public:
 
   std::vector<int64_t> jac_times_cjmass_rowvals;
   std::vector<int64_t> jac_times_cjmass_colptrs;
-  // The inputs, followed by the values the precompute function derives from them
-  // once per solve
   std::vector<sunrealtype> inputs;
-  int number_of_inputs = 0;
-  Expression *precompute = nullptr;
 
   SetupOptions setup_opts;
 

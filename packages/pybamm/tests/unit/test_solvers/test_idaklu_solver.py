@@ -5509,7 +5509,7 @@ class TestIDAKLUBlockPreconditioner:
             atol=2e-3,
         )
 
-    def test_input_only_values_are_precomputed_per_solve(self):
+    def test_inputs_change_between_solves(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
         parameter_values.update({"Electrode height [m]": "[input]"})
         times = np.linspace(0, 3600, 50)
@@ -5534,8 +5534,6 @@ class TestIDAKLUBlockPreconditioner:
                 rtol=0,
                 atol=1e-3,
             )
-        assert default.built_model.precomputed_input_evals == {}
-        assert "precompute" in block.built_model.precomputed_input_evals
 
     def test_sensitivities(self):
         model = _small_dae()

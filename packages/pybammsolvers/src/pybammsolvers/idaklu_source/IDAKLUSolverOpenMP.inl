@@ -680,14 +680,9 @@ void IDAKLUSolverOpenMP<ExprSet>::SetupInitialState(
 ) {
   DEBUG("IDAKLUSolver::SetupInitialState");
 
-  // Set inputs, then the values derived from them, which stay fixed for the solve
-  for (int i = 0; i < functions->number_of_inputs; i++) {
+  // Set inputs
+  for (size_t i = 0; i < functions->inputs.size(); i++) {
     functions->inputs[i] = inputs[i];
-  }
-  if (functions->precompute != nullptr) {
-    (*functions->precompute)(
-      {functions->inputs.data()},
-      {functions->inputs.data() + functions->number_of_inputs});
   }
 
   // Sanitised once per solve, then re-applied unchanged after each reinit.

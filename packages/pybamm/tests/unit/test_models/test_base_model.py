@@ -1969,16 +1969,6 @@ class TestBaseModel:
         expected = solver._iteration_sparsity()
         assert (sim.built_model.jacobian_sparsity() != expected).nnz == 0
 
-    def test_jacobian_sparsity_without_a_structural_rule(self, monkeypatch):
-        model = self._small_dae()
-        expected = model.jacobian_sparsity()
-
-        def unsupported(self, symbol):
-            raise NotImplementedError
-
-        monkeypatch.setattr(pybamm.JacobianSparsity, "pattern", unsupported)
-        assert (model.jacobian_sparsity() != expected).nnz == 0
-
     def test_jacobian_sparsity_needs_discretisation(self):
         model = pybamm.BaseModel()
         model.rhs = {pybamm.Variable("u"): pybamm.Scalar(1)}
