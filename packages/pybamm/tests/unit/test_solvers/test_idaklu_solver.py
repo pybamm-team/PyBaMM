@@ -5643,6 +5643,7 @@ class TestIDAKLUBlockModelFormats:
         )
 
 
+@pytest.mark.usefixtures("model_format")
 class TestIDAKLUBlockInitialConditions:
     @pytest.mark.parametrize(
         "options",

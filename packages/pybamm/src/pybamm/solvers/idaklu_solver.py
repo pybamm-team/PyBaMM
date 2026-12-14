@@ -620,10 +620,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             rtol=self.rtol,
             options=options,
             # The sub-block Newton IC needs a standard-form DAE
-            algebraic_subblock=(
-                self._options.get("newton_mode", "auto") == "auto"
-                and model.is_standard_form_dae
-            ),
+            algebraic_subblock=self._newton_sub_block and model.is_standard_form_dae,
         )
         self._setup = {
             "solver": solver,
