@@ -298,6 +298,28 @@ class TestElectrodeSOHHysteresis:
         assert ocv(x_100, y_100, None, None) == pytest.approx(V_max - 0.1, abs=1e-6)
         assert ocv(x_0, y_0, None, None) == pytest.approx(V_min + 0.1, abs=1e-6)
 
+    def test_solver_error_reraised_after_feasibility_check(self, monkeypatch):
+        parameter_values = self._hysteresis_parameter_values()
+        param = pybamm.LithiumIonParameters(self.options)
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, options=self.options
+        )
+
+        def fail(*args):
+            raise pybamm.SolverError("forced failure")
+
+        monkeypatch.setattr(esoh_solver, "_solve_full", fail)
+        monkeypatch.setattr(esoh_solver, "_solve_split", fail)
+        inputs = {
+            "Q_n": parameter_values.evaluate(param.n.Q_init),
+            "Q_p": parameter_values.evaluate(param.p.Q_init),
+            "Q_Li": parameter_values.evaluate(param.Q_Li_particles_init),
+        }
+        # the problem is feasible on the hysteresis branches, so the check passes
+        with pytest.raises(pybamm.SolverError, match=r"forced failure"):
+            esoh_solver.solve(inputs)
+        assert set(esoh_solver.OCV_function) == {"0", "100"}
+
     def test_stoichiometry_limits_from_hysteresis_branches(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
         sto_ranges = {
