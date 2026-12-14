@@ -214,9 +214,18 @@ class TestExponential1DSubMesh:
         np.testing.assert_allclose(spacing, spacing[::-1], rtol=1e-12)
         half = spacing[: (npts + 1) // 2]
         assert np.all(np.diff(half) > 0)
-        # the largest to smallest cell ratio is bounded by exp(stretch)
-        alpha = 1.15 if stretch is None else stretch
-        assert spacing.max() / spacing.min() < np.exp(alpha)
+        alpha = (
+            pybamm.Exponential1DSubMesh.default_symmetric_stretch
+            if stretch is None
+            else stretch
+        )
+        ratio = spacing.max() / spacing.min()
+        if npts % 2 == 0:
+            np.testing.assert_allclose(
+                ratio, np.exp(alpha * (1 - 2 / npts)), rtol=1e-10
+            )
+        else:
+            assert ratio < np.exp(alpha)
 
     @pytest.mark.parametrize("side", ["left", "right"])
     def test_mesh_creation_with_side(self, r, geometry, side):
