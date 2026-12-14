@@ -806,6 +806,59 @@ class TestDiffSLExport:
         assert "interpolant" not in export.lower()
         assert "interp1d(" in export
 
+    @pytest.mark.parametrize("interpolator", ["cubic", "pchip"])
+    def test_spline_interpolant_not_supported(self, interpolator):
+        # interp1d is piecewise linear, so a spline must not be exported as one
+        x = np.linspace(0.0, 1.0, 12)
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        interp = pybamm.Interpolant(
+            x, x**2, y, name="square", interpolator=interpolator
+        )
+        model.rhs = {y: -interp}
+        model.initial_conditions = {y: pybamm.Scalar(0.5)}
+        model.variables = {"y": y}
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(NotImplementedError, match=f"{interpolator} Interpolant"):
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
+    def test_vector_valued_interpolant_not_supported(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 5)
+        interp = pybamm.Interpolant(
+            x, np.column_stack([x, x**2]), pybamm.t, name="pair"
+        )
+        model.rhs = {y: pybamm.Scalar(0.0)}
+        model.initial_conditions = {y: pybamm.Scalar(0.5)}
+        model.variables = {"y": y, "pair": interp}
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(NotImplementedError, match="vector-valued Interpolant"):
+            pybamm.DiffSLExport(model).to_diffeq(outputs=["pair"])
+
+    def test_continuous_interpolant_exports_no_steps(self):
+        # Round-off in the slopes must not turn continuous knots into steps
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 200)
+        model.rhs = {y: pybamm.Interpolant(x, np.sin(7 * x), pybamm.t, name="sine")}
+        model.initial_conditions = {y: pybamm.Scalar(0.0)}
+        model.variables = {"y": y}
+        pybamm.Discretisation().process_model(model)
+        assert "heaviside" not in pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
+    def test_column_data_interpolant_exports(self):
+        # Scalar data stored as an (n, 1) column is not vector-valued
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        x = np.linspace(0.0, 1.0, 5)
+        interp = pybamm.Interpolant(x, x[:, np.newaxis], pybamm.t, name="column")
+        model.rhs = {y: interp}
+        model.initial_conditions = {y: pybamm.Scalar(0.0)}
+        model.variables = {"y": y}
+        pybamm.Discretisation().process_model(model)
+        assert "interp1d(" in pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
+
     def test_interpolant_symbolic_y_not_supported(self):
         x = np.linspace(0.0, 1.0, 4)
         values = [pybamm.InputParameter(f"v{i}") for i in range(4)]
