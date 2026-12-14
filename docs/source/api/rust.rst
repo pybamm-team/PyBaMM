@@ -26,9 +26,24 @@ Inspecting a compiled model
 model compiles to at each stage: as built, simplified, and differentiated with
 respect to the states or the input parameters. Each node carries its value at one
 point, and each :class:`~pybamm.rust.inspection.GraphView` gives the instruction tape
-it compiles to. A view renders with Graphviz, and
-:func:`~pybamm.rust.inspection.show_model_explorer` opens several side by side in
-Google's Model Explorer (``pip install ai-edge-model-explorer``).
+it compiles to. A graph view renders with Graphviz.
+
+To compare graphs or tapes in Google's Model Explorer, run
+``pip install "pybamm[model-explorer]"``. The first two views open side by side.
+This example shows which operations simplification removes.
+
+.. code-block:: python
+
+   import pybamm
+   from pybamm.rust.inspection import model_views, show_model_explorer
+
+   simulation = pybamm.Simulation(pybamm.lithium_ion.SPM())
+   simulation.build()
+   views = model_views(simulation.built_model, stages=("built", "simplified"))
+   show_model_explorer(views)
+
+Use :func:`~pybamm.rust.inspection.write_model_explorer` to export the graph and
+metric files without installing Model Explorer.
 
 A tape runs top to bottom from instruction 0. Each instruction reads buffer windows
 that earlier ones wrote and writes one, so values flow from the loads of states,

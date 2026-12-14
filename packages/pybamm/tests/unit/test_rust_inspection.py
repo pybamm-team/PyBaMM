@@ -1,12 +1,13 @@
 """Unit tests for graph inspection: ExprGraph.view, DagView and pybamm.rust.inspection."""
 
+from __future__ import annotations
+
+import importlib.util
 import json
 import shutil
 import sys
-import types
-import urllib.parse
+from pathlib import Path
 
-import matplotlib
 import numpy as np
 import pytest
 
@@ -21,8 +22,6 @@ from pybamm.rust.inspection import (
     show_model_explorer,
     write_model_explorer,
 )
-
-matplotlib.use("Agg")
 
 
 def _sample_graph():
@@ -495,6 +494,11 @@ class TestGraphNode:
 
 
 class TestTapeView:
+    @pytest.fixture
+    def pyplot(self):
+        pybamm.import_optional_dependency("matplotlib").use("Agg")
+        return pybamm.import_optional_dependency("matplotlib.pyplot")
+
     def test_summary_counts_the_instructions_and_sections(self, spm_views):
         tape = spm_views["jvp_y"].tape()
         counts = tape.op_counts()
@@ -520,9 +524,7 @@ class TestTapeView:
         assert bare.node(instruction) is None
         assert bare.namespace(instruction) == ()
 
-    def test_plot_buffer_draws_no_window_for_an_empty_write(self):
-        import matplotlib.pyplot as plt
-
+    def test_plot_buffer_draws_no_window_for_an_empty_write(self, pyplot):
         instructions = [
             TapeInstruction(0, "LoadStateVector", "y[0:2]", (0, 2), (), (), None),
             TapeInstruction(1, "Dispatch", "", None, ((0, 2),), (0,), None),
@@ -532,7 +534,7 @@ class TestTapeView:
         labels = [text.get_text() for text in ax.get_legend().get_texts()]
         assert labels == ["state"]
         assert [len(c.get_paths()) for c in ax.collections] == [1]
-        plt.close(ax.figure)
+        pyplot.close(ax.figure)
 
     def test_each_stage_has_a_tape_of_its_nodes(self, spm_views):
         for stage, view in spm_views.items():
@@ -559,14 +561,12 @@ class TestTapeView:
                 assert live_until[dep] >= instruction.index
         assert live_until[-1] == len(tape.instructions)
 
-    def test_plot_buffer_shows_each_category_present(self, spm_views):
-        import matplotlib.pyplot as plt
-
+    def test_plot_buffer_shows_each_category_present(self, spm_views, pyplot):
         ax = spm_views["jvp_y"].tape().plot_buffer()
         labels = [text.get_text() for text in ax.get_legend().get_texts()]
         assert "state" in labels
         assert ax.collections
-        plt.close(ax.figure)
+        pyplot.close(ax.figure)
 
     def test_a_subgraph_has_no_tape(self, spm_views):
         view = spm_views["built"]
@@ -576,12 +576,23 @@ class TestTapeView:
 
 
 class TestModelExplorer:
+    @pytest.fixture
+    def model_explorer(self):
+        if importlib.util.find_spec("model_explorer") is None:
+            pytest.skip("Model Explorer is not installed")
+        return pybamm.import_optional_dependency("model_explorer")
+
+    def test_refuses_empty_collection_before_writing(self, tmp_path):
+        directory = tmp_path / "empty"
+        with pytest.raises(pybamm.ModelError, match="at least one view"):
+            write_model_explorer({}, directory)
+        assert not directory.exists()
+
     def test_writes_every_view_as_one_collection(self, spm_views, tmp_path):
         views = dict(spm_views) | {"tape: jvp_y": spm_views["jvp_y"].tape()}
         graph_path, data_paths = write_model_explorer(views, tmp_path, "SPM")
         collection = json.loads(graph_path.read_text())
         graphs = {graph["id"]: graph["nodes"] for graph in collection["graphs"]}
-        # Numbered in the order given, so Model Explorer opens the first view.
         assert [graph_id.split(" ", 1)[1] for graph_id in sorted(graphs)] == list(views)
         assert collection["graphSorting"] == "name_asc"
         for nodes in graphs.values():
@@ -618,35 +629,73 @@ class TestModelExplorer:
         assert operands("2") == ({"operand 0": "2"}, {"1": "0"})
         assert operands("3") == ({"operand 1": "2"}, {"0": "0"})
 
-    def test_show_opens_on_the_first_view(self, spm_views, monkeypatch, tmp_path):
-        launched = {}
+    @pytest.mark.parametrize("compare", [False, True], ids=["single", "side-by-side"])
+    def test_startup_configuration(self, model_explorer, spm_views, tmp_path, compare):
+        from pybamm.rust.inspection.model_explorer import _configure_model_explorer
 
-        class Config:
-            def add_model_from_path(self, path):
-                return self
+        dacite = pybamm.import_optional_dependency("dacite")
+        views = {"built": spm_views["built"]}
+        if compare:
+            views["tape"] = spm_views["built"].tape()
+            views["simplified"] = spm_views["simplified"]
 
-            def add_node_data_from_path(self, path):
-                return self
+        config = model_explorer.config()
+        _configure_model_explorer(config, views, tmp_path, "SPM")
+        startup = config.to_startup_configuration()
 
-            def to_url_param_value(self):
-                return urllib.parse.quote(json.dumps({"models": []}))
-
-        def visualize_from_config(config, port, no_open_in_browser):
-            data = urllib.parse.unquote(config.to_url_param_value())
-            launched.update(json.loads(data), opens_browser=not no_open_in_browser)
-
-        fake = types.SimpleNamespace(
-            config=Config, visualize_from_config=visualize_from_config
+        (model,) = startup["models"]
+        strict = dacite.Config(strict=True)
+        collection = dacite.from_dict(
+            model_explorer.graph_builder.GraphCollection,
+            json.loads(Path(model["url"]).read_text()),
+            config=strict,
         )
-        monkeypatch.setitem(sys.modules, "model_explorer", fake)
-        views = {"tape: built": spm_views["built"].tape(), "built": spm_views["built"]}
-        show_model_explorer(views, tmp_path, name="SPM", open_browser=False)
-        (pane,) = launched["uiState"]["paneStates"]
-        assert pane["selectedGraphId"] == "1 tape: built"
-        assert pane["selectedCollectionLabel"] == "SPM"
-        assert not launched["opens_browser"]
+        panes = startup["uiState"]["paneStates"]
+        assert [pane["selectedGraphId"] for pane in panes] == [
+            graph.id for graph in collection.graphs[:2]
+        ]
+        assert all(
+            pane["selectedCollectionLabel"] == collection.label for pane in panes
+        )
+        for pane in panes:
+            assert pane["widthFraction"] == pytest.approx(1 / len(panes))
+
+        paths = [Path(item["source"]) for item in startup["nodeData"]]
+        assert set(paths) == set(tmp_path.glob("*.data.json"))
+        assert paths[-1].name == "spm.log10-max-value.data.json"
+        for path in paths:
+            dacite.from_dict(
+                model_explorer.node_data_builder.ModelNodeData,
+                {"graphsData": json.loads(path.read_text())},
+                config=strict,
+            )
+
+    def test_show_keeps_files_available_to_a_background_server(
+        self, model_explorer, spm_views, tmp_path, mocker
+    ):
+        launch = mocker.patch.object(
+            model_explorer, "visualize_from_config", autospec=True
+        )
+        views = {"built": spm_views["built"]}
+        show_model_explorer(views, port=8123, open_browser=False)
+        assert launch.call_args.kwargs == {"port": 8123, "no_open_in_browser": True}
+        (config,) = launch.call_args.args
+        (model,) = config.to_startup_configuration()["models"]
+        assert Path(model["url"]).is_file()
+
+        show_model_explorer(views, directory=tmp_path)
+        assert (tmp_path / "graph.json").is_file()
+        assert not launch.call_args.kwargs["no_open_in_browser"]
 
     def test_show_names_the_package_to_install(self, spm_views, monkeypatch):
         monkeypatch.setitem(sys.modules, "model_explorer", None)
         with pytest.raises(ModuleNotFoundError, match="ai-edge-model-explorer"):
             show_model_explorer({"built": spm_views["built"]})
+
+    def test_show_requires_startup_support_before_writing(
+        self, model_explorer, spm_views, tmp_path, monkeypatch
+    ):
+        monkeypatch.delattr(type(model_explorer.config()), "set_ui_state")
+        with pytest.raises(ImportError, match=r"ai-edge-model-explorer>=0\.2\.0"):
+            show_model_explorer(spm_views, directory=tmp_path)
+        assert not any(tmp_path.iterdir())

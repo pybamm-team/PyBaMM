@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import math
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import quote, unquote
+from typing import TYPE_CHECKING
 
 import pybamm
 from pybamm.rust.inspection._style import CATEGORY_STYLES, format_number
 from pybamm.rust.inspection.graph import GraphNode, GraphView
 from pybamm.rust.inspection.tape import TapeInstruction, TapeView, window_text
+
+if TYPE_CHECKING:
+    from model_explorer.config import ModelExplorerConfig
 
 # Sequential blue, light to dark, for magnitudes; critical red for non-finite values.
 _SEQUENTIAL = ["#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
@@ -45,10 +49,7 @@ def write_model_explorer(
 ) -> tuple[Path, list[Path]]:
     """Write views as one Model Explorer graph collection, plus a file per node metric.
 
-    Each view becomes one graph of the collection, numbered in the order given so Model
-    Explorer lists them that way; any two show side by side. Open the files with
-    :func:`show_model_explorer`, which opens the first view, or with
-    ``model-explorer <graph> --node_data_paths=<data,...>``, which opens the largest.
+    Graphs are numbered in the order given. Export works without Model Explorer installed.
 
     Parameters
     ----------
@@ -63,7 +64,14 @@ def write_model_explorer(
     -------
     tuple
         The graph file, and one node data file per metric.
+
+    Raises
+    ------
+    pybamm.ModelError
+        If no views are supplied.
     """
+    if not views:
+        raise pybamm.ModelError("Model Explorer needs at least one view")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     stem = _file_stem(name)
@@ -102,56 +110,75 @@ def show_model_explorer(
     name: str = "graph",
     open_browser: bool = True,
 ) -> None:
-    """Open views in Model Explorer on the first of them, blocking while its server runs.
+    """Open the first two views side by side in Model Explorer.
+
+    A single view fills the window. Additional views are available in the graph picker.
+    The call blocks while the server runs, except in Colab.
 
     Parameters
     ----------
     views : mapping of str to :class:`GraphView` or :class:`TapeView`
         The views, keyed by the graph name to show.
     directory : str or path, optional
-        Where to write the files; a temporary directory by default.
+        Where to keep the files. By default they are removed when Python exits.
     port : int, optional
         Port of the local Model Explorer server.
     name : str, optional
         Name of the collection.
     open_browser : bool, optional
-        Whether to open the page; the server prints its address either way.
+        Whether to open the page. The server prints its address either way.
 
     Raises
     ------
-    ModuleNotFoundError
-        If Model Explorer is not installed.
+    ImportError
+        If Model Explorer 0.2.0 or later is unavailable.
+    pybamm.ModelError
+        If no views are supplied.
     """
+    install = 'pip install "ai-edge-model-explorer>=0.2.0"'
     try:
         model_explorer = pybamm.import_optional_dependency("model_explorer")
     except ModuleNotFoundError as error:
         raise ModuleNotFoundError(
-            "Showing a graph needs Google's Model Explorer: "
-            "`pip install ai-edge-model-explorer`"
+            f"Install Google's Model Explorer with `{install}` to show a graph."
         ) from error
-    directory = Path(directory or tempfile.mkdtemp(prefix="pybamm-graph-"))
-    graph_path, data_paths = write_model_explorer(views, directory, name)
-    config = model_explorer.config().add_model_from_path(str(graph_path))
-    for path in data_paths:
-        config.add_node_data_from_path(str(path))
-    # With no UI state in its address, Model Explorer opens the largest graph, a tape.
-    first = {
-        "selectedGraphId": next(iter(_graph_ids(views).values())),
-        "selectedCollectionLabel": name,
-        "selectedNodeId": "",
-        "deepestExpandedGroupNodeIds": [],
-        "widthFraction": 1,
-    }
-    encode = config.to_url_param_value
-
-    def encode_on_first() -> str:
-        data = json.loads(unquote(encode())) | {"uiState": {"paneStates": [first]}}
-        return quote(json.dumps(data))
-
-    config.to_url_param_value = encode_on_first
+    config = model_explorer.config()
+    if not hasattr(config, "set_ui_state"):
+        raise ImportError(f"Upgrade Model Explorer with `{install}`.")
+    if directory is None:
+        # Colab's background server still reads these files after the call returns.
+        temporary = tempfile.TemporaryDirectory(prefix="pybamm-graph-")
+        atexit.register(temporary.cleanup)
+        directory = temporary.name
+    _configure_model_explorer(config, views, directory, name)
     model_explorer.visualize_from_config(
         config, port=port, no_open_in_browser=not open_browser
     )
+
+
+def _configure_model_explorer(
+    config: ModelExplorerConfig,
+    views: Mapping[str, GraphView | TapeView],
+    directory: str | Path,
+    name: str,
+) -> None:
+    """Attach the collection and its metrics, and select the initial panes."""
+    graph_path, data_paths = write_model_explorer(views, directory, name)
+    config.add_model_from_path(str(graph_path))
+    for path in data_paths:
+        config.add_node_data_from_path(str(path))
+    graph_ids = list(_graph_ids(views).values())[:2]
+    panes = [
+        {
+            "selectedGraphId": graph_id,
+            "selectedCollectionLabel": name,
+            "selectedNodeId": "",
+            "deepestExpandedGroupNodeIds": [],
+            "widthFraction": 1 / len(graph_ids),
+        }
+        for graph_id in graph_ids
+    ]
+    config.set_ui_state({"paneStates": panes})
 
 
 def _graph_ids(views: Mapping[str, object]) -> dict[str, str]:
