@@ -104,7 +104,7 @@ class CurrentForInverseKinetics(BaseInterface):
 
     1. Calculate eta_r from the total average current j_tot_av = I_app / (a*L)
     2. Calculate j_sei from eta_r
-    3. Calculate j = j_tot_av - j_sei - j_sei_cracks - j_stripping
+    3. Calculate j = j_tot_av - j_sei
 
     To be able to do step 1, then step 2, then step 3 requires two different submodels
     for step 1 and step 2
@@ -136,10 +136,13 @@ class CurrentForInverseKinetics(BaseInterface):
             f"X-averaged {domain} electrode total interfacial current density [A.m-2]"
         ]
         j_sei = variables[f"{Domain} electrode SEI interfacial current density [A.m-2]"]
-        # SEI on cracks current is per unit crack area, (roughness - 1) * a
-        j_sei_cracks = variables[
-            f"{Domain} electrode SEI on cracks interfacial current density [A.m-2]"
-        ] * (variables[f"{Domain} electrode roughness ratio"] - 1)
+        if self.reaction == "lithium-ion main":
+            # SEI on cracks current is per unit crack area, (roughness - 1) * a
+            j_sei_cracks = variables[
+                f"{Domain} electrode SEI on cracks interfacial current density [A.m-2]"
+            ] * (variables[f"{Domain} electrode roughness ratio"] - 1)
+        else:
+            j_sei_cracks = 0
         j_stripping = variables[
             f"{Domain} electrode lithium plating interfacial current density [A.m-2]"
         ]

@@ -278,10 +278,9 @@ class TestCurrentForInverseKinetics:
         )
         solution = sim.solve([0, 3600])
         t = solution.t
-        n_Li = (
-            solution["Total lithium in particles [mol]"](t)
-            + solution["Total lithium lost to side reactions [mol]"](t)
-        )
+        n_Li = solution["Total lithium in particles [mol]"](t) + solution[
+            "Total lithium lost to side reactions [mol]"
+        ](t)
         assert solution["Loss of lithium to negative SEI on cracks [mol]"](t)[-1] > 0
         np.testing.assert_allclose(n_Li, n_Li[0], rtol=1e-8)
 
