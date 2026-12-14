@@ -13,7 +13,8 @@ use crate::eval::{
     with_binary_op, with_unary_op, zip_apply,
 };
 use crate::ir::ids::{BlockSpan, BufSlot};
-use crate::ir::{BroadcastKind, ConstPool, Instruction, Slot};
+use crate::ir::{BinaryOp, BroadcastKind, ConstPool, Instruction, Slot};
+use crate::node::InputInterpolantData;
 use crate::products::{CsrLanesProduct, DenseLanesProduct};
 
 /// Error returned when a tape cannot be evaluated by the primal batch path.
@@ -128,16 +129,64 @@ fn lane(window: &[f64], k: usize, l: usize) -> impl Iterator<Item = f64> {
     window.iter().skip(l).step_by(k).copied()
 }
 
+/// Where a batched walk reads each lane's states.
+#[derive(Clone, Copy, Debug)]
+enum LaneStates<'a> {
+    /// The `(n_states, k)` column-major matrix: lane `l`'s states are contiguous.
+    Columns(&'a [f64]),
+    /// Lane-minor: state `e` of lane `l` at `e * k + l`, the buffer's own layout.
+    LaneMinor(&'a [f64]),
+}
+
+/// Where a batched walk reads each lane's input parameters.
+#[derive(Clone, Copy, Debug)]
+enum LaneInputs<'a> {
+    /// One packed input vector for every lane.
+    Shared(&'a [f64]),
+    /// Lane-minor: input `i` of lane `l` at `i * k + l`.
+    LaneMinor(&'a [f64]),
+}
+
 /// The evaluation point of every lane, shared by a whole batched walk.
 #[derive(Clone, Copy)]
 struct BatchInputs<'a> {
     /// Lane count.
     k: usize,
     ts: &'a [f64],
-    /// The `(n_states, k)` column-major state matrix.
-    y_cols: &'a [f64],
+    states: LaneStates<'a>,
     n_states: usize,
-    inputs: &'a [f64],
+    inputs: LaneInputs<'a>,
+    /// Lower `x^c` for a few constant `c` to multiplies and square roots: a few ulps from
+    /// `pow`, and apart from it at `-0` and `-inf`.
+    fast_pow: bool,
+}
+
+/// `x^c` by multiplies and square roots when every lane's exponent is the same small `c`;
+/// `false` leaves the instruction to `pow`.
+#[allow(clippy::too_many_arguments, clippy::float_cmp)]
+fn power_by_constant(
+    buf: &mut [f64],
+    k: usize,
+    a: usize,
+    b: usize,
+    dst: usize,
+    len: usize,
+    kind: BroadcastKind,
+) -> bool {
+    let exponents = &buf[b * k..(b + 1) * k];
+    let c = exponents[0];
+    if exponents.iter().any(|&e| e != c) {
+        return false;
+    }
+    match c {
+        2.0 => batch_broadcast_apply(buf, k, |x, _| x * x, a, b, dst, len, kind),
+        3.0 => batch_broadcast_apply(buf, k, |x, _| x * x * x, a, b, dst, len, kind),
+        0.5 => batch_broadcast_apply(buf, k, |x: f64, _| x.sqrt(), a, b, dst, len, kind),
+        1.5 => batch_broadcast_apply(buf, k, |x: f64, _| x * x.sqrt(), a, b, dst, len, kind),
+        -1.0 => batch_broadcast_apply(buf, k, |x, _| 1.0 / x, a, b, dst, len, kind),
+        _ => return false,
+    }
+    true
 }
 
 /// Branches of one `Dispatch` that a single pass over the lanes marks, as bits on the stack.
@@ -218,6 +267,49 @@ fn expr_interp_lanes(
     }
 }
 
+/// Interpolate (or, with `slope`, differentiate) over an input interpolant's ordinates.
+///
+/// Shared inputs give every lane the same ordinates; lane-minor inputs give each lane its
+/// own. `slots` are the lane-scaled `[src, dst]` offsets. Out of line, so the interpreter's
+/// loop is compiled as it is without one.
+#[inline(never)]
+fn input_interp_lanes(
+    buf: &mut [f64],
+    k: usize,
+    interp: &InputInterpolantData,
+    inputs: LaneInputs<'_>,
+    [src, dst]: [usize; 2],
+    len: usize,
+    slope: bool,
+) {
+    let knots = &interp.knots;
+    let (xs, out) = split_read_write(buf, src, len * k, dst, len * k);
+    match inputs {
+        // Inputs are shared by every lane, so the ordinates are too.
+        LaneInputs::Shared(inputs) => {
+            let ordinate = |j| interp.ordinate(inputs, j);
+            for (o, &x) in out.iter_mut().zip(xs) {
+                *o = if slope {
+                    interp_linear_1d_slope_by(knots, x, ordinate)
+                } else {
+                    interp_linear_1d_by(knots, x, ordinate)
+                };
+            }
+        },
+        LaneInputs::LaneMinor(inputs) => {
+            for (element, (o, &x)) in out.iter_mut().zip(xs).enumerate() {
+                let lane = element % k;
+                let ordinate = |j| interp.ordinate_by(j, |offset| inputs[offset * k + lane]);
+                *o = if slope {
+                    interp_linear_1d_slope_by(knots, x, ordinate)
+                } else {
+                    interp_linear_1d_by(knots, x, ordinate)
+                };
+            }
+        },
+    }
+}
+
 /// Execute a primal instruction slice against a lane-batched buffer.
 ///
 /// `Dispatch` runs every block any lane selects; `Conditional` still selects per lane.
@@ -230,9 +322,10 @@ fn eval_batch_instructions(
     let BatchInputs {
         k,
         ts,
-        y_cols,
+        states,
         n_states,
         inputs,
+        fast_pow,
     } = lanes;
     let mut pc = 0_usize;
     while pc < instructions.len() {
@@ -269,21 +362,36 @@ fn eval_batch_instructions(
             },
             Instruction::LoadStateVector { start, width, dst } => {
                 let base = dst.index() * k;
-                // `y_cols` is the `(n_states, k)` column-major state matrix.
-                for e in 0..width.index() {
-                    let o = base + e * k;
-                    let row = start.index() + e;
-                    for l in 0..k {
-                        buf[o + l] = y_cols[l * n_states + row];
-                    }
+                match states {
+                    LaneStates::Columns(y_cols) => {
+                        for e in 0..width.index() {
+                            let o = base + e * k;
+                            let row = start.index() + e;
+                            for l in 0..k {
+                                buf[o + l] = y_cols[l * n_states + row];
+                            }
+                        }
+                    },
+                    LaneStates::LaneMinor(y) => {
+                        let n = width.index() * k;
+                        let src = start.index() * k;
+                        buf[base..base + n].copy_from_slice(&y[src..src + n]);
+                    },
                 }
             },
             Instruction::LoadStateVectorDot { .. } => {
                 return Err(BatchEvalError::StateDotUnsupported);
             },
-            Instruction::LoadInputParameter { offset, width, dst } => {
-                let values = &inputs[offset.index()..offset.index() + width.index()];
-                broadcast_lanes(&mut buf[dst.index() * k..], k, values);
+            Instruction::LoadInputParameter { offset, width, dst } => match inputs {
+                LaneInputs::Shared(inputs) => {
+                    let values = &inputs[offset.index()..offset.index() + width.index()];
+                    broadcast_lanes(&mut buf[dst.index() * k..], k, values);
+                },
+                LaneInputs::LaneMinor(inputs) => {
+                    let n = width.index() * k;
+                    let (src, base) = (offset.index() * k, dst.index() * k);
+                    buf[base..base + n].copy_from_slice(&inputs[src..src + n]);
+                },
             },
             Instruction::LoadTangentState { .. }
             | Instruction::LoadTangentParameter { .. }
@@ -300,6 +408,18 @@ fn eval_batch_instructions(
                 kind,
             } => {
                 let (a, b, dst, len) = (a.index(), b.index(), dst.index(), len.index());
+                let scalar_exponent = matches!(
+                    kind,
+                    BroadcastKind::VectorScalar | BroadcastKind::ScalarScalar
+                );
+                if fast_pow
+                    && op == BinaryOp::Pow
+                    && scalar_exponent
+                    && power_by_constant(buf, k, a, b, dst, len, kind)
+                {
+                    pc += 1;
+                    continue;
+                }
                 with_binary_op!(op, f => batch_broadcast_apply(buf, k, f, a, b, dst, len, kind));
             },
 
@@ -420,28 +540,25 @@ fn eval_batch_instructions(
                 unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
             },
 
-            // Inputs are shared by every lane, so the ordinates are too.
             Instruction::InputInterp1DLinear {
                 interp_idx,
                 src,
                 dst,
                 len,
-            } => {
-                let interp = &consts.input_interpolants[interp_idx.index()];
-                let f = |x| interp_linear_1d_by(&interp.knots, x, |j| interp.ordinate(inputs, j));
-                unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
-            },
-
-            Instruction::InputInterp1DLinearDeriv {
+            }
+            | Instruction::InputInterp1DLinearDeriv {
                 interp_idx,
                 src,
                 dst,
                 len,
             } => {
+                let slope = matches!(
+                    instructions[pc],
+                    Instruction::InputInterp1DLinearDeriv { .. }
+                );
                 let interp = &consts.input_interpolants[interp_idx.index()];
-                let ordinate = |j| interp.ordinate(inputs, j);
-                let f = |x| interp_linear_1d_slope_by(&interp.knots, x, ordinate);
-                unary_apply(buf, f, src.index() * k, dst.index() * k, len.index() * k);
+                let slots = [src, dst].map(|slot| slot.index() * k);
+                input_interp_lanes(buf, k, interp, inputs, slots, len.index(), slope);
             },
 
             Instruction::ExprInterp1DLinear {
@@ -564,7 +681,6 @@ impl CompiledExpr {
         n_states: usize,
         inputs: &[f64],
     ) -> Result<&'s [f64], BatchEvalError> {
-        let ir = self.ir();
         assert!(k >= 1, "eval_batch needs at least one lane");
         assert_eq!(
             y_cols.len(),
@@ -575,14 +691,51 @@ impl CompiledExpr {
             ts.len() >= k,
             "eval_batch needs a time for each of {k} lanes"
         );
-        check_scratch(scratch.len(), ir.buffer_size() * k);
         let lanes = BatchInputs {
             k,
             ts,
-            y_cols,
+            states: LaneStates::Columns(y_cols),
             n_states,
-            inputs,
+            inputs: LaneInputs::Shared(inputs),
+            fast_pow: false,
         };
+        self.walk_lanes(scratch, lanes)
+    }
+
+    /// Evaluate the tape at `lanes`' points in one walk: the kernel under
+    /// [`TrajectoryTape::eval_lanes`](crate::trajectory::TrajectoryTape::eval_lanes), which
+    /// checks the points' widths. Returns the root slot lane-minor, as the points are.
+    ///
+    /// Bitwise identical to one [`eval`](Self::eval) per point unless `fast_pow`.
+    ///
+    /// # Panics
+    /// If `scratch` is shorter than the points' count times
+    /// [`scratch_len`](CompiledExpr::scratch_len).
+    pub(crate) fn eval_lanes<'s>(
+        &self,
+        scratch: &'s mut [f64],
+        points: crate::trajectory::LanePoints<'_>,
+        fast_pow: bool,
+    ) -> Result<&'s [f64], BatchEvalError> {
+        let lanes = BatchInputs {
+            k: points.count(),
+            ts: points.ts,
+            states: LaneStates::LaneMinor(points.states),
+            n_states: points.n_states,
+            inputs: LaneInputs::LaneMinor(points.inputs),
+            fast_pow,
+        };
+        self.walk_lanes(scratch, lanes)
+    }
+
+    /// Run the tape over `lanes`' points, returning its root slot lane-minor.
+    fn walk_lanes<'s>(
+        &self,
+        scratch: &'s mut [f64],
+        lanes: BatchInputs<'_>,
+    ) -> Result<&'s [f64], BatchEvalError> {
+        let (ir, k) = (self.ir(), lanes.k);
+        check_scratch(scratch.len(), ir.buffer_size() * k);
         eval_batch_instructions(scratch, ir.instructions(), ir.consts(), lanes)?;
         let root = ir.root_slot();
         Ok(&scratch[root.offset_usize() * k..(root.offset_usize() + root.len_usize()) * k])

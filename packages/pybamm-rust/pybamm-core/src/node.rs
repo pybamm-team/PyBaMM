@@ -312,6 +312,21 @@ impl ArrayData {
 }
 
 impl InterpolantData {
+    /// Knot positions.
+    pub fn x_data(&self) -> &[f64] {
+        &self.x_data
+    }
+
+    /// Values at the knots.
+    pub fn y_data(&self) -> &[f64] {
+        &self.y_data
+    }
+
+    /// Slopes between consecutive knots.
+    pub fn slopes(&self) -> &[f64] {
+        &self.slopes
+    }
+
     /// Build a 1D linear table from finite, non-decreasing knots, deriving the slopes.
     ///
     /// A repeated interior knot is a step, right-continuous as `CasADi`'s; the end segments
@@ -392,6 +407,16 @@ fn check_linear_knots(x_data: &[f64]) -> Result<(), CoreError> {
 }
 
 impl InputInterpolantData {
+    /// Knot positions.
+    pub fn knots(&self) -> &[f64] {
+        &self.knots
+    }
+
+    /// Constant or packed input value at each knot.
+    pub fn ordinates(&self) -> &[Ordinate] {
+        &self.ordinates
+    }
+
     /// Build the table whose knot `i` reads `ordinates[i]`, its inputs in any order.
     ///
     /// Knots follow [`InterpolantData::try_new`], and there are at least two of them; each
@@ -426,8 +451,15 @@ impl InputInterpolantData {
     /// Knot `knot`'s ordinate, from the packed `inputs` unless it is constant.
     #[inline]
     pub(crate) fn ordinate(&self, inputs: &[f64], knot: usize) -> f64 {
+        self.ordinate_by(knot, |offset| inputs[offset])
+    }
+
+    /// Knot `knot`'s ordinate, the packed input at `offset` read by `input(offset)` unless
+    /// it is constant.
+    #[inline]
+    pub(crate) fn ordinate_by(&self, knot: usize, input: impl Fn(usize) -> f64) -> f64 {
         match self.ordinates[knot] {
-            Ordinate::Input { offset, .. } => inputs[offset],
+            Ordinate::Input { offset, .. } => input(offset),
             Ordinate::Constant(value) => value,
         }
     }
@@ -470,6 +502,11 @@ impl InputInterpolantData {
 }
 
 impl ExprInterpolantData {
+    /// Knot positions.
+    pub fn knots(&self) -> &[f64] {
+        &self.knots
+    }
+
     /// Build the table over `knots`, which follow [`InterpolantData::try_new`] and are at
     /// least two.
     pub fn try_new(knots: Vec<f64>) -> Result<Self, CoreError> {
@@ -479,6 +516,16 @@ impl ExprInterpolantData {
 }
 
 impl CubicInterpolantData {
+    /// Ordered segment boundaries.
+    pub fn breakpoints(&self) -> &[f64] {
+        &self.breakpoints
+    }
+
+    /// Polynomial coefficients for each segment.
+    pub fn coeffs(&self) -> &[[f64; 4]] {
+        &self.coeffs
+    }
+
     /// Build a 1D cubic table from flat row-major coefficients `[c0,c1,c2,c3, c0,...]`.
     pub fn try_from_flat(breakpoints: Vec<f64>, coeffs: &[f64]) -> Result<Self, CoreError> {
         let (tuples, rest) = coeffs.as_chunks::<4>();

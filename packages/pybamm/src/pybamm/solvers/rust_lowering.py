@@ -11,8 +11,9 @@ import pybamm
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from types import ModuleType
 
-    from pybamm.rust import CompiledFunction, CompiledModel, Expr
+    from pybamm.rust import CompiledFunction, CompiledModel, Expr, ExprGraph
 
 
 def rust_input_parameter_widths(model: pybamm.BaseModel) -> dict[str, int]:
@@ -87,20 +88,42 @@ class RustModelLowering:
     ----------
     model : :class:`pybamm.BaseModel`
         The discretised model.
-    input_names : iterable of str
-        Input parameter names, in the order the inputs are stacked.
+    input_names : iterable of str, optional
+        Input names in packed order. Defaults to all model inputs sorted by name.
+    bindings : module, optional
+        Native module providing both ``ExprGraph`` and ``CompiledModel``.
+        Defaults to :mod:`pybamm.rust`. Constructing a lowering directly leaves
+        the model's cached lowering unchanged.
+
+    Attributes
+    ----------
+    input_widths : dict of str to int
+        Number of packed values per input, in graph registration order.
     """
 
-    def __init__(self, model: pybamm.BaseModel, input_names: Iterable[str]):
-        from pybamm.rust import ExprGraph
+    def __init__(
+        self,
+        model: pybamm.BaseModel,
+        input_names: Iterable[str] | None = None,
+        *,
+        bindings: ModuleType | None = None,
+    ) -> None:
+        if bindings is None:
+            import pybamm.rust as bindings
 
         self.model = model
-        self.input_name_order = list(input_names)
-        self.graph = ExprGraph()
         widths = rust_input_parameter_widths(model)
-        # Registered before any lowering, so graph input indices follow this order
-        for name in self.input_name_order:
-            self.graph.input_parameter(name, widths.get(name, 1))
+        self.input_name_order = (
+            sorted(widths) if input_names is None else list(input_names)
+        )
+        self.input_widths = {
+            name: widths.get(name, 1) for name in self.input_name_order
+        }
+        # Native objects belong to the extension that created the graph.
+        self.graph: ExprGraph = bindings.ExprGraph()
+        self._compiled_model_type: type[CompiledModel] = bindings.CompiledModel
+        for name, width in self.input_widths.items():
+            self.graph.input_parameter(name, width)
         self._symbols = _LoweredSymbols(self.input_name_order)
         self._cache: dict = {}
         #: The model's ``CompiledModel``, from the last :meth:`compile_model`, or None.
@@ -257,8 +280,6 @@ class RustModelLowering:
             If an output, the upsampling output or, unless ``allow_y_dot_events``,
             a termination event reads the state derivatives, ``y_dot``.
         """
-        from pybamm.rust import CompiledModel
-
         residual = self.lower(residual_symbol(self.model))
         algebraic_expr, algebraic_indices = self._lower_algebraic_block()
         sens_param_indices = self.sensitivity_indices(sensitivities or [])
@@ -268,7 +289,7 @@ class RustModelLowering:
         )
         event_exprs = self._lower_termination_events(allow_y_dot_events)
         data, indptr, indices = self._mass_matrix_csr()
-        compiled = CompiledModel.from_expr(
+        compiled = self._compiled_model_type.from_expr(
             self.graph,
             residual,
             data,

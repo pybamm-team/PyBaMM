@@ -38,6 +38,11 @@ impl CompiledModel {
         }
     }
 
+    /// The single tape evaluating this family in declaration order, or `None` for an empty family.
+    pub fn observable_tape(&self, kind: ObservableKind) -> Option<&CompiledExpr> {
+        self.observables(kind).primal()
+    }
+
     /// Each observable of `kind`'s compiled tape, in the order they were given.
     pub fn observable_exprs(
         &self,

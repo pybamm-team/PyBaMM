@@ -26,7 +26,7 @@ module, and explains how the Jacobian is assembled (see
 
 ## Who consumes it
 
-Two paths, and they differ in how they reach the crate:
+The compiler supports three integration paths:
 
 - **diffsol**, in-process. The `solver` module implements one operator trait per
   callback diffsol needs and runs the integration entirely in Rust.
@@ -38,6 +38,19 @@ Two paths, and they differ in how they reach the crate:
   must match, and its size: within a version entries are only appended, so a newer core
   still works with an older IDAKLU. Bumping the Rust version means bumping the C++ one
   in the same change.
+
+- **Native Python extensions** can link `pybamm-python` as an `rlib` with
+  `default-features = false`. Re-export `bindings::ExprGraph` and
+  `bindings::CompiledModel` in the extension and pass it to
+  `pybamm.RustModelLowering(model, bindings=extension)`. The binding's
+  `compiled_model()` shares an immutable model within the extension. The
+  `parallel` feature enables cooperative cancellation and worker pools independently
+  of `diffsol`. Keep graph objects and compiled models within their own extension.
+
+Rust consumers can evaluate distinct inputs in one tape walk with
+`TrajectoryTape::eval_lanes`, inspect the merged CSC Jacobian through
+`CompiledModel::jacobian_plan`, and access the ordered output and event tapes
+through `CompiledModel::observable_tape`.
 
 ## Building
 

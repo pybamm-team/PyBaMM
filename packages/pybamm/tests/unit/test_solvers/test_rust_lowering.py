@@ -64,6 +64,55 @@ class TestOutputLengths:
         assert idaklu._setup["output_assembly"]._rows == diffsol._output_assembly._rows
 
 
+class TestLocalBindings:
+    def test_graph_and_compiler_come_from_the_same_bindings(self):
+        from unittest.mock import Mock
+
+        import pybamm.rust
+
+        model = _built_model(with_input=True)
+        name = "Current function [A]"
+        shared = RustModelLowering.of(model, [name])
+        previous = shared.compile_model()
+        bindings = Mock()
+        bindings.ExprGraph.side_effect = pybamm.rust.ExprGraph
+        bindings.CompiledModel.from_expr.side_effect = (
+            pybamm.rust.CompiledModel.from_expr
+        )
+
+        local = pybamm.RustModelLowering(model, bindings=bindings)
+        compiled = local.compile_model(
+            output_variables=["Voltage [V]"], allow_y_dot_events=False
+        )
+        bindings.ExprGraph.assert_called_once_with()
+        bindings.CompiledModel.from_expr.assert_called_once()
+        assert bindings.CompiledModel.from_expr.call_args.args[0] is local.graph
+        assert local.graph is not shared.graph
+        assert local.compiled is compiled
+        assert compiled.outputs[0].output_len == 1
+        assert RustModelLowering.of(model, [name]) is shared
+        assert shared.compiled is previous
+
+    def test_default_and_explicit_input_layout(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        pair = pybamm.InputParameter("pair", expected_size=2)
+        model.rhs = {y: -pybamm.Index(pair, 0) * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model = pybamm.Discretisation().process_model(model)
+
+        for names, expected, parameters in [
+            (None, [("initial", 1), ("pair", 2)], [3.0, 2.0, 1.0]),
+            (["pair", "initial"], [("pair", 2), ("initial", 1)], [2.0, 1.0, 3.0]),
+        ]:
+            lowering = pybamm.RustModelLowering(model, names)
+            assert list(lowering.input_widths.items()) == expected
+            assert lowering.graph.input_index(expected[0][0]) == 0
+            initial = lowering.function(model.concatenated_initial_conditions, "ic")
+            np.testing.assert_array_equal(initial(0.0, [0.0], parameters), [3.0])
+        assert RustModelLowering.current(model) is None
+
+
 class TestInputRegistration:
     def test_graph_input_order_follows_the_inputs_dict(self):
         model = _built_model(with_input=True)
