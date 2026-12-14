@@ -502,6 +502,11 @@ class Mesh(dict):
         appear in the geometry dict: two domains abut when the plane of one's
         ``"right"`` boundary faces coincides with the other's ``"left"``.
         """
+        from pybamm.meshes.unstructured_submesh import (
+            _geometric_tolerance,
+            _share_coordinate_frame,
+        )
+
         unstructured_domains = [
             d
             for d in self.base_domains
@@ -520,11 +525,11 @@ class Mesh(dict):
                 right_mesh = self[right_name]
                 if "left" not in right_mesh.boundary_faces:
                     continue
+                if not _share_coordinate_frame(left_mesh, right_mesh):
+                    continue
                 left_x = right_mesh.face_centroids[
                     right_mesh.boundary_faces["left"], 0
                 ].mean()
-                from pybamm.meshes.unstructured_submesh import _geometric_tolerance
-
                 if abs(right_x - left_x) > _geometric_tolerance(
                     [left_mesh, right_mesh]
                 ):
