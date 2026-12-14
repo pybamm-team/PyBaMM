@@ -247,10 +247,10 @@ class Exponential1DSubMesh(SubMesh1D):
     gridpoints
 
     .. math::
-        x_{k} = (b/2-a) +
-        \\frac{\\mathrm{e}^{\\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1} + a,
+        x_{k} = a + \\frac{b-a}{2}
+        \\frac{\\mathrm{e}^{2 \\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1},
 
-    for k = 1, ..., N. The grid spacing is then reflected to contruct the grid
+    for k = 0, ..., N/2. The grid spacing is then reflected to contruct the grid
     on the full interval [a,b].
 
     In the above, alpha is a stretching factor. As the number of gridpoints tends
@@ -308,7 +308,9 @@ class Exponential1DSubMesh(SubMesh1D):
             else:
                 ii = np.array(range(int((npts + 1) / 2)))
             midpoint = (a + b) / 2
-            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / npts) - 1) / (
+            # Each half holds npts / 2 cells, so the exponent reaches stretch at the
+            # midpoint
+            x_exp_left = a + (midpoint - a) * (np.exp(2 * stretch * ii / npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
