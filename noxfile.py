@@ -105,7 +105,7 @@ def run_coverage(session):
     set_environment_variables(PYBAMM_ENV, session=session)
     # sys.monitoring core (Python 3.12+) slashes coverage tracing overhead.
     session.env["COVERAGE_CORE"] = "sysmon"
-    install_locked(session, extras=["all", "jax"], groups=["dev"])
+    install_locked(session, extras=["all", "jax", "model-explorer"], groups=["dev"])
     # Using plugin here since coverage runs unit tests on linux with latest python version.
     if "CI" in os.environ:
         session.install("pytest-github-actions-annotate-failures")

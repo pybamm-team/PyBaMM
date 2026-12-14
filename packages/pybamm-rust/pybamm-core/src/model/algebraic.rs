@@ -2,13 +2,12 @@
 
 use std::sync::Arc;
 
-use crate::arena::DagRef;
+use crate::derivation::Simplified;
 use crate::error::CoreError;
 use crate::eval::CompiledExpr;
-use crate::ir::TypedIr;
 use crate::jacobian::{JacobianData, JacobianScratch};
 
-use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
+use super::{CompiledModel, FOREIGN_WORKSPACE, StateKinds, Workspace, check_len};
 
 /// The compiled algebraic residual `g(t, y)` and `dg/dy_alg`, for consistent initialisation.
 #[derive(Debug)]
@@ -103,60 +102,59 @@ impl AlgebraicScratch {
     }
 }
 
-impl CompiledModel {
-    /// Compile `residual`, already simplified, and its Jacobian over the `variable_indices`
-    /// columns.
-    ///
-    /// The block must be square: the Newton drivers factorise `dg/dy_alg` as `n_alg x n_alg`.
-    pub(super) fn compile_algebraic_block(
-        &mut self,
-        residual: DagRef<'_>,
+impl AlgebraicBlock {
+    /// Compile `residual` and its Jacobian over the `variable_indices` columns, which
+    /// [`verify_algebraic_block`] accepted.
+    pub(super) fn compile(
+        residual: Simplified<'_>,
+        n_states: usize,
         variable_indices: &[usize],
-    ) -> Result<(), CoreError> {
-        self.verify_algebraic_indices(variable_indices)?;
-        let residual_ir = TypedIr::from_dag(residual);
-        let n_rows = residual_ir.output_len();
-        if n_rows != variable_indices.len() {
-            return Err(CoreError::AlgebraicBlockNotSquare {
-                rows: n_rows,
-                columns: variable_indices.len(),
-            });
+    ) -> Self {
+        Self {
+            residual: Arc::new(residual.primal()),
+            jac: Arc::new(JacobianData::new_wrt_state_subset(
+                residual,
+                n_states,
+                variable_indices,
+            )),
         }
-        let jac = Arc::new(JacobianData::new_wrt_state_subset(
-            residual,
-            n_rows,
-            self.n_states,
-            variable_indices,
-        ));
-        self.algebraic = Some(AlgebraicBlock {
-            residual: Arc::new(CompiledExpr::from_ir(residual_ir)),
-            jac,
+    }
+}
+
+/// Refuse algebraic indices that are out of range, unsorted, or name a differential state, and
+/// a residual of `n_rows` that is not square over them.
+///
+/// The Newton drivers factorise `dg/dy_alg` as `n_alg x n_alg`.
+pub(super) fn verify_algebraic_block(
+    state_kinds: &StateKinds,
+    n_states: usize,
+    n_rows: usize,
+    indices: &[usize],
+) -> Result<(), CoreError> {
+    for &index in indices {
+        if index >= n_states {
+            return Err(CoreError::AlgebraicVariableIndex { index, n_states });
+        }
+        if state_kinds.is_differential(index) {
+            return Err(CoreError::AlgebraicVariableDifferential { index });
+        }
+    }
+    for pair in indices.windows(2) {
+        let (previous, index) = (pair[0], pair[1]);
+        if previous >= index {
+            return Err(CoreError::AlgebraicVariableOrder { previous, index });
+        }
+    }
+    if n_rows != indices.len() {
+        return Err(CoreError::AlgebraicBlockNotSquare {
+            rows: n_rows,
+            columns: indices.len(),
         });
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Refuse algebraic indices that are out of range, unsorted, or name a differential state.
-    fn verify_algebraic_indices(&self, indices: &[usize]) -> Result<(), CoreError> {
-        for &index in indices {
-            if index >= self.n_states {
-                return Err(CoreError::AlgebraicVariableIndex {
-                    index,
-                    n_states: self.n_states,
-                });
-            }
-            if self.state_kinds.is_differential(index) {
-                return Err(CoreError::AlgebraicVariableDifferential { index });
-            }
-        }
-        for pair in indices.windows(2) {
-            let (previous, index) = (pair[0], pair[1]);
-            if previous >= index {
-                return Err(CoreError::AlgebraicVariableOrder { previous, index });
-            }
-        }
-        Ok(())
-    }
-
+impl CompiledModel {
     /// The algebraic sub-block, or `None` when the model was built without one.
     #[inline]
     pub const fn algebraic(&self) -> Option<&AlgebraicBlock> {
@@ -172,7 +170,7 @@ mod tests {
         split_algebraic_model,
     };
     use super::*;
-    use crate::arena::{Arena, NodeId};
+    use crate::arena::{Arena, DagRef, NodeId};
     use crate::jacobian::tests::banded_nonlinear;
     use crate::model::CompiledModelOptions;
     use crate::node::{CsrData, Node, Shape};
@@ -214,10 +212,7 @@ mod tests {
             .algebraic()
             .expect("the fixture compiles an algebraic block");
         let jac = block.jacobian();
-        assert!(
-            JacobianScratch::new(jac).lane_width() > 1,
-            "the algebraic fixture must batch"
-        );
+        assert!(jac.lane_width() > 1, "the algebraic fixture must batch");
 
         let y: Vec<f64> = (0..n).map(|i| (i as f64).mul_add(0.037, 0.41)).collect();
         let mut batched = vec![f64::NAN; jac.nnz()];

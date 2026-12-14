@@ -350,6 +350,14 @@ def _algebraic_mass(n):
 class TestCompiledModelWidthValidation:
     """``sens_param_indices`` are registration indices; ``n_inputs`` is packed width."""
 
+    @pytest.mark.parametrize("family", ["output_exprs", "event_exprs"])
+    def test_fused_family_must_fit_the_tape(self, family):
+        g = ExprGraph()
+        y = g.state_vector(0, 1)
+        wide = g.input_parameter("wide", 2**31)
+        with pytest.raises(InvalidInputError, match="u32 index range"):
+            CompiledModel.from_expr(g, y, *_identity_mass(1), **{family: [wide, wide]})
+
     @staticmethod
     def _graph_with_a_vector_input():
         # Registration indices 0 ("wide", width 3) and 1 ("k"): packed width 4.

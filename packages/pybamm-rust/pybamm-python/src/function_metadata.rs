@@ -39,6 +39,16 @@ pub struct FunctionMetadata {
     pub(crate) name: Option<String>,
 }
 
+/// A direction seeds each registered parameter once, regardless of packed width.
+pub fn check_vp_length(name: &str, len: usize, expected: usize) -> PyResult<()> {
+    if len != expected {
+        return Err(InvalidInputError::new_err(format!(
+            "{name}: expected vp of length {expected} (one direction per input index), got {len}"
+        )));
+    }
+    Ok(())
+}
+
 impl FunctionMetadata {
     pub(crate) fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or("<anonymous>")
@@ -244,14 +254,7 @@ impl FunctionMetadata {
 
     /// Reject a parameter-direction vector that is not [`vp_len`](Self::vp_len) long.
     pub(crate) fn check_vp(&self, len: usize) -> PyResult<()> {
-        let vp_len = self.vp_len();
-        if len != vp_len {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: expected vp of length {vp_len} (one direction per input index), got {len}",
-                self.display_name()
-            )));
-        }
-        Ok(())
+        check_vp_length(self.display_name(), len, self.vp_len())
     }
 
     /// Validate the trajectory `what`, of shape `(n_rows, n_cols)`, against `n_states` and
@@ -273,25 +276,6 @@ impl FunctionMetadata {
         if n_ts != n_cols {
             return Err(InvalidInputError::new_err(format!(
                 "{}: len(ts) ({n_ts}) must equal {what}.shape[1] ({n_cols})",
-                self.display_name()
-            )));
-        }
-        Ok(())
-    }
-
-    /// Reject knot times too few, not finite, or not strictly increasing, to
-    /// Hermite-interpolate within.
-    pub(crate) fn check_knots(&self, ts: &[f64]) -> PyResult<()> {
-        if ts.len() < 2 {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: need >= 2 knots for Hermite interpolation, got {}",
-                self.display_name(),
-                ts.len()
-            )));
-        }
-        if !ts.iter().all(|t| t.is_finite()) || !ts.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(InvalidInputError::new_err(format!(
-                "{}: knot times must be finite and strictly increasing",
                 self.display_name()
             )));
         }

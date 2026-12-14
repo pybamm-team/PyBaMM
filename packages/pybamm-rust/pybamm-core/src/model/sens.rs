@@ -1,56 +1,57 @@
 //! Forward sensitivities: the shared `df/dp` tape and its columns.
 
-use crate::arena::DagRef;
+use std::sync::Arc;
+
+use crate::derivation::Simplified;
 use crate::error::CoreError;
-use crate::eval::{SplitCompiledExpr, TangentInputs};
-use crate::jacobian::tangent_dag;
 use crate::observable::seed_param_tangent;
-use crate::params::ParamIdx;
-use crate::simplify::simplify_pipeline;
-use crate::tangent::tangent_wrt_params;
-use crate::tangent_batch::{LanePlan, Seeding, unit_param_columns};
+use crate::params::{ParamIdx, ParamRegistry};
+use crate::tangent::Wrt;
+use crate::tangent_sweep::{Seeding, TangentSweep};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
-impl CompiledModel {
-    /// Compile the shared `df/dp` tape for the requested sensitivity columns.
-    ///
-    /// Each index must name a registered width-1 parameter; any other slot is not one column.
-    pub(super) fn compile_sensitivities(
-        &mut self,
-        rhs: DagRef<'_>,
-        sens_param_indices: &[ParamIdx],
-    ) -> Result<(), CoreError> {
-        if sens_param_indices.is_empty() {
-            return Ok(());
+/// Refuse sensitivity columns that are not distinct, registered, width-1 parameters.
+///
+/// Any other slot is not one column, and a repeat would turn the subset scatter into an
+/// accumulate.
+pub(super) fn verify_sensitivities(
+    params: &ParamRegistry,
+    sens_param_indices: &[ParamIdx],
+) -> Result<(), CoreError> {
+    let mut seen = vec![false; params.index_extent()];
+    for &idx in sens_param_indices {
+        let Some(slot) = params.slot(idx) else {
+            return Err(CoreError::SensParamIndex {
+                index: idx.index(),
+                n_registered: params.n_registered(),
+            });
+        };
+        if slot.width.get() != 1 {
+            return Err(CoreError::SensParamVector {
+                index: idx.index(),
+                width: slot.width.index(),
+            });
         }
-        let mut seen = vec![false; self.params.index_extent()];
-        for &idx in sens_param_indices {
-            let Some(slot) = self.params.slot(idx) else {
-                return Err(CoreError::SensParamIndex {
-                    index: idx.index(),
-                    n_registered: self.params.n_registered(),
-                });
-            };
-            if slot.width.get() != 1 {
-                return Err(CoreError::SensParamVector {
-                    index: idx.index(),
-                    width: slot.width.index(),
-                });
-            }
-            if std::mem::replace(&mut seen[idx.index()], true) {
-                return Err(CoreError::SensParamRepeated { index: idx.index() });
-            }
+        if std::mem::replace(&mut seen[idx.index()], true) {
+            return Err(CoreError::SensParamRepeated { index: idx.index() });
         }
-
-        let df_dp = simplify_pipeline(tangent_dag(rhs, tangent_wrt_params));
-        let sens_expr = SplitCompiledExpr::compile(df_dp.as_ref());
-        self.sens_lanes = LanePlan::new(&sens_expr, Seeding::Sparse);
-        self.sens_expr = Some(sens_expr);
-        self.sens_param_indices = sens_param_indices.to_vec();
-        Ok(())
     }
+    Ok(())
+}
 
+/// The shared `df/dp` tape, or `None` without sensitivity columns.
+pub(super) fn compile_sensitivities(
+    rhs: Simplified<'_>,
+    sens_param_indices: &[ParamIdx],
+) -> Option<TangentSweep> {
+    (!sens_param_indices.is_empty()).then(|| {
+        let tape = Arc::new(rhs.split_tangent_tape(Wrt::Params));
+        TangentSweep::new(tape, Seeding::Units)
+    })
+}
+
+impl CompiledModel {
     /// Number of sensitivity columns; zero without sensitivities.
     #[inline]
     pub const fn n_sens_params(&self) -> usize {
@@ -77,7 +78,7 @@ impl CompiledModel {
     ) {
         self.check_point(y, inputs);
         check_len("output", output.len(), self.n_sens_params() * self.n_states);
-        let Some(expr) = &self.sens_expr else {
+        let Some(sens) = &self.sens else {
             return;
         };
         #[cfg(test)]
@@ -85,16 +86,13 @@ impl CompiledModel {
             ws.sens_primal_passes += 1;
         }
         let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
-        let mut primal = expr.eval_primal(scratch, t, y, &[], inputs);
-        unit_param_columns(
-            &mut primal,
-            self.sens_lanes,
-            &self.sens_param_indices,
+        let (params, n_states) = (&self.sens_param_indices, self.n_states);
+        sens.at(scratch, t, y, &[], inputs).walk_units(
+            &mut ws.sens_lanes,
             &mut ws.sens_dp_buffer,
-            &mut ws.sens_tangent_lanes,
-            &mut ws.sens_seed_lanes,
-            self.n_states,
-            output,
+            params.len(),
+            |k| [params[k].index()],
+            |k, column| column.copy_to(&mut output[k * n_states..]),
         );
     }
 
@@ -111,17 +109,13 @@ impl CompiledModel {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.sens_param_indices.len());
         check_len("output", output.len(), self.n_states);
-        let expr = self
-            .sens_expr
+        let sens = self
+            .sens
             .as_ref()
             .expect("this model was compiled without sensitivities");
         seed_param_tangent(&mut ws.sens_dp_buffer, &self.sens_param_indices, v);
-        let tangent = TangentInputs {
-            dy: None,
-            dp: Some(&ws.sens_dp_buffer),
-        };
         let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
-        output.copy_from_slice(expr.eval_with_tangent(scratch, t, y, &[], inputs, &tangent));
+        output.copy_from_slice(sens.eval_along(scratch, t, y, &[], inputs, &ws.sens_dp_buffer));
     }
 }
 
@@ -132,7 +126,7 @@ mod tests {
         input,
     };
     use super::*;
-    use crate::arena::Arena;
+    use crate::arena::{Arena, DagRef};
     use crate::model::CompiledModelOptions;
     use crate::node::Node;
     use crate::params::PackedWidth;
@@ -187,7 +181,7 @@ mod tests {
 
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(2)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
@@ -221,7 +215,7 @@ mod tests {
 
             let options = CompiledModelOptions {
                 sensitivities: &[ParamIdx::new(0)],
-                algebraic: None,
+                ..CompiledModelOptions::default()
             };
             let err = CompiledModel::new(
                 DagRef::new(&arena, rhs),
@@ -247,7 +241,7 @@ mod tests {
         let rhs = arena.alloc(Node::Mul(a, y));
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(0), ParamIdx::new(0)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
