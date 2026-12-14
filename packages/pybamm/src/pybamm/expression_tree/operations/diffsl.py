@@ -1384,9 +1384,8 @@ def _interpolant_data_tensors(equation, float_precision=20):
         return []  # the emit path raises
     data = {}
     for x, values, _, _ in _linear_tables(equation):
-        if x[0] != x[-1]:  # a constant needs no table
-            data[_interp_tensor_name("x", x)] = x
-            data[_interp_tensor_name("y", values)] = values
+        data[_interp_tensor_name("x", x)] = x
+        data[_interp_tensor_name("y", values)] = values
     return [
         (name, _interp_tensor_block(name, vals, float_precision))
         for name, vals in data.items()
@@ -1403,8 +1402,6 @@ def _linear_table_to_diffeq(table, q, float_precision):
     def number(value):
         return f"{value:.{float_precision}g}"
 
-    if x[0] == x[-1]:
-        return number(values[0])
     xs = _interp_tensor_name("x", x)
     ys = _interp_tensor_name("y", values)
     terms = [

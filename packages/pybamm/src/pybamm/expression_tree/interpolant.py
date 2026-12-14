@@ -713,20 +713,23 @@ class _LinearOverValues:
 def _table_rows(table: npt.NDArray[np.float64], index: casadi.MX) -> casadi.MX:
     """The rows of ``table`` at the integer entries of the column ``index``.
 
-    The table is held as function data: CasADi copies an ``MX`` constant in full
-    on every call, so indexing one costs time in proportion to its size.
+    A degree-0 core B-spline holds the table in its node: CasADi copies an ``MX``
+    constant in full on every call, and its interpolant plugins may not load in
+    the solver's own CasADi.
     """
     table = np.asarray(table, dtype=np.float64).reshape(len(table), -1)
-    if len(table) == 1:
-        table = np.vstack([table, table])  # an interpolant needs two grid points
-    rows = casadi.interpolant(
-        "rows",
-        "linear",
-        [np.arange(len(table), dtype=np.float64)],
-        table.ravel(),
-        {"lookup_mode": ["binary"]},
+    cell = casadi.MX.sym("cell")
+    # Evaluated mid-cell: a degree-0 B-spline can misread a point on a knot
+    rows = casadi.bspline(
+        cell,
+        casadi.DM(table.ravel()),
+        [list(np.arange(len(table) + 1, dtype=np.float64))],
+        [0],
+        table.shape[1],
+        {},
     )
-    return rows.map(index.shape[0])(index.T).T
+    lookup = casadi.Function("rows", [cell], [rows])
+    return lookup.map(index.shape[0])(index.T + 0.5).T
 
 
 def _segment_lookup(
@@ -735,15 +738,21 @@ def _segment_lookup(
     """The segment of strictly increasing ``breakpoints`` holding each entry of the
     column ``child`` (the later one at a knot, the end ones outside), and its start.
     """
-    position = casadi.interpolant(
-        "position",
-        "linear",
-        [breakpoints],
-        np.arange(len(breakpoints), dtype=np.float64),
-        {"lookup_mode": ["binary"]},
+    point = casadi.MX.sym("point")
+    # A degree-1 B-spline of the knot indices is exact at the knots, but 0 outside
+    inside = casadi.fmin(casadi.fmax(point, breakpoints[0]), breakpoints[-1])
+    knots = np.concatenate([breakpoints[:1], breakpoints, breakpoints[-1:]])
+    position = casadi.bspline(
+        inside,
+        casadi.DM(np.arange(len(breakpoints), dtype=np.float64)),
+        [list(knots)],
+        [1],
+        1,
+        {},
     )
+    lookup = casadi.Function("position", [point], [position])
     last = len(breakpoints) - 2
-    idx = casadi.floor(position.map(child.shape[0])(child.T).T)
+    idx = casadi.floor(lookup.map(child.shape[0])(child.T).T)
     idx = casadi.fmin(casadi.fmax(idx, 0), last)
     # Rounding in the position can land an x within ulps of a knot one segment off
     bounds = _table_rows(np.column_stack([breakpoints[:-1], breakpoints[1:]]), idx)

@@ -653,9 +653,22 @@ class TestInterpolant:
                 atol=1e-12,
             )
 
-    @pytest.mark.parametrize("interpolator", ["linear", "cubic"])
-    def test_to_casadi_holds_a_large_table_as_function_data(self, interpolator):
-        # An MX constant is copied into the work vector on every call
+    @pytest.mark.parametrize("interpolator", ["linear", "cubic", "pchip"])
+    def test_to_casadi_holds_a_large_table_in_core_nodes(self, interpolator):
+        # An MX constant is copied into the work vector on every call, and the
+        # solver's own CasADi may not load an interpolant plugin
+        def called_classes(function):
+            classes = set()
+            for k in range(function.n_instructions()):
+                instruction = function.instruction_MX(k)
+                if instruction.is_call():
+                    inner = instruction.which_function()
+                    classes |= {inner.class_name()} | called_classes(inner)
+            for name in function.get_function():
+                inner = function.get_function(name)
+                classes |= {inner.class_name()} | called_classes(inner)
+            return classes
+
         x = np.linspace(0.0, 1.0, 100_000)
         child = pybamm.StateVector(slice(0, 1))
         casadi_child = casadi.MX.sym("y", 1)
@@ -663,6 +676,7 @@ class TestInterpolant:
         for symbol in (interp, interp.diff(child)):
             f = casadi.Function("f", [casadi_child], [symbol.to_casadi(y=casadi_child)])
             assert f.sz_w() < 100
+            assert not any("Interpolant" in name for name in called_classes(f))
 
     @pytest.mark.parametrize("extrapolate", [True, False])
     @pytest.mark.parametrize(
@@ -671,6 +685,7 @@ class TestInterpolant:
             ([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 5.0, 6.0]),
             ([0.0, 1.0, 1.0], [0.0, 1.0, 5.0]),
             ([0.0, 0.0, 1.0, 2.0, 2.0], [2.0, 0.0, 1.0, 4.0, 9.0]),
+            ([1.0, 1.0], [3.0, 4.0]),
         ],
     )
     def test_linear_symbolic_y_steps_match_fixed_data(self, x, data, extrapolate):
