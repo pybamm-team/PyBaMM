@@ -136,7 +136,8 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
-        # The coarse voltage envelope permits 0-5 V, but the numerical solve fails.
+        # The feasibility check permits 0-5 V, but CasADi evaluates the cubic OCP
+        # as 0 outside its data, so the solve fails (#6254).
         with pytest.raises(pybamm.SolverError, match="maximum solution error"):
             esoh_solver.solve(inputs)
 
