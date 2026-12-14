@@ -1,4 +1,3 @@
-import dataclasses
 import io
 import itertools
 import json
@@ -2802,7 +2801,9 @@ class TestIDAKLUSolver:
         restored = pickle.loads(pickle.dumps(rust_model))
         assert restored.upsampling_len == 1
         # Past the graph, the rebuild arguments name the same roots, upsampling's included
-        assert restored.__reduce__()[1][1:] == rust_model.__reduce__()[1][1:]
+        np.testing.assert_equal(
+            restored.__reduce__()[1][1:], rust_model.__reduce__()[1][1:]
+        )
 
     def test_simulation_period(self):
         model = pybamm.lithium_ion.DFN()
@@ -3817,10 +3818,13 @@ class TestIDAKLUNativeObservation:
 
     def test_spatial_1d_2d_variables_match_casadi(self):
         t_interp = np.linspace(0, 3600, 51)
-        cas = pybamm.IDAKLUSolver().solve(
+        # Tight enough that the backends agree to within 0.07 of the comparison
+        # tolerance however their steps diverge; at rtol 1e-4 they can differ by 1.1
+        tolerances = {"rtol": 1e-9, "atol": 1e-11}
+        cas = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("casadi"), [0, 3600], t_interp=t_interp
         )
-        rust = pybamm.IDAKLUSolver().solve(
+        rust = pybamm.IDAKLUSolver(**tolerances).solve(
             self._discretise_dfn("rust"), [0, 3600], t_interp=t_interp
         )
         off = t_interp[:-1] + np.diff(t_interp) / 3
@@ -4374,7 +4378,11 @@ class TestIDAKLUSolverStatistics:
                 "Number of error test failures"
             ),
         )
-        assert all(count > 0 for count in dataclasses.astuple(stats))
+        # Only the fields IDAS reports; the diffsol-only ones stay at zero
+        assert all(
+            getattr(stats, name) > 0
+            for name in pybamm.solvers.idaklu_solver._IDAS_STATISTICS
+        )
         assert stats.number_of_nonlinear_solver_iterations >= stats.number_of_steps
 
     def test_statistics_accumulate_across_a_breakpoint(self, decay_model):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import cast
 
@@ -17,7 +17,8 @@ class _ExperimentScheduleState:
     schedule_index: int
     stop_expression: pybamm.Symbol
     model_branch_index: int
-    target_value: float = 0.0
+    # maps the diffsl tensor to the per-step target value
+    target_values: dict[str, float] = field(default_factory=dict)
 
 
 class DiffSLExport:
@@ -53,6 +54,9 @@ class DiffSLExport:
             raise ValueError("float_precision must be a positive integer")
         self.float_precision = float_precision
         self._schedule_to_model_branch_order = None
+        # pybamm input name -> (control, diffsl tensor holding its targets), e.g.
+        # "Experiment step value" -> (_CURRENT_CONTROL, "constantStepTargetValue")
+        self._step_value_tensors: dict[str, tuple[str, str]] = {}
         self._preprocess_model()
 
     def _preprocess_model(self) -> None:
@@ -75,6 +79,12 @@ class DiffSLExport:
                     )
                 model = source._built_experiment_model
                 self._has_experiment = True
+                value_inputs = dict(source._experiment_value_inputs)
+                if source._experiment_uses_ambient_input:
+                    # Each step sets the ambient temperature, as it sets its targets
+                    ambient = source._AMBIENT_TEMPERATURE_INPUT
+                    value_inputs[ambient] = ambient
+                self._step_value_tensors = self._name_step_value_tensors(value_inputs)
         else:
             model = source
 
@@ -98,14 +108,30 @@ class DiffSLExport:
         ):
             for symbol in eqn.pre_order():
                 if isinstance(symbol, pybamm.InputParameter):
-                    if self._has_experiment and symbol.name in (
-                        pybamm.Simulation._STEP_INDEX_INPUT,
-                        pybamm.Simulation._STEP_VALUE_INPUT,
-                    ):
+                    if self._is_experiment_input(symbol.name):
                         continue
                     variable_name = to_variable_name(symbol.name)
                     if variable_name not in [vn for _, vn in self._base_input_names]:
                         self._base_input_names.append((symbol.name, variable_name))
+
+    def _is_experiment_input(self, name: str) -> bool:
+        """
+        Whether an input is set by the experiment rather than by the user.
+
+        Parameters
+        ----------
+        name : str
+            The name of the input.
+
+        Returns
+        -------
+        bool
+            ``True`` for the step index and the per-step values of an experiment.
+        """
+        return self._has_experiment and (
+            name == pybamm.Simulation._STEP_INDEX_INPUT
+            or name in self._step_value_tensors
+        )
 
     def _collect_input_names(
         self, all_vars: dict, outputs: list[str]
@@ -120,11 +146,8 @@ class DiffSLExport:
         for output in outputs:
             for symbol in all_vars[output].pre_order():
                 if isinstance(symbol, pybamm.InputParameter):
-                    if self._has_experiment and symbol.name in (
-                        pybamm.Simulation._STEP_INDEX_INPUT,
-                        pybamm.Simulation._STEP_VALUE_INPUT,
-                    ):
-                        continue  # pragma: no cover
+                    if self._is_experiment_input(symbol.name):
+                        continue
                     variable_name = to_variable_name(symbol.name)
                     if variable_name not in existing_vnames:
                         result.append((symbol.name, variable_name))
@@ -305,7 +328,6 @@ class DiffSLExport:
             y_slice_to_label,
             symbol_to_tensor_name,
             float_precision=self.float_precision,
-            use_model_index=self._has_experiment,
         )
         diffeq[tensor_name] = self._tensor_block(tensor_name, [eqn_str])
         symbol_to_tensor_name[symbol] = tensor_name
@@ -345,7 +367,6 @@ class DiffSLExport:
                 y_slice_to_label,
                 symbol_to_tensor_name,
                 float_precision=self.float_precision,
-                use_model_index=self._has_experiment,
             )
             for branch_index in branch_order
         ]
@@ -399,6 +420,74 @@ class DiffSLExport:
         return n
 
     @staticmethod
+    def _name_step_value_tensors(
+        value_inputs: dict[str, str],
+    ) -> dict[str, tuple[str, str]]:
+        """
+        Name the tensor that holds the per-step targets of each control.
+
+        Parameters
+        ----------
+        value_inputs : dict[str, str]
+            The per-step value input name of each control, keyed by control name.
+
+        Returns
+        -------
+        dict[str, tuple[str, str]]
+            The control and its tensor name, keyed by value input name.
+        """
+        base = DiffSLExport.STEP_VALUE_TENSOR_NAME
+        tensors = {}
+        # The current keeps the bare name, which no other control can then take
+        used = {base}
+        for control, input_name in value_inputs.items():
+            if control == pybamm.Simulation._CURRENT_CONTROL:
+                tensor_name = base
+            else:
+                stem = base + to_variable_name(control)
+                tensor_name = stem
+                # Distinct controls can share a name once it is sanitised
+                suffix = 1
+                while tensor_name in used:
+                    suffix += 1
+                    tensor_name = f"{stem}{suffix}"
+            used.add(tensor_name)
+            tensors[input_name] = (control, tensor_name)
+        return tensors
+
+    def _step_target_values(
+        self, sim: pybamm.Simulation, step: pybamm.step.BaseStep
+    ) -> dict[str, float]:
+        """
+        Value of each per-step tensor during a step.
+
+        Parameters
+        ----------
+        sim : pybamm.Simulation
+            The simulation that runs the experiment.
+        step : pybamm.step.BaseStep
+            The step to read the values of.
+
+        Returns
+        -------
+        dict[str, float]
+            The value of each tensor, keyed by tensor name.
+        """
+        targets = dict(step.control_target_values(sim._parameter_values))
+        ambient = sim._AMBIENT_TEMPERATURE_INPUT
+        if ambient in self._step_value_tensors:
+            # A step without a temperature keeps the parameter value
+            temperature = step.temperature or sim._parameter_values[ambient]
+            targets[ambient] = self._normalise_schedule_value(temperature)
+        # A step that does not read a value is given a placeholder
+        return {
+            tensor_name: float(target)
+            if (target := targets.get(control)) is not None
+            else 0.0
+            for control, tensor_name in self._step_value_tensors.values()
+        }
+
+    @staticmethod
     def _normalise_schedule_value(value):
         if value is None:
             return None
@@ -450,17 +539,13 @@ class DiffSLExport:
         padding_duration = self._padding_step_duration(
             step, effective_duration, initial_start_time
         )
-        target = step.control_target_value(sim._parameter_values)
-        ambient = (
-            step.temperature or sim._parameter_values[sim._AMBIENT_TEMPERATURE_INPUT]
-        )
+        targets = tuple(self._step_target_values(sim, step).values())
 
         return (
             branch_index,
             self._normalise_schedule_value(effective_duration),
             self._normalise_schedule_value(padding_duration),
-            self._normalise_schedule_value(target),
-            self._normalise_schedule_value(ambient),
+            targets,
         )
 
     def _get_unified_experiment_schedule_states(
@@ -496,13 +581,12 @@ class DiffSLExport:
                 stop_expr = duration_stop
             else:
                 stop_expr = pybamm.minimum(duration_stop, branch)
-            target = step.control_target_value(sim._parameter_values)
             schedule_states.append(
                 _ExperimentScheduleState(
                     len(schedule_states),
                     stop_expr,
                     branch_index - 1,
-                    target_value=float(target) if target is not None else 0.0,
+                    target_values=self._step_target_values(sim, step),
                 )
             )
 
@@ -515,7 +599,6 @@ class DiffSLExport:
                         len(schedule_states),
                         pybamm.Scalar(padding_duration) - steptime0_sv,
                         sim._experiment_padding_rest_index - 1,
-                        target_value=0.0,
                     )
                 )
 
@@ -641,7 +724,6 @@ class DiffSLExport:
                             y_slice_to_label,
                             symbol_to_tensor_name,
                             float_precision=self.float_precision,
-                            use_model_index=self._has_experiment,
                         )
                         for child_dom, child_slice in slices.items():
                             for i, _slice in enumerate(child_slice):
@@ -769,6 +851,7 @@ class DiffSLExport:
         vectors = {}
         matrices = {}
         interpolants = {}
+        step_value_inputs = {}
         termination_events = stop_expressions
         for eqn in chain(
             model.rhs.values(),
@@ -783,6 +866,11 @@ class DiffSLExport:
                     vectors[symbol] = None
                 elif isinstance(symbol, pybamm.Matrix):
                     matrices[symbol] = None
+                elif (
+                    isinstance(symbol, pybamm.InputParameter)
+                    and symbol.name in self._step_value_tensors
+                ):
+                    step_value_inputs[symbol] = None
 
         # Declare each Interpolant's lookup-table data as constant tensors for
         # DiffSL's interp1d; _interpolant_to_diffeq references the same
@@ -813,13 +901,15 @@ class DiffSLExport:
         if self._has_experiment and getattr(self, "_schedule_states", None):
             schedule_states = self._schedule_states
             sorted_by_index = sorted(schedule_states, key=lambda s: s.schedule_index)
-            target_values = [
-                f"{state.target_value:.{self.float_precision}g}"
-                for state in sorted_by_index
-            ]
-            diffeq[DiffSLExport.STEP_VALUE_TENSOR_NAME] = self._tensor_block(
-                DiffSLExport.STEP_VALUE_TENSOR_NAME, target_values
-            )
+            for _, tensor_name in self._step_value_tensors.values():
+                target_values = [
+                    f"{state.target_values.get(tensor_name, 0.0):.{self.float_precision}g}"
+                    for state in sorted_by_index
+                ]
+                diffeq[tensor_name] = self._tensor_block(tensor_name, target_values)
+            for symbol in step_value_inputs:
+                _, tensor_name = self._step_value_tensors[symbol.name]
+                symbol_to_tensor_name[symbol] = tensor_name
 
         # state vector u
         input_lines = []
@@ -869,7 +959,6 @@ class DiffSLExport:
                     {},
                     symbol_to_tensor_name,
                     float_precision=self.float_precision,
-                    use_model_index=self._has_experiment,
                 )
                 lines += [f"  {indices}{label} = {eqn},"]
                 start_index += ic.size
@@ -969,7 +1058,6 @@ class DiffSLExport:
                 y_slice_to_label,
                 symbol_to_tensor_name,
                 float_precision=self.float_precision,
-                use_model_index=self._has_experiment,
             )
             lines += [f"  {eqn},"]
             start_index += rhs.size
@@ -979,7 +1067,6 @@ class DiffSLExport:
                 y_slice_to_label,
                 symbol_to_tensor_name,
                 float_precision=self.float_precision,
-                use_model_index=self._has_experiment,
             )
             lines += [f"  {eqn},"]
             start_index += algebraic.size
@@ -1007,7 +1094,6 @@ class DiffSLExport:
                 y_slice_to_label,
                 symbol_to_tensor_name,
                 float_precision=self.float_precision,
-                use_model_index=self._has_experiment,
             )
             lines += [f"  {eqn},"]
         diffeq["out"] = new_line.join(lines) + new_line + "}"
@@ -1027,7 +1113,6 @@ class DiffSLExport:
                         y_slice_to_label,
                         symbol_to_tensor_name,
                         float_precision=self.float_precision,
-                        use_model_index=self._has_experiment,
                     )
                     for expr in cycle_stops
                 ]
@@ -1064,7 +1149,6 @@ class DiffSLExport:
                         y_slice_to_label,
                         symbol_to_tensor_name,
                         float_precision=self.float_precision,
-                        use_model_index=self._has_experiment,
                     )
                     lines += [f"  {eqn},"]
                 diffeq["stop"] = new_line.join(lines) + new_line + "}"
@@ -1076,7 +1160,6 @@ class DiffSLExport:
                         y_slice_to_label,
                         symbol_to_tensor_name,
                         float_precision=self.float_precision,
-                        use_model_index=self._has_experiment,
                     )
                     lines += [f"  {eqn},"]
                 diffeq["stop"] = new_line.join(lines) + new_line + "}"
@@ -1219,6 +1302,15 @@ def _interp_tensor_block(name, values, float_precision):
     return "\n".join(lines) + "\n}"
 
 
+def _refuse_symbolic_values(equation):
+    """Raise for an Interpolant whose y is a symbol, which DiffSL cannot hold."""
+    if equation.y is None:
+        raise NotImplementedError(
+            f"DiffSL export does not support Interpolant '{equation.name}', "
+            "whose y is a symbol"
+        )
+
+
 def _interpolant_data_tensors(equation, float_precision=20):
     """Constant tensors an Interpolant needs for ``interp1d``, as (name, block).
 
@@ -1228,6 +1320,7 @@ def _interpolant_data_tensors(equation, float_precision=20):
     breakpoints). Higher dimensions have no ``interp2d`` yet, so none are
     declared and the emit path raises.
     """
+    _refuse_symbolic_values(equation)
     dim = equation.dimension
     if dim == 1:
         x = np.asarray(equation.x[0]).ravel()
@@ -1254,7 +1347,6 @@ def _interpolant_to_diffeq(
     symbol_to_tensor_name,
     float_precision=20,
     transpose=False,
-    use_model_index=False,
 ):
     """Convert a pybamm.Interpolant to a DiffSL expression using ``interp1d``.
 
@@ -1265,6 +1357,7 @@ def _interpolant_to_diffeq(
     inner axis at each outer breakpoint, then linearly blend those along the
     outer axis (until DiffSL gains an ``interp2d``).
     """
+    _refuse_symbolic_values(equation)
     args = [
         _equation_to_diffeq(
             child,
@@ -1272,7 +1365,6 @@ def _interpolant_to_diffeq(
             symbol_to_tensor_name,
             float_precision=float_precision,
             transpose=transpose,
-            use_model_index=use_model_index,
         )
         for child in equation.children
     ]
@@ -1316,9 +1408,12 @@ def _equation_to_diffeq(
     symbol_to_tensor_name: dict[pybamm.Symbol, str],
     float_precision: int = 20,
     transpose: bool = False,
-    use_model_index: bool = False,
 ) -> str:
-    if isinstance(equation, pybamm.Conditional) and equation in symbol_to_tensor_name:
+    # Conditionals and per-step value inputs are tensors indexed by the model index
+    if (
+        isinstance(equation, (pybamm.Conditional, pybamm.InputParameter))
+        and equation in symbol_to_tensor_name
+    ):
         index = "j" if transpose else "i"
         return f"{symbol_to_tensor_name[equation]}_{index}[N]"
     if equation in symbol_to_tensor_name:
@@ -1334,7 +1429,6 @@ def _equation_to_diffeq(
             symbol_to_tensor_name,
             float_precision=float_precision,
             transpose=transpose,
-            use_model_index=use_model_index,
         )
 
         if equation.name == "@" and isinstance(equation.left, pybamm.Matrix):
@@ -1344,7 +1438,6 @@ def _equation_to_diffeq(
                 symbol_to_tensor_name,
                 float_precision=float_precision,
                 transpose=not transpose,
-                use_model_index=use_model_index,
             )
             return f"({left} * {right})"
         else:
@@ -1354,7 +1447,6 @@ def _equation_to_diffeq(
                 symbol_to_tensor_name,
                 float_precision=float_precision,
                 transpose=transpose,
-                use_model_index=use_model_index,
             )
 
         if equation.name == "maximum":
@@ -1375,7 +1467,6 @@ def _equation_to_diffeq(
                 symbol_to_tensor_name,
                 float_precision=float_precision,
                 transpose=transpose,
-                use_model_index=use_model_index,
             )
             + ")"
         )
@@ -1388,7 +1479,6 @@ def _equation_to_diffeq(
             symbol_to_tensor_name,
             float_precision=float_precision,
             transpose=transpose,
-            use_model_index=use_model_index,
         )
     elif isinstance(equation, pybamm.Function):
         name = equation.function.__name__
@@ -1399,7 +1489,6 @@ def _equation_to_diffeq(
                 symbol_to_tensor_name,
                 float_precision=float_precision,
                 transpose=transpose,
-                use_model_index=use_model_index,
             )
             for x in equation.children
         ]
@@ -1456,10 +1545,7 @@ def _equation_to_diffeq(
         )  # pragma: no cover
 
     elif isinstance(equation, pybamm.InputParameter):
-        name = to_variable_name(equation.name)
-        if use_model_index and equation.name == pybamm.Simulation._STEP_VALUE_INPUT:
-            return f"{name}_i[N]"
-        return name
+        return to_variable_name(equation.name)
     elif isinstance(equation, pybamm.Time):
         return "t"
     else:
@@ -1474,7 +1560,6 @@ def equation_to_diffeq(
     symbol_to_tensor_name: dict[pybamm.Symbol, str],
     float_precision: int = 20,
     transpose: bool = False,
-    use_model_index: bool = False,
 ) -> str:
     if not isinstance(equation, pybamm.Symbol):
         raise TypeError("equation must be a pybamm.Symbol")  # pragma: no cover
@@ -1484,17 +1569,14 @@ def equation_to_diffeq(
         symbol_to_tensor_name,
         float_precision=float_precision,
         transpose=transpose,
-        use_model_index=use_model_index,
     )
 
 
 def to_variable_name(name: str) -> str:
     """Convert a name to a valid diffeq variable name"""
-    if name == pybamm.Simulation._STEP_VALUE_INPUT:
-        return DiffSLExport.STEP_VALUE_TENSOR_NAME
-    convert_to_underscore = [" ", "-", "(", ")", "[", "]", "{", "}", "/", "\\", "."]
+    remove = [" ", "-", "(", ")", "[", "]", "{", "}", "/", "\\", ".", "%", ",", "°"]
     name = name.lower()
-    for char in convert_to_underscore:
+    for char in remove:
         name = name.replace(char, "")
     return name
 

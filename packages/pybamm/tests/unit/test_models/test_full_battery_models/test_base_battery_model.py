@@ -140,14 +140,21 @@ class TestBaseBatteryModel:
             pybamm.Uniform1DSubMesh,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
-        assert issubclass(
+        assert isinstance(
             model.default_submesh_types["current collector"],
-            pybamm.ScikitUniform2DSubMesh,
+            pybamm.UnstructuredMeshGenerator,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert issubclass(
             model.default_submesh_types["current collector"],
             pybamm.SubMesh0D,
+        )
+        assert isinstance(
+            model.default_submesh_types["cell"],
+            pybamm.UnstructuredMeshGenerator,
+        )
+        model = pybamm.BaseBatteryModel(
+            {"dimensionality": 3, "cell geometry": "cylindrical"}
         )
         assert isinstance(
             model.default_submesh_types["cell"],
@@ -181,6 +188,9 @@ class TestBaseBatteryModel:
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
         assert var_pts == model.default_var_pts
 
+        model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
+        assert model.default_var_pts["x"] == 3
+
     def test_default_spatial_methods(self):
         model = pybamm.BaseBatteryModel({"dimensionality": 0})
         assert isinstance(
@@ -194,12 +204,19 @@ class TestBaseBatteryModel:
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
         assert isinstance(
             model.default_spatial_methods["current collector"],
-            pybamm.ScikitFiniteElement,
+            pybamm.FiniteVolumeUnstructured,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert isinstance(
             model.default_spatial_methods["current collector"],
             pybamm.ZeroDimensionalSpatialMethod,
+        )
+        assert isinstance(
+            model.default_spatial_methods["cell"],
+            pybamm.FiniteVolumeUnstructured,
+        )
+        model = pybamm.BaseBatteryModel(
+            {"dimensionality": 3, "cell geometry": "cylindrical"}
         )
         assert isinstance(
             model.default_spatial_methods["cell"],

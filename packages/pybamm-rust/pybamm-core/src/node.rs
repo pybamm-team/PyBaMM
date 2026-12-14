@@ -32,6 +32,40 @@ pub struct InterpolantData {
     pub(crate) slopes: Vec<f64>,
 }
 
+/// Knots of a 1-D linear interpolant, and where each reads its ordinate: a scalar input
+/// parameter or a constant.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "PersistedInputInterpolant")
+)]
+pub struct InputInterpolantData {
+    pub(crate) knots: Vec<f64>,
+    pub(crate) ordinates: Vec<Ordinate>,
+}
+
+/// Knots of a 1-D linear interpolant whose ordinates are another node's values, one per knot.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "PersistedExprInterpolant")
+)]
+pub struct ExprInterpolantData {
+    pub(crate) knots: Vec<f64>,
+}
+
+/// Where one knot of an [`InputInterpolantData`] reads its ordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+pub enum Ordinate {
+    /// The scalar input parameter registered at `index` and packed at `offset`.
+    Input { index: usize, offset: usize },
+    /// A fixed value.
+    Constant(f64),
+}
+
 /// Breakpoints and per-interval coefficients of a 1-D cubic interpolant.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -133,6 +167,15 @@ persisted_via_constructor!(PersistedArray => ArrayData::try_new(data: Vec<f64>, 
 persisted_via_constructor!(PersistedInterpolant => InterpolantData::try_new(
     x_data: Vec<f64>,
     y_data: Vec<f64>,
+));
+#[cfg(feature = "serialize")]
+persisted_via_constructor!(PersistedInputInterpolant => InputInterpolantData::try_new(
+    knots: Vec<f64>,
+    ordinates: Vec<Ordinate>,
+));
+#[cfg(feature = "serialize")]
+persisted_via_constructor!(PersistedExprInterpolant => ExprInterpolantData::try_new(
+    knots: Vec<f64>,
 ));
 #[cfg(feature = "serialize")]
 persisted_via_constructor!(PersistedCubicInterpolant => CubicInterpolantData::try_new(
@@ -286,20 +329,7 @@ impl InterpolantData {
                 y_data.len()
             )));
         }
-        if !x_data.iter().all(|v| v.is_finite()) {
-            return Err(CoreError::Interpolant("x_data must be finite".to_string()));
-        }
-        if x_data.windows(2).any(|w| w[1] < w[0]) {
-            return Err(CoreError::Interpolant(
-                "x_data must be non-decreasing".to_string(),
-            ));
-        }
-        let n = x_data.len();
-        if n > 1 && (x_data[1] <= x_data[0] || x_data[n - 1] <= x_data[n - 2]) {
-            return Err(CoreError::Interpolant(
-                "x_data must not repeat its first or last knot".to_string(),
-            ));
-        }
+        check_linear_knots(&x_data)?;
         // The knot search never picks a zero-width segment, so its slope is never read.
         let slopes = x_data
             .windows(2)
@@ -317,6 +347,134 @@ impl InterpolantData {
             y_data,
             slopes,
         })
+    }
+}
+
+/// Input ordinates for knot `i` registered at `indices[i]` and packed at `offsets[i]`.
+#[cfg(test)]
+pub(crate) fn input_ordinates(indices: &[usize], offsets: &[usize]) -> Vec<Ordinate> {
+    indices
+        .iter()
+        .zip(offsets)
+        .map(|(&index, &offset)| Ordinate::Input { index, offset })
+        .collect()
+}
+
+/// Require at least two knots that pass [`check_linear_knots`]; `table` names the table in
+/// the error.
+fn check_two_or_more_knots(knots: &[f64], table: &str) -> Result<(), CoreError> {
+    if knots.len() < 2 {
+        return Err(CoreError::Interpolant(format!(
+            "{table} needs at least 2 knots, got {}",
+            knots.len()
+        )));
+    }
+    check_linear_knots(knots)
+}
+
+/// Require finite, non-decreasing knots that repeat neither the first nor the last.
+fn check_linear_knots(x_data: &[f64]) -> Result<(), CoreError> {
+    if !x_data.iter().all(|v| v.is_finite()) {
+        return Err(CoreError::Interpolant("x_data must be finite".to_string()));
+    }
+    if x_data.windows(2).any(|w| w[1] < w[0]) {
+        return Err(CoreError::Interpolant(
+            "x_data must be non-decreasing".to_string(),
+        ));
+    }
+    let n = x_data.len();
+    if n > 1 && (x_data[1] <= x_data[0] || x_data[n - 1] <= x_data[n - 2]) {
+        return Err(CoreError::Interpolant(
+            "x_data must not repeat its first or last knot".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+impl InputInterpolantData {
+    /// Build the table whose knot `i` reads `ordinates[i]`, its inputs in any order.
+    ///
+    /// Knots follow [`InterpolantData::try_new`], and there are at least two of them; each
+    /// input slot, plus one, fits a `u32`.
+    pub fn try_new(knots: Vec<f64>, ordinates: Vec<Ordinate>) -> Result<Self, CoreError> {
+        check_two_or_more_knots(&knots, "an input interpolant")?;
+        if ordinates.len() != knots.len() {
+            return Err(CoreError::Interpolant(format!(
+                "an input interpolant needs an ordinate per knot, got {} for {} knots",
+                ordinates.len(),
+                knots.len()
+            )));
+        }
+        // The tape addresses inputs and parameters by `u32`, and sizes each space one past its
+        // last slot.
+        let past_tape = |slot: &usize| {
+            slot.checked_add(1)
+                .is_none_or(|end| u32::try_from(end).is_err())
+        };
+        let slot_past_tape = ordinates.iter().find_map(|ordinate| match *ordinate {
+            Ordinate::Input { index, offset } => [index, offset].into_iter().find(past_tape),
+            Ordinate::Constant(_) => None,
+        });
+        if let Some(slot) = slot_past_tape {
+            return Err(CoreError::Interpolant(format!(
+                "an input interpolant's ordinate slot {slot} exceeds the tape's u32 index range"
+            )));
+        }
+        Ok(Self { knots, ordinates })
+    }
+
+    /// Knot `knot`'s ordinate, from the packed `inputs` unless it is constant.
+    #[inline]
+    pub(crate) fn ordinate(&self, inputs: &[f64], knot: usize) -> f64 {
+        match self.ordinates[knot] {
+            Ordinate::Input { offset, .. } => inputs[offset],
+            Ordinate::Constant(value) => value,
+        }
+    }
+
+    /// Knot `knot`'s parameter seed, from `dp`, which is indexed by registration; zero for a
+    /// constant.
+    #[inline]
+    pub(crate) fn seed(&self, dp: &[f64], knot: usize) -> f64 {
+        match self.ordinates[knot] {
+            Ordinate::Input { index, .. } => dp[index],
+            Ordinate::Constant(_) => 0.0,
+        }
+    }
+
+    /// The `(index, offset)` of every ordinate read from the inputs.
+    pub(crate) fn input_slots(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.ordinates
+            .iter()
+            .filter_map(|ordinate| match *ordinate {
+                Ordinate::Input { index, offset } => Some((index, offset)),
+                Ordinate::Constant(_) => None,
+            })
+    }
+
+    /// One past the highest packed offset an ordinate is read from; zero if none is.
+    pub(crate) fn input_extent(&self) -> usize {
+        self.input_slots()
+            .map(|(_, offset)| offset + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// One past the highest registration index an ordinate holds; zero if none does.
+    pub(crate) fn index_extent(&self) -> usize {
+        self.input_slots()
+            .map(|(index, _)| index + 1)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl ExprInterpolantData {
+    /// Build the table over `knots`, which follow [`InterpolantData::try_new`] and are at
+    /// least two.
+    pub fn try_new(knots: Vec<f64>) -> Result<Self, CoreError> {
+        check_two_or_more_knots(&knots, "an expression interpolant")?;
+        Ok(Self { knots })
     }
 }
 
@@ -562,6 +720,39 @@ pub enum Node {
     },
     /// `mask * value`, but zero wherever `mask` is, even against an infinite or NaN `value`.
     MaskedMul(NodeId, NodeId),
+
+    /// 1-D linear interpolation over fixed knots, each ordinate a packed input read in place or
+    /// a constant.
+    InputInterpolant1DLinear {
+        data: Box<InputInterpolantData>,
+        child: NodeId,
+    },
+    /// Derivative of [`InputInterpolant1DLinear`](Self::InputInterpolant1DLinear) with respect
+    /// to its child.
+    InputInterpolant1DLinearDeriv {
+        data: Box<InputInterpolantData>,
+        child: NodeId,
+    },
+    /// [`InputInterpolant1DLinear`](Self::InputInterpolant1DLinear) over its ordinates'
+    /// parameter seeds: the tangent its ordinates carry.
+    InputInterpolant1DLinearTangent {
+        data: Box<InputInterpolantData>,
+        child: NodeId,
+    },
+
+    /// 1-D linear interpolation over fixed knots, its ordinates the elements of `values`.
+    ExprInterpolant1DLinear {
+        data: Box<ExprInterpolantData>,
+        values: NodeId,
+        child: NodeId,
+    },
+    /// Derivative of [`ExprInterpolant1DLinear`](Self::ExprInterpolant1DLinear) with respect
+    /// to its child.
+    ExprInterpolant1DLinearDeriv {
+        data: Box<ExprInterpolantData>,
+        values: NodeId,
+        child: NodeId,
+    },
 }
 
 /// Hand each child of `$node` to `$visit`, in declaration order.
@@ -621,6 +812,9 @@ macro_rules! visit_children {
             Node::Index { child, .. }
             | Node::Interpolant1DLinear { child, .. }
             | Node::Interpolant1DLinearDeriv { child, .. }
+            | Node::InputInterpolant1DLinear { child, .. }
+            | Node::InputInterpolant1DLinearDeriv { child, .. }
+            | Node::InputInterpolant1DLinearTangent { child, .. }
             | Node::Interpolant1DCubic { child, .. }
             | Node::Interpolant1DCubicDeriv { child, .. } => $visit(child),
 
@@ -642,6 +836,12 @@ macro_rules! visit_children {
             Node::ReduceArgSelect { basis, picker, .. } => {
                 $visit(basis);
                 $visit(picker);
+            },
+
+            Node::ExprInterpolant1DLinear { values, child, .. }
+            | Node::ExprInterpolant1DLinearDeriv { values, child, .. } => {
+                $visit(values);
+                $visit(child);
             },
         }
     };
@@ -806,6 +1006,19 @@ pub(crate) fn structural_hash<H: Hasher>(node: &Node, hasher: &mut H) {
                 v.to_bits().hash(hasher);
             }
         },
+        Node::InputInterpolant1DLinear { data, .. }
+        | Node::InputInterpolant1DLinearDeriv { data, .. }
+        | Node::InputInterpolant1DLinearTangent { data, .. } => {
+            for v in &data.knots {
+                v.to_bits().hash(hasher);
+            }
+            for ordinate in &data.ordinates {
+                match *ordinate {
+                    Ordinate::Input { index, offset } => (index, offset).hash(hasher),
+                    Ordinate::Constant(value) => value.to_bits().hash(hasher),
+                }
+            }
+        },
         Node::Interpolant1DCubic { data, .. } | Node::Interpolant1DCubicDeriv { data, .. } => {
             for v in &data.breakpoints {
                 v.to_bits().hash(hasher);
@@ -855,6 +1068,12 @@ pub(crate) fn structural_hash<H: Hasher>(node: &Node, hasher: &mut H) {
         | Node::MaxReduce(_)
         | Node::MinReduce(_) => {},
         Node::ReduceArgSelect { is_max, .. } => is_max.hash(hasher),
+        Node::ExprInterpolant1DLinear { data, .. }
+        | Node::ExprInterpolant1DLinearDeriv { data, .. } => {
+            for v in &data.knots {
+                v.to_bits().hash(hasher);
+            }
+        },
     }
     node.for_each_child(|c| c.hash(hasher));
 }
@@ -880,6 +1099,31 @@ pub(crate) fn structurally_identical(a: &Node, b: &Node) -> bool {
                 Node::Interpolant1DLinear { data: y, .. }
                 | Node::Interpolant1DLinearDeriv { data: y, .. },
             ) => same_bits(&x.x_data, &y.x_data) && same_bits(&x.y_data, &y.y_data),
+            (
+                Node::InputInterpolant1DLinear { data: x, .. }
+                | Node::InputInterpolant1DLinearDeriv { data: x, .. }
+                | Node::InputInterpolant1DLinearTangent { data: x, .. },
+                Node::InputInterpolant1DLinear { data: y, .. }
+                | Node::InputInterpolant1DLinearDeriv { data: y, .. }
+                | Node::InputInterpolant1DLinearTangent { data: y, .. },
+            ) => {
+                // `==` has matched the input slots; constants still need their bits matched.
+                let constant = |ordinate: &Ordinate| match *ordinate {
+                    Ordinate::Constant(value) => value,
+                    Ordinate::Input { .. } => 0.0,
+                };
+                same_bits(&x.knots, &y.knots)
+                    && x.ordinates
+                        .iter()
+                        .zip(&y.ordinates)
+                        .all(|(a, b)| constant(a).to_bits() == constant(b).to_bits())
+            },
+            (
+                Node::ExprInterpolant1DLinear { data: x, .. }
+                | Node::ExprInterpolant1DLinearDeriv { data: x, .. },
+                Node::ExprInterpolant1DLinear { data: y, .. }
+                | Node::ExprInterpolant1DLinearDeriv { data: y, .. },
+            ) => same_bits(&x.knots, &y.knots),
             (
                 Node::Interpolant1DCubic { data: x, .. }
                 | Node::Interpolant1DCubicDeriv { data: x, .. },
@@ -1007,6 +1251,88 @@ mod tests {
                 assert_eq!(data.slopes, slopes, "{label}");
             }
             assert_validated(result, slopes.is_some(), is_interpolant, &label);
+        }
+    }
+
+    #[test]
+    fn input_interpolant_try_new_takes_two_or_more_knots_in_the_tapes_range() {
+        /// Knots, ordinates, and whether the table is valid.
+        type Case = (&'static [f64], Vec<Ordinate>, bool);
+        const fn input(index: usize, offset: usize) -> Ordinate {
+            Ordinate::Input { index, offset }
+        }
+        const LAST: usize = u32::MAX as usize - 1;
+        const PAST: usize = u32::MAX as usize;
+        let cases: [Case; 13] = [
+            (
+                &[0.0, 1.0, 3.0],
+                vec![input(0, 0), input(1, 1), input(2, 2)],
+                true,
+            ),
+            // Out of order, one parameter the ordinate of two knots, and a constant.
+            (
+                &[0.0, 1.0, 1.0, 2.0],
+                vec![
+                    input(6, 7),
+                    input(4, 2),
+                    Ordinate::Constant(-0.5),
+                    input(4, 2),
+                ],
+                true,
+            ),
+            (
+                &[0.0, 1.0],
+                vec![Ordinate::Constant(1.0), Ordinate::Constant(f64::NAN)],
+                true,
+            ),
+            (&[0.0, 1.0], vec![input(LAST, 0), input(0, LAST)], true),
+            // One ordinate has no segment to interpolate along.
+            (&[1.0], vec![input(0, 0)], false),
+            (&[], vec![], false),
+            (
+                &[0.0, 2.0, 1.0],
+                vec![input(0, 0), input(1, 1), input(2, 2)],
+                false,
+            ),
+            (&[0.0, f64::INFINITY], vec![input(0, 0), input(1, 1)], false),
+            (
+                &[0.0, 0.0, 1.0],
+                vec![input(0, 0), input(1, 1), input(2, 2)],
+                false,
+            ),
+            (&[0.0, 1.0], vec![input(0, 0)], false),
+            (
+                &[0.0, 1.0],
+                vec![input(0, 0), input(1, 1), input(2, 2)],
+                false,
+            ),
+            (&[0.0, 1.0], vec![input(0, 0), input(PAST, 1)], false),
+            (
+                &[0.0, 1.0],
+                vec![Ordinate::Constant(0.0), input(1, PAST)],
+                false,
+            ),
+        ];
+        for (knots, ordinates, valid) in cases {
+            let label = format!("{knots:?} reading {ordinates:?}");
+            let result = InputInterpolantData::try_new(knots.to_vec(), ordinates);
+            assert_validated(result, valid, is_interpolant, &label);
+        }
+    }
+
+    #[test]
+    fn expr_interpolant_try_new_takes_two_or_more_valid_knots() {
+        let cases: [(&[f64], bool); 6] = [
+            (&[0.0, 1.0], true),
+            (&[0.0, 1.0, 1.0, 2.0], true),
+            (&[1.0], false),
+            (&[], false),
+            (&[0.0, f64::NAN], false),
+            (&[0.0, 0.0, 1.0], false),
+        ];
+        for (knots, valid) in cases {
+            let result = ExprInterpolantData::try_new(knots.to_vec());
+            assert_validated(result, valid, is_interpolant, &format!("{knots:?}"));
         }
     }
 
@@ -1308,6 +1634,28 @@ mod persisted_tests {
                 .expect("valid step"),
         );
         round_trip(
+            &InputInterpolantData::try_new(
+                vec![0.0, 1.0, 1.0, 2.0],
+                vec![
+                    Ordinate::Input {
+                        index: 3,
+                        offset: 5,
+                    },
+                    Ordinate::Constant(-2.5),
+                    Ordinate::Input {
+                        index: 4,
+                        offset: 6,
+                    },
+                    Ordinate::Input {
+                        index: 3,
+                        offset: 5,
+                    },
+                ],
+            )
+            .expect("valid table"),
+        );
+        round_trip(&ExprInterpolantData::try_new(vec![0.0, 1.0, 1.0, 2.0]).expect("valid knots"));
+        round_trip(
             &CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[1.0, 2.0, 3.0, 4.0]])
                 .expect("valid cubic"),
         );
@@ -1331,6 +1679,17 @@ mod persisted_tests {
         let array_short = (vec![1.0], Shape::matrix(2, 2));
         let bytes = bincode::serialize(&array_short).expect("serialise");
         assert!(bincode::deserialize::<ArrayData>(&bytes).is_err());
+
+        let input_one_knot = (vec![0.0], vec![Ordinate::Constant(1.0)]);
+        let bytes = bincode::serialize(&input_one_knot).expect("serialise");
+        assert!(bincode::deserialize::<InputInterpolantData>(&bytes).is_err());
+        let input_short = (vec![0.0, 1.0], vec![Ordinate::Constant(1.0)]);
+        let bytes = bincode::serialize(&input_short).expect("serialise");
+        assert!(bincode::deserialize::<InputInterpolantData>(&bytes).is_err());
+
+        let expr_one_knot = (vec![0.0],);
+        let bytes = bincode::serialize(&expr_one_knot).expect("serialise");
+        assert!(bincode::deserialize::<ExprInterpolantData>(&bytes).is_err());
 
         let cubic_short = (vec![0.0, 1.0, 2.0], vec![[0.0; 4]]);
         let bytes = bincode::serialize(&cubic_short).expect("serialise");

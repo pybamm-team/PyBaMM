@@ -108,10 +108,7 @@ impl Arena {
     /// Nodes reachable from any of `roots`, children before parents and each visited once.
     ///
     /// Each root's unvisited nodes follow the earlier roots'.
-    pub(crate) fn topological_order_of(
-        &self,
-        roots: impl IntoIterator<Item = NodeId>,
-    ) -> Vec<NodeId> {
+    pub fn topological_order_of(&self, roots: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
         let n = self.len();
         let mut visited = vec![false; n];
         let mut order = Vec::with_capacity(n);
@@ -349,6 +346,10 @@ impl ReadExtents {
                 Node::InputParameter { offset, width, .. } => {
                     extents.inputs = extents.inputs.max(offset.saturating_add(*width));
                 },
+                Node::InputInterpolant1DLinear { data, .. }
+                | Node::InputInterpolant1DLinearDeriv { data, .. } => {
+                    extents.inputs = extents.inputs.max(data.input_extent());
+                },
                 _ => {},
             }
             node.for_each_child(|child| reached[child.index()] = true);
@@ -572,6 +573,25 @@ mod tests {
             }
         );
         assert_eq!(extents.n_states(), 5);
+
+        let ordinates = vec![
+            crate::node::Ordinate::Input {
+                index: 0,
+                offset: 6,
+            },
+            crate::node::Ordinate::Constant(1.0),
+            crate::node::Ordinate::Input {
+                index: 2,
+                offset: 5,
+            },
+        ];
+        let data = crate::node::InputInterpolantData::try_new(vec![0.0, 1.0, 2.0], ordinates)
+            .expect("valid table");
+        let table = arena.alloc(Node::InputInterpolant1DLinear {
+            data: Box::new(data),
+            child: sv,
+        });
+        assert_eq!(ReadExtents::scan(&arena, table).inputs, 7);
 
         let empty_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 0 });
         let extents = ReadExtents::scan(&arena, empty_dot);

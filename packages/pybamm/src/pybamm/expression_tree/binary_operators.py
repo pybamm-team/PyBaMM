@@ -169,7 +169,7 @@ def _sparse_column_numerator_to_rust(
     if operator.right.size > 1:
         gather = csr_matrix((ones, (positions, stored)), shape=(stored.size, rows))
         right = graph.matmul(pybamm.Array._rust_sparse_matrix(graph, gather), right)
-    left = graph.array(entries.data.astype(float))
+    left = graph.array(entries.data)
     scatter = csr_matrix((ones, (stored, positions)), shape=(rows, stored.size))
     return graph.matmul(
         pybamm.Array._rust_sparse_matrix(graph, scatter),
@@ -963,15 +963,10 @@ class _Heaviside(BinaryOperator):
     This class is semi-private and should not be called directly, use `EqualHeaviside`
     or `NotEqualHeaviside` instead, or `<` or `<=`.
 
-    Adding this operation to the rhs or algebraic equations in a model can often cause a
-    discontinuity in the solution. For the specific cases listed below, this will be
-    automatically handled by the solver. In the general case, you can explicitly tell
-    the solver of discontinuities by adding a :class:`Event` object with
-    :class:`EventType` DISCONTINUITY to the model's list of events.
-
-    In the case where the Heaviside function is of the form `pybamm.t < x`, `pybamm.t <=
-    x`, `x < pybamm.t`, or `x <= pybamm.t`, where `x` is any constant equation, this
-    DISCONTINUITY event will automatically be added by the solver.
+    The solver stops and restarts at a switch of the form `pybamm.t < x`,
+    `pybamm.t <= x`, `x < pybamm.t` or `x <= pybamm.t`, where `x` is constant in time.
+    For any other discontinuity, add an :class:`Event` with :class:`EventType`
+    DISCONTINUITY to the model's events.
     """
 
     __slots__ = ()

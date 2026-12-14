@@ -43,6 +43,42 @@ class TestEffectiveResistance:
         with pytest.raises(pybamm.OptionError, match=r"Dimension of"):
             pybamm.current_collector.EffectiveResistance({"dimensionality": 10})
 
+    @staticmethod
+    def _resistance(n, submesh_type, spatial_method):
+        model = pybamm.current_collector.EffectiveResistance({"dimensionality": 2})
+        param = model.default_parameter_values
+        geometry = model.default_geometry
+        param.process_model(model)
+        param.process_geometry(geometry)
+        mesh = pybamm.Mesh(
+            geometry, {"current collector": submesh_type}, {"y": n, "z": n}
+        )
+        pybamm.Discretisation(
+            mesh, {"current collector": spatial_method}
+        ).process_model(model)
+        solution = model.default_solver.solve(model)
+        return solution["Effective current collector resistance [Ohm]"].entries.item()
+
+    def test_finite_volume_matches_finite_element(self):
+        # Both converge at first order (the tab edges are singular), from
+        # opposite sides, so the gap shrinks with the mesh
+        gaps = []
+        for n in [32, 64]:
+            fem = self._resistance(
+                n,
+                pybamm.MeshGenerator(pybamm.ScikitUniform2DSubMesh),
+                pybamm.ScikitFiniteElement(),
+            )
+            fvm = self._resistance(
+                n,
+                pybamm.UnstructuredMeshGenerator(element_type="quad"),
+                pybamm.FiniteVolumeUnstructured(),
+            )
+            assert fvm > fem
+            gaps.append((fvm - fem) / fem)
+        assert gaps[1] < gaps[0] / 2
+        assert gaps[1] < 0.04
+
 
 class TestEffectiveResistancePostProcess:
     def test_get_processed_variables(self):

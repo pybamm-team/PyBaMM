@@ -198,7 +198,7 @@ impl AdjointDenseRows {
     ) {
         self.tape.eval_forward(scratch, t, y, y_dot, inputs);
         for (row, targets) in scatter.iter().enumerate() {
-            self.tape.assemble_row(scratch, bar, grad, row);
+            self.tape.assemble_row(scratch, inputs, bar, grad, row);
             for &(col, slot) in targets {
                 out[slot] = grad[col];
             }
@@ -756,7 +756,7 @@ impl JacobianData {
     }
 
     /// Scratch length covering the parent tape and every dense-row value tape, which share it.
-    fn max_scratch_len(&self) -> usize {
+    pub fn max_scratch_len(&self) -> usize {
         self.jvp_expr
             .scratch_len()
             .max(self.assembly_jvp_expr.scratch_len())

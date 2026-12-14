@@ -27,9 +27,11 @@ class Interpolant(pybamm.Function):
         The data point coordinates. If 1-D, then this is an array(s) of real values. If,
         2D or 3D interpolation, then this is to ba a tuple of 1D arrays (one for each
         dimension) which together define the coordinates of the points.
-    y : :class:`numpy.ndarray`
+    y : :class:`numpy.ndarray` or :class:`pybamm.Symbol`
         The values of the function to interpolate at the data points. In 2D and 3D, this
-        should be a matrix of two and three dimensions respectively.
+        should be a matrix of two and three dimensions respectively. For 1D linear
+        interpolation, ``y`` may instead be a symbol with one value per data point,
+        such as ``pybamm.numpy_concatenation(*values)`` of input parameters to fit.
     children : iterable of :class:`pybamm.Symbol`
         Node(s) to use when evaluating the interpolant. Each child corresponds to an
         entry of x
@@ -68,7 +70,7 @@ class Interpolant(pybamm.Function):
         x: npt.NDArray[np.float64]
         | list[npt.NDArray[np.float64]]
         | tuple[npt.NDArray[np.float64], ...],
-        y: npt.NDArray[Any],
+        y: npt.NDArray[Any] | pybamm.Symbol,
         children: Sequence[pybamm.Symbol] | pybamm.Symbol,
         name: str | None = None,
         interpolator: str | None = "linear",
@@ -86,48 +88,84 @@ class Interpolant(pybamm.Function):
         if not isinstance(x, tuple | list):
             x = [x]
 
+        if isinstance(y, list | tuple) and any(
+            isinstance(value, pybamm.Symbol) for value in y
+        ):
+            raise TypeError(
+                "y should be one symbol, not a sequence of them: join them with "
+                "pybamm.numpy_concatenation"
+            )
+
         # Perform some checks on the data
         ndim = len(x)
-        if ndim == 1:
-            x1 = x[0]
-            if x1.shape[0] != y.shape[0]:
-                raise ValueError(
-                    "len(x1) should equal y=shape[0], "
-                    f"but x1.shape={x1.shape} and y.shape={y.shape}"
+        values: pybamm.Symbol | None = None
+        data: npt.NDArray[Any] | None
+        if isinstance(y, pybamm.Symbol):
+            if ndim != 1 or interpolator != "linear":
+                raise NotImplementedError(
+                    "y can be symbolic only for 1D linear interpolation"
                 )
-            if np.any(x1[:-1] > x1[1:]):
+            if x[0].shape[0] < 2:
+                raise pybamm.ShapeError(
+                    f"x1 should have at least 2 points, but x1.shape={x[0].shape}"
+                )
+            if y.shape_for_testing != (x[0].shape[0], 1):
+                raise pybamm.ShapeError(
+                    "y should be a column with one value per x1, "
+                    f"but x1.shape={x[0].shape} and y.shape={y.shape_for_testing}"
+                )
+            if np.any(x[0][:-1] > x[0][1:]):
                 raise ValueError("x should be monotonically increasing")
+            if y.is_constant():
+                # A constant y, as parameter processing may leave, makes a fixed table
+                data = np.asarray(y.evaluate(), dtype=float).ravel()
+            else:
+                values, data = y, None
         else:
-            if y.ndim != ndim:
-                raise ValueError(
-                    f"y should be {ndim}-dimensional if len(x)={ndim}, "
-                    f"but y.ndim={y.ndim}"
-                )
-            for i, xi in enumerate(x):
-                if xi.shape[0] != y.shape[i]:
+            data = np.asarray(y)
+            if ndim == 1:
+                x1 = x[0]
+                if x1.shape[0] != data.shape[0]:
                     raise ValueError(
-                        f"len(x{i + 1}) should equal y.shape[{i}], "
-                        f"but x{i + 1}.shape={xi.shape} and y.shape={y.shape}"
+                        "len(x1) should equal y=shape[0], "
+                        f"but x1.shape={x1.shape} and y.shape={data.shape}"
                     )
-            if interpolator == "pchip":
-                raise ValueError(
-                    "interpolator should be 'linear' or 'cubic' "
-                    f"if x is {ndim}-dimensional"
-                )
+                if np.any(x1[:-1] > x1[1:]):
+                    raise ValueError("x should be monotonically increasing")
+            else:
+                if data.ndim != ndim:
+                    raise ValueError(
+                        f"y should be {ndim}-dimensional if len(x)={ndim}, "
+                        f"but y.ndim={data.ndim}"
+                    )
+                for i, xi in enumerate(x):
+                    if xi.shape[0] != data.shape[i]:
+                        raise ValueError(
+                            f"len(x{i + 1}) should equal y.shape[{i}], "
+                            f"but x{i + 1}.shape={xi.shape} and y.shape={data.shape}"
+                        )
+                if interpolator == "pchip":
+                    raise ValueError(
+                        "interpolator should be 'linear' or 'cubic' "
+                        f"if x is {ndim}-dimensional"
+                    )
 
         # children should be a list not a symbol or a number
         if isinstance(children, pybamm.Symbol | numbers.Number):
             children = [children]
         if len(x) != len(children):
             raise ValueError("len(x) should equal len(children)")
-        if ndim == 1 and y.ndim == 2 and children[0].size != 1:
+        if data is not None and ndim == 1 and data.ndim == 2 and children[0].size != 1:
             raise ValueError(
                 "child should have size 1 if y is two-dimensional and len(x)==1"
             )
 
         # Create interpolating function
         self.dimension = ndim
-        if ndim == 1:
+        interpolating_function: Any
+        if data is None:
+            interpolating_function = _LinearOverValues(x[0], extrapolate)
+        elif ndim == 1:
             x1 = x[0]
             if interpolator == "linear":
                 fill_value: float | str | None = (
@@ -135,24 +173,24 @@ class Interpolant(pybamm.Function):
                 )
                 interpolating_function = interpolate.interp1d(
                     x1,
-                    y,
+                    data,
                     bounds_error=False,
                     fill_value=fill_value,
                     axis=0,
                 )
             elif interpolator == "cubic":
                 interpolating_function = interpolate.CubicSpline(
-                    x1, y, extrapolate=extrapolate
+                    x1, data, extrapolate=extrapolate
                 )
             elif interpolator == "pchip":
                 interpolating_function = interpolate.PchipInterpolator(
-                    x1, y, extrapolate=extrapolate
+                    x1, data, extrapolate=extrapolate
                 )
         else:
             fill_value = None if extrapolate else np.nan
             interpolating_function = interpolate.RegularGridInterpolator(
                 tuple(x),
-                y,
+                data,
                 method=interpolator,
                 bounds_error=False,
                 fill_value=fill_value,
@@ -162,7 +200,8 @@ class Interpolant(pybamm.Function):
         if name is None:
             name = "interpolating_function"
         self.x = x
-        self.y = y
+        # None for a symbolic y, which is the last child, after the interpolated ones
+        self.y = data
         self._entries_string = self._make_entries_string(entries_string)
 
         # Differentiate the interpolating function if necessary
@@ -170,6 +209,8 @@ class Interpolant(pybamm.Function):
         for _ in range(_num_derivatives):
             interpolating_function = interpolating_function.derivative()
 
+        if values is not None:
+            children = [*children, values]
         super().__init__(interpolating_function, *children, name=name)
 
         # Store information as attributes
@@ -185,10 +226,17 @@ class Interpolant(pybamm.Function):
         if len(snippet["x"]) == 1:
             x1 = [np.array(x) for x in snippet["x"]]
 
+        n_x = len(snippet["x"])
+        children = snippet["children"]
+        if snippet["y"] is None:
+            y, children = children[n_x], children[:n_x]
+        else:
+            y = np.array(snippet["y"])
+
         return cls(
             x1 if x1 else tuple(np.array(x) for x in snippet["x"]),
-            np.array(snippet["y"]),
-            snippet["children"],
+            y,
+            children,
             name=snippet["name"],
             interpolator=snippet["interpolator"],
             # the legacy compact format omits these two; default like its decoder did
@@ -209,11 +257,24 @@ class Interpolant(pybamm.Function):
         entries_string = ""
         for i, x in enumerate(self.x):
             entries_string += "x" + str(i) + "_" + str(x.tobytes())
+        if self.y is None:
+            # A symbolic y is a child, whose id is part of the identity
+            return entries_string
         return entries_string + "y_" + str(self.y.tobytes())
 
     def create_copy(self, new_children=None, perform_simplifications=True):
         """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
+        if self.y is None:
+            n_x = len(self.x)
+            return pybamm.Interpolant(
+                self.x,
+                children[n_x],
+                children[:n_x],
+                name=self.name,
+                interpolator=self.interpolator,
+                extrapolate=self.extrapolate,
+            )
 
         return pybamm.Interpolant(
             self.x,
@@ -225,6 +286,31 @@ class Interpolant(pybamm.Function):
             entries_string=self.entries_string,
             _num_derivatives=self._num_derivatives,
         )
+
+    def evaluate(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        y_dot: npt.NDArray[np.float64] | None = None,
+        inputs: dict | str | None = None,
+    ):
+        """See :meth:`pybamm.Symbol.evaluate()`."""
+        if self.y is not None:
+            return super().evaluate(t, y, y_dot, inputs)
+        x_child, y_child = self.children
+        x = x_child.evaluate(t, y, y_dot, inputs)
+        function = cast(_LinearOverValues, self.function)
+        if not (
+            isinstance(y_child, pybamm.NumpyConcatenation)
+            and len(y_child.children) == len(function.knots)
+        ):
+            return self._function_evaluate([x, y_child.evaluate(t, y, y_dot, inputs)])
+        # One child per value: each point reads only the values beside it
+        values = np.full(len(function.knots), np.nan)
+        for knot in function.knots_read(x):
+            value = y_child.children[knot].evaluate(t, y, y_dot, inputs)
+            values[knot] = np.asarray(value, dtype=float).item()
+        return self._function_evaluate([x, values])
 
     def _function_evaluate(self, evaluated_children):
         children_eval_flat = []
@@ -286,14 +372,17 @@ class Interpolant(pybamm.Function):
             )
 
     def _linear_to_casadi(self, converted_children):
-        if self.dimension == 1:
+        n_x = len(self.x)
+        if self.y is None:
+            v = converted_children[n_x]
+        elif self.dimension == 1:
             v = self.y.flatten()
         else:
             v = self.y.ravel(order="F")
         # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
-        lookup_modes = ["binary"] * len(self.x)
+        lookup_modes = ["binary"] * n_x
         result = casadi.MX.interpn_linear(
-            self.x, v, converted_children, {"lookup_mode": lookup_modes}
+            self.x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
         )
         if result.shape[0] == 1 and result.shape[1] > 1:
             result = result.T
@@ -398,6 +487,11 @@ class Interpolant(pybamm.Function):
         self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
+        if self.y is None:
+            child, values = converted_children
+            return self._rust_table(
+                graph.interpolant_1d_linear, self.x[0], values, child
+            )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
         if self.dimension != 1:
@@ -423,13 +517,14 @@ class Interpolant(pybamm.Function):
         self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
     ) -> list[pybamm.rust.Expr]:
         """Allocate one 1D linear table per column of ``y``."""
-        breakpoints = self.x[0].tolist()
-        values = self.y.reshape(self.y.shape[0], -1)
+        breakpoints = self.x[0]
+        values = np.asarray(self.y, dtype=float)
+        values = values.reshape(values.shape[0], -1)
         return [
             self._rust_table(
                 graph.interpolant_1d_linear,
                 breakpoints,
-                values[:, column].tolist(),
+                values[:, column],
                 child,
             )
             for column in range(values.shape[1])
@@ -454,7 +549,7 @@ class Interpolant(pybamm.Function):
                 f"its {self.interpolator} spline has degree {degree}, above 3. "
                 f"{self._RUST_FALLBACK_HINT}"
             )
-        breakpoints = polynomial.x.tolist()
+        breakpoints = polynomial.x
         tables = []
         for column in range(coefficients.shape[2]):
             # Ascending powers [c0, c1, c2, c3] per segment, zero-padded to a cubic
@@ -464,7 +559,7 @@ class Interpolant(pybamm.Function):
                 self._rust_table(
                     graph.interpolant_1d_cubic,
                     breakpoints,
-                    powers.ravel().tolist(),
+                    powers.ravel(),
                     child,
                 )
             )
@@ -475,20 +570,22 @@ class Interpolant(pybamm.Function):
     ) -> pybamm.rust.Expr:
         """Allocate one 2D or 3D table over every child."""
         # The constructor rejects ND pchip, so this is linear or cubic
-        breakpoints = [np.asarray(xi, dtype=float).tolist() for xi in self.x]
+        breakpoints = list(self.x)
         if self.interpolator == "linear":
             order, coefficients = self._nd_linear_coeffs()
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients.tolist(), order, children
+            graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
     def _rust_table(self, build, *args):
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
+        from pybamm.rust import InvalidInputError
+
         try:
             return build(*args)
-        except ValueError as error:
+        except InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"
@@ -550,6 +647,11 @@ class Interpolant(pybamm.Function):
         Derivative with respect to child number 'idx'.
         See :meth:`pybamm.Symbol._diff()`.
         """
+        if self.y is None:
+            raise NotImplementedError(
+                f"Interpolant '{self.name}' has symbolic y, so cannot be "
+                "differentiated symbolically"
+            )
         if len(children) > 1:
             raise NotImplementedError(
                 "differentiation not implemented for functions with more than one child"
@@ -574,10 +676,48 @@ class Interpolant(pybamm.Function):
         json_dict = {
             "name": self.name,
             "x": [x_item.tolist() for x_item in self.x],
-            "y": self.y.tolist(),
+            "y": None if self.y is None else self.y.tolist(),
             "interpolator": self.interpolator,
             "extrapolate": self.extrapolate,
             "_num_derivatives": self._num_derivatives,
         }
 
         return json_dict
+
+
+class _LinearOverValues:
+    """
+    1D linear interpolation over fixed knots, of values given at each call.
+
+    Parameters
+    ----------
+    knots : :class:`numpy.ndarray`
+        The data point coordinates, non-decreasing.
+    extrapolate : bool
+        Whether to extend the boundary segments past the knots, or return NaN.
+    """
+
+    def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool):
+        self.knots = knots
+        self.fill_value: float | str = "extrapolate" if extrapolate else np.nan
+
+    def knots_read(self, x) -> npt.NDArray[np.intp]:
+        """Indices of the knots read to interpolate at ``x``, extrapolating or not."""
+        x = np.ravel(x)
+        last = len(self.knots) - 1
+        # With extrapolation, interp1d reads the segment ending at a left `searchsorted`
+        hi = np.clip(np.searchsorted(self.knots, x), 1, last)
+        # Without, np.interp reads from the last knot at or below x
+        lo = np.clip(np.searchsorted(self.knots, x, side="right") - 1, 0, last - 1)
+        return np.unique(np.concatenate([hi - 1, hi, lo, lo + 1]))
+
+    def __call__(self, x, values):
+        from scipy import interpolate
+
+        interpolating_function = interpolate.interp1d(
+            self.knots,
+            np.asarray(values, dtype=float).ravel(),
+            bounds_error=False,
+            fill_value=self.fill_value,
+        )
+        return interpolating_function(x)

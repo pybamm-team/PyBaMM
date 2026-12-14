@@ -5,7 +5,7 @@ import pickle
 import numpy as np
 import pytest
 
-from pybamm.rust import CompiledModel, ExprGraph
+from pybamm.rust import CompiledModel, ExprGraph, InvalidInputError
 
 
 class TestStateVectorValidation:
@@ -152,6 +152,14 @@ class TestPowValidation:
         assert g.eval_to_float(y**y, 0.0, [2.0], [], []) == pytest.approx(4.0)
 
 
+_NOT_WRITEABLE = r"an array to write into must be writeable and share no memory"
+
+
+def _names_argument(error, name):
+    """Whether a note on ``error`` names the argument ``name`` it was raised for."""
+    return any(repr(name) in note for note in error.__notes__)
+
+
 class TestEvalIntoValidation:
     """``eval_into`` rejects an ``out`` it cannot borrow for writing."""
 
@@ -166,17 +174,31 @@ class TestEvalIntoValidation:
         f = self._function()
         out = np.zeros(2)
         out.flags.writeable = False
-        with pytest.raises(ValueError, match=r"out must be a writeable array"):
+        with pytest.raises(InvalidInputError, match=_NOT_WRITEABLE) as info:
+            f.eval_into(0.0, np.ones(2), np.ones(2), out, y_dot=np.ones(2))
+        assert _names_argument(info.value, "out")
+
+    @pytest.mark.parametrize(
+        "out",
+        [np.zeros(2, dtype=np.float32), np.zeros((2, 1)), [0.0, 0.0]],
+        ids=["float32", "2-D", "list"],
+    )
+    def test_an_out_that_is_not_a_float64_vector_raises(self, out):
+        f = self._function()
+        with pytest.raises(
+            InvalidInputError, match=r"expected a 1-D float64 array to write into"
+        ):
             f.eval_into(0.0, np.ones(2), np.ones(2), out, y_dot=np.ones(2))
 
+    # An argument read after ``out`` is the one refused, as ``out`` holds the buffer by then
     @pytest.mark.parametrize(
         ("alias", "message"),
         [
-            ("y", r"out must be a writeable array"),
-            ("y_dot", r"out must be a writeable array"),
-            ("overlapping y", r"out must be a writeable array"),
-            ("p", r"p shares memory with out"),
-            ("p mapping", r"input 'k' shares memory with out"),
+            ("y", _NOT_WRITEABLE),
+            ("y_dot", r"being written to by another argument or call"),
+            ("overlapping y", _NOT_WRITEABLE),
+            ("p", r"p: the array is being written to"),
+            ("p mapping", r"input 'k': the array is being written to"),
         ],
     )
     def test_out_sharing_memory_with_an_argument_raises(self, alias, message):
@@ -190,7 +212,7 @@ class TestEvalIntoValidation:
             args["p"] = {"k": out}
         else:
             args[alias] = out
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(InvalidInputError, match=message):
             f.eval_into(0.0, args["y"], args["p"], out, y_dot=args["y_dot"])
 
         f.eval_into(0.0, np.ones(2), np.full(2, 3.0), out, y_dot=np.ones(2))
@@ -540,10 +562,13 @@ class TestCompiledModelEvalValidation:
         with pytest.raises(ValueError, match=rf"expected {name} of length"):
             model.assemble_jacobian_csc_into(0.0, y, 1.0, inputs, np.zeros(model.nnz))
 
-    def test_a_non_contiguous_state_raises(self):
+    def test_a_non_contiguous_state_is_read_like_a_contiguous_one(self):
         model = self._model()
-        with pytest.raises(TypeError, match=r"contiguous"):
-            model.eval_residual(0.0, np.arange(4.0)[::2], np.zeros(2), np.ones(1))
+        strided = np.arange(4.0)[::2]
+        np.testing.assert_array_equal(
+            model.eval_residual(0.0, strided, np.zeros(2), np.ones(1)),
+            model.eval_residual(0.0, strided.copy(), np.zeros(2), np.ones(1)),
+        )
 
     def test_a_longer_output_buffer_fills_only_its_prefix(self):
         model = self._model()
@@ -565,18 +590,41 @@ class TestCompiledModelEvalValidation:
         output.flags.writeable = False
         jac_data = np.zeros(model.nnz)
         jac_data.flags.writeable = False
-        with pytest.raises(ValueError, match=r"output must be a writeable array"):
+        with pytest.raises(InvalidInputError, match=_NOT_WRITEABLE) as info:
             model.eval_residual_into(0.0, np.ones(2), np.zeros(2), np.ones(1), output)
-        with pytest.raises(ValueError, match=r"jac_data must be a writeable array"):
+        assert _names_argument(info.value, "output")
+        with pytest.raises(InvalidInputError, match=_NOT_WRITEABLE) as info:
             model.assemble_jacobian_csc_into(0.0, np.ones(2), 1.0, np.ones(1), jac_data)
+        assert _names_argument(info.value, "jac_data")
+
+    def test_a_strided_output_buffer_raises(self):
+        model = self._model()
+        strided = r"must be contiguous and aligned"
+        with pytest.raises(InvalidInputError, match=strided):
+            model.eval_residual_into(
+                0.0, np.ones(2), np.zeros(2), np.ones(1), np.zeros(4)[::2]
+            )
+        with pytest.raises(InvalidInputError, match=strided):
+            model.assemble_jacobian_csc_into(
+                0.0, np.ones(2), 1.0, np.ones(1), np.zeros(2 * model.nnz)[::2]
+            )
+
+    def test_a_float32_output_buffer_raises(self):
+        model = self._model()
+        with pytest.raises(
+            InvalidInputError, match=r"got a 1-D array of dtype float32"
+        ):
+            model.eval_residual_into(
+                0.0, np.ones(2), np.zeros(2), np.ones(1), np.zeros(2, dtype=np.float32)
+            )
 
     def test_an_output_buffer_sharing_memory_with_an_input_raises(self):
         model = self._model()
         y = np.ones(2)
-        with pytest.raises(ValueError, match=r"output must be a writeable array"):
+        with pytest.raises(InvalidInputError, match=_NOT_WRITEABLE):
             model.eval_residual_into(0.0, y, np.zeros(2), np.ones(1), y)
         jac_data = np.ones(model.nnz)
-        with pytest.raises(ValueError, match=r"jac_data must be a writeable array"):
+        with pytest.raises(InvalidInputError, match=_NOT_WRITEABLE):
             model.assemble_jacobian_csc_into(
                 0.0, jac_data[:2], 1.0, np.ones(1), jac_data
             )

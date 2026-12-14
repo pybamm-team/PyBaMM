@@ -3,8 +3,14 @@ name = "pybamm-core"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
+description = "Expression compiler, evaluator and solver for PyBaMM models"
+license.workspace = true
+repository.workspace = true
 # `benches/helpers.rs` is a shared module, not a bench target.
 autobenches = false
+# Kept out of pybamm's sdist, which builds only the library; packaging drops the [[test]] and
+# [[bench]] entries for these from the manifest it ships.
+exclude = ["tests/", "benches/"]
 
 [dependencies]
 rustc-hash = "2"
@@ -16,7 +22,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 bincode = { workspace = true, optional = true }
 diffsol = { version = "0.20.0", optional = true, default-features = false, features = ["faer"] }
 faer = { version = "0.24", optional = true }
-rayon = { version = "1", optional = true }
+rayon = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 # Compiles matrix products for the detected instruction set, so `accumulate` needs no `unsafe`.

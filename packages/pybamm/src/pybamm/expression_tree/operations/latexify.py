@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import re
 import warnings
 
@@ -56,6 +57,31 @@ class Latexify:
         self.filename = filename
         self.newline = newline
 
+    @functools.cached_property
+    def _geometry(self):
+        """The default geometry of the model, which a battery model rebuilds on access."""
+        return self.model.default_geometry
+
+    def _spans_a_range(self, var):
+        """
+        Whether any domain of a variable spans a range of a spatial variable.
+
+        Parameters
+        ----------
+        var : pybamm.Variable
+            The variable to check.
+
+        Returns
+        -------
+        bool
+            ``False`` if every domain is a point, such as a 0D current collector.
+        """
+        return any(
+            "min" in rng
+            for domain in var.domain
+            for rng in self._geometry[domain].values()
+        )
+
     def _get_geometry_displays(self, var):
         """
         Returns min range from the first domain and max range from the last domain of
@@ -63,7 +89,7 @@ class Latexify:
         """
         geo = []
 
-        if not var.domain:
+        if not self._spans_a_range(var):
             return geo
 
         rng_min = None
@@ -71,20 +97,17 @@ class Latexify:
         name = None
 
         # Take range minimum from the first domain
-        for var_name, rng in self.model.default_geometry[var.domain[0]].items():
-            # Trim name (r_n --> r)
-            name = re.findall(r"(.)_*.*", str(var_name))[0]
+        for var_name, rng in self._geometry[var.domain[0]].items():
+            # Entries without a range, such as the tabs, do not name the variable
             if "min" in rng:
+                # Trim name (r_n --> r)
+                name = re.findall(r"(.)_*.*", str(var_name))[0]
                 rng_min = get_rng_min_max_name(rng, "min")
-            else:
-                continue
 
         # Take range maximum from the last domain
-        for rng in self.model.default_geometry[var.domain[-1]].values():
+        for rng in self._geometry[var.domain[-1]].values():
             if "max" in rng:
                 rng_max = get_rng_min_max_name(rng, "max")
-            else:
-                continue
 
         geo_latex = rf"\quad {rng_min} < {name} < {rng_max}"
         geo.append(geo_latex)
@@ -101,9 +124,9 @@ class Latexify:
 
         if bcs:
             # Take range minimum from the first domain
-            var_name = next(iter(self.model.default_geometry[var.domain[0]].keys()))
-            rng_left = next(iter(self.model.default_geometry[var.domain[0]].values()))
-            rng_right = next(iter(self.model.default_geometry[var.domain[-1]].values()))
+            var_name = next(iter(self._geometry[var.domain[0]].keys()))
+            rng_left = next(iter(self._geometry[var.domain[0]].values()))
+            rng_right = next(iter(self._geometry[var.domain[-1]].values()))
 
             # Trim name (r_n --> r)
             var_name = re.findall(r"(.)_*.*", str(var_name))[0]
@@ -201,11 +224,7 @@ class Latexify:
                     lhs = 0
 
                 # Override derivative to partial derivative
-                if (
-                    len(var.domain) != 0
-                    and var.domain != "current collector"
-                    and eqn_type == "rhs"
-                ):
+                if eqn_type == "rhs" and self._spans_a_range(var):
                     lhs.force_partial = True
 
                 # Boundary conditions equations

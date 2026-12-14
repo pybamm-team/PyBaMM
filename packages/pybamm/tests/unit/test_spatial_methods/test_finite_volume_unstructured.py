@@ -1360,6 +1360,64 @@ class TestFiniteVolumeUnstructuredBehavior:
             with pytest.raises(pybamm.DomainError):
                 method.spatial_variable(symbol)
 
+    @staticmethod
+    def _current_collector_method():
+        """A method on a y-z current-collector mesh with a tab on each side."""
+        y, z = pybamm.standard_spatial_vars.y, pybamm.standard_spatial_vars.z
+        tabs = {
+            "negative": {"y_centre": 0.25, "z_centre": 1.0, "width": 0.3},
+            "positive": {"y_centre": 1.0, "z_centre": 0.5, "width": 0.4},
+        }
+        mesh = pybamm.UnstructuredMeshGenerator(element_type="quad")(
+            {y: {"min": 0, "max": 1}, z: {"min": 0, "max": 1}, "tabs": tabs},
+            {"y": 7, "z": 5},
+        )
+        method = FiniteVolumeUnstructured()
+        method._mesh = _MeshMap({("current collector",): mesh})
+        return method, mesh
+
+    def test_spatial_variable_on_y_z_mesh(self):
+        method, mesh = self._current_collector_method()
+        y = pybamm.SpatialVariable("y", domain="current collector")
+        np.testing.assert_allclose(
+            method.spatial_variable(y).evaluate().reshape(-1),
+            mesh.cell_centroids[:, 0],
+        )
+        x = pybamm.SpatialVariable("x", domain="current collector")
+        with pytest.raises(pybamm.DomainError, match="'y'/'z'"):
+            method.spatial_variable(x)
+
+    @pytest.mark.parametrize("tab", ["negative tab", "positive tab"])
+    def test_tab_boundary_value_is_area_weighted_mean(self, tab):
+        method, mesh = self._current_collector_method()
+        variable = pybamm.Variable("u", domain="current collector")
+        values = np.random.default_rng(0).random(mesh.npts)
+        result = method.boundary_value_or_flux(
+            pybamm.BoundaryValue(variable, tab),
+            pybamm.Vector(values, domain="current collector"),
+        )
+        faces = mesh.boundary_faces[tab]
+        areas = mesh.face_areas[faces]
+        expected = areas @ values[mesh.face_owner[faces]] / areas.sum()
+        np.testing.assert_allclose(result.evaluate().item(), expected)
+
+    @pytest.mark.parametrize("make_mesh", [_make_2d_mesh, _make_hex_mesh])
+    def test_boundary_mass_matrix_spreads_boundary_flux(self, make_mesh):
+        # a unit flux through every exterior face totals the boundary measure
+        mesh = make_mesh()
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        mass = method.boundary_mass_matrix(variable, {}).entries
+        boundary_measure = 4.0 if mesh.dimension == 2 else 6.0
+        np.testing.assert_allclose(
+            mesh.cell_volumes @ (mass @ np.ones(mesh.npts)), boundary_measure
+        )
+        interior = np.setdiff1d(
+            np.arange(mesh.npts),
+            mesh.face_owner[mesh._boundary_face_start :],
+        )
+        np.testing.assert_array_equal(mass.diagonal()[interior], 0)
+
     def test_broadcast_variants(self):
         mesh = _make_2d_mesh(1, 1)
         aux = _make_2d_mesh(1, 1)
@@ -2704,17 +2762,14 @@ class TestProcessModelConcatenationZStack:
         "lid": (0, 3, 1, 2),
     }
 
-    @staticmethod
-    def _stack_interface_gradients(mesh, disc, reverse_bucket=False):
-        """Internal gradients on the faces shared by ``a`` and ``b`` in the
-        ``_LID_BOXES`` geometry for a random state, as two
+    @classmethod
+    def _stack_interface_gradients(cls, mesh, disc, names, reverse_bucket=False):
+        """Internal gradients on the faces shared by ``a`` and ``b`` for a
+        random state over the ``names`` domains, as two
         ``{face height: value}`` dicts (``a`` side, ``b`` side)."""
         if reverse_bucket:
             mesh["b"].boundary_faces["left"] = mesh["b"].boundary_faces["left"][::-1]
-        names = list(TestProcessModelConcatenationZStack._LID_BOXES)
-        TestProcessModelConcatenationZStack._child_laplacian_residual(
-            mesh, disc, names, 3
-        )
+        cls._child_laplacian_residual(mesh, disc, names, 3)
         y = np.random.default_rng(0).random(sum(mesh[name].npts for name in names))
         gradients = []
         for name, side in (("a", "right"), ("b", "left")):
@@ -2730,7 +2785,9 @@ class TestProcessModelConcatenationZStack:
         stack interface next to graph interfaces see the same d/dx (the
         outward fluxes are opposite), face by face."""
         mesh, disc = self._box_discretisation(self._LID_BOXES, element_type)
-        from_a, from_b = self._stack_interface_gradients(mesh, disc)
+        from_a, from_b = self._stack_interface_gradients(
+            mesh, disc, list(self._LID_BOXES)
+        )
         assert from_a.keys() == from_b.keys()
         for height, value in from_a.items():
             assert value == pytest.approx(from_b[height], rel=1e-10)
@@ -2741,12 +2798,66 @@ class TestProcessModelConcatenationZStack:
         mesh, disc = self._box_discretisation(self._LID_BOXES)
         bucket = mesh["b"].boundary_faces["left"][::-1].copy()
         from_a, from_b = self._stack_interface_gradients(
-            mesh, disc, reverse_bucket=True
+            mesh, disc, list(self._LID_BOXES), reverse_bucket=True
         )
         np.testing.assert_array_equal(mesh["b"].boundary_faces["left"], bucket)
         assert len(set(from_a.values())) > 1
         for height, value in from_a.items():
             assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_plain_stack_interface_gradient_follows_bucket_order(self):
+        """Two x-stacked domains with no other interface: a reordered side
+        bucket still gets each face's own gradient."""
+        boxes = {"a": (0, 1, 0, 1), "b": (1, 2, 0, 1)}
+        mesh, disc = self._box_discretisation(boxes, "triangle")
+        assert not any(tag.startswith("iface_") for tag in mesh["b"].boundary_faces)
+        from_a, from_b = self._stack_interface_gradients(
+            mesh, disc, list(boxes), reverse_bucket=True
+        )
+        assert len(set(from_a.values())) > 1
+        for height, value in from_a.items():
+            assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_stack_interface_gradient_permuted_per_auxiliary_point(self):
+        """With a secondary domain the internal gradient holds one block per
+        secondary point, and each block follows the bucket order."""
+        left = _make_2d_mesh(1, 3, x_range=(0, 0.5))
+        right = _make_2d_mesh(1, 3, x_range=(0.5, 1))
+        pybamm.compute_interface_data(left, right, left_name="a", right_name="b")
+        method = FiniteVolumeUnstructured()
+        method._mesh = _MeshMap(
+            {
+                ("a",): left,
+                ("b",): right,
+                ("layers",): pybamm.SubMesh1D(np.linspace(0, 1, 3), "cartesian"),
+            }
+        )
+        n_layers = method.mesh["layers"].npts
+        children = [
+            pybamm.Variable(
+                f"u_{name}", domain=name, auxiliary_domains={"secondary": "layers"}
+            )
+            for name in ("a", "b")
+        ]
+        sizes = [left.npts * n_layers, right.npts * n_layers]
+
+        class Disc:
+            def process_symbol(self, child):
+                start = 0 if child is children[0] else sizes[0]
+                size = sizes[children.index(child)]
+                return pybamm.StateVector(
+                    slice(start, start + size), domains=child.domains
+                )
+
+        def interface_gradient():
+            bcs = method.set_internal_bcs_for_concat(Disc(), None, children, {})
+            y = np.random.default_rng(0).random(sum(sizes))
+            return bcs[children[1]]["left"][0].evaluate(y=y).reshape(n_layers, -1)
+
+        ordered = interface_gradient()
+        assert len(np.unique(np.round(ordered, 10))) == ordered.size
+        right.boundary_faces["left"] = right.boundary_faces["left"][::-1]
+        np.testing.assert_allclose(interface_gradient(), ordered[:, ::-1])
 
     @pytest.mark.parametrize("element_type", ["quad", "triangle"])
     def test_partial_stack_keeps_outer_bcs_on_graph_path(self, element_type):
@@ -3312,3 +3423,129 @@ class TestOrthogonalityTolerance:
         skew = np.linalg.norm(k, axis=1)
         assert skew.max() > 0.4
         assert (skew > 0.4).sum() >= mesh.n_internal_faces // 2
+
+
+class TestInterfacePlaneMatching:
+    @staticmethod
+    def _generate(first_var, first_range, element_type="quad"):
+        """2D quad mesh spanning ``first_range`` along ``first_var`` and [0, 1] in z."""
+        z = pybamm.standard_spatial_vars.z
+        lims = {
+            first_var: {"min": first_range[0], "max": first_range[1]},
+            z: {"min": 0.0, "max": 1.0},
+        }
+        npts = {first_var.name: 2, z.name: 3}
+        return pybamm.UnstructuredMeshGenerator(element_type=element_type)(lims, npts)
+
+    def test_generator_records_axis_names(self):
+        x_n = pybamm.standard_spatial_vars.x_n
+        y = pybamm.standard_spatial_vars.y
+        assert self._generate(x_n, (0, 1)).axis_names == ["x", "z"]
+        assert self._generate(y, (0, 1)).axis_names == ["y", "z"]
+
+        x, y, z = (pybamm.SpatialVariable(name, "cell") for name in "xyz")
+        box = pybamm.UnstructuredMeshGenerator()(
+            {var: {"min": 0.0, "max": 1.0} for var in (x, y, z)},
+            {"x": 1, "y": 1, "z": 1},
+        )
+        assert box.axis_names == ["x", "y", "z"]
+
+    def test_y_with_lr_direction_is_a_y_axis(self):
+        # direction="lr" selects mesh column 0, which holds y on a y-z mesh
+        y_lr = pybamm.SpatialVariable(
+            "y", "current collector", coord_sys="cartesian", direction="lr"
+        )
+        collector = self._generate(y_lr, (1, 2))
+        assert collector.axis_names == ["y", "z"]
+
+        electrode = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
+        _, _, matched = FiniteVolumeUnstructured._interface_face_match(
+            electrode, collector
+        )
+        assert not matched
+
+        neighbour = self._generate(pybamm.standard_spatial_vars.y, (0, 1))
+        a_idx, b_idx, matched = FiniteVolumeUnstructured._interface_face_match(
+            neighbour, collector
+        )
+        assert matched
+        np.testing.assert_allclose(
+            neighbour.face_centroids[a_idx], collector.face_centroids[b_idx]
+        )
+
+    def test_coincident_meshes_in_different_planes_are_not_paired(self):
+        # The x-z electrode's x=1 edge and the y-z collector's y=1 edge have
+        # identical 2-column face centroids but are different places.
+        electrode = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
+        collector = self._generate(pybamm.standard_spatial_vars.y, (1, 2))
+        np.testing.assert_allclose(
+            electrode.face_centroids[electrode.boundary_faces["right"]],
+            collector.face_centroids[collector.boundary_faces["left"]],
+        )
+
+        a_idx, b_idx, matched = FiniteVolumeUnstructured._interface_face_match(
+            electrode, collector
+        )
+        assert not matched
+        assert a_idx.size == b_idx.size == 0
+
+        FiniteVolumeUnstructured().build(
+            _MeshMap({("electrode",): electrode, ("collector",): collector})
+        )
+        assert electrode.interface_data == {}
+        assert collector.interface_data == {}
+
+    def test_same_plane_neighbours_are_paired(self):
+        negative = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
+        separator = self._generate(pybamm.standard_spatial_vars.x_s, (1, 2))
+
+        a_idx, b_idx, matched = FiniteVolumeUnstructured._interface_face_match(
+            negative, separator
+        )
+        assert matched
+        np.testing.assert_array_equal(
+            np.sort(a_idx), np.sort(negative.boundary_faces["right"])
+        )
+        np.testing.assert_allclose(
+            negative.face_centroids[a_idx], separator.face_centroids[b_idx]
+        )
+
+        FiniteVolumeUnstructured().build(
+            _MeshMap({("negative",): negative, ("separator",): separator})
+        )
+        assert negative.interface_data["separator"]["other_mesh"] is separator
+
+    def test_meshes_with_unknown_axes_are_still_paired(self):
+        left = _make_2d_mesh(2, 3, x_range=(0, 0.5))
+        right = self._generate(
+            pybamm.standard_spatial_vars.x_s, (0.5, 1), element_type="triangle"
+        )
+        assert left.axis_names is None
+        assert FiniteVolumeUnstructured._interface_face_match(left, right)[2]
+
+    def test_mesh_skips_stack_pairing_across_planes(self):
+        x_n = pybamm.standard_spatial_vars.x_n
+        y = pybamm.standard_spatial_vars.y
+        z = pybamm.standard_spatial_vars.z
+        geometry = {
+            "negative electrode": {x_n: {"min": 0, "max": 1}, z: {"min": 0, "max": 1}},
+            "current collector": {y: {"min": 1, "max": 2}, z: {"min": 0, "max": 1}},
+        }
+        generator = pybamm.UnstructuredMeshGenerator(element_type="quad")
+        mesh = pybamm.Mesh(
+            geometry,
+            {"negative electrode": generator, "current collector": generator},
+            {x_n.name: 2, y.name: 2, z.name: 3},
+        )
+        assert mesh["negative electrode"].interface_data == {}
+        assert mesh["current collector"].interface_data == {}
+
+    def test_combine_keeps_shared_axes(self):
+        negative = self._generate(pybamm.standard_spatial_vars.x_n, (0, 1))
+        separator = self._generate(pybamm.standard_spatial_vars.x_s, (1, 2))
+        combined = UnstructuredSubMesh.combine([negative, separator])
+        assert combined.axis_names == ["x", "z"]
+
+        collector = self._generate(pybamm.standard_spatial_vars.y, (1, 2))
+        with pytest.raises(pybamm.GeometryError, match=r"different axis names"):
+            UnstructuredSubMesh.combine([negative, collector])

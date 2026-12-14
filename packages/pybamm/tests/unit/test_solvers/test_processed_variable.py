@@ -2739,3 +2739,16 @@ class TestProcessedVariableUnstructuredFVM:
         assert np.isnan(in_hole).all()
         in_domain = pv(0.5, x=np.array([1 / 6]), z=np.array([1 / 6]))
         np.testing.assert_allclose(in_domain, 3.0, rtol=1e-10)
+
+
+class TestProcessedVariableSecondaryUnstructuredFVM:
+    def test_call(self):
+        pv = tests.get_secondary_unstructured_solution_for_testing()["field"]
+        assert isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM)
+        n_cells = pv.mesh.npts
+        assert pv(t=0.5).shape == (2, n_cells)
+        assert pv(t=[0.0, 1.0]).shape == (2, n_cells, 2)
+        result = pv(t=0.5, x=[0.0, 0.25, 1.0], y=[1.0], z=[0.5])
+        assert result.shape == (3, 1, 1)
+        np.testing.assert_allclose(result, 1.0)
+        assert np.isnan(pv(t=0.5, x=[2.0], y=[1.0], z=[0.5])).all()

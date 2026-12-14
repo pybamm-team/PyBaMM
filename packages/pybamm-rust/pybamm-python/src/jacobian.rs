@@ -5,16 +5,17 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
 
 use pybamm_core::{DiffTarget, JacobianData, JacobianScratch};
 
-use crate::arrays;
+use crate::arrays::RealVector;
+use crate::errors::InvalidInputError;
 use crate::function_metadata::FunctionMetadata;
+use crate::release;
 use crate::scratch_pool::ScratchPool;
 
 /// `scipy.sparse.csc_matrix`, imported on first assembly rather than on every one.
@@ -28,6 +29,8 @@ pub struct CompiledJacobian {
     /// CSC pattern as int32, the index type scipy adopts without converting.
     indptr: Box<[i32]>,
     indices: Box<[i32]>,
+    /// Estimated element count used to decide whether assembly releases the GIL.
+    assembly_element_count: usize,
 }
 
 impl std::fmt::Debug for CompiledJacobian {
@@ -41,12 +44,21 @@ impl std::fmt::Debug for CompiledJacobian {
     }
 }
 
+/// Estimate work across the colour sweeps and the dense-row adjoints.
+pub fn assembly_element_count(data: &JacobianData) -> usize {
+    data.assembly_tape()
+        .ir()
+        .estimated_element_count()
+        .saturating_mul(data.n_colors().max(1))
+        .saturating_add(data.max_scratch_len().saturating_mul(data.n_dense_rows()))
+}
+
 fn to_i32(values: &[usize]) -> PyResult<Box<[i32]>> {
     values
         .iter()
         .map(|&x| {
             i32::try_from(x).map_err(|_| {
-                PyValueError::new_err("jacobian pattern exceeds the int32 index range")
+                InvalidInputError::new_err("jacobian pattern exceeds the int32 index range")
             })
         })
         .collect()
@@ -58,6 +70,7 @@ impl CompiledJacobian {
             scratch_pool: ScratchPool::default(),
             indptr: to_i32(data.csc().colptr())?,
             indices: to_i32(data.csc().rowind())?,
+            assembly_element_count: assembly_element_count(&data),
             data,
             metadata,
         })
@@ -71,11 +84,12 @@ impl CompiledJacobian {
         &self,
         py: Python<'py>,
         t: f64,
-        y: PyReadonlyArray1<'_, f64>,
+        y: RealVector<'_>,
         p: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let packed = self.metadata.extract_p(p)?;
-        let y = arrays::values(&y);
+        let p = self.metadata.extract_p(p)?;
+        let packed = p.values();
+        let y = y.values();
         self.metadata
             .check_len("y", y.len(), self.metadata.n_states)?;
 
@@ -84,7 +98,7 @@ impl CompiledJacobian {
             .scratch_pool
             .acquire(|| JacobianScratch::new(&self.data));
         let data = &self.data;
-        py.detach(|| {
+        release::detach_if_long(py, self.assembly_element_count, || {
             data.assemble_into(
                 &mut scratch,
                 data.layout(),
@@ -97,21 +111,22 @@ impl CompiledJacobian {
         });
         self.scratch_pool.release(scratch);
 
-        let (indptr, indices) = self.sparsity(py);
+        let indptr = PyArray1::from_slice(py, &self.indptr);
+        let indices = PyArray1::from_slice(py, &self.indices);
         CSC_MATRIX.import(py, "scipy.sparse", "csc_matrix")?.call1((
             (PyArray1::from_vec(py, values), indices, indptr),
             self.shape(),
         ))
     }
 
-    /// CSC pattern as `(indptr, indices)`, in new int32 arrays.
+    /// CSC pattern as `(indptr, indices)`, in new int64 arrays.
     fn sparsity<'py>(
         &self,
         py: Python<'py>,
-    ) -> (Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>) {
+    ) -> (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>) {
         (
-            PyArray1::from_slice(py, &self.indptr),
-            PyArray1::from_slice(py, &self.indices),
+            PyArray1::from_iter(py, self.indptr.iter().copied().map(i64::from)),
+            PyArray1::from_iter(py, self.indices.iter().copied().map(i64::from)),
         )
     }
 

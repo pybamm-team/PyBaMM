@@ -1,14 +1,32 @@
-use numpy::ndarray::Dimension;
-use numpy::{
-    PyArray, PyArray1, PyArrayDescrMethods, PyArrayDyn, PyArrayMethods, PyReadonlyArray,
-    PyUntypedArray, PyUntypedArrayMethods,
-};
-use pyo3::exceptions::{PyKeyError, PyValueError};
+use std::borrow::Cow;
+
+use numpy::ndarray::IxDyn;
+use numpy::{PyUntypedArray, PyUntypedArrayMethods};
+use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyMapping};
 
 use pybamm_core::ParamRegistry;
+
+use crate::arrays::{self, RealVector, as_array, describe};
+use crate::errors::InvalidInputError;
+
+/// A call's packed inputs: the caller's own array, or the values packed from its mapping.
+#[derive(Debug)]
+pub enum PackedInputs<'py> {
+    Array(RealVector<'py>),
+    Packed(Vec<f64>),
+}
+
+impl PackedInputs<'_> {
+    /// The packed values, copied only out of an array whose layout forces it.
+    pub fn values(&self) -> Cow<'_, [f64]> {
+        match self {
+            Self::Array(array) => array.values(),
+            Self::Packed(values) => Cow::Borrowed(values),
+        }
+    }
+}
 
 /// What a compiled function takes and returns, used to check and pack each call's arguments.
 #[derive(Debug, Clone)]
@@ -40,8 +58,9 @@ impl FunctionMetadata {
     /// Write input `name`'s values into its packed `slot`, from a real number or any array-like
     /// of exactly `slot.len()` real values.
     fn write_input(&self, value: &Bound<'_, PyAny>, name: &str, slot: &mut [f64]) -> PyResult<()> {
+        let py = value.py();
         let refuse = || {
-            PyValueError::new_err(format!(
+            InvalidInputError::new_err(format!(
                 "{}: input '{name}' must be a real number or an array of real numbers, got {}",
                 self.display_name(),
                 describe(value)
@@ -57,15 +76,21 @@ impl FunctionMetadata {
             // complex value's imaginary part, and NumPy deprecates it for a one-element array.
             let array = match value.cast::<PyUntypedArray>() {
                 Ok(array) => array.clone(),
-                Err(_) => as_array(value).map_err(|_| refuse())?,
+                Err(_) => as_array(value).map_err(|err| {
+                    if arrays::is_unreadable(&err, py) {
+                        refuse()
+                    } else {
+                        err
+                    }
+                })?,
             };
-            if !matches!(array.dtype().kind(), b'b' | b'i' | b'u' | b'f') {
+            if !arrays::is_real(&array) {
                 return Err(refuse());
             }
             self.write_array(&array, name, slot)?
         };
         if got != slot.len() {
-            return Err(PyValueError::new_err(if slot.len() == 1 {
+            return Err(InvalidInputError::new_err(if slot.len() == 1 {
                 format!(
                     "{}: input '{name}' must be a real scalar or length-1 array, got {got} values",
                     self.display_name()
@@ -90,13 +115,9 @@ impl FunctionMetadata {
     ) -> PyResult<usize> {
         let count = array.len();
         if count == slot.len() {
-            let values = match array.cast::<PyArrayDyn<f64>>() {
-                Ok(values) => values.clone(),
-                Err(_) => array
-                    .call_method1("astype", (numpy::dtype::<f64>(array.py()),))?
-                    .cast_into::<PyArrayDyn<f64>>()?,
-            };
-            let values = self.read(&values, &format!("input '{name}'"))?;
+            let values = arrays::converted::<f64, IxDyn>(array)
+                .and_then(|values| arrays::readonly(&values))
+                .map_err(|err| self.naming(&format!("input '{name}'"), err, array.py()))?;
             for (dst, src) in slot.iter_mut().zip(values.as_array().iter()) {
                 *dst = *src;
             }
@@ -121,7 +142,7 @@ impl FunctionMetadata {
                 },
             };
             let value = value.ok_or_else(|| {
-                PyValueError::new_err(format!(
+                InvalidInputError::new_err(format!(
                     "{}: missing input '{name}'; expected inputs {:?}",
                     self.display_name(),
                     self.params.names()
@@ -136,7 +157,7 @@ impl FunctionMetadata {
                     .extract::<String>()
                     .is_ok_and(|key| self.params.index_of(&key).is_some());
                 if !known {
-                    return Err(PyValueError::new_err(format!(
+                    return Err(InvalidInputError::new_err(format!(
                         "{}: unknown input '{key}'; expected inputs {:?}",
                         self.display_name(),
                         self.params.names()
@@ -147,42 +168,60 @@ impl FunctionMetadata {
         Ok(packed)
     }
 
-    /// `p` as a packed copy, from a 1-D float64 array or a {name: value} mapping to pack.
-    pub(crate) fn extract_p(&self, p: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-        if let Ok(array) = p.cast::<PyArray1<f64>>() {
-            let array = self.read(array, "p")?;
-            let values = array.as_array().to_vec();
-            self.check_p(values.len())?;
-            return Ok(values);
+    /// `p` as packed inputs: a 1-D array of real values, or a {name: value} mapping to pack.
+    pub(crate) fn extract_p<'py>(&self, p: &Bound<'py, PyAny>) -> PyResult<PackedInputs<'py>> {
+        let py = p.py();
+        // A dict and a float64 array are known by their types alone, so they come before
+        // other mappings, whose check falls back to `isinstance`.
+        if let Ok(inputs) = p.cast_exact::<PyDict>() {
+            return self.pack(inputs.as_mapping()).map(PackedInputs::Packed);
         }
-        if let Ok(inputs) = p.cast::<PyMapping>() {
-            return self.pack(inputs);
-        }
-        Err(PyValueError::new_err(format!(
-            "{}: p must be a 1-D float64 array or a {{name: value}} mapping, got {}",
-            self.display_name(),
-            describe(p)
-        )))
+        let array = if let Some(array) = RealVector::viewed(p) {
+            array.map_err(|err| self.naming("p", err, py))?
+        } else if let Ok(inputs) = p.cast::<PyMapping>() {
+            return self.pack(inputs).map(PackedInputs::Packed);
+        } else {
+            p.extract::<RealVector<'py>>()
+                .map_err(|err| self.refused_p(p, err))?
+        };
+        self.check_p(array.len())?;
+        Ok(PackedInputs::Array(array))
     }
 
-    /// Borrow `array` for reading, refusing one already borrowed for writing.
-    fn read<'py, D: Dimension>(
-        &self,
-        array: &Bound<'py, PyArray<f64, D>>,
-        what: &str,
-    ) -> PyResult<PyReadonlyArray<'py, f64, D>> {
-        array.try_readonly().map_err(|err| {
-            PyValueError::new_err(format!(
-                "{}: {what} shares memory with out ({err})",
-                self.display_name()
-            ))
-        })
+    /// The refusal of a `p` that is neither kind of input, caused by the vector's refusal
+    /// `err`; any other error passes through.
+    fn refused_p(&self, p: &Bound<'_, PyAny>, err: PyErr) -> PyErr {
+        let py = p.py();
+        if !err.is_instance_of::<InvalidInputError>(py) {
+            return err;
+        }
+        let refused = InvalidInputError::new_err(format!(
+            "{}: p must be a 1-D array of real numbers or a {{name: value}} mapping, got {}",
+            self.display_name(),
+            describe(p)
+        ));
+        // The cause says how NumPy read `p`, which its type alone does not.
+        refused.set_cause(py, Some(err));
+        refused
+    }
+
+    /// `err` naming `what`, the argument of this function it refuses; any other error passes
+    /// through.
+    fn naming(&self, what: &str, err: PyErr, py: Python<'_>) -> PyErr {
+        if !err.is_instance_of::<InvalidInputError>(py) {
+            return err;
+        }
+        InvalidInputError::new_err(format!(
+            "{}: {what}: {}",
+            self.display_name(),
+            err.value(py)
+        ))
     }
 
     /// Reject a `what` buffer whose length is not `expected`.
     pub(crate) fn check_len(&self, what: &str, got: usize, expected: usize) -> PyResult<()> {
         if got != expected {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected {what} of length {expected}, got {got}",
                 self.display_name()
             )));
@@ -192,7 +231,7 @@ impl FunctionMetadata {
 
     pub(crate) fn check_p(&self, len: usize) -> PyResult<()> {
         if len != self.input_width() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected {} input values ({} parameters), got {}",
                 self.display_name(),
                 self.input_width(),
@@ -207,7 +246,7 @@ impl FunctionMetadata {
     pub(crate) fn check_vp(&self, len: usize) -> PyResult<()> {
         let vp_len = self.vp_len();
         if len != vp_len {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: expected vp of length {vp_len} (one direction per input index), got {len}",
                 self.display_name()
             )));
@@ -225,14 +264,14 @@ impl FunctionMetadata {
         n_ts: usize,
     ) -> PyResult<()> {
         if n_rows != self.n_states {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: {what}.shape[0] must equal n_states ({}), got {n_rows}",
                 self.display_name(),
                 self.n_states
             )));
         }
         if n_ts != n_cols {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: len(ts) ({n_ts}) must equal {what}.shape[1] ({n_cols})",
                 self.display_name()
             )));
@@ -244,14 +283,14 @@ impl FunctionMetadata {
     /// Hermite-interpolate within.
     pub(crate) fn check_knots(&self, ts: &[f64]) -> PyResult<()> {
         if ts.len() < 2 {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: need >= 2 knots for Hermite interpolation, got {}",
                 self.display_name(),
                 ts.len()
             )));
         }
         if !ts.iter().all(|t| t.is_finite()) || !ts.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: knot times must be finite and strictly increasing",
                 self.display_name()
             )));
@@ -262,7 +301,7 @@ impl FunctionMetadata {
     /// Reject `y_dot`-using expressions where `y_dot` is empty, which would panic.
     pub(crate) fn reject_y_dot(&self, op: &str) -> PyResult<()> {
         if self.uses_y_dot {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "{}: {} is not defined for expressions that use y_dot",
                 self.display_name(),
                 op
@@ -270,25 +309,4 @@ impl FunctionMetadata {
         }
         Ok(())
     }
-}
-
-/// What `value` is, for error messages: an array's dimensions and dtype, otherwise its type.
-fn describe(value: &Bound<'_, PyAny>) -> String {
-    if let Ok(array) = value.cast::<PyUntypedArray>() {
-        return format!("a {}-D array of dtype {}", array.ndim(), array.dtype());
-    }
-    value
-        .get_type()
-        .name()
-        .map_or_else(|_| "an unnamed type".to_owned(), |name| name.to_string())
-}
-
-/// `numpy.asarray(value)`, with no dtype forced on it.
-fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntypedArray>> {
-    static ASARRAY: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    let py = value.py();
-    let asarray = ASARRAY.get_or_try_init(py, || {
-        py.import("numpy")?.getattr("asarray").map(Bound::unbind)
-    })?;
-    Ok(asarray.bind(py).call1((value,))?.cast_into()?)
 }

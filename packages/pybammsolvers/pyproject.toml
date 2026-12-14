@@ -35,7 +35,7 @@ dev = [
     # build tools available in the venv.
     "scikit-build-core>=1.1.2",
     "pybind11>=3.1.0",
-    "cmake>=4.4.2",
+    "cmake>=4.5.1",
     "ninja",
 ]
 

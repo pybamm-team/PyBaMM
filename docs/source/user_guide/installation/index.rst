@@ -416,7 +416,7 @@ Installable with ``pip install "pybamm[fem]"``
 =========================================================== ================== ================== =========================================
 Dependency                                                  Minimum Version    pip extra          Notes
 =========================================================== ================== ================== =========================================
-`scikit-fem <https://scikit-fem.readthedocs.io/>`__         12.0.2             fem                To build 2D and 3D finite-element meshes.
+`scikit-fem <https://scikit-fem.readthedocs.io/>`__         12.0.2             fem                To build 2D and 3D finite-element meshes. Not needed for 2D current collectors, which default to finite volumes.
 `meshio <https://github.com/nschloe/meshio>`__              5.3.0              fem                To read meshes from files.
 =========================================================== ================== ================== =========================================
 

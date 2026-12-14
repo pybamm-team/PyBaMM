@@ -364,6 +364,78 @@ class TestInterpolantToRust:
         with pytest.raises(pybamm.ModelError, match=r"repeat.*convert_to_format"):
             interp.to_rust(ExprGraph(), {})
 
+    def test_1d_linear_symbolic_y_matches_the_fixed_table(self):
+        x = np.array([0.0, 0.1, 0.3, 0.7])
+        values = {"v3": 0.05, "v1": -1.3, "v0": 0.2, "v2": 2.9}
+        sv = pybamm.StateVector(slice(0, 5))
+        knots = [pybamm.InputParameter(f"v{i}") for i in range(4)]
+        interp = pybamm.Interpolant(x, pybamm.numpy_concatenation(*knots), sv)
+        fixed = pybamm.Interpolant(x, np.array([0.2, -1.3, 2.9, 0.05]), sv)
+
+        y_test = np.array([-0.2, 0.1, 0.15, 0.5, 0.9])
+        # Registered out of knot order, as a solver registers inputs by name
+        g = ExprGraph()
+        for name in values:
+            g.input_parameter(name)
+        result = g.eval_to_array(
+            interp.to_rust(g, {}), 0.0, y_test, np.array([]), list(values.values())
+        )
+        expected = g.eval_to_array(
+            fixed.to_rust(g, {}), 0.0, y_test, np.array([]), list(values.values())
+        )
+        np.testing.assert_array_equal(result, expected)
+
+    def test_1d_linear_inputs_and_constants_evaluate_as_a_fixed_table_does(self):
+        x = np.array([0.0, 0.1, 0.3, 0.7])
+        values = pybamm.numpy_concatenation(
+            pybamm.InputParameter("a"),
+            pybamm.Scalar(-1.3),
+            pybamm.InputParameter("b"),
+            pybamm.InputParameter("c"),
+        )
+        sv = pybamm.StateVector(slice(0, 1))
+        fitted = pybamm.Interpolant(x, values, sv)
+        fixed = pybamm.Interpolant(x, np.array([0.2, -1.3, 2.9, 0.05]), sv)
+        # The values are read in place, not concatenated at each call
+        g = ExprGraph()
+        assert (
+            g.compile(fitted.to_rust(g, {})).n_instructions
+            == g.compile(fixed.to_rust(g, {})).n_instructions
+        )
+
+    def test_1d_linear_symbolic_y_mixes_inputs_and_constants(self):
+        x = np.array([0.0, 0.1, 0.3, 0.7])
+        values = pybamm.numpy_concatenation(
+            pybamm.InputParameter("a"),
+            pybamm.Scalar(-1.3),
+            pybamm.InputParameter("b"),
+            pybamm.Scalar(0.05),
+        )
+        sv = pybamm.StateVector(slice(0, 3))
+        interp = pybamm.Interpolant(x, values, sv)
+
+        y_test = np.array([0.05, 0.2, 0.9])
+        inputs = {"a": 0.2, "b": 2.9}
+        g = ExprGraph()
+        result = g.eval_to_array(
+            interp.to_rust(g, {}), 0.0, y_test, np.array([]), [inputs["a"], inputs["b"]]
+        )
+        expected = interp.evaluate(y=y_test, inputs=inputs).ravel()
+        np.testing.assert_allclose(result, expected, rtol=1e-15)
+
+    def test_1d_linear_symbolic_y_of_expressions_matches_evaluate(self):
+        a = pybamm.InputParameter("a")
+        sv = pybamm.StateVector(slice(0, 3))
+        values = pybamm.numpy_concatenation(a, 2 * a, a**2)
+        interp = pybamm.Interpolant(np.array([0.0, 1.0, 2.0]), values, sv)
+        y_test = np.array([0.5, 1.5, 2.5])
+        g = ExprGraph()
+        result = g.eval_to_array(
+            interp.to_rust(g, {}), 0.0, y_test, np.array([]), [3.0]
+        )
+        expected = interp.evaluate(y=y_test, inputs={"a": 3.0}).ravel()
+        np.testing.assert_allclose(result, expected, rtol=1e-15)
+
     def test_spline_above_cubic_raises_model_error(self, monkeypatch):
         from scipy import interpolate
 
@@ -762,6 +834,11 @@ def _parity_cases():
             [{"t": 0.7, "y": _Y, "inputs": {"a": 2.5, "b": -0.8}}],
         ),
         "numpy_concatenation": (pybamm.NumpyConcatenation(left, 2 * right), at_y),
+        # Scalars, which it holds as columns of one, as `[1] * a`, `[-1.3]` and `[2] * b`
+        "numpy_concatenation_of_scalars": (
+            pybamm.NumpyConcatenation(a, pybamm.Scalar(-1.3), 2 * b, pybamm.t),
+            [{"t": 0.7, "inputs": {"a": 2.5, "b": -0.8}}],
+        ),
         # VectorField has no evaluate()
         "vector_field": (
             pybamm.VectorField(y(0, 2), 2 * y(2, 4), y(0, 2) + y(2, 4)),
@@ -808,6 +885,33 @@ def _parity_cases():
             ),
             at_y,
         )
+    knots = np.linspace(0.0, 1.0, 6)
+    ordinates = {f"v{i}": float(np.sin(3 * x)) for i, x in enumerate(knots)}
+    beside_knots = [{"y": np.array([-0.1, 0.45, 1.2]), "inputs": ordinates}]
+    inputs = [pybamm.InputParameter(name) for name in ordinates]
+    cases["interpolant_linear_symbolic_y"] = (
+        pybamm.Interpolant(knots, pybamm.numpy_concatenation(*inputs), y(0, 3)),
+        beside_knots,
+    )
+    cases["interpolant_linear_vector_input_y"] = (
+        pybamm.Interpolant(
+            knots, pybamm.InputParameter("v", expected_size=len(knots)), y(0, 3)
+        ),
+        [
+            {
+                "y": beside_knots[0]["y"],
+                "inputs": {"v": np.array(list(ordinates.values()))},
+            }
+        ],
+    )
+    # Ordinates as slopes: each the one before plus a slope times the spacing
+    cumulative = [pybamm.InputParameter("v0")]
+    for i, spacing in enumerate(np.diff(knots), start=1):
+        cumulative.append(cumulative[-1] + pybamm.InputParameter(f"v{i}") * spacing)
+    cases["interpolant_linear_symbolic_y_of_expressions"] = (
+        pybamm.Interpolant(knots, pybamm.numpy_concatenation(*cumulative), y(0, 3)),
+        beside_knots,
+    )
     # CasADi's 2D and 3D cubic disagree with evaluate(), so only linear is compared
     cases["interpolant_2d_linear"] = (
         pybamm.Interpolant(

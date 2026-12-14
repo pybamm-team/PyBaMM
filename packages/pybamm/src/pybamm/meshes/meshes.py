@@ -50,6 +50,8 @@ class Mesh(dict):
     """
     Mesh contains a list of submeshes on each subdomain.
 
+    Submeshes are read with square brackets, e.g. ``mesh["negative electrode"]``.
+
     Parameters
     ----------
 
@@ -272,17 +274,55 @@ class Mesh(dict):
             )
 
     def __getitem__(self, domains):
+        """
+        Get the submesh of a domain, or of several adjacent domains combined.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+
+        Returns
+        -------
+        :class:`pybamm.SubMesh`
+            The submesh, combined across ``domains`` if there are several.
+
+        Raises
+        ------
+        KeyError
+            If a domain is not in the mesh.
+        :class:`pybamm.DomainError`
+            If the domains cannot be combined because they are not adjacent.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         domains = tuple(domains)
         try:
             return super().__getitem__(domains)
         except KeyError:
+            if len(domains) == 1 and isinstance(domains[0], str):
+                # Combining a single missing domain would look it up again forever
+                names = [
+                    key[0] for key in self if len(key) == 1 and isinstance(key[0], str)
+                ]
+                raise KeyError(
+                    f"'{domains[0]}' is not a domain of the mesh. Domains are {names}"
+                ) from None
             value = self.combine_submeshes(*domains)
             self[domains] = value
             return value
 
     def __setitem__(self, domains, value):
+        """
+        Set the submesh of a domain or of several domains.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+        value : :class:`pybamm.SubMesh`
+            The submesh.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         super().__setitem__(domains, value)
@@ -462,6 +502,11 @@ class Mesh(dict):
         appear in the geometry dict: two domains abut when the plane of one's
         ``"right"`` boundary faces coincides with the other's ``"left"``.
         """
+        from pybamm.meshes.unstructured_submesh import (
+            _geometric_tolerance,
+            _share_coordinate_frame,
+        )
+
         unstructured_domains = [
             d
             for d in self.base_domains
@@ -480,11 +525,11 @@ class Mesh(dict):
                 right_mesh = self[right_name]
                 if "left" not in right_mesh.boundary_faces:
                     continue
+                if not _share_coordinate_frame(left_mesh, right_mesh):
+                    continue
                 left_x = right_mesh.face_centroids[
                     right_mesh.boundary_faces["left"], 0
                 ].mean()
-                from pybamm.meshes.unstructured_submesh import _geometric_tolerance
-
                 if abs(right_x - left_x) > _geometric_tolerance(
                     [left_mesh, right_mesh]
                 ):

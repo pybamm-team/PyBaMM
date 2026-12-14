@@ -394,14 +394,16 @@ fn flush_group(
 /// Shared by every evaluator so their branch choices cannot drift apart.
 #[inline]
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "`nearest` is an integer in `1..=n_branches`"
+)]
 pub fn active_branch(selector: f64, n_branches: usize) -> Option<usize> {
-    for i in 0..n_branches {
-        let idx = (i + 1) as f64;
-        if selector > idx - 0.5 && selector < idx + 0.5 {
-            return Some(i);
-        }
-    }
-    None
+    // Only the nearest integer's open window can hold `selector`; a NaN fails every comparison.
+    let nearest = selector.round();
+    let in_range = nearest >= 1.0 && nearest <= n_branches as f64;
+    (in_range && selector > nearest - 0.5 && selector < nearest + 0.5).then(|| nearest as usize - 1)
 }
 
 /// Resolve `child` to its `branch` copy when one was made, otherwise the common copy.
@@ -941,5 +943,42 @@ mod tests {
         let after = CompiledExpr::from_ir(TypedIr::from_dag_raw(private.as_ref()));
         let selectors = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 0.5, 1.5, f64::NAN];
         assert_same_for_selectors(&before, &after, &selectors);
+    }
+
+    /// The definition `active_branch` computes in closed form: the first open window, by scan.
+    fn first_window_holding(selector: f64, n_branches: usize) -> Option<usize> {
+        (0..n_branches).find(|&i| {
+            let centre = (i + 1) as f64;
+            selector > centre - 0.5 && selector < centre + 0.5
+        })
+    }
+
+    #[test]
+    fn the_active_branch_is_the_one_whose_open_window_holds_the_selector() {
+        let unmatched = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.0,
+            f64::MIN_POSITIVE,
+            -1.0,
+            1e300,
+            -1e300,
+        ];
+        for n_branches in [0, 1, 2, 3, 7, 64, 513, 4096] {
+            let mut selectors = unmatched.to_vec();
+            // Every integer and half-integer about the range, with its neighbouring floats.
+            for step in 0..=2 * n_branches + 4 {
+                let at = step as f64 * 0.5 - 0.5;
+                selectors.extend([at, at.next_up(), at.next_down(), at + 0.25, at - 0.25]);
+            }
+            for selector in selectors {
+                assert_eq!(
+                    active_branch(selector, n_branches),
+                    first_window_holding(selector, n_branches),
+                    "selector {selector:?} of {n_branches} branches"
+                );
+            }
+        }
     }
 }
