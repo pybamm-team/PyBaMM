@@ -663,6 +663,30 @@ class TestPhysics:
             rises.append(solution["Stack-averaged temperature [K]"](600) - 298.15)
         np.testing.assert_allclose(rises[0], rises[1], rtol=0.025)
 
+    def test_edge_cooling_follows_a_submesh_override(self):
+        """Refining the zones through ``submesh_types`` cools an edge face as
+        refining them through ``mesh_h`` does."""
+        rises = []
+        for mesh_h, override in ((0.025, None), (0.1, 0.025)):
+            model = MultiLayer3DThermalSPM(2, mesh_h=mesh_h)
+            parameter_values = cooled(model, h=0.0, Front=200.0)
+            parameter_values.update(
+                {
+                    "Current function [A]": 0.0,
+                    "Ambient temperature [K]": 313.15,
+                    "Initial temperature [K]": 298.15,
+                }
+            )
+            submesh_types = {
+                domain: ZoneMeshGenerator(override, model.MESH_CELLS_THROUGH_ZONE)
+                if override and isinstance(generator, ZoneMeshGenerator)
+                else generator
+                for domain, generator in model.default_submesh_types.items()
+            }
+            solution = solve(model, parameter_values, 600, submesh_types=submesh_types)
+            rises.append(solution["Stack-averaged temperature [K]"](600) - 298.15)
+        np.testing.assert_allclose(rises[1], rises[0], rtol=1e-9)
+
     def test_the_ambient_is_taken_on_the_cooled_face(self):
         """An ambient varying normal to the one cooled face acts as its value
         on that face, not at the centres of the cells beside it."""

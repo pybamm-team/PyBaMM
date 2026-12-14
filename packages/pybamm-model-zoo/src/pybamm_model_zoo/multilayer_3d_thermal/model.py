@@ -543,15 +543,13 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
                 "z_min": (y, 0),
                 "z_max": (y, param.L_z),
             }
-            # Half the width of the cells beside an edge face, as ZoneMeshGenerator
-            # sizes them; its boundary value sits that far inside the face.
-            half_y = param.L_y / (2 * pybamm.Ceiling(param.L_y / self.mesh_h))
-            half_z = param.L_z / (2 * pybamm.Ceiling(param.L_z / self.mesh_h))
+            # How far inside each edge face its boundary value sits: a boundary
+            # value of y or z is the coordinate of the cell centre beside the face.
             half_cell = {
-                "y_min": half_y,
-                "y_max": half_y,
-                "z_min": half_z,
-                "z_max": half_z,
+                "y_min": self._face_average(y, "y_min"),
+                "y_max": param.L_y - self._face_average(y, "y_max"),
+                "z_min": self._face_average(z, "z_min"),
+                "z_max": param.L_z - self._face_average(z, "z_max"),
             }
             faces = {}
             for face, coefficient in heat_transfer.items():
