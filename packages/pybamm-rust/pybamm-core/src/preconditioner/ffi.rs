@@ -1,16 +1,14 @@
-//! C ABI through which IDAKLU builds and applies block preconditioners.
+//! C ABI for IDAKLU's block preconditioners.
 //!
-//! A [`BlockAnalysisHandle`] carries an analysis and its build's [`PreconditionerTable`], so
-//! IDAKLU calls only through that table and nothing is resolved by symbol name. IDAKLU creates
-//! one preconditioner per solver from it. The table leads with its ABI version, which IDAKLU
-//! must match (`PYBAMM_RUST_PRECONDITIONER_ABI_VERSION`), and its size; within a version
-//! entries are only appended.
+//! A [`BlockAnalysisHandle`] carries its build's [`PreconditionerTable`], so IDAKLU resolves no
+//! symbols. Within an ABI version, table entries are only appended. `Option<&T>` and
+//! `Option<Box<T>>` are nullable pointers in the C ABI, so only entries reading caller arrays
+//! need `unsafe`.
 
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CStr, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use super::{BlockAnalysis, BlockPreconditioner};
@@ -18,11 +16,8 @@ use super::{BlockAnalysis, BlockPreconditioner};
 /// Major version of the ABI, which a consumer must match exactly.
 pub const PRECONDITIONER_ABI_VERSION: u32 = 1;
 
-/// Name of a Python capsule holding a [`BlockAnalysisHandle`] nothing has claimed.
+/// Name of the Python capsule holding a [`BlockAnalysisHandle`].
 pub const ANALYSIS_CAPSULE: &CStr = c"pybamm.rust.block_analysis";
-
-/// The name a consumer gives that capsule as it takes the handle; then only it releases it.
-pub const CLAIMED_ANALYSIS_CAPSULE: &CStr = c"pybamm.rust.block_analysis.claimed";
 
 /// Set-up succeeded.
 pub const SUCCESS: c_int = 0;
@@ -41,19 +36,18 @@ pub const ERROR_LENGTH: c_int = -3;
 pub struct BlockAnalysisHandle {
     /// Entry points for `analysis`.
     pub table: &'static PreconditionerTable,
-    /// A boxed `Arc<BlockAnalysis>`.
-    pub analysis: *mut c_void,
+    /// A share of the analysis.
+    pub analysis: Box<Arc<BlockAnalysis>>,
 }
 
 impl BlockAnalysisHandle {
-    /// Box a share of `analysis` into a handle, which only [`PreconditionerTable::release`]
-    /// frees.
-    pub fn into_raw(analysis: Arc<BlockAnalysis>) -> NonNull<Self> {
-        let analysis = Box::into_raw(Box::new(analysis)).cast::<c_void>();
-        NonNull::from(Box::leak(Box::new(Self {
+    /// A handle holding a share of `analysis`.
+    #[must_use]
+    pub fn new(analysis: Arc<BlockAnalysis>) -> Self {
+        Self {
             table: &PRECONDITIONER_TABLE,
-            analysis,
-        })))
+            analysis: Box::new(analysis),
+        }
     }
 }
 
@@ -64,26 +58,27 @@ pub struct PreconditionerTable {
     pub abi_version: u32,
     /// `size_of::<PreconditionerTable>()` in the build that made the handle.
     pub size: u32,
-    /// Free a handle and its share of the analysis.
-    pub release: unsafe extern "C" fn(*mut BlockAnalysisHandle),
-    /// The number of states of an analysis.
-    pub n_states: unsafe extern "C" fn(*const c_void) -> i64,
-    /// A new preconditioner applying an analysis; null on failure.
-    pub create: unsafe extern "C" fn(*const c_void) -> *mut c_void,
-    /// Free a preconditioner from `create`.
-    pub destroy: unsafe extern "C" fn(*mut c_void),
+    /// A new handle sharing a handle's analysis, for the caller to release; null on null.
+    pub share: extern "C" fn(Option<&BlockAnalysisHandle>) -> Option<Box<BlockAnalysisHandle>>,
+    /// Free a handle from `share`; a null does nothing.
+    pub release: extern "C" fn(Option<Box<BlockAnalysisHandle>>),
+    /// A new preconditioner applying a handle's analysis; null on failure.
+    pub create: extern "C" fn(Option<&BlockAnalysisHandle>) -> Option<Box<BlockPreconditioner>>,
+    /// Free a preconditioner from `create`; a null does nothing.
+    pub destroy: extern "C" fn(Option<Box<BlockPreconditioner>>),
     /// Set up a preconditioner from `n` values of the iteration matrix's CSC data.
-    pub setup: unsafe extern "C" fn(*mut c_void, *const f64, i64) -> c_int,
+    pub setup: unsafe extern "C" fn(Option<&mut BlockPreconditioner>, *const f64, i64) -> c_int,
     /// Apply a preconditioner: `z = P^-1 r`, with `r` and `z` one value per state each.
-    pub solve: unsafe extern "C" fn(*mut c_void, *const f64, *mut f64) -> c_int,
+    pub solve:
+        unsafe extern "C" fn(Option<&mut BlockPreconditioner>, *const f64, *mut f64) -> c_int,
 }
 
 /// The table every handle of this build points to.
 pub static PRECONDITIONER_TABLE: PreconditionerTable = PreconditionerTable {
     abi_version: PRECONDITIONER_ABI_VERSION,
     size: table_size(),
-    release: pybamm_rust_preconditioner_release,
-    n_states,
+    share,
+    release,
     create,
     destroy,
     setup,
@@ -99,81 +94,48 @@ const fn table_size() -> u32 {
     }
 }
 
-/// Free a handle and its share of the analysis; a null does nothing.
-///
-/// # Safety
-///
-/// `handle` is null or came from [`BlockAnalysisHandle::into_raw`] and is released once.
-pub unsafe extern "C" fn pybamm_rust_preconditioner_release(handle: *mut BlockAnalysisHandle) {
-    if handle.is_null() {
-        return;
-    }
-    // SAFETY: the caller hands over the only reference to a handle `into_raw` boxed, whose
-    // `analysis` is the boxed `Arc` it made.
-    unsafe {
-        let handle = Box::from_raw(handle);
-        drop(Box::from_raw(handle.analysis.cast::<Arc<BlockAnalysis>>()));
-    }
+extern "C" fn share(handle: Option<&BlockAnalysisHandle>) -> Option<Box<BlockAnalysisHandle>> {
+    let analysis = Arc::clone(&handle?.analysis);
+    Some(Box::new(BlockAnalysisHandle::new(analysis)))
+}
+
+extern "C" fn release(handle: Option<Box<BlockAnalysisHandle>>) {
+    drop(handle);
+}
+
+extern "C" fn create(handle: Option<&BlockAnalysisHandle>) -> Option<Box<BlockPreconditioner>> {
+    let analysis = Arc::clone(&handle?.analysis);
+    catch_unwind(AssertUnwindSafe(|| BlockPreconditioner::new(analysis)))
+        .ok()?
+        .ok()
+        .map(Box::new)
+}
+
+extern "C" fn destroy(preconditioner: Option<Box<BlockPreconditioner>>) {
+    drop(preconditioner);
 }
 
 /// # Safety
 ///
-/// `analysis` is a handle's `analysis`.
-unsafe extern "C" fn n_states(analysis: *const c_void) -> i64 {
-    if analysis.is_null() {
-        return i64::from(ERROR_NULL_POINTER);
-    }
-    // SAFETY: a handle's `analysis` is a live boxed `Arc<BlockAnalysis>`.
-    let analysis = unsafe { &*analysis.cast::<Arc<BlockAnalysis>>() };
-    i64::try_from(analysis.size()).unwrap_or(i64::MAX)
-}
-
-/// # Safety
-///
-/// `analysis` is a handle's `analysis`.
-unsafe extern "C" fn create(analysis: *const c_void) -> *mut c_void {
-    if analysis.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: a handle's `analysis` is a live boxed `Arc<BlockAnalysis>`.
-    let analysis = unsafe { &*analysis.cast::<Arc<BlockAnalysis>>() };
-    catch_unwind(AssertUnwindSafe(|| {
-        BlockPreconditioner::new(Arc::clone(analysis))
-    }))
-    .ok()
-    .and_then(Result::ok)
-    .map_or(std::ptr::null_mut(), |preconditioner| {
-        Box::into_raw(Box::new(preconditioner)).cast()
-    })
-}
-
-/// # Safety
-///
-/// `preconditioner` is null or came from `create` and is destroyed once.
-unsafe extern "C" fn destroy(preconditioner: *mut c_void) {
-    if !preconditioner.is_null() {
-        // SAFETY: the caller hands over the box `create` made.
-        drop(unsafe { Box::from_raw(preconditioner.cast::<BlockPreconditioner>()) });
-    }
-}
-
-/// # Safety
-///
-/// `preconditioner` came from `create`, no other call is using it, and `data` holds `n`
-/// values.
-unsafe extern "C" fn setup(preconditioner: *mut c_void, data: *const f64, n: i64) -> c_int {
-    if preconditioner.is_null() || data.is_null() {
+/// `data` holds `n` values that the caller does not write during the call.
+unsafe extern "C" fn setup(
+    preconditioner: Option<&mut BlockPreconditioner>,
+    data: *const f64,
+    n: i64,
+) -> c_int {
+    let Some(preconditioner) = preconditioner else {
         return ERROR_NULL_POINTER;
-    }
-    // SAFETY: the caller gives exclusive use of a live preconditioner.
-    let preconditioner = unsafe { &mut *preconditioner.cast::<BlockPreconditioner>() };
+    };
     let Ok(n) = usize::try_from(n) else {
         return ERROR_LENGTH;
     };
+    if data.is_null() {
+        return ERROR_NULL_POINTER;
+    }
     if !preconditioner.analysis().reads_within(n) {
         return ERROR_LENGTH;
     }
-    // SAFETY: `data` holds `n` values the caller does not write during the call.
+    // SAFETY: the caller passes `n` values it does not write during the call.
     let data = unsafe { std::slice::from_raw_parts(data, n) };
     match catch_unwind(AssertUnwindSafe(|| preconditioner.setup(data))) {
         Ok(Ok(())) => SUCCESS,
@@ -184,16 +146,20 @@ unsafe extern "C" fn setup(preconditioner: *mut c_void, data: *const f64, n: i64
 
 /// # Safety
 ///
-/// `preconditioner` came from `create`, no other call is using it, and `r` and `z` each hold
-/// one value per state and do not overlap.
-unsafe extern "C" fn solve(preconditioner: *mut c_void, r: *const f64, z: *mut f64) -> c_int {
-    if preconditioner.is_null() || r.is_null() || z.is_null() {
+/// `r` and `z` each hold one value per state and do not overlap.
+unsafe extern "C" fn solve(
+    preconditioner: Option<&mut BlockPreconditioner>,
+    r: *const f64,
+    z: *mut f64,
+) -> c_int {
+    let Some(preconditioner) = preconditioner else {
+        return ERROR_NULL_POINTER;
+    };
+    if r.is_null() || z.is_null() {
         return ERROR_NULL_POINTER;
     }
-    // SAFETY: the caller gives exclusive use of a live preconditioner.
-    let preconditioner = unsafe { &mut *preconditioner.cast::<BlockPreconditioner>() };
     let n = preconditioner.size();
-    // SAFETY: `r` and `z` each hold `n` values and do not overlap.
+    // SAFETY: the caller passes `n` values in each, and they do not overlap.
     let (r, z) = unsafe {
         (
             std::slice::from_raw_parts(r, n),

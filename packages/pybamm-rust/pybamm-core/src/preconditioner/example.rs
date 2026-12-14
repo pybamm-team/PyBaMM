@@ -9,8 +9,38 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::spec::{EXTERNAL_BLOCK_SOLVER_ABI_VERSION, ExternalBlockSolverAbi};
 
 struct Jacobi {
+    /// Position of each state's diagonal entry in the pattern, if stored.
     diagonal: Vec<Option<usize>>,
+    nnz: usize,
     inverse: Vec<f64>,
+}
+
+impl Jacobi {
+    fn new(indptr: &[i64], indices: &[i64]) -> Self {
+        let n = indptr.len() - 1;
+        let position = |k: i64| usize::try_from(k).unwrap_or(0);
+        let diagonal = (0..n)
+            .map(|c| {
+                (position(indptr[c])..position(indptr[c + 1]))
+                    .find(|&e| usize::try_from(indices[e]) == Ok(c))
+            })
+            .collect();
+        Self {
+            diagonal,
+            nnz: indices.len(),
+            inverse: vec![0.0; n],
+        }
+    }
+
+    fn setup(&mut self, values: &[f64]) -> c_int {
+        for (inverse, entry) in self.inverse.iter_mut().zip(&self.diagonal) {
+            match entry.map(|e| values[e]) {
+                Some(value) if value != 0.0 => *inverse = value.recip(),
+                _ => return 1,
+            }
+        }
+        0
+    }
 }
 
 /// # Safety
@@ -25,24 +55,16 @@ unsafe extern "C" fn create(
     let Ok(n) = usize::try_from(size) else {
         return std::ptr::null_mut();
     };
-    let built = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the caller passes `n + 1` column pointers.
-        let indptr = unsafe { std::slice::from_raw_parts(indptr, n + 1) };
-        let nnz = usize::try_from(indptr[n]).unwrap_or(0);
-        // SAFETY: the column pointers delimit `nnz` rows.
-        let indices = unsafe { std::slice::from_raw_parts(indices, nnz) };
-        let mut diagonal = vec![None; n];
-        for (c, entry) in diagonal.iter_mut().enumerate() {
-            let start = usize::try_from(indptr[c]).unwrap_or(0);
-            let end = usize::try_from(indptr[c + 1]).unwrap_or(0);
-            *entry = (start..end).find(|&e| usize::try_from(indices[e]) == Ok(c));
-        }
-        Jacobi {
-            diagonal,
-            inverse: vec![0.0; n],
-        }
-    }));
-    built.map_or(std::ptr::null_mut(), |jacobi| {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller passes `n + 1` column pointers and the rows they delimit.
+        let (indptr, indices) = unsafe {
+            let indptr = std::slice::from_raw_parts(indptr, n + 1);
+            let nnz = usize::try_from(indptr[n]).unwrap_or(0);
+            (indptr, std::slice::from_raw_parts(indices, nnz))
+        };
+        Jacobi::new(indptr, indices)
+    }))
+    .map_or(std::ptr::null_mut(), |jacobi| {
         Box::into_raw(Box::new(jacobi)).cast()
     })
 }
@@ -51,28 +73,27 @@ unsafe extern "C" fn create(
 ///
 /// `context` came from `create`, and `values` holds one value per entry of its pattern.
 unsafe extern "C" fn setup(context: *mut c_void, values: *const f64) -> c_int {
-    // SAFETY: the caller gives exclusive use of a live context.
-    let jacobi = unsafe { &mut *context.cast::<Jacobi>() };
-    for (inverse, entry) in jacobi.inverse.iter_mut().zip(&jacobi.diagonal) {
-        let Some(e) = *entry else { return 1 };
-        // SAFETY: `e` is a position in the pattern, so in `values`.
-        let value = unsafe { *values.add(e) };
-        if value == 0.0 {
-            return 1;
-        }
-        *inverse = value.recip();
-    }
-    0
+    // SAFETY: the caller gives exclusive use of a live context and its pattern's values.
+    let (jacobi, values) = unsafe {
+        let jacobi = &mut *context.cast::<Jacobi>();
+        let values = std::slice::from_raw_parts(values, jacobi.nnz);
+        (jacobi, values)
+    };
+    jacobi.setup(values)
 }
 
 /// # Safety
 ///
 /// `context` came from `create`, and `x` holds one value per state of its block.
 unsafe extern "C" fn solve(context: *mut c_void, x: *mut f64) {
-    // SAFETY: the caller gives use of a live context.
-    let jacobi = unsafe { &*context.cast::<Jacobi>() };
-    // SAFETY: `x` holds one value per state.
-    let x = unsafe { std::slice::from_raw_parts_mut(x, jacobi.inverse.len()) };
+    // SAFETY: the caller gives use of a live context and one value per state.
+    let (jacobi, x) = unsafe {
+        let jacobi = &*context.cast::<Jacobi>();
+        (
+            jacobi,
+            std::slice::from_raw_parts_mut(x, jacobi.inverse.len()),
+        )
+    };
     for (xi, inverse) in x.iter_mut().zip(&jacobi.inverse) {
         *xi *= inverse;
     }

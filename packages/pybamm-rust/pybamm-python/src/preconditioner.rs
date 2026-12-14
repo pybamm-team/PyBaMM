@@ -5,14 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use numpy::PyArray1;
 use pyo3::exceptions::PyRuntimeError;
-use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyList};
 
 use pybamm_core::preconditioner::example::EXAMPLE_BLOCK_SOLVER;
-use pybamm_core::preconditioner::ffi::{
-    ANALYSIS_CAPSULE, BlockAnalysisHandle, pybamm_rust_preconditioner_release,
-};
+use pybamm_core::preconditioner::ffi::{ANALYSIS_CAPSULE, BlockAnalysisHandle};
 use pybamm_core::preconditioner::{
     BlockAnalysis, BlockPreconditioner, EXTERNAL_BLOCK_SOLVER_CAPSULE, ExternalBlockSolver,
     ExternalBlockSolverAbi, LeafSolver, PreconditionerError, SchurComplement, TreeSpec,
@@ -47,22 +44,20 @@ fn index_array(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
 /// A plugin's table from its `pybamm_block_solver` capsule.
 #[allow(unsafe_code)]
 fn external_solver(capsule: &Bound<'_, PyAny>, options: &str) -> PyResult<ExternalBlockSolver> {
-    let capsule = capsule.cast::<PyCapsule>().map_err(|_| {
-        InvalidInputError::new_err("an external block solver must be given as a capsule")
-    })?;
     let name = EXTERNAL_BLOCK_SOLVER_CAPSULE;
-    // SAFETY: `capsule` is a live capsule; `PyCapsule_IsValid` raises nothing.
-    if unsafe { ffi::PyCapsule_IsValid(capsule.as_ptr(), name.as_ptr()) } != 1 {
-        return Err(InvalidInputError::new_err(format!(
-            "an external block solver must be a capsule named \"{}\"",
-            name.to_string_lossy()
-        )));
-    }
-    // SAFETY: a valid capsule of this name points to a plugin's static table, which lives as
-    // long as its extension module, and so for the rest of the process.
-    let abi = unsafe {
-        *ffi::PyCapsule_GetPointer(capsule.as_ptr(), name.as_ptr()).cast::<ExternalBlockSolverAbi>()
-    };
+    let table = capsule
+        .cast::<PyCapsule>()
+        .ok()
+        .and_then(|capsule| capsule.pointer_checked(Some(name)).ok())
+        .ok_or_else(|| {
+            InvalidInputError::new_err(format!(
+                "an external block solver must be a capsule named \"{}\"",
+                name.to_string_lossy()
+            ))
+        })?;
+    // SAFETY: a capsule of this name points to a plugin's table, which lives as long as its
+    // extension module, and so for the rest of the process.
+    let abi = unsafe { *table.cast::<ExternalBlockSolverAbi>().as_ref() };
     ExternalBlockSolver::new(abi, options).map_err(|err| refused(&err))
 }
 
@@ -192,36 +187,10 @@ impl PyBlockAnalysis {
         })
     }
 
-    /// The analysis in a `pybamm.rust.block_analysis` capsule, which a solver claims and then
-    /// owns.
-    #[allow(unsafe_code)]
+    /// The analysis in a `pybamm.rust.block_analysis` capsule, for a solver to take a share of.
     fn capsule<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyCapsule>> {
-        let handle = BlockAnalysisHandle::into_raw(Arc::clone(&self.analysis));
-        // SAFETY: `handle` is live until released, and only `release_unclaimed` or the
-        // consumer that renames the capsule releases it.
-        unsafe {
-            PyCapsule::new_with_pointer_and_destructor(
-                py,
-                handle.cast(),
-                ANALYSIS_CAPSULE,
-                Some(release_unclaimed),
-            )
-        }
-        // SAFETY: no capsule was made, so nothing else holds `handle`.
-        .inspect_err(|_| unsafe { pybamm_rust_preconditioner_release(handle.as_ptr()) })
-    }
-}
-
-/// Release the capsule's handle, unless a consumer claimed it by renaming the capsule.
-#[allow(unsafe_code)]
-unsafe extern "C" fn release_unclaimed(capsule: *mut ffi::PyObject) {
-    let name = ANALYSIS_CAPSULE.as_ptr();
-    // SAFETY: CPython passes the capsule it is destroying; `PyCapsule_IsValid` raises nothing,
-    // and only an unclaimed capsule still holds a handle this side must release.
-    unsafe {
-        if ffi::PyCapsule_IsValid(capsule, name) == 1 {
-            pybamm_rust_preconditioner_release(ffi::PyCapsule_GetPointer(capsule, name).cast());
-        }
+        let handle = BlockAnalysisHandle::new(Arc::clone(&self.analysis));
+        PyCapsule::new_with_value(py, handle, ANALYSIS_CAPSULE)
     }
 }
 
@@ -280,11 +249,6 @@ impl PyBlockPreconditioner {
 /// A capsule of an example block solver plugin (Jacobi), for testing external block
 /// solvers.
 #[pyfunction]
-#[allow(unsafe_code)]
 pub fn example_block_solver(py: Python<'_>) -> PyResult<Bound<'_, PyCapsule>> {
-    let table = std::ptr::NonNull::from(&EXAMPLE_BLOCK_SOLVER).cast();
-    // SAFETY: the table is a static the capsule only points to, and never frees.
-    unsafe {
-        PyCapsule::new_with_pointer_and_destructor(py, table, EXTERNAL_BLOCK_SOLVER_CAPSULE, None)
-    }
+    PyCapsule::new_with_value(py, EXAMPLE_BLOCK_SOLVER, EXTERNAL_BLOCK_SOLVER_CAPSULE)
 }

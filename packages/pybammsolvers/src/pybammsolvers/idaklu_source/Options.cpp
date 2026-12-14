@@ -150,7 +150,7 @@ SetupOptions::SetupOptions(py::dict &py_opts)
                 "tree in the \"_preconditioner\" option"
             );
         }
-        block_analysis = claim_block_analysis(py_opts["_preconditioner"]);
+        block_analysis = share_block_analysis(py_opts["_preconditioner"]);
     }
 }
 
