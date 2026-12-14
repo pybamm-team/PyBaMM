@@ -127,11 +127,13 @@ int jtimes_eval(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
 {
   DEBUG("jtimes_eval");
   auto *p_python_functions = static_cast<T *>(user_data);
-  const sunrealtype *y = NV_DATA(yy);
-  if (p_python_functions->linearisation_y != nullptr) {
+  // IDA's yy is unset when its linear solver is driven outside IDA
+  const sunrealtype *y = p_python_functions->linearisation_y;
+  if (y != nullptr) {
     tt = p_python_functions->linearisation_t;
-    y = p_python_functions->linearisation_y;
     cj = p_python_functions->linearisation_cj;
+  } else {
+    y = NV_DATA(yy);
   }
 
   const int ns = p_python_functions->number_of_states;
@@ -537,11 +539,12 @@ int precon_setup_matrix(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
 {
   DEBUG("precon_setup_matrix");
   auto *f = static_cast<T *>(user_data);
-  const sunrealtype *y = NV_DATA(yy);
-  if (f->linearisation_y != nullptr) {
+  const sunrealtype *y = f->linearisation_y;
+  if (y != nullptr) {
     tt = f->linearisation_t;
-    y = f->linearisation_y;
     cj = f->linearisation_cj;
+  } else {
+    y = NV_DATA(yy);
   }
   sunrealtype *jac_data = f->get_tmp_sparse_jacobian_data();
   f->jac_times_cjmass->m_arg[0] = &tt;
@@ -555,7 +558,7 @@ int precon_setup_matrix(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
                           f->jac_times_cjmass_colptrs.data(),
                           f->jac_times_cjmass_rowvals.data(), jac_data);
   }
-  return f->preconditioner->setup(jac_data);
+  return f->preconditioner->setup(jac_data, f->number_of_nnz);
 }
 
 template<class T>
@@ -565,8 +568,7 @@ int precon_solve_matrix(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
 {
   DEBUG("precon_solve_matrix");
   auto *f = static_cast<T *>(user_data);
-  f->preconditioner->solve(NV_DATA(rvec), NV_DATA(zvec));
-  return 0;
+  return f->preconditioner->solve(NV_DATA(rvec), NV_DATA(zvec)) == 0 ? 0 : -1;
 }
 
 template<class T>

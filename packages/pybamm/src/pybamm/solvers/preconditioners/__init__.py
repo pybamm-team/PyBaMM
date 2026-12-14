@@ -1,6 +1,6 @@
 from pybamm.solvers.preconditioners.block_solvers import (
     ILU,
-    KLU,
+    LU,
     BlockSolver,
     Jacobi,
     Stage,
@@ -17,6 +17,10 @@ from pybamm.solvers.preconditioners.tree import (
     tree_from_config,
     tree_to_config,
 )
-from pybamm.solvers.preconditioners.analysis import analyse, analyse_jacobian
+from pybamm.solvers.preconditioners.analysis import (
+    analyse,
+    analyse_jacobian,
+    get_include,
+)
 
 __all__ = ["analysis", "block_solvers", "tree"]

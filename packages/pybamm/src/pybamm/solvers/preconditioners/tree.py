@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.solvers.preconditioners.block_solvers import KLU, BlockSolver, Stage
+from pybamm.solvers.preconditioners.block_solvers import LU, BlockSolver, Stage
 
 
 @dataclass(frozen=True, eq=False)
@@ -104,7 +104,7 @@ def compile_tree(
     """
     Compile the preconditioner of a discretised model into a tree of blocks.
 
-    Unlisted state variables get :class:`KLU` in the last stage, with that stage's
+    Unlisted state variables get :class:`LU` in the last stage, with that stage's
     settings, so listing only the variables that need another solver is enough.
     Stages nest
     Schur eliminations in increasing order. In a stage, variables with an equal
@@ -155,7 +155,7 @@ def compile_tree(
     groups: dict[int | None, dict[BlockSolver, list]] = {}
     settings: dict[int | None, Stage] = {}
     for variable in [*listed, *unlisted]:
-        solver = solvers.get(variable, KLU())
+        solver = solvers.get(variable, LU())
         index = solver.stage_index
         if (
             isinstance(solver.stage, Stage)

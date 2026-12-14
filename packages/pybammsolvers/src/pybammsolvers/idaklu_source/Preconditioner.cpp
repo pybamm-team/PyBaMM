@@ -29,15 +29,18 @@ SUNErrCode initialize(SUNLinearSolver S) {
 }
 
 int setup(SUNLinearSolver S, SUNMatrix A) {
-  const int flag = content(S)->preconditioner->setup(SUNSparseMatrix_Data(A));
+  const sunindextype n = SUNSparseMatrix_IndexPointers(A)[SUNSparseMatrix_Columns(A)];
+  const int flag = content(S)->preconditioner->setup(SUNSparseMatrix_Data(A), n);
   content(S)->last_flag = flag;
-  return flag == 0 ? SUN_SUCCESS : SUNLS_PACKAGE_FAIL_REC;
+  if (flag == 0) return SUN_SUCCESS;
+  return flag > 0 ? SUNLS_PACKAGE_FAIL_REC : SUN_ERR_EXT_FAIL;
 }
 
 int solve(SUNLinearSolver S, SUNMatrix, N_Vector x, N_Vector b, sunrealtype) {
-  content(S)->preconditioner->solve(N_VGetArrayPointer(b), N_VGetArrayPointer(x));
-  content(S)->last_flag = 0;
-  return SUN_SUCCESS;
+  const int flag =
+      content(S)->preconditioner->solve(N_VGetArrayPointer(b), N_VGetArrayPointer(x));
+  content(S)->last_flag = flag;
+  return flag == 0 ? SUN_SUCCESS : SUN_ERR_EXT_FAIL;
 }
 
 sunindextype last_flag(SUNLinearSolver S) { return content(S)->last_flag; }

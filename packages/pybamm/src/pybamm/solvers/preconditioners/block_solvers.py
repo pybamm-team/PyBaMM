@@ -90,7 +90,7 @@ class BlockSolver:
         1}``. A solver implemented as a plugin returns ``{"solver": "external",
         "capsule": capsule, "options": options}``, where ``capsule`` is a Python
         capsule named ``"pybamm_block_solver"`` holding the C interface in
-        ``pybammsolvers.get_include()/pybamm_block_solver.h``, and ``options`` a
+        ``pybamm.preconditioners.get_include()/pybamm_block_solver.h``, and ``options`` a
         JSON string passed to the plugin's ``create``.
 
         Returns
@@ -137,11 +137,11 @@ class BlockSolver:
 
 
 @dataclass(frozen=True)
-class KLU(BlockSolver):
-    """Sparse direct LU factorisation of the block with KLU (BTF and AMD ordering)."""
+class LU(BlockSolver):
+    """Sparse direct LU factorisation of the block, with partial pivoting."""
 
     def specification(self) -> dict[str, Any]:
-        return {"solver": "klu"}
+        return {"solver": "lu"}
 
 
 @dataclass(frozen=True)

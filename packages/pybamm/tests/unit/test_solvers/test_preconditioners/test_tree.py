@@ -6,10 +6,10 @@ import json
 
 import numpy as np
 import pytest
-from pybammsolvers import idaklu
 from scipy.sparse import csc_matrix
 
 import pybamm
+import pybamm.rust
 
 P = pybamm.preconditioners
 VAR_PTS = {"x_n": 5, "x_s": 4, "x_p": 6, "r_n": 7, "r_p": 8}
@@ -21,14 +21,14 @@ C_E = "Porosity times concentration [mol.m-3]"
 
 @dataclasses.dataclass(frozen=True)
 class ExampleJacobi(P.BlockSolver):
-    """The example plugin in pybammsolvers, as a block solver."""
+    """The example plugin in the Rust core, as a block solver."""
 
     label: str = "example"
 
     def specification(self):
         return {
             "solver": "external",
-            "capsule": idaklu.example_block_solver(),
+            "capsule": pybamm.rust.example_block_solver(),
             "options": json.dumps({"label": self.label}),
         }
 
@@ -43,16 +43,16 @@ def build_dfn(preconditioner=None):
 
 class TestBlockSolvers:
     def test_equality_includes_settings(self):
-        assert P.KLU() == P.KLU(stage=None)
+        assert P.LU() == P.LU(stage=None)
         assert P.Tridiagonal(stage=0) != P.Tridiagonal(stage=1)
         assert P.ILU(fill=1) != P.ILU()
-        assert P.KLU(stage=0).stage_index == 0
-        assert P.KLU(stage=P.Stage(2)).stage_index == 2
+        assert P.LU(stage=0).stage_index == 0
+        assert P.LU(stage=P.Stage(2)).stage_index == 2
 
     @pytest.mark.parametrize(
         "make, match",
         [
-            (lambda: P.KLU(stage=1.5), r"stage must be an integer"),
+            (lambda: P.LU(stage=1.5), r"stage must be an integer"),
             (lambda: P.Jacobi(stage=True), r"stage must be an integer"),
             (lambda: P.ILU(fill=-1), r"must be non-negative"),
             (lambda: P.ILU(fill=0.5), r"fill level must be an integer"),
@@ -67,7 +67,7 @@ class TestBlockSolvers:
     @pytest.mark.parametrize(
         "solver",
         [
-            P.KLU(),
+            P.LU(),
             P.ILU(fill=2, stage=1),
             P.Jacobi(stage=P.Stage(0, composition="multiplicative")),
             P.Tridiagonal(stage=P.Stage(0, schur_complement="diagonal")),
@@ -83,7 +83,7 @@ class TestBlockSolvers:
             P.BlockSolver.from_config({"a": 1})
 
     def test_specification(self):
-        assert P.KLU().specification() == {"solver": "klu"}
+        assert P.LU().specification() == {"solver": "lu"}
         assert P.ILU(fill=2).specification() == {"solver": "ilu", "fill": 2}
         assert P.Jacobi().specification() == {"solver": "jacobi"}
         assert P.Tridiagonal().specification() == {"solver": "tridiagonal"}
@@ -128,7 +128,7 @@ class TestModelPreconditioner:
         tree = model.preconditioner
         assert isinstance(tree, P.Schur)
         assert tree.eliminated.variables == ("b",)
-        assert tree.complement.solver == P.KLU()
+        assert tree.complement.solver == P.LU()
 
         stateless = pybamm.BaseModel()
         stateless.y_slices = {}
@@ -192,11 +192,11 @@ class TestCompileTree:
             assert copy.variables == original.variables
 
     def test_config_with_split_and_empty_blocks(self):
-        leaf = P.Leaf(np.array([0, 1, 2, 7, 8, 11]), P.KLU(), ("a",))
+        leaf = P.Leaf(np.array([0, 1, 2, 7, 8, 11]), P.LU(), ("a",))
         config = P.tree_to_config(leaf)
         assert config["runs"] == [[0, 3], [7, 9], [11, 12]]
         np.testing.assert_array_equal(P.tree_from_config(config).indices, leaf.indices)
-        empty = P.Leaf(np.zeros(0, dtype=np.int64), P.KLU(), ())
+        empty = P.Leaf(np.zeros(0, dtype=np.int64), P.LU(), ())
         assert len(P.tree_from_config(P.tree_to_config(empty)).indices) == 0
         with pytest.raises(pybamm.OptionError, match="Unknown preconditioner"):
             P.tree_from_config({"type": "unknown"})
@@ -205,7 +205,7 @@ class TestCompileTree:
         model, pattern = build_dfn()
         tree = model.preconditioner
         assert isinstance(tree, P.Leaf)
-        assert tree.solver == P.KLU()
+        assert tree.solver == P.LU()
         assert len(tree.indices) == model.len_rhs_and_alg
         assert P.analyse(tree, pattern).exact
 
@@ -220,7 +220,7 @@ class TestCompileTree:
         assert tree.complement.eliminated.variables == (C_P,)
         last = tree.complement.complement
         assert isinstance(last, P.Additive)
-        assert [child.solver for child in last.children] == [P.ILU(), P.KLU()]
+        assert [child.solver for child in last.children] == [P.ILU(), P.LU()]
         assert not P.analyse(tree, pattern).exact
         text = P.describe(tree)
         assert "schur (exact complement)" in text
@@ -233,7 +233,7 @@ class TestCompileTree:
                 C_N: P.Tridiagonal(stage=P.Stage(0, schur_complement="diagonal")),
                 C_P: P.Tridiagonal(stage=0),
                 PHI_E: P.ILU(stage=last),
-                C_E: P.KLU(stage=last),
+                C_E: P.LU(stage=last),
             }
         )
         tree = model.preconditioner
@@ -248,19 +248,17 @@ class TestCompileTree:
         tree = model.preconditioner
         assert [child.variables[0] for child in tree.children[:2]] == [PHI_E, C_E]
         # Variables without an entry come last, in state order
-        assert tree.children[-1].solver == P.KLU()
+        assert tree.children[-1].solver == P.LU()
 
     def test_exact_elimination(self):
-        model, pattern = build_dfn(
-            {C_N: P.Tridiagonal(stage=0), C_P: P.Tridiagonal(stage=0)}
-        )
+        model, pattern = build_dfn({C_N: P.LU(stage=0), C_P: P.LU(stage=0)})
         assert P.analyse(model.preconditioner, pattern).exact
 
     def test_errors(self):
         with pytest.raises(pybamm.ModelError, match=r"once its states"):
             P.compile_tree(pybamm.lithium_ion.SPM(), {})
         with pytest.raises(pybamm.ModelError, match=r"Close matches: \['Electrolyte"):
-            build_dfn({"Electrolyte potentail [V]": P.KLU()})
+            build_dfn({"Electrolyte potentail [V]": P.LU()})
         with pytest.raises(pybamm.ModelError, match=r"conflicting settings"):
             build_dfn(
                 {

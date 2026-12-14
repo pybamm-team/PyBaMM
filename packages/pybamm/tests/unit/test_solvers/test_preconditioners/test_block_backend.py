@@ -1,12 +1,14 @@
 #
 # Tests for the block preconditioner backend
 #
+from pathlib import Path
+
 import numpy as np
 import pytest
-from pybammsolvers import idaklu
 from scipy.sparse import csc_matrix
 
 import pybamm
+import pybamm.rust
 from tests.unit.test_solvers.test_preconditioners.test_tree import (
     C_E,
     C_N,
@@ -36,7 +38,7 @@ def apply(preconditioner, seed=0):
     model, pattern = build_dfn(preconditioner)
     analysis = P.analyse(model.preconditioner, pattern)
     data, matrix = iteration_matrix(pattern, seed)
-    preconditioner = idaklu.BlockPreconditioner(analysis)
+    preconditioner = analysis.preconditioner()
     assert preconditioner.setup(data) == 0
     r = np.random.default_rng(seed + 1).random(matrix.shape[0])
     z = preconditioner.solve(r)
@@ -48,9 +50,8 @@ class TestBlockBackend:
         "preconditioner",
         [
             {},
-            {C_N: P.Tridiagonal(stage=0), C_P: P.Tridiagonal(stage=0)},
-            {C_N: P.Tridiagonal(stage=0), C_P: P.KLU(stage=1)},
-            {C_N: P.KLU(stage=0), C_P: P.Tridiagonal(stage=0)},
+            {C_N: P.LU(stage=0), C_P: P.LU(stage=0)},
+            {C_N: P.LU(stage=0), C_P: P.LU(stage=1)},
         ],
     )
     def test_exact_trees_solve_exactly(self, preconditioner):
@@ -66,7 +67,7 @@ class TestBlockBackend:
             {PHI_E: P.Jacobi()},
             {
                 PHI_E: P.ILU(stage=LAST_GAUSS_SEIDEL),
-                C_E: P.KLU(stage=LAST_GAUSS_SEIDEL),
+                C_E: P.LU(stage=LAST_GAUSS_SEIDEL),
             },
             {C_N: P.Tridiagonal(stage=0), PHI_E: P.Jacobi(stage=0)},
             {C_N: P.Tridiagonal(stage=P.Stage(0, schur_complement="diagonal"))},
@@ -89,29 +90,33 @@ class TestBlockBackend:
         model, pattern = build_dfn({PHI_E: P.Jacobi()})
         data, _ = iteration_matrix(pattern)
         data[:] = 0.0
-        preconditioner = idaklu.BlockPreconditioner(
-            P.analyse(model.preconditioner, pattern)
-        )
+        preconditioner = P.analyse(model.preconditioner, pattern).preconditioner()
         assert preconditioner.setup(data) == 1
 
     def test_analysis_errors(self):
         _, pattern = build_dfn()
         indptr = pattern.indptr.astype(np.int64)
         indices = pattern.indices.astype(np.int64)
-        spec = {"type": "leaf", "solver": "klu", "indices": np.arange(3)}
-        with pytest.raises(ValueError, match=r"cover every state exactly once"):
-            idaklu.BlockAnalysis(spec, indptr, indices)
+        spec = {"type": "leaf", "solver": "lu", "indices": np.arange(3)}
+        with pytest.raises(
+            pybamm.rust.InvalidInputError, match=r"cover each of the \d+ states"
+        ):
+            pybamm.rust.BlockAnalysis(spec, indptr, indices)
         everything = np.arange(pattern.shape[0])
         spec = {"type": "leaf", "solver": "external", "indices": everything}
-        with pytest.raises(TypeError):
-            idaklu.BlockAnalysis(
+        with pytest.raises(pybamm.rust.InvalidInputError, match=r"capsule"):
+            pybamm.rust.BlockAnalysis(
                 {**spec, "capsule": 1, "options": "{}"}, indptr, indices
             )
 
+    def test_plugin_header(self):
+        header = Path(P.get_include()) / "pybamm_block_solver.h"
+        assert "PYBAMM_BLOCK_SOLVER_ABI_VERSION 1" in header.read_text()
+
     def test_read_entries(self):
         model, pattern = build_dfn()
-        # One exact KLU block reads every entry
-        everything = P.Leaf(np.arange(pattern.shape[0]), P.KLU(), ("all",))
+        # One exact LU block reads every entry
+        everything = P.Leaf(np.arange(pattern.shape[0]), P.LU(), ("all",))
         np.testing.assert_array_equal(
             P.analyse(everything, pattern).read_entries, np.arange(pattern.nnz)
         )
@@ -131,8 +136,8 @@ class TestBlockBackend:
         mass_matrix = csc_matrix(np.diag([1.0, 0.0, 0.0]))
         tree = P.Additive(
             (
-                P.Leaf(np.array([0, 1]), P.KLU(), ("a",)),
-                P.Leaf(np.array([2]), P.KLU(), ("b",)),
+                P.Leaf(np.array([0, 1]), P.LU(), ("a",)),
+                P.Leaf(np.array([2]), P.LU(), ("b",)),
             )
         )
         result = P.analyse_jacobian(tree, jacobian, mass_matrix)

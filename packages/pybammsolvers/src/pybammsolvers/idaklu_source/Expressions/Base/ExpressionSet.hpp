@@ -53,6 +53,7 @@ public:
         alg_jac(alg_jac),
         tmp_state_vector(number_of_states),
         tmp_sparse_jacobian_data(jac_times_cjmass_nnz),
+        number_of_inputs(inputs_length),
         setup_opts(options)
       {};
 

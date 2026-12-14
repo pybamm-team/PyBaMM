@@ -5426,8 +5426,8 @@ _CCCV = [
 def _particles_eliminated():
     P = pybamm.preconditioners
     return {
-        "Negative particle concentration [mol.m-3]": P.Tridiagonal(stage=0),
-        "Positive particle concentration [mol.m-3]": P.Tridiagonal(stage=0),
+        "Negative particle concentration [mol.m-3]": P.LU(stage=0),
+        "Positive particle concentration [mol.m-3]": P.LU(stage=0),
     }
 
 
@@ -5566,10 +5566,10 @@ class TestIDAKLUBlockLinearSolver:
             _particles_eliminated(),
             {
                 "Negative particle concentration [mol.m-3]": (
-                    pybamm.preconditioners.Tridiagonal(stage=0)
+                    pybamm.preconditioners.LU(stage=0)
                 ),
                 "Positive particle concentration [mol.m-3]": (
-                    pybamm.preconditioners.Tridiagonal(stage=1)
+                    pybamm.preconditioners.LU(stage=1)
                 ),
             },
         ],
@@ -5615,6 +5615,31 @@ class TestIDAKLUBlockLinearSolver:
     def test_needs_sparse_jacobian(self):
         with pytest.raises(pybamm.SolverError, match=r"needs jacobian='sparse'"):
             pybamm.IDAKLUSolver(options={"linear_solver": "block", "jacobian": "dense"})
+
+
+@pytest.mark.usefixtures("model_format")
+class TestIDAKLUBlockModelFormats:
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"linear_solver": "block"},
+            {"linear_solver": "SUNLinSol_SPGMR", "preconditioner": "block"},
+        ],
+    )
+    def test_dfn_matches_klu(self, options):
+        times = np.linspace(0, 3600, 50)
+        reference = pybamm.Simulation(pybamm.lithium_ion.DFN()).solve([0, 3600])
+        solution = pybamm.Simulation(
+            pybamm.lithium_ion.DFN(),
+            solver=pybamm.IDAKLUSolver(options=options),
+            preconditioner=_particles_eliminated(),
+        ).solve([0, 3600])
+        np.testing.assert_allclose(
+            solution["Voltage [V]"](times),
+            reference["Voltage [V]"](times),
+            rtol=0,
+            atol=1e-3,
+        )
 
 
 class TestIDAKLUBlockInitialConditions:

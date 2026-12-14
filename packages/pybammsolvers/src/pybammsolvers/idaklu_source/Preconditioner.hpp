@@ -22,15 +22,17 @@ public:
   virtual ~Preconditioner() = default;
 
   /**
-   * @brief Factor the preconditioner from the iteration matrix's CSC data
-   * @return 0 on success, 1 on a recoverable failure (e.g. a singular block)
+   * @brief Factor the preconditioner from the n values of the iteration matrix's CSC data
+   * @return 0 on success, 1 on a recoverable failure (e.g. a singular block),
+   *     negative on an unrecoverable one
    */
-  virtual int setup(const double *matrix_data) = 0;
+  virtual int setup(const double *matrix_data, int64_t n) = 0;
 
   /**
    * @brief Apply the preconditioner: z = P^-1 r (z and r may not alias)
+   * @return 0 on success, nonzero on an unrecoverable failure
    */
-  virtual void solve(const double *r, double *z) = 0;
+  virtual int solve(const double *r, double *z) = 0;
 };
 
 /**

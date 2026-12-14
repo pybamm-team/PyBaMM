@@ -17,6 +17,7 @@ mod expr;
 mod function_metadata;
 mod jacobian;
 mod model;
+mod preconditioner;
 #[cfg(feature = "diffsol")]
 mod rayon_pool;
 mod release;
@@ -41,6 +42,8 @@ mod _core {
     use crate::jacobian::CompiledJacobian;
     #[pymodule_export]
     use crate::model::CompiledModel;
+    #[pymodule_export]
+    use crate::preconditioner::{PyBlockAnalysis, PyBlockPreconditioner, example_block_solver};
     #[cfg(feature = "diffsol")]
     #[pymodule_export]
     use crate::rayon_pool::pool_ids;

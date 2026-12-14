@@ -417,6 +417,45 @@ class IDAKLUSolver(pybamm.BaseSolver):
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
 
+    def _block_options(self, model, options: dict, pattern: csc_matrix) -> dict:
+        """The solver options, with the model's block preconditioner analysed on
+        the iteration matrix when the linear solver applies it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        options : dict
+            The solver options.
+        pattern : :class:`scipy.sparse.csc_matrix`
+            Pattern of the iteration matrix, in the solver's CSC order.
+
+        Returns
+        -------
+        dict
+        """
+        analysed, self._jacobian_analysis = self._jacobian_analysis, None
+        if not (self._block_linear_solver or self._block_preconditioned):
+            return options
+        if analysed is not None and (analysed.pattern != pattern).nnz == 0:
+            analysis = analysed.analysis
+        else:
+            analysis = pybamm.preconditioners.analyse(
+                _compiled_preconditioner(model), pattern
+            )
+        if self._block_linear_solver and not analysis.exact:
+            raise pybamm.SolverError(
+                "The 'block' linear solver applies the model's preconditioner "
+                "directly, so it must be exact: every block solved directly and "
+                "no couplings between blocks dropped. Use an iterative linear "
+                "solver with preconditioner='block' for an approximate one."
+            )
+        options = {**options, "_preconditioner": analysis.capsule()}
+        if self._block_preconditioned:
+            # Krylov products come from the jacobian action, not a matrix
+            options["jacobian"] = "matrix-free"
+        return options
+
     def _rust_options(self) -> dict:
         """The solver options for the Rust backend.
 
@@ -554,7 +593,12 @@ class IDAKLUSolver(pybamm.BaseSolver):
         compiled : :class:`pybamm.rust.CompiledModel`
             The model's ``CompiledModel``.
         """
-        options = self._rust_options()
+        indptr, indices = compiled.csc_sparsity_pattern()
+        n_states = compiled.n_states
+        pattern = csc_matrix(
+            (np.ones(len(indices)), indices, indptr), shape=(n_states, n_states)
+        )
+        options = self._block_options(model, self._rust_options(), pattern)
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
 
@@ -869,36 +913,15 @@ class IDAKLUSolver(pybamm.BaseSolver):
         if "precompute" in fns:
             precompute["precompute"] = casadi_to_idaklu_function(fns["precompute"])
 
-        cpp_options = self._options
-        # Only analysed when the linear solver applies it
-        if self._block_linear_solver or self._block_preconditioned:
-            pattern = csc_matrix(
-                (
-                    np.ones(jac_times_cjmass_nnz),
-                    jac_times_cjmass_rowvals,
-                    jac_times_cjmass_colptrs,
-                ),
-                shape=(len(y0), len(y0)),
-            )
-            analysed = self._jacobian_analysis
-            if analysed is not None and (analysed.pattern != pattern).nnz == 0:
-                analysis = analysed.analysis
-            else:
-                analysis = pybamm.preconditioners.analyse(
-                    _compiled_preconditioner(model), pattern
-                )
-            self._jacobian_analysis = None
-            if self._block_linear_solver and not analysis.exact:
-                raise pybamm.SolverError(
-                    "The 'block' linear solver applies the model's preconditioner "
-                    "directly, so it must be exact: every block solved directly and "
-                    "no couplings between blocks dropped. Use an iterative linear "
-                    "solver with preconditioner='block' for an approximate one."
-                )
-            cpp_options = {**self._options, "_preconditioner": analysis}
-            if self._block_preconditioned:
-                # Krylov products come from the jacobian action, not a matrix
-                cpp_options["jacobian"] = "matrix-free"
+        pattern = csc_matrix(
+            (
+                np.ones(jac_times_cjmass_nnz),
+                jac_times_cjmass_rowvals,
+                jac_times_cjmass_colptrs,
+            ),
+            shape=(len(y0), len(y0)),
+        )
+        cpp_options = self._block_options(model, self._options, pattern)
 
         self._setup["solver"] = idaklu.create_casadi_solver_group(
             number_of_states=self._setup["number_of_states"],

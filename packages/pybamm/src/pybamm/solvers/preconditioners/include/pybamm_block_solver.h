@@ -1,11 +1,11 @@
 /*
- * Interface for block solvers that plug into the block preconditioner of
- * pybammsolvers' IDAKLU solver.
+ * Interface for block solvers that plug into PyBaMM's block preconditioner.
  *
  * A plugin exposes a static pybamm_block_solver through a Python capsule named
- * PYBAMM_BLOCK_SOLVER_CAPSULE. For each block, IDAKLU calls create once with
- * the block's CSC pattern, setup whenever the iteration matrix changes, and
- * solve on every preconditioner application, from one thread per context.
+ * PYBAMM_BLOCK_SOLVER_CAPSULE; it may be written in any language with a C ABI.
+ * For each block, the preconditioner calls create once with the block's CSC
+ * pattern, setup whenever the iteration matrix changes, and solve on every
+ * application, from one thread per context.
  */
 #ifndef PYBAMM_BLOCK_SOLVER_H
 #define PYBAMM_BLOCK_SOLVER_H

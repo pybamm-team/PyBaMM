@@ -969,7 +969,7 @@ class BaseModel:
         Returns a dictionary of the default block solvers of the preconditioner
         (:class:`pybamm.preconditioners.BlockSolver`), keyed by state variable
         name, which is empty by default. A state variable without an entry is
-        solved by :class:`pybamm.preconditioners.KLU` in the last stage.
+        solved by :class:`pybamm.preconditioners.LU` in the last stage.
         """
         return self._default_preconditioner
 

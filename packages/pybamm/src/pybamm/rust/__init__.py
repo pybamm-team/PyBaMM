@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pybamm.rust._core import (
+    BlockAnalysis,
+    BlockPreconditioner,
     CompiledFunction,
     CompiledJacobian,
     CompiledModel,
@@ -16,9 +18,12 @@ from pybamm.rust._core import (
     SolverStatistics,
     UnsupportedExpressionError,
     default_solver_options,
+    example_block_solver,
 )
 
 __all__ = [
+    "BlockAnalysis",
+    "BlockPreconditioner",
     "CompiledFunction",
     "CompiledJacobian",
     "CompiledModel",
@@ -32,4 +37,5 @@ __all__ = [
     "SolverStatistics",
     "UnsupportedExpressionError",
     "default_solver_options",
+    "example_block_solver",
 ]

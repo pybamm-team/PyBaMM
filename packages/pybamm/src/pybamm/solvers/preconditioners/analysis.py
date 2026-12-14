@@ -1,20 +1,32 @@
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import numpy.typing as npt
-from pybammsolvers import idaklu
 from scipy.sparse import csc_matrix
 
 from pybamm.solvers.preconditioners.tree import Node, specification
 
 
-def analyse(tree: Node, jacobian_pattern: csc_matrix) -> Any:
+def get_include() -> str:
     """
-    Analyse a preconditioner tree for the block preconditioner backend.
+    Directory of ``pybamm_block_solver.h``, the C interface of external block
+    solver plugins.
 
-    The backend computes every block's pattern, the Schur complements' structure
+    Returns
+    -------
+    str
+    """
+    return str(Path(__file__).parent / "include")
+
+
+def analyse(tree: Node, jacobian_pattern: csc_matrix):
+    """
+    Analyse a preconditioner tree for the block preconditioner.
+
+    The analysis computes every block's pattern, the Schur complements' structure
     and the incomplete factorisations' fill from the tree and the pattern.
 
     Parameters
@@ -27,13 +39,17 @@ def analyse(tree: Node, jacobian_pattern: csc_matrix) -> Any:
 
     Returns
     -------
-    :class:`pybammsolvers.idaklu.BlockAnalysis`
+    :class:`pybamm.rust.BlockAnalysis`
         The analysis. Its ``exact`` attribute says whether applying the tree
-        solves the linear system exactly, and ``read_entries`` gives the positions
-        of the pattern's CSC data that the tree reads.
+        solves the linear system exactly, ``read_entries`` gives the positions of
+        the pattern's CSC data that the tree reads, and ``preconditioner()``
+        makes a preconditioner applying it.
     """
+    from pybamm.rust import BlockAnalysis
+
     pattern = csc_matrix(jacobian_pattern)
-    return idaklu.BlockAnalysis(
+    pattern.sort_indices()
+    return BlockAnalysis(
         specification(tree),
         pattern.indptr.astype(np.int64),
         pattern.indices.astype(np.int64),
@@ -44,7 +60,7 @@ class JacobianAnalysis(NamedTuple):
     """A tree analysed on an iteration matrix, from :func:`analyse_jacobian`."""
 
     #: The analysis, from :func:`analyse`
-    analysis: Any
+    analysis: object
     #: Pattern of the iteration matrix ``J - cj * M``
     pattern: csc_matrix
     #: Sorted positions, in the CSC data of ``J``, of the entries the tree reads
