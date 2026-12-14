@@ -1550,8 +1550,11 @@ class TestSolution:
         model.initial_conditions = {c: 1}
         model.variables["dts"] = dts * dts
         solver = pybamm.IDAKLUSolver()
-        solution = solver.solve(model, t_eval=[0, 0.1])
-        assert isinstance(solution["dts"], pybamm.ProcessedVariable)
+        with pytest.raises(
+            ValueError,
+            match=r"More than one time integral node found",
+        ):
+            solver.solve(model, t_eval=[0, 0.1])["dts"]
 
         data2 = pybamm.DiscreteTimeData(data_times, np.array([3.0, 4.0]), "test_data2")
         dts2 = pybamm.DiscreteTimeSum(data2)
@@ -1566,6 +1569,28 @@ class TestSolution:
             match=r"More than one time integral node found",
         ):
             solver.solve(model, t_eval=[0, 0.1])["dts"]
+
+    def test_from_pybamm_var_no_integral_shared_subtree(self, monkeypatch):
+        original_pre_order = pybamm.Symbol.pre_order
+        yielded_nodes = []
+
+        def recording_pre_order(self, unique=False):
+            for node in original_pre_order(self, unique=unique):
+                yielded_nodes.append(node)
+                yield node
+
+        c = pybamm.Variable("c")
+        shared = c * c
+        var = shared + shared
+
+        monkeypatch.setattr(pybamm.Symbol, "pre_order", recording_pre_order)
+
+        assert (
+            pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(var, nstates=1)
+            is None
+        )
+        assert len(yielded_nodes) == 3
+        assert len({id(node) for node in yielded_nodes}) == len(yielded_nodes)
 
     _solver_classes = [
         (pybamm.CasadiSolver, False, False),

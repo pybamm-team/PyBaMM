@@ -158,9 +158,13 @@ class ProcessedVariableTimeIntegral:
         var: pybamm.Symbol,
         nstates: int,
     ) -> ProcessedVariableTimeIntegral | None:
+        integral_types = (pybamm.ExplicitTimeIntegral, pybamm.DiscreteTimeSum)
+        if not var.has_symbol_of_classes(integral_types):
+            return None
+
         sum_node = None
-        for node in var.pre_order(unique=True):
-            if isinstance(node, pybamm.ExplicitTimeIntegral | pybamm.DiscreteTimeSum):
+        for node in var.pre_order():
+            if isinstance(node, integral_types):
                 if sum_node is None:
                     sum_node = node
                 else:
@@ -168,8 +172,6 @@ class ProcessedVariableTimeIntegral:
                         "More than one time integral node found in the variable"
                         f" {var.name}. Only one time integral node is allowed."
                     )
-        if sum_node is None:
-            return None
         if sum_node == var:
             post_sum_node = None
         else:
