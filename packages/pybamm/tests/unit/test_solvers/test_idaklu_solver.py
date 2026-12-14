@@ -1,4 +1,3 @@
-import dataclasses
 import functools
 import io
 import itertools
@@ -5415,6 +5414,8 @@ class TestIDAKLUSensitivityInitialConditions:
         # The singular factorisation leaves the next solve's sub-block working
         assert len(failures) == 1
         assert solve()[1] == failures
+
+
 _CCCV = [
     "Discharge at 1C until 3.0 V",
     "Rest for 10 minutes",

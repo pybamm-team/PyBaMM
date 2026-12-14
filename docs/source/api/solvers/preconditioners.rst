@@ -20,9 +20,8 @@ and how its Schur complement is formed.
 :class:`pybamm.IDAKLUSolver` applies the preconditioner with
 ``options={"preconditioner": "block"}`` and an iterative linear solver, or as a
 direct linear solver with ``options={"linear_solver": "block"}`` when it is
-exact. :class:`pybamm.DiffsolSolver` takes the same two forms, with
-``options={"linear_solver": "GMRES"}`` or ``options={"linear_solver": "block"}``.
-Both apply one implementation, in PyBaMM's Rust core, to CasADi and Rust models
+exact. The preconditioner is implemented in PyBaMM's Rust core
+(:class:`pybamm.rust.BlockAnalysis`) and applies to CasADi and Rust models
 alike.
 
 .. code-block:: python
