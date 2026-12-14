@@ -891,6 +891,16 @@ class TestBinaryOperators:
         var = pybamm.Variable("var")
         assert (-2 * var) ** 2 == 4 * var**2
         assert (var / -2) ** 3 == -0.125 * var**3
+        # positive constant with fractional power still distributes
+        assert (2 * var) ** 0.5 == np.sqrt(2) * var**0.5
+
+    def test_power_of_product_with_negative_parameter(self):
+        v = pybamm.StateVector(slice(0, 1))
+        a = pybamm.Parameter("a")
+        expr = pybamm.ParameterValues({"a": -2}).process_symbol((a * v) ** 0.5)
+        np.testing.assert_allclose(expr.evaluate(y=np.array([[-3.0]])), np.sqrt(6))
+        jac = ((-2 * v) ** 0.5).jac(v).evaluate(y=np.array([[-3.0]]))
+        np.testing.assert_allclose(jac, -1 / np.sqrt(6))
 
     def test_inner_simplifications(self):
         a1 = pybamm.Scalar(0)

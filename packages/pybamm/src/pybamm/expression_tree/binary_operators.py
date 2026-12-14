@@ -1499,24 +1499,25 @@ def _power_distributes(
     Returns
     -------
     bool
-        True if the exponent is a constant integer or every constant factor is
-        strictly positive.
+        True if the exponent is constant and is an integer or every constant
+        factor is strictly positive.
     """
     # A negative factor to a fractional power is NaN, although the product may not be
-    if exponent.is_constant():
-        value = exponent.evaluate_ignoring_errors(t=None)
-        if value is not None:
-            value = value.toarray() if issparse(value) else np.asarray(value)
-            if np.all(np.isfinite(value)) and np.all(value == np.round(value)):
-                return True
+    if not exponent.is_constant():
+        return False
+    value = exponent.evaluate_ignoring_errors(t=None)
+    if value is not None:
+        value = value.toarray() if issparse(value) else np.asarray(value)
+        if np.all(np.isfinite(value)) and np.all(value == np.round(value)):
+            return True
     for factor in product.children:
         if not factor.is_constant():
             continue
         value = factor.evaluate_ignoring_errors(t=None)
-        if value is None:
+        # a sparse factor has implicit zeros, which are not strictly positive
+        if value is None or issparse(value):
             return False
-        value = value.toarray() if issparse(value) else np.asarray(value)
-        if not np.all(value > 0):
+        if not np.all(np.asarray(value) > 0):
             return False
     return True
 
