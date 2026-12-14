@@ -442,6 +442,26 @@ class FiniteVolume(pybamm.SpatialMethod):
         )
         return self._apply_matrix(integration_vector, discretised_child)
 
+    def _edge_definite_integral_weights(self, domain, submesh, symbolic):
+        # Dual-cell face weights match the divergence operator's discrete
+        # integration by parts on uniform and non-uniform meshes.
+        dual_matrix = csr_matrix(
+            diags([0.5, 0.5], [0, -1], shape=(submesh.npts + 1, submesh.npts))
+        )
+        if symbolic:
+            dual_widths = pybamm.Matrix(dual_matrix) @ self._get_d_edges_symbolic_mesh(
+                domain
+            )
+            r_edges = self._get_edges_symbolic_mesh(domain)
+        else:
+            dual_widths = pybamm.Vector(dual_matrix @ submesh.d_edges)
+            r_edges = pybamm.Vector(submesh.edges)
+        if submesh.coord_sys == "spherical polar":
+            return 4 * np.pi * (r_edges**2) * dual_widths
+        if submesh.coord_sys == "cylindrical polar":
+            return 2 * np.pi * r_edges * dual_widths
+        return dual_widths
+
     def definite_integral_matrix(
         self, child, vector_type="row", integration_dimension="primary"
     ):
@@ -481,8 +501,11 @@ class FiniteVolume(pybamm.SpatialMethod):
         submesh = self.mesh[domain]
         symbolic = hasattr(submesh, "length")
 
+        if integration_dimension == "primary" and child.evaluates_on_edges("primary"):
+            d_edges = self._edge_definite_integral_weights(domain, submesh, symbolic)
+            n = submesh.npts + 1
         # check coordinate system
-        if submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
+        elif submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
             if symbolic:
                 r_edges_left, r_edges_right = self._get_edges_left_right_symbolic_mesh(
                     domain
@@ -494,11 +517,13 @@ class FiniteVolume(pybamm.SpatialMethod):
                 d_edges = 4 * np.pi * (r_edges_right**3 - r_edges_left**3) / 3
             elif submesh.coord_sys == "cylindrical polar":
                 d_edges = 2 * np.pi * (r_edges_right**2 - r_edges_left**2) / 2
+            n = submesh.npts
         elif symbolic:
             d_edges = self._get_d_edges_symbolic_mesh(domain)
+            n = submesh.npts
         else:
             d_edges = pybamm.Vector(submesh.d_edges)
-        n = submesh.npts
+            n = submesh.npts
         possible_dimensions = ["primary", "secondary", "tertiary", "quaternary"]
         if integration_dimension == "primary":
             # repeat matrix for each node in secondary dimensions
