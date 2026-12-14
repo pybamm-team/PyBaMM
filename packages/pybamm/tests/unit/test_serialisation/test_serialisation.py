@@ -304,6 +304,50 @@ class TestSerialise:
 
         assert existing.read_text() == "previous contents"
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_loaded_model_solves_with_its_saved_inputs(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("rate") * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model.variables = {"scaled": y * pybamm.InputParameter("scale")}
+        pybamm.Discretisation().process_model(model)
+
+        loaded = Serialise().load_model(Serialise().serialise_model(model))
+        inputs = {"initial": 2.0, "rate": 1.0}
+        with pytest.raises(pybamm.SolverError, match="scale"):
+            pybamm.IDAKLUSolver().solve(loaded, [0, 1], inputs=inputs)
+        solution = pybamm.IDAKLUSolver().solve(
+            loaded, [0, 1], inputs=inputs | {"scale": 3.0}
+        )
+        np.testing.assert_allclose(
+            solution["scaled"](1), 6 * np.exp(-1), rtol=5e-4, atol=1e-6
+        )
+
+    def test_loaded_model_preserves_required_and_optional_inputs(self):
+        model = pybamm.BaseModel()
+        z = pybamm.Variable("z")
+        model.algebraic = {z: z - pybamm.InputParameter("target")}
+        model.initial_conditions = {z: 1}
+        model.events = [pybamm.Event("cutoff", z - pybamm.InputParameter("limit"))]
+        model.variables = {"scaled": z * pybamm.InputParameter("scale")}
+        model.fixed_input_parameters = {
+            pybamm.InputParameter("target"),
+            pybamm.InputParameter("optional"),
+        }
+        pybamm.Discretisation().process_model(model)
+
+        saved = Serialise().serialise_model(model)
+        loaded = Serialise().load_model(saved)
+        required = {"target", "limit", "scale"}
+        for m in (model, loaded):
+            assert {p.name for p in m.required_input_parameters} == required
+            assert {p.name for p in m.input_parameters} == required | {"optional"}
+        del saved["optional_input_parameters"]
+        legacy = Serialise().load_model(saved)
+        assert {p.name for p in legacy.required_input_parameters} == required
+
     @pytest.mark.parametrize("convert_to_format", ["python", "jax", "rust"])
     def test_discretised_model_round_trips_convert_to_format(self, convert_to_format):
         model = pybamm.BaseModel()
