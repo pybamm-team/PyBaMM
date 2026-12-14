@@ -169,7 +169,7 @@ def _sparse_column_numerator_to_rust(
     if operator.right.size > 1:
         gather = csr_matrix((ones, (positions, stored)), shape=(stored.size, rows))
         right = graph.matmul(pybamm.Array._rust_sparse_matrix(graph, gather), right)
-    left = graph.array(entries.data.astype(float))
+    left = graph.array(entries.data)
     scatter = csr_matrix((ones, (stored, positions)), shape=(rows, stored.size))
     return graph.matmul(
         pybamm.Array._rust_sparse_matrix(graph, scatter),

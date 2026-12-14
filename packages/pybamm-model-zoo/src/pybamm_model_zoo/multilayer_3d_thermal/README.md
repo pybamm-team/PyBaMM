@@ -12,13 +12,13 @@ each zone is PyBaMM's own model for its unit cells in parallel:
 options the stack is given. Particle phases, open-circuit potential models
 (hysteresis included), intercalation kinetics, and every other electrochemical
 option therefore behave exactly as they do in that model. Every zone also
-carries its own temperature field `T_i(x, y, z)` on a 3D finite-element mesh,
-which replaces the zone model's lumped temperature: the field's source is the
-zone's total heating, and its volume average is the temperature the zone's
-kinetics and transport see. Adjacent zones exchange heat by conduction through
-the stack plus a contact resistance, and every exposed face is cooled
-convectively. The zones connect in parallel, each with its current solved for,
-or in series.
+carries its own temperature field `T_i(x, y, z)`, discretised by
+`pybamm.FiniteVolumeUnstructured` on a hexahedral mesh, which replaces the zone
+model's lumped temperature: the field's source is the zone's total heating, and
+its volume average is the temperature the zone's kinetics and transport see.
+Adjacent zones exchange heat by conduction through the stack plus a contact
+resistance, and every exposed face is cooled convectively. The zones connect in
+parallel, each with its current solved for, or in series.
 
 Prefer it to `pybamm.lithium_ion.Basic3DThermalSPM` when the question is about
 the stack's thickness: a cooling plate on one face, a degraded layer, anything
@@ -30,8 +30,7 @@ far cheaper.
 
 ## Usage
 
-Each zone's 3D mesh needs PyBaMM's finite-element extra, which the model's extra
-installs:
+Install the zoo with the model's extra:
 
 ```bash
 pip install "pybamm-model-zoo[zoo-multilayer-3d-thermal]"
@@ -81,8 +80,14 @@ electrochemistries.
 * `connection` — `"parallel"` or `"series"`. The unit cells within a zone are
   always in parallel. In series, the stack stops when any one zone reaches the
   parameter set's voltage cut-offs.
-* `mesh_h` — target element size of each zone's mesh, as for
-  `pybamm.ScikitFemGenerator3D`.
+* `mesh_h` — target in-plane cell size of each zone's mesh, in metres: each of
+  the zone's width and height gets `ceil(length / mesh_h)` cells. A zone is far
+  thinner than `mesh_h`, so it always gets `MESH_CELLS_THROUGH_ZONE` (4) cells
+  through its thickness: a boundary value is its cell's, and fewer cells
+  understate the drop across the zone's own half-thickness. In-plane, each edge
+  face (Front, Back, Bottom, Top) carries half its cells' width of conduction in
+  series with its cooling instead; with only Front cooled at 200 W/m²K, the
+  default mesh is within 2.1% of a converged stack temperature rise.
 * `options` — model options, given to every zone. `"thermal"` must be
   `"lumped"`, `"dimensionality"` 0, and `"cell geometry"` `"pouch"`: the stack's
   fields are the thermal model, and each zone keeps a lumped temperature for
@@ -227,7 +232,7 @@ unless stated:
 
 * Held isothermal by cooling every face at `1e4 W.m-2.K-1`, a symmetric two-zone
   stack matches `pybamm.lithium_ion.SPM`, `SPMe`, and `DFN` to within 1 mV over a
-  30 minute discharge (measured 0.013, 0.008, and 0.005 mV).
+  30 minute discharge (measured 0.019, 0.007, and 0.007 mV).
 * With a two-phase negative electrode and one-state hysteresis on its secondary
   phase (`Chen2020_composite`), with Butler-Volmer or Marcus-Hush-Chidsey kinetics
   on the negative electrode, the SPM, SPMe and DFN stacks match PyBaMM's own
@@ -246,7 +251,7 @@ unless stated:
 * In series, cooled through one face, the cold zone reaching the lower or upper
   cut-off stops the stack, with the warm zone still inside its limits.
 * Insulated on every face, the stack heats as PyBaMM's lumped model of one unit
-  cell to `rtol=1e-3` (measured 1e-5 and better): the same heat, over the same
+  cell to `rtol=1e-3` (measured 3e-5 and better): the same heat, over the same
   volume, current collectors included, and the same heat capacity. A
   double-sided stack matches a lumped cell given half of each foil; a
   single-sided one, a lumped cell with whole foils.
@@ -254,7 +259,7 @@ unless stated:
   double-sided, or whole foils when single-sided, in the stack's geometry and in
   its series conduction.
 * Insulated on every face, the stack stores the heat it generates to within 0.1%
-  (measured 0.002%). This pins the interface coupling: heat leaves one zone
+  (measured 0.003%). This pins the interface coupling: heat leaves one zone
   exactly as it enters the next.
 * The stack's heat terms in watts are its zones' times the unit cells in each.
 * The SPMe and DFN electrolytes conserve lithium to `rtol=1e-9`.

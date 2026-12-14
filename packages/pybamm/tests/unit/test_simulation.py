@@ -904,6 +904,23 @@ class TestSimulation:
                 i += 1
                 assert i < len(sim.solution.t)
 
+    def test_esoh_model_ignores_drive_cycle_whatever_its_name(self):
+        options = {"working electrode": "positive"}
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = model.default_parameter_values
+        parameter_values["Current function [A]"] = pybamm.Interpolant(
+            np.array([0.0, 10.0, 20.0]), np.array([0.0, 1.0, 0.0]), pybamm.t
+        )
+        inputs = {"Q_w": parameter_values.evaluate(model.param.p.prim.Q_init)}
+        x_100 = []
+        for name in ["ElectrodeSOH model", "Half-cell balance"]:
+            esoh_model = pybamm.lithium_ion.ElectrodeSOHHalfCell(name, options=options)
+            sim = pybamm.Simulation(esoh_model, parameter_values=parameter_values)
+            assert sim.operating_mode == sim.MODE_DRIVE_CYCLE
+            # A drive-cycle t_eval check would raise a SolverWarning here
+            x_100.append(sim.solve([0], inputs=inputs)["x_100"].data[0])
+        np.testing.assert_allclose(x_100[0], x_100[1])
+
     def test_drive_cycle_t_eval_warnings_for_missing_points_and_resolution(self):
         model = pybamm.lithium_ion.SPM()
         param = model.default_parameter_values
@@ -1485,6 +1502,54 @@ class TestSimulation:
         assert fp1 is fp2
 
         sim._model.param = original_param
+
+    @pytest.mark.parametrize("cache_esoh", [True, False])
+    @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
+    @pytest.mark.parametrize("initial_soc", [0.4, "3.6 V"])
+    def test_initial_soc_equivalent_circuit(self, initial_soc, experiment, cache_esoh):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        expected = pybamm.equivalent_circuit.set_initial_state(
+            initial_soc, parameter_values, inplace=False
+        )["Initial SoC"]
+        # parameter values built from a dict are not tagged as an ECM set, so the
+        # model decides how the initial state is set
+        for values in [
+            parameter_values,
+            pybamm.ParameterValues(dict(parameter_values)),
+        ]:
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=values,
+                experiment=experiment,
+                cache_esoh=cache_esoh,
+            )
+            t_eval = None if experiment else [0, 60]
+            solution = sim.solve(t_eval, initial_soc=initial_soc)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
+
+    def test_initial_soc_equivalent_circuit_resolve(self):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        ocv = parameter_values["Open-circuit voltage [V]"]
+        parameter_values["Open-circuit voltage [V]"] = lambda soc: (
+            ocv(soc) + pybamm.InputParameter("OCV shift [V]")
+        )
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        # the initial state follows changes to initial_soc and to the inputs of the
+        # open-circuit voltage
+        for initial_soc, shift in [
+            (0.4, 0),
+            ("3.6 V", 0),
+            ("3.6 V", 0.05),
+            (0.4, 0.05),
+        ]:
+            inputs = {"OCV shift [V]": shift}
+            expected = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc, parameter_values, inplace=False, inputs=inputs
+            )["Initial SoC"]
+            solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
 
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
