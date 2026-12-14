@@ -172,7 +172,7 @@ class TestElectrodeSOH:
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol2 = esoh_solver.solve(inputs)
         with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
-            esoh_solver._check_esoh_feasible(sol2, direction=None)
+            esoh_solver._check_esoh_feasible(sol2)
 
         # extreme lower voltage limit
         parameter_values.update(
@@ -189,7 +189,7 @@ class TestElectrodeSOH:
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol3 = esoh_solver.solve(inputs)
         with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
-            esoh_solver._check_esoh_feasible(sol3, direction=None)
+            esoh_solver._check_esoh_feasible(sol3)
 
     def test_error(self):
         param = pybamm.LithiumIonParameters()
@@ -364,6 +364,62 @@ class TestElectrodeSOHHysteresis:
         # the equilibrium branch is 100 mV away, so it cannot also satisfy the limits
         assert ocv(x_100, y_100, None, None) == pytest.approx(V_max - 0.1, abs=1e-6)
         assert ocv(x_0, y_0, None, None) == pytest.approx(V_min + 0.1, abs=1e-6)
+
+    def test_solver_error_reraised_after_feasibility_check(self, monkeypatch):
+        parameter_values = self._hysteresis_parameter_values()
+        # reachable on the hysteresis branches but not on the equilibrium OCPs
+        parameter_values.update(
+            {
+                "Open-circuit voltage at 0% SOC [V]": 0.16,
+                "Open-circuit voltage at 100% SOC [V]": 5.41,
+            }
+        )
+        param = pybamm.LithiumIonParameters(self.options)
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param, options=self.options
+        )
+
+        def fail(*args):
+            raise pybamm.SolverError("forced failure")
+
+        monkeypatch.setattr(esoh_solver, "_solve_full", fail)
+        monkeypatch.setattr(esoh_solver, "_solve_split", fail)
+        inputs = {
+            "Q_n": parameter_values.evaluate(param.n.Q_init),
+            "Q_p": parameter_values.evaluate(param.p.Q_init),
+            "Q_Li": parameter_values.evaluate(param.Q_Li_particles_init),
+        }
+        # the check passes only if it uses the branch each limit is solved on
+        with pytest.raises(pybamm.SolverError, match=r"forced failure"):
+            esoh_solver.solve(inputs)
+
+    def test_stoichiometry_limits_from_hysteresis_branches(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        sto_ranges = {
+            "Negative electrode lithiation OCP [V]": (0.02, 0.90),
+            "Negative electrode delithiation OCP [V]": (0.05, 0.95),
+            "Positive electrode lithiation OCP [V]": (0.10, 0.98),
+            "Positive electrode delithiation OCP [V]": (0.20, 0.92),
+            # the equilibrium OCP is not used by the eSOH model with hysteresis
+            "Negative electrode OCP [V]": (0.0, 1.0),
+            "Positive electrode OCP [V]": (0.0, 1.0),
+        }
+        parameter_values.update(
+            {
+                name: (name, ([np.linspace(*sto_range, 10)], np.linspace(4, 3, 10)))
+                for name, sto_range in sto_ranges.items()
+            }
+        )
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, options=self.options
+        )
+        # each limit lies on the branch its SOC end is solved on
+        np.testing.assert_allclose(
+            esoh_solver.lims_ocp,
+            (0.05 + 1e-6, 0.90 - 1e-6, 0.20 + 1e-6, 0.98 - 1e-6),
+            rtol=0,
+            atol=1e-12,
+        )
 
 
 class TestElectrodeSOHComposite:
@@ -787,7 +843,7 @@ class TestElectrodeSOHMSMR:
                 assert sol[key] == pytest.approx(sol_split[key].data[0], abs=1e-05)
 
         # Check feasibility checks can be performed successfully
-        esoh_solver._check_esoh_feasible(inputs, direction=direction)
+        esoh_solver._check_esoh_feasible(inputs)
 
     def test_known_solution_cell_capacity(self, options):
         param = pybamm.LithiumIonParameters(options)
