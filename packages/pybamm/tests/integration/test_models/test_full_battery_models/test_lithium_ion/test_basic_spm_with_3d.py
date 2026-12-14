@@ -92,9 +92,9 @@ class TestBasicSPMWith3DThermal:
             "x_p": 20,
             "r_n": 30,
             "r_p": 30,
-            "x": None,
-            "y": None,
-            "z": None,
+            "x": 3,
+            "y": 10,
+            "z": 10,
         }
 
         all_solutions = {}
@@ -240,26 +240,24 @@ class TestBasicSPMWith3DThermal:
         )
         experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
 
-        submesh_types = dict(finite_volume.default_submesh_types)
-        submesh_types["cell"] = pybamm.UnstructuredMeshGenerator()
-        spatial_methods = dict(finite_volume.default_spatial_methods)
-        spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
-        var_pts = dict(finite_volume.default_var_pts)
-        var_pts.update({"x": 4, "y": 6, "z": 6})
-
+        # The default is finite volumes; opt back in to scikit-fem explicitly
+        var_pts = finite_volume.default_var_pts | {"x": 4, "y": 6, "z": 6}
         finite_volume_sim = pybamm.Simulation(
             finite_volume,
             parameter_values=parameter_values,
             experiment=experiment,
-            submesh_types=submesh_types,
-            spatial_methods=spatial_methods,
             var_pts=var_pts,
         )
         finite_volume_sim.solve()
+        assert isinstance(finite_volume_sim.mesh["cell"], pybamm.UnstructuredSubMesh)
         finite_element_sim = pybamm.Simulation(
             finite_element,
             parameter_values=parameter_values,
             experiment=experiment,
+            submesh_types=finite_element.default_submesh_types
+            | {"cell": pybamm.ScikitFemGenerator3D("pouch", h="0.1")},
+            spatial_methods=finite_element.default_spatial_methods
+            | {"cell": pybamm.ScikitFiniteElement3D()},
             var_pts=var_pts | {"x": None, "y": None, "z": None},
         )
         finite_element_sim.solve()

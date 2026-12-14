@@ -209,7 +209,7 @@ class UnstructuredGrid:
     ):
         self.mesh = mesh
         self.primary = None
-        self.axis_names = list(mesh.axis_names)
+        self.axis_names = list(mesh.resolved_axis_names)
         if primary is not None:
             points = np.asarray(primary[1], dtype=np.float64)
             bounds = primary[2] if len(primary) > 2 else (points.min(), points.max())
@@ -323,7 +323,7 @@ class UnstructuredGrid:
         vertices = self.mesh.vertices
         axes = [
             self._query_axis(queries.get(name), vertices[:, col])
-            for col, name in enumerate(self.mesh.axis_names)
+            for col, name in enumerate(self.mesh.resolved_axis_names)
         ]
         grid = np.meshgrid(*axes, indexing="ij")
         query_points = np.column_stack([g.ravel() for g in grid])
