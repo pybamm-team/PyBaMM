@@ -40,7 +40,7 @@ typedef struct PybammRustPreconditionerTable {
 
 /* Mirrors `BlockAnalysisHandle` in ffi.rs. */
 struct PybammRustAnalysisHandle {
-  const PybammRustPreconditionerTable *ffi;
+  const PybammRustPreconditionerTable *table;
   void *analysis;
 };
 
@@ -54,25 +54,25 @@ class Preconditioner {
 public:
   explicit Preconditioner(std::shared_ptr<PybammRustAnalysisHandle> analysis)
       : analysis_(std::move(analysis)) {
-    preconditioner_ = analysis_->ffi->create(analysis_->analysis);
+    preconditioner_ = analysis_->table->create(analysis_->analysis);
     if (preconditioner_ == nullptr) {
       throw std::runtime_error("the block preconditioner could not be created");
     }
   }
 
-  ~Preconditioner() { analysis_->ffi->destroy(preconditioner_); }
+  ~Preconditioner() { analysis_->table->destroy(preconditioner_); }
   Preconditioner(const Preconditioner &) = delete;
   Preconditioner &operator=(const Preconditioner &) = delete;
 
   // Called from SUNDIALS' C frames, so failures are return codes, not exceptions.
   // Setup: 0 on success, 1 on a singular block, negative on an error
   int setup(const double *matrix_data, int64_t n) {
-    return analysis_->ffi->setup(preconditioner_, matrix_data, n);
+    return analysis_->table->setup(preconditioner_, matrix_data, n);
   }
 
   // z = P^-1 r (z and r may not alias); 0 on success
   int solve(const double *r, double *z) {
-    return analysis_->ffi->solve(preconditioner_, r, z);
+    return analysis_->table->solve(preconditioner_, r, z);
   }
 
 private:
@@ -96,8 +96,8 @@ inline std::shared_ptr<PybammRustAnalysisHandle> claim_block_analysis(py::handle
   auto *handle = static_cast<PybammRustAnalysisHandle *>(
       PyCapsule_GetPointer(object, PYBAMM_RUST_ANALYSIS_CAPSULE));
   // Unclaimed until renamed, so a refused analysis is still freed by its capsule
-  if (handle->ffi->abi_version != PYBAMM_RUST_PRECONDITIONER_ABI_VERSION ||
-      handle->ffi->size < sizeof(PybammRustPreconditionerTable)) {
+  if (handle->table->abi_version != PYBAMM_RUST_PRECONDITIONER_ABI_VERSION ||
+      handle->table->size < sizeof(PybammRustPreconditionerTable)) {
     throw std::invalid_argument(
         "pybammsolvers: the block preconditioner comes from a pybamm built for another "
         "pybammsolvers; reinstall matching versions.");
@@ -106,7 +106,7 @@ inline std::shared_ptr<PybammRustAnalysisHandle> claim_block_analysis(py::handle
     throw py::error_already_set();
   }
   return std::shared_ptr<PybammRustAnalysisHandle>(
-      handle, [](PybammRustAnalysisHandle *h) { h->ffi->release(h); });
+      handle, [](PybammRustAnalysisHandle *h) { h->table->release(h); });
 }
 
 /**

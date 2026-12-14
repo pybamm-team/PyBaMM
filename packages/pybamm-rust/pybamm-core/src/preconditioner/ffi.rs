@@ -40,7 +40,7 @@ pub const ERROR_LENGTH: c_int = -3;
 #[derive(Debug)]
 pub struct BlockAnalysisHandle {
     /// Entry points for `analysis`.
-    pub ffi: &'static PreconditionerTable,
+    pub table: &'static PreconditionerTable,
     /// A boxed `Arc<BlockAnalysis>`.
     pub analysis: *mut c_void,
 }
@@ -51,7 +51,7 @@ impl BlockAnalysisHandle {
     pub fn into_raw(analysis: Arc<BlockAnalysis>) -> NonNull<Self> {
         let analysis = Box::into_raw(Box::new(analysis)).cast::<c_void>();
         NonNull::from(Box::leak(Box::new(Self {
-            ffi: &PRECONDITIONER_TABLE,
+            table: &PRECONDITIONER_TABLE,
             analysis,
         })))
     }
