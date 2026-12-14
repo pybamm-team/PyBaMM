@@ -3,6 +3,7 @@
 #
 
 import contextlib
+import warnings
 
 import numpy as np
 import pytest
@@ -214,6 +215,26 @@ class TestElectrodeSOH:
             ValueError, match=r"larger than the maximum possible capacity"
         ):
             esoh_solver.solve(inputs)
+
+    def test_direction_deprecated(self):
+        parameter_values = pybamm.ParameterValues("Mohtat2020")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values)
+
+        with pytest.warns(
+            DeprecationWarning,
+            match=r"The `direction` argument of `ElectrodeSOHSolver` is deprecated",
+        ):
+            pybamm.lithium_ion.ElectrodeSOHSolver(
+                parameter_values, direction="discharge"
+            )
+
+        with pytest.warns(
+            DeprecationWarning,
+            match=r"The `direction` argument of `ElectrodeSOHSolver` is deprecated",
+        ):
+            pybamm.lithium_ion.ElectrodeSOHSolver(parameter_values, None)
 
 
 class TestElectrodeSOHHysteresis:
@@ -694,6 +715,23 @@ class TestElectrodeSOHComposite:
         name = "Secondary: Initial hysteresis state in negative electrode"
         assert name not in parameter_values
 
+    def test_unknown_kwargs_deprecated(self):
+        pvals = pybamm.ParameterValues("Chen2020_composite")
+        pvals.update(
+            {
+                "Secondary: Initial concentration in negative electrode [mol.m-3]": 2.3512e05
+            }
+        )
+        options = {"particle phases": ("2", "1")}
+        with pytest.warns(
+            DeprecationWarning,
+            match=r"Passing unknown keyword arguments \('tolerance'\) to "
+            r"`get_initial_stoichiometries_composite` is deprecated",
+        ):
+            pybamm.lithium_ion.get_initial_stoichiometries_composite(
+                0.5, pvals, options=options, tolerance=1e-8
+            )
+
 
 class TestElectrodeSOHMSMR:
     def test_known_solution(self, options):
@@ -1087,6 +1125,50 @@ class TestElectrodeSOHHalfCell:
         U_1 = params.evaluate(param.p.prim.U(pybamm.Scalar(result["x"]), param.T_ref))
         U_2 = params.evaluate(U(pybamm.Scalar(result["x_2"])))
         assert U_1 == pytest.approx(U_2 + 0.05 * h0, abs=1e-6)
+
+    def test_half_cell_deprecations(self):
+        parameter_values = pybamm.ParameterValues("Xu2019")
+        with pytest.warns(
+            DeprecationWarning,
+            match=r"Passing unknown keyword arguments \('tolerance'\) to "
+            r"`get_initial_stoichiometry_half_cell` is deprecated",
+        ):
+            pybamm.lithium_ion.get_initial_stoichiometry_half_cell(
+                0.5, parameter_values, tolerance=1e-8
+            )
+
+        half_cell_mod = pybamm.lithium_ion.electrode_soh_half_cell
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            expected = half_cell_mod._get_min_max_stoichiometries_half_cell(
+                parameter_values
+            )
+        with pytest.warns(
+            DeprecationWarning,
+            match=r"`pybamm\.lithium_ion\.electrode_soh_half_cell\.get_min_max_stoichiometries` is deprecated",
+        ):
+            actual = half_cell_mod.get_min_max_stoichiometries(parameter_values)
+        assert actual == expected
+
+    def test_get_initial_stoichiometry_half_cell_uses_param(self):
+        options = {"working electrode": "positive"}
+        parameter_values = pybamm.ParameterValues("Xu2019")
+        param = pybamm.LithiumIonParameters(options)
+        param.ocp_soc_100 = pybamm.Scalar(4.0)
+        param.voltage_high_cut = pybamm.Scalar(4.0)
+
+        res_soc = pybamm.lithium_ion.get_initial_stoichiometry_half_cell(
+            1.0, parameter_values, param=param, options=options
+        )
+        U_at_x = parameter_values.evaluate(
+            param.p.prim.U(pybamm.Scalar(res_soc["x"]), param.T_ref)
+        )
+        assert U_at_x == pytest.approx(4.0, abs=1e-5)
+
+        with pytest.warns(UserWarning, match=r"outside the voltage limits"):
+            pybamm.lithium_ion.get_initial_stoichiometry_half_cell(
+                "4.1 V", parameter_values, param=param, options=options
+            )
 
 
 class TestCalculateTheoreticalEnergy:

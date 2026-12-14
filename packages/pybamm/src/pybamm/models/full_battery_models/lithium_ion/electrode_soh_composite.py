@@ -932,6 +932,16 @@ def get_initial_stoichiometries_composite(
     dict
         Dictionary of stoichiometry values for all phases at 0%, 100%, and initial SOC
     """
+    if kwargs:
+        unknown = ", ".join(repr(k) for k in kwargs)
+        warnings.warn(
+            f"Passing unknown keyword arguments ({unknown}) to "
+            "`get_initial_stoichiometries_composite` is deprecated and will raise "
+            "TypeError in 27.3.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+
     inputs = inputs or {}
     param = param or pybamm.LithiumIonParameters(options)
     parameter_values = _default_initial_hysteresis_states(parameter_values, options)
