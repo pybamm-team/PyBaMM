@@ -3,21 +3,26 @@ from __future__ import annotations
 #
 # Solution class
 #
+import codecs
+import csv
+import io
 import json
+import math
 import numbers
+import os
 import pickle
-from dataclasses import astuple, dataclass
+import warnings
+from dataclasses import astuple, dataclass, fields
 from itertools import chain
 
 import casadi
 import numpy as np
-import pandas as pd
-from scipy.io import savemat
+import numpy.typing as npt
 
 import pybamm
 from pybamm.codegen.compilation import aot_compile
 from pybamm.solvers.base_solver import flatten_inputs
-from pybamm.solvers.observation import build_variable
+from pybamm.solvers.observation import build_variable, build_variables
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -32,6 +37,154 @@ class NumpyEncoder(json.JSONEncoder):
             return obj.tolist()
         # won't be called since we only need to convert numpy arrays
         return json.JSONEncoder.default(self, obj)  # pragma: no cover
+
+
+# Rows are formatted this many cells at a time, as pandas does, to bound memory
+_CSV_CHUNK_CELLS = 100_000
+# Compressions pandas inferred from these extensions, which this writer lacks
+_UNSUPPORTED_CSV_COMPRESSION = (
+    ".zip",
+    ".zst",
+    ".tar",
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+)
+
+
+def _write_csv(data: dict, filename=None) -> str | None:
+    """
+    Write columns of data as CSV: a header row of their names, then one row per
+    entry. Floats are written in their shortest round-trip form, a missing value
+    as an empty field, and names are quoted only where needed.
+
+    Parameters
+    ----------
+    data : dict
+        1D arrays of equal length by column name. A scalar is repeated down its
+        column.
+    filename : str, path-like or file, optional
+        The file to write, compressed if its name ends in ``.gz``, ``.bz2`` or
+        ``.xz``. A binary file is written as UTF-8. If None, the CSV is returned
+        as a string.
+
+    Returns
+    -------
+    str or None
+        The CSV, if ``filename`` is None.
+
+    Raises
+    ------
+    ValueError
+        If a column is not 1D, the columns differ in length, or all are scalars,
+        or if the file's name ends in an extension of another compression, such
+        as ``.zip``.
+    """
+    columns = {name: np.asarray(values) for name, values in data.items()}
+    if any(values.ndim > 1 for values in columns.values()):
+        raise ValueError("Per-column arrays must each be 1-dimensional")
+    lengths = {len(values) for values in columns.values() if values.ndim == 1}
+    if len(lengths) > 1:
+        raise ValueError("All arrays must be of the same length")
+    if columns and not lengths:
+        raise ValueError("At least one column must be an array, not a scalar")
+    n_rows = lengths.pop() if lengths else 0
+    columns = {
+        name: np.broadcast_to(values, (n_rows,)) for name, values in columns.items()
+    }
+    chunk_rows = max(1, _CSV_CHUNK_CELLS // max(1, len(columns)))
+
+    def write(file):
+        writer = csv.writer(file, lineterminator=os.linesep)
+        writer.writerow(columns)
+        for start in range(0, n_rows, chunk_rows):
+            chunk = [
+                _csv_fields(values[start : start + chunk_rows])
+                for values in columns.values()
+            ]
+            writer.writerows(zip(*chunk, strict=True))
+
+    if filename is None:
+        buffer = io.StringIO()
+        write(buffer)
+        return buffer.getvalue()
+    if hasattr(filename, "write"):
+        if _is_binary_file(filename):
+            # UTF-8, as pandas wrote. Unbuffered, so an error leaves nothing to
+            # flush and nothing to close the caller's file
+            write(codecs.getwriter("utf-8")(filename))
+        else:
+            write(filename)
+        return None
+    with _open_for_text(filename) as file:
+        write(file)
+    return None
+
+
+def _csv_fields(values):
+    """Return the CSV fields of a 1D array, with an empty field where missing."""
+    # Python and numpy both write a float64 in its shortest round-trip form;
+    # Python is faster, but float32 and complex need numpy's own form
+    if values.dtype == np.float64 or values.dtype.kind in "biuO":
+        fields = values.tolist()
+    else:
+        fields = values.astype(str).tolist()
+    missing = _is_missing(values)
+    if missing.any():
+        fields = [
+            "" if is_missing else field
+            for field, is_missing in zip(fields, missing, strict=True)
+        ]
+    return fields
+
+
+def _is_binary_file(file) -> bool:
+    """Return whether a file object takes bytes: a binary io class, or a mode with b."""
+    return isinstance(file, io.RawIOBase | io.BufferedIOBase) or "b" in str(
+        getattr(file, "mode", "")
+    )
+
+
+def _is_missing(values):
+    """Return where a 1D array holds NaN, or None in an object array."""
+    if values.dtype.kind in "fc":
+        return np.isnan(values)
+    if values.dtype.kind == "O":
+        return np.array(
+            [
+                entry is None or (isinstance(entry, float) and math.isnan(entry))
+                for entry in values.tolist()
+            ],
+            dtype=bool,
+        )
+    return np.zeros(values.shape, dtype=bool)
+
+
+def _open_for_text(filename):
+    """Open a file to write text to, compressed as its extension asks."""
+    name = os.fsdecode(filename)
+    if name.lower().endswith(_UNSUPPORTED_CSV_COMPRESSION):
+        raise ValueError(
+            f"Cannot write CSV to {name!r}: it can be compressed only as .gz, .bz2 "
+            "or .xz"
+        )
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix == ".gz":
+        import gzip
+
+        opener = gzip.open
+    elif suffix == ".bz2":
+        import bz2
+
+        opener = bz2.open
+    elif suffix == ".xz":
+        import lzma
+
+        opener = lzma.open
+    else:
+        opener = open
+    mode = "w" if opener is open else "wt"
+    return opener(filename, mode, newline="", encoding="utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +203,25 @@ class SolverStatistics:
         Convergence failures of the nonlinear solver.
     number_of_error_test_failures : int
         Steps rejected by the local error test.
+    number_of_linear_solver_setups_from_checkpoint : int
+        Linear solver setups triggered by a checkpoint or reinitialisation.
+    number_of_linear_solver_setups_from_first_convergence_fail : int
+        Linear solver setups triggered by a first nonlinear convergence failure.
+    number_of_linear_solver_setups_from_second_convergence_fail : int
+        Linear solver setups triggered by a second nonlinear convergence failure.
+    number_of_linear_solver_setups_from_error_test_fail : int
+        Linear solver setups triggered by a local error test failure.
+    number_of_linear_solver_setups_from_step_success : int
+        Linear solver setups triggered after a successful step.
+    problem_setup_time_secs : float
+        Seconds spent building the problem, before any initialisation.
+    ic_time_secs : float
+        Seconds spent computing consistent initial conditions.
+    solver_setup_time_secs : float
+        Seconds spent creating the solver instance.
+
+    Only :class:`pybamm.DiffsolSolver` reports the fields after
+    ``number_of_error_test_failures``.
     """
 
     number_of_steps: int = 0
@@ -57,6 +229,14 @@ class SolverStatistics:
     number_of_nonlinear_solver_iterations: int = 0
     number_of_nonlinear_solver_fails: int = 0
     number_of_error_test_failures: int = 0
+    number_of_linear_solver_setups_from_checkpoint: int = 0
+    number_of_linear_solver_setups_from_first_convergence_fail: int = 0
+    number_of_linear_solver_setups_from_second_convergence_fail: int = 0
+    number_of_linear_solver_setups_from_error_test_fail: int = 0
+    number_of_linear_solver_setups_from_step_success: int = 0
+    problem_setup_time_secs: float = 0.0
+    ic_time_secs: float = 0.0
+    solver_setup_time_secs: float = 0.0
 
     def __add__(self, other: SolverStatistics) -> SolverStatistics:
         if not isinstance(other, SolverStatistics):
@@ -64,6 +244,12 @@ class SolverStatistics:
         return SolverStatistics(
             *(a + b for a, b in zip(astuple(self), astuple(other), strict=True))
         )
+
+    def __setstate__(self, state: list) -> None:
+        # Pickles from before the diffsol fields carry only the leading values
+        for index, field in enumerate(fields(self)):
+            value = state[index] if index < len(state) else field.default
+            object.__setattr__(self, field.name, value)
 
 
 # Shared by every first and last state, which do no solver work
@@ -178,9 +364,7 @@ class SolutionBase:
             data = {short_names.get(k, k): v for k, v in data.items()}
 
         if to_format == "csv":
-            import pandas as _pd
-
-            _pd.DataFrame(data).to_csv(filename, index=False)
+            _write_csv(data, filename)
         elif to_format == "json":
             with open(filename, "w") as f:
                 json.dump(data, f, cls=NumpyEncoder)
@@ -210,17 +394,23 @@ class EISSolution(SolutionBase):
         Frequencies in Hz at which impedance was computed.
     impedance : np.ndarray
         Complex impedance values at each frequency.
+    components : dict, optional
+        Named per-electrode impedances, e.g.
+        ``{"Positive electrode impedance [Ohm]": ..., "Negative electrode impedance [Ohm]": ...}``,
+        made available alongside ``solution.impedance``.
     """
 
     __slots__ = ()
 
-    def __init__(self, frequencies, impedance):
+    def __init__(self, frequencies, impedance, components=None):
         super().__init__()
         impedance = np.asarray(impedance, dtype=complex)
         self._data["Frequency [Hz]"] = np.asarray(frequencies)
         self._data["Impedance [Ohm]"] = impedance
         self._data["Z_re [Ohm]"] = impedance.real
         self._data["Z_im [Ohm]"] = impedance.imag
+        for name, values in (components or {}).items():
+            self._data[name] = np.asarray(values, dtype=complex)
 
     @property
     def frequencies(self):
@@ -251,7 +441,9 @@ class EISSolution(SolutionBase):
         Parameters
         ----------
         **kwargs
-            Keyword arguments forwarded to :func:`pybamm.nyquist_plot`.
+            Keyword arguments forwarded to :func:`pybamm.nyquist_plot`. When
+            per-electrode impedances are present, ``label`` is ignored because
+            each component is labeled automatically.
 
         Returns
         -------
@@ -260,7 +452,39 @@ class EISSolution(SolutionBase):
         """
         from pybamm.plotting.nyquist_plot import nyquist_plot
 
-        return nyquist_plot(self.impedance, **kwargs)
+        electrode_keys = [
+            key for key in self._data if key.endswith(" electrode impedance [Ohm]")
+        ]
+        if not electrode_keys:
+            return nyquist_plot(self.impedance, **kwargs)
+
+        plot_kwargs = dict(kwargs)
+        ax = plot_kwargs.pop("ax", None)
+        show_plot = plot_kwargs.pop("show_plot", True)
+        plot_kwargs.pop("label", None)
+        fig, ax = nyquist_plot(
+            self.impedance,
+            ax=ax,
+            show_plot=False,
+            label="Cell",
+            **plot_kwargs,
+        )
+        for key in electrode_keys:
+            label = key.removesuffix(" impedance [Ohm]")
+            _, ax = nyquist_plot(
+                self._data[key],
+                ax=ax,
+                show_plot=False,
+                label=label,
+                **plot_kwargs,
+            )
+        ax.legend()
+
+        if show_plot:  # pragma: no cover
+            plt = pybamm.import_optional_dependency("matplotlib.pyplot")
+            plt.show()
+
+        return fig, ax
 
     def bode_plot(self, **kwargs):
         """Generate a Bode plot from the impedance data.
@@ -313,6 +537,10 @@ class Solution(SolutionBase):
     Class containing the solution of, and various attributes associated with, a PyBaMM
     model.
 
+    A solution behaves like a dictionary of :class:`pybamm.ProcessedVariable`
+    objects, keyed by variable name. Index it with a name to get a variable, and
+    call the variable to evaluate it, e.g. ``solution["Voltage [V]"](t=100)``.
+
     Parameters
     ----------
     all_ts : :class:`numpy.array`, size (n,) (or list of these)
@@ -360,6 +588,9 @@ class Solution(SolutionBase):
         Solvers should forward the user's selection so observed variables use
         the same backend as the integration.
 
+    t_additive : :class:`numpy.array`, optional
+        Sorted times between the stored states, included in ``t`` and evaluated by
+        Hermite interpolation of the states.
     """
 
     # Solvers, Simulation and make_cycle_solution set all_first_states, closest_event_idx,
@@ -384,6 +615,7 @@ class Solution(SolutionBase):
         "_sub_solutions",
         "_summary_variables",
         "_t",
+        "_t_additive",
         "_t_eval",
         "_t_event",
         "_termination",
@@ -422,6 +654,7 @@ class Solution(SolutionBase):
         variables_returned=False,
         check_solution=True,
         options=None,
+        t_additive=None,
         _validate_time_structure=True,
     ):
         if not isinstance(all_ts, list):
@@ -508,6 +741,7 @@ class Solution(SolutionBase):
 
         # Initialize empty inputs
         self._t = None
+        self._t_additive = t_additive
         self._t_eval = None
         self._y = None
         self._yp = None
@@ -535,6 +769,7 @@ class Solution(SolutionBase):
         self.solver_statistics = None
         self._first_state = None
         self._last_state = None
+        self._t_additive = None
         self._y0 = None
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
@@ -599,10 +834,25 @@ class Solution(SolutionBase):
 
     @property
     def t(self) -> np.ndarray:
-        """Times at which the solution is evaluated"""
+        """Times at which the solution is evaluated, including ``t_additive``"""
         if self._t is None:
             self._t = np.concatenate(self.all_ts)
+            t_additive = self.t_additive
+            if t_additive is not None:
+                self._t = np.union1d(self._t, t_additive)
         return self._t
+
+    @property
+    def t_additive(self) -> np.ndarray | None:
+        """Times between the stored states that resolve the solver's upsampled
+        output variable, or None if the solver did not upsample"""
+        return self._t_additive
+
+    @staticmethod
+    def _join_t_additive(solutions):
+        """The solutions' ``t_additive`` joined, or None if none has any."""
+        parts = [s._t_additive for s in solutions if s._t_additive is not None]
+        return np.concatenate(parts) if parts else None
 
     @property
     def t_eval(self) -> np.ndarray:
@@ -613,14 +863,28 @@ class Solution(SolutionBase):
 
     @property
     def y(self):
-        """Values of the solution"""
+        """The stored states, concatenated (deprecated)."""
+        warnings.warn(
+            "`Solution.y` is deprecated and will be removed in 27.2; "
+            "it holds only the stored states, which need not match `Solution.t`. "
+            "Use `solution[name]` for variables, or `all_ys` for the raw states.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if self._y is None:
             self._y = self._concatenate_states(self.all_ys)
         return self._y
 
     @property
     def yp(self):
-        """Time derivatives of the solution"""
+        """The stored state time derivatives, concatenated (deprecated)."""
+        warnings.warn(
+            "`Solution.yp` is deprecated and will be removed in 27.2; "
+            "it holds only the stored states, which need not match `Solution.t`. "
+            "Use `all_yps` for the raw state derivatives.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if self.hermite_interpolation and self._yp is None:
             self._yp = self._concatenate_states(self.all_yps)
         return self._yp
@@ -911,14 +1175,25 @@ class Solution(SolutionBase):
         )
 
     def update(self, variables: str | list[str]):
-        """Add ProcessedVariables to the dictionary of variables in the solution"""
-        # Single variable
-        if isinstance(variables, str):
-            variables = [variables]
+        """Add ProcessedVariables to the dictionary of variables in the solution.
 
-        # Process
-        for variable in variables:
-            self._update_variable(variable)
+        Every listed variable is rebuilt; a list is built as one set, and stored
+        only once every variable in it has built.
+        """
+        if isinstance(variables, str):
+            self._update_variable(variables)
+            return
+        names = list(dict.fromkeys(variables))
+        self._variables.update(build_variables(self, names))
+
+    def _build_missing(self, names: list[str]) -> None:
+        """Build, as one set, the variables in ``names`` not yet built.
+
+        Built variables are kept: one computed during the solve has no states.
+        """
+        missing = [name for name in dict.fromkeys(names) if name not in self._variables]
+        if missing:
+            self._variables.update(build_variables(self, missing))
 
     def _update_variable(self, name: str):
         self._variables[name] = build_variable(self, name)
@@ -1093,6 +1368,7 @@ class Solution(SolutionBase):
         else:
             if isinstance(variables, str):
                 variables = [variables]
+            self._build_missing(variables)
             # otherwise, save only the variables specified
             data_long_names = {}
             for name in variables:
@@ -1114,16 +1390,20 @@ class Solution(SolutionBase):
 
         # Save cycle number and step number if the solution has them
         if cycles_and_steps and len(self.cycles) > 0:
-            data_short_names["Cycle"] = np.array([])
-            data_short_names["Step"] = np.array([])
+            cycle_numbers, step_numbers, previous_last_t = [], [], None
             for i, cycle in enumerate(self.cycles):
-                data_short_names["Cycle"] = np.concatenate(
-                    [data_short_names["Cycle"], i * np.ones_like(cycle.t)]
-                )
                 for j, step in enumerate(cycle.steps):
-                    data_short_names["Step"] = np.concatenate(
-                        [data_short_names["Step"], j * np.ones_like(step.t)]
+                    # a step's first point is dropped when it repeats the previous
+                    # step's last point, so don't number it twice
+                    repeated = (
+                        previous_last_t is not None and step.t[0] == previous_last_t
                     )
+                    previous_last_t = step.t[-1]
+                    length = len(step.t) - repeated
+                    cycle_numbers.append(np.full(length, i, dtype=float))
+                    step_numbers.append(np.full(length, j, dtype=float))
+            data_short_names["Cycle"] = np.concatenate(cycle_numbers)
+            data_short_names["Step"] = np.concatenate(step_numbers)
 
         return data_short_names
 
@@ -1193,6 +1473,8 @@ class Solution(SolutionBase):
                             "['Electrolyte concentration'], to_format='matlab, "
                             "short_names={'Electrolyte concentration': 'c_e'})"
                         )
+            from scipy.io import savemat
+
             savemat(filename, data)
         elif to_format == "csv":
             for name, var in data.items():
@@ -1200,8 +1482,7 @@ class Solution(SolutionBase):
                     raise ValueError(
                         f"only 0D variables can be saved to csv, but '{name}' is {var.ndim - 1}D"
                     )
-            df = pd.DataFrame(data)
-            return df.to_csv(filename, index=False)
+            return _write_csv(data, filename)
         elif to_format == "json":
             if filename is None:
                 return json.dumps(data, cls=NumpyEncoder)
@@ -1210,6 +1491,41 @@ class Solution(SolutionBase):
                     json.dump(data, outfile, cls=NumpyEncoder)
         else:
             raise ValueError(f"format '{to_format}' not recognised")
+
+    def save_vtu(
+        self,
+        filename: str | os.PathLike[str],
+        variables: str | list[str],
+        t: npt.ArrayLike | None = None,
+    ) -> str:
+        """
+        Save variables on an unstructured mesh as a VTK time series for ParaView.
+
+        Writes ``<stem>/<stem>_NNNN.vtu`` per output time and a ``<stem>.pvd``
+        collection indexing them; requires ``vtk``. Variables are cell data on
+        the union of their meshes (NaN where undefined), vector fields have 3
+        components and 0D variables are field data beside ``"TimeValue"``.
+        Re-exporting fewer times leaves older ``.vtu`` files in place.
+
+        Parameters
+        ----------
+        filename : str or os.PathLike
+            Path of the ``.pvd`` file; ``.pvd`` is appended if missing.
+        variables : str or list of str
+            Names of the variables to export. At least one must live on an
+            unstructured mesh.
+        t : array-like, optional
+            Strictly increasing output times [s], within the solution's time
+            range. Defaults to the solution's (unique) times.
+
+        Returns
+        -------
+        str
+            Path of the written ``.pvd`` file.
+        """
+        from pybamm.solvers.vtu_export import save_vtu
+
+        return save_vtu(self, filename, variables, t=t)
 
     @property
     def sub_solutions(self):
@@ -1329,6 +1645,7 @@ class Solution(SolutionBase):
             all_t_evals=all_t_evals,
             variables_returned=other.variables_returned,
             options=options,
+            t_additive=self._join_t_additive([self, other]),
             _validate_time_structure=False,
         )
 
@@ -1441,6 +1758,7 @@ class Solution(SolutionBase):
             all_t_evals=all_t_evals if t_evals_present else None,
             variables_returned=any(s.variables_returned for s in segments),
             options=options,
+            t_additive=cls._join_t_additive(sols),
             # validates the joined series once (O(N), not O(N^2))
             _validate_time_structure=True,
         )
@@ -1489,6 +1807,7 @@ class Solution(SolutionBase):
             all_t_evals=self._all_t_evals,
             variables_returned=self.variables_returned,
             options=self.user_options,
+            t_additive=self._t_additive,
             _validate_time_structure=False,
         )
         new_sol._all_inputs_stacked = self.all_inputs_stacked

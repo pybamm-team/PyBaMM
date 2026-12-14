@@ -68,7 +68,9 @@ class TestBaseSimulationSolveBuild:
         model.initial_conditions = {v: 1}
         sim = pybamm.BaseSimulation(model)
         sol = sim.solve([0, 1])
-        np.testing.assert_allclose(sol.y[0], np.exp(-sol.t), rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(
+            sol.all_ys[0][0], np.exp(-sol.t), rtol=1e-4, atol=1e-4
+        )
 
     def test_base_solve_with_crate(self):
         model = pybamm.lithium_ion.SPM()
@@ -419,24 +421,6 @@ class TestBaseSimulationRecomputeIC:
         sim.solve([0, 100], initial_soc=0.5)
         assert sim._built_initial_soc == 0.5
         assert sim._needs_ic_rebuild is False
-
-
-class TestBaseSimulationDeprecations:
-    """Tests for deprecated methods."""
-
-    def test_set_parameters_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        sim = pybamm.BaseSimulation(model)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_parameters()
-        assert sim._model_with_set_params is not None
-
-    def test_set_initial_soc_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        sim = pybamm.BaseSimulation(model)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_initial_soc(0.5, None)
-        assert sim._built_initial_soc == 0.5
 
 
 class TestBaseSimulationPlotErrors:

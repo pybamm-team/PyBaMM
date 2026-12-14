@@ -659,7 +659,6 @@ class MultiLayer3DThermalSPM(pybamm.lithium_ion.BaseModel):
         present = set(parameter_values.keys())
         parameter_values.update(
             {key: value for key, value in defaults.items() if key not in present},
-            check_already_exists=False,
         )
         return parameter_values
 

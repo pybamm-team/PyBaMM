@@ -15,6 +15,7 @@
 #include "idaklu_source/IdakluJax.hpp"
 #include "idaklu_source/common.hpp"
 #include "idaklu_source/Expressions/Casadi/CasadiFunctions.hpp"
+#include "idaklu_source/Expressions/Rust/RustFunctions.hpp"
 #include "idaklu_source/sundials_error_handler.hpp"
 #include "idaklu_source/reduce.hpp"
 #include "idaklu_source/StandaloneNewtonSolver.hpp"
@@ -121,7 +122,9 @@ IDAKLUSolverGroup *create_casadi_solver_group(
   const std::vector<CasadiFunctions::BaseFunctionType*>& dvar_dp_fcns,
   py::dict py_opts,
   const CasadiFunctions::BaseFunctionType &alg_res,
-  const CasadiFunctions::BaseFunctionType &alg_jac)
+  const CasadiFunctions::BaseFunctionType &alg_jac,
+  const CasadiFunctions::BaseFunctionType &upsampling_fcn,
+  const std::vector<bool> &events_read_yp)
 {
   auto setup_opts = SetupOptions(py_opts);
   auto solver_opts = SolverOptions(py_opts);
@@ -137,6 +140,7 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       events,
       alg_res,
       alg_jac,
+      upsampling_fcn,
       var_fcns,
       dvar_dy_fcns,
       dvar_dp_fcns);
@@ -167,7 +171,9 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       setup_opts,
       serialized_fcns ? &*serialized_fcns : nullptr,
       alg_res,
-      alg_jac
+      alg_jac,
+      upsampling_fcn,
+      events_read_yp
     );
     solvers.emplace_back(
       std::unique_ptr<IDAKLUSolver>(
@@ -192,7 +198,92 @@ IDAKLUSolverGroup *create_casadi_solver_group(
   }
 
   return new IDAKLUSolverGroup(
-    std::move(solvers), number_of_states, number_of_parameters);
+    std::move(solvers), number_of_states, number_of_parameters, inputs_length);
+}
+
+// One IDAKLU solver per Rust evaluator, each sized from its evaluator's own function table.
+// A scalar leads: without pybind11 headers, CodeQL parses a leading `py::object` as a variable initialiser
+IDAKLUSolverGroup *create_rust_solver_group(
+    double rel_tol,
+    const py::sequence &rust_evaluators,
+    const np_array &atol_np,
+    py::dict py_opts,
+    bool algebraic_subblock
+) {
+    auto setup_opts = SetupOptions(py_opts);
+    auto solver_opts = SolverOptions(py_opts);
+
+    const int num_solvers = setup_opts.num_solvers;
+    const int n_evaluators = static_cast<int>(py::len(rust_evaluators));
+    if (n_evaluators != num_solvers) {
+        throw std::invalid_argument(
+            "rust_evaluators holds " + std::to_string(n_evaluators) +
+            " evaluator(s) but num_solvers is " + std::to_string(num_solvers) +
+            "; each solver needs its own evaluator.");
+    }
+
+    std::vector<std::unique_ptr<IDAKLUSolver>> solvers;
+    solvers.reserve(num_solvers);
+    int number_of_states = 0;
+    int number_of_sens_params = 0;
+    int number_of_inputs = 0;
+    for (int i = 0; i < num_solvers; i++) {
+        // One evaluator per solver: they share the compiled tape but not their scratch.
+        auto functions = std::make_unique<RustFunctions>(
+            pybamm_rust_detail::claim_evaluator(rust_evaluators[i]), setup_opts,
+            algebraic_subblock);
+        const int n_states = functions->number_of_states;
+        const int n_sens_params = functions->number_of_parameters;
+        const int n_inputs = static_cast<int>(functions->inputs.size());
+        if (i == 0) {
+            number_of_states = n_states;
+            number_of_sens_params = n_sens_params;
+            number_of_inputs = n_inputs;
+            // IDA reads one tolerance per state.
+            if (atol_np.size() != n_states) {
+                throw std::invalid_argument(
+                    "atol has length " + std::to_string(atol_np.size()) +
+                    " but the Rust model has " + std::to_string(n_states) + " states.");
+            }
+        } else if (n_states != number_of_states || n_sens_params != number_of_sens_params ||
+                   n_inputs != number_of_inputs) {
+            // The group sizes every solver's results from the first evaluator's counts.
+            throw std::invalid_argument(
+                "rust_evaluators must share one model's state, input and sensitivity counts, "
+                "but evaluator " + std::to_string(i) + " differs from evaluator 0.");
+        }
+
+        // Read before `functions` moves into the solver.
+        const np_array_int colptrs(
+            static_cast<py::ssize_t>(functions->jac_times_cjmass_colptrs.size()),
+            functions->jac_times_cjmass_colptrs.data());
+        const np_array_int rowvals(
+            static_cast<py::ssize_t>(functions->jac_times_cjmass_rowvals.size()),
+            functions->jac_times_cjmass_rowvals.data());
+        const np_array ids(static_cast<py::ssize_t>(n_states), functions->state_ids().data());
+        const int nnz = functions->number_of_nnz;
+        const int bandwidth_lower = functions->jac_bandwidth_lower;
+        const int bandwidth_upper = functions->jac_bandwidth_upper;
+        const int n_events = functions->number_of_events;
+
+        solvers.emplace_back(
+            std::unique_ptr<IDAKLUSolver>(
+                create_idaklu_solver(
+                    std::move(functions),
+                    n_sens_params,
+                    colptrs, rowvals, nnz,
+                    bandwidth_lower, bandwidth_upper,
+                    n_events,
+                    ids, atol_np, rel_tol,
+                    n_inputs,
+                    solver_opts, setup_opts
+                )
+            )
+        );
+    }
+
+    return new IDAKLUSolverGroup(
+        std::move(solvers), number_of_states, number_of_sens_params, number_of_inputs);
 }
 
 PYBIND11_MAKE_OPAQUE(std::vector<np_array>);
@@ -246,7 +337,18 @@ PYBIND11_MODULE(idaklu, m)
     py::arg("options"),
     py::arg("alg_res"),
     py::arg("alg_jac"),
+    py::arg("upsampling_fcn"),
+    py::arg("events_read_yp") = std::vector<bool>{},
     py::return_value_policy::take_ownership);
+
+  m.def("create_rust_solver_group", &create_rust_solver_group,
+      "Create a Rust-backed IDAKLU solver group",
+      py::arg("rtol"),
+      py::arg("rust_evaluators"),
+      py::arg("atol"),
+      py::arg("options"),
+      py::arg("algebraic_subblock"),
+      py::return_value_policy::take_ownership);
 
   m.def("observe", &observe,
     "Observe variables",
@@ -291,6 +393,8 @@ PYBIND11_MODULE(idaklu, m)
 #else
   m.attr("shares_python_casadi") = false;
 #endif
+  // The Rust evaluator ABI version this build reads, for diagnosing a refused evaluator.
+  m.attr("rust_abi_version") = PYBAMM_RUST_ABI_VERSION;
 
   m.def("sundials_error_message", &sundials_error_message,
     "Get a human-readable message for a SUNDIALS error code",
@@ -356,6 +460,13 @@ PYBIND11_MODULE(idaklu, m)
          py::arg("max_iter"), py::arg("max_backtracks"),
          py::arg("eps_newt"), py::arg("use_sparse"),
          py::arg("klu_pivot_tolerance") = 0.1)
+    .def(py::init<py::object, std::vector<sunrealtype>, sunrealtype, sunrealtype,
+                  int, int, sunrealtype, bool, sunrealtype>(),
+         py::arg("rust_evaluator"),
+         py::arg("atol"), py::arg("rtol"), py::arg("step_tol"),
+         py::arg("max_iter"), py::arg("max_backtracks"),
+         py::arg("eps_newt"), py::arg("use_sparse"),
+         py::arg("klu_pivot_tolerance") = 0.1)
     .def("solve", &StandaloneNewtonSolver::solve,
          py::arg("t"), py::arg("y0"), py::arg("inputs"),
          py::arg("logger") = py::none(),
@@ -383,10 +494,12 @@ PYBIND11_MODULE(idaklu, m)
     .def_readwrite("t", &Solution::t)
     .def_readwrite("y", &Solution::y)
     .def_readwrite("yp", &Solution::yp)
+    .def_readwrite("t_additive", &Solution::t_additive)
     .def_readwrite("yS", &Solution::yS)
     .def_readwrite("ypS", &Solution::ypS)
     .def_readwrite("y_init", &Solution::y_init)
     .def_readwrite("y_term", &Solution::y_term)
+    .def_readwrite("yp_term", &Solution::yp_term)
     .def_readwrite("yS_init", &Solution::yS_init)
     .def_readwrite("yS_term", &Solution::yS_term)
     .def_readwrite("flag", &Solution::flag)

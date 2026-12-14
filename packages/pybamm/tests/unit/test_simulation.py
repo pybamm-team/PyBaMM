@@ -1,13 +1,13 @@
 import os
+import warnings
 
 import numpy as np
-import pandas as pd
 import pytest
 from scipy.integrate import trapezoid
 
 import pybamm
 from pybamm.solvers.base_solver import BaseSolver
-from tests import no_internet_connection
+from tests import concatenated_states, no_internet_connection
 
 
 class TestSimulation:
@@ -18,7 +18,40 @@ class TestSimulation:
         model.initial_conditions = {v: 1}
         sim = pybamm.Simulation(model)
         sol = sim.solve([0, 1])
-        np.testing.assert_allclose(sol.y[0], np.exp(-sol.t), rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(
+            sol.all_ys[0][0], np.exp(-sol.t), rtol=1e-4, atol=1e-4
+        )
+
+    # TODO(27.2): remove with _warn_particle_points
+    def test_particle_points_warn(self):
+        model = pybamm.lithium_ion.SPM()
+        with pytest.warns(UserWarning, match="var_pts sets r_n=20. Drop these"):
+            pybamm.Simulation(model, var_pts={"r_n": 20})
+        submesh_types = {
+            **model.default_submesh_types,
+            "negative particle": pybamm.Uniform1DSubMesh,
+        }
+        spatial_methods = {
+            **model.default_spatial_methods,
+            "negative particle": pybamm.FiniteVolume(),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            pybamm.Simulation(model, var_pts=model.default_var_pts)
+            pybamm.Simulation(model, var_pts={"r_n": 3})
+            # the polynomial chosen explicitly
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=model.default_submesh_types,
+            )
+            # a particle on another submesh
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=submesh_types,
+                spatial_methods=spatial_methods,
+            )
 
     def test_solve(self):
         sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
@@ -105,8 +138,8 @@ class TestSimulation:
     def test_reuse_commands(self):
         sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
 
-        sim.set_parameters()
-        sim.set_parameters()
+        sim._set_parameters()
+        sim._set_parameters()
 
         sim.build()
         sim.build()
@@ -116,7 +149,7 @@ class TestSimulation:
 
         sim.build()
         sim.solve([0, 600])
-        sim.set_parameters()
+        sim._set_parameters()
 
     def test_setstate_restores_unified_experiment_defaults(self):
         sim = pybamm.Simulation(
@@ -173,7 +206,7 @@ class TestSimulation:
         sim = pybamm.Simulation(model)
 
         sim.step(dt)  # 1 step stores first 12 points
-        assert sim.solution.y[0, :].size == 12
+        assert sim.solution.all_ys[0][0, :].size == 12
         np.testing.assert_allclose(
             [sim.solution.t[0], sim.solution.t[-1]],
             np.array([0, dt]),
@@ -183,7 +216,7 @@ class TestSimulation:
         saved_sol = sim.solution
 
         sim.step(dt)  # automatically append the next step
-        assert sim.solution.y[0, :].size == 24
+        assert concatenated_states(sim.solution.all_ys)[0, :].size == 24
         np.testing.assert_allclose(
             [sim.solution.t[0], sim.solution.t[-1]],
             np.array([0, 2 * dt]),
@@ -192,7 +225,7 @@ class TestSimulation:
         )
 
         sim.step(dt, save=False)  # now only store the two end step points
-        assert sim.solution.y[0, :].size == 12
+        assert sim.solution.all_ys[0][0, :].size == 12
         np.testing.assert_allclose(
             [sim.solution.t[0], sim.solution.t[-1]],
             np.array([2 * dt + 1e-9, 3 * dt]),
@@ -201,7 +234,7 @@ class TestSimulation:
         )
         # Start from saved solution
         sim.step(dt, starting_solution=saved_sol)
-        assert sim.solution.y[0, :].size == 24
+        assert concatenated_states(sim.solution.all_ys)[0, :].size == 24
         np.testing.assert_allclose(
             [sim.solution.t[0], sim.solution.t[-1]],
             np.array([0, 2 * dt]),
@@ -230,11 +263,7 @@ class TestSimulation:
 
         # test with drive cycle
         data_loader = pybamm.DataLoader()
-        drive_cycle = pd.read_csv(
-            data_loader.get_data("US06.csv"),
-            comment="#",
-            header=None,
-        ).to_numpy()
+        drive_cycle = np.loadtxt(data_loader.get_data("US06.csv"), delimiter=",")
         current_interpolant = pybamm.Interpolant(
             drive_cycle[:, 0], drive_cycle[:, 1], pybamm.t
         )
@@ -367,9 +396,6 @@ class TestSimulation:
                         "Primary: Negative electrode exchange-current density [A.m-2]"
                     ]
                 ),
-                "Primary: Positive electrode density [kg.m-3]": (
-                    param["Primary: Negative electrode density [kg.m-3]"]
-                ),
                 "Primary: Positive electrode OCP entropic change [V.K-1]": (
                     param["Primary: Negative electrode OCP entropic change [V.K-1]"]
                 ),
@@ -408,9 +434,6 @@ class TestSimulation:
                     param[
                         "Secondary: Negative electrode exchange-current density [A.m-2]"
                     ]
-                ),
-                "Secondary: Positive electrode density [kg.m-3]": (
-                    param["Secondary: Negative electrode density [kg.m-3]"]
                 ),
                 "Secondary: Positive electrode OCP entropic change [V.K-1]": (
                     param["Secondary: Negative electrode OCP entropic change [V.K-1]"]
@@ -486,9 +509,6 @@ class TestSimulation:
         assert voltage[0] == pytest.approx(
             0.15, abs=1e-5
         )  # More relaxed tolerance for composite electrode initialization
-
-        with pytest.warns(DeprecationWarning):
-            sim.set_initial_soc(0.5, None)
 
     def test_solve_with_initial_soc_with_input_param_in_ocv(self):
         # test having an input parameter in the ocv function
@@ -661,7 +681,7 @@ class TestSimulation:
             dt, inputs={"Current function [A]": 1}
         )  # 1 step stores first 12 points
         assert sim.solution.t.size == 12
-        assert sim.solution.y[0, :].size == 12
+        assert sim.solution.all_ys[0][0, :].size == 12
         assert sim.solution.t[0] == 0
         assert sim.solution.t[-1] == dt
         np.testing.assert_array_equal(
@@ -670,7 +690,7 @@ class TestSimulation:
         sim.step(
             dt, inputs={"Current function [A]": 2}
         )  # automatically append the next step
-        assert sim.solution.y[0, :].size == 24
+        assert concatenated_states(sim.solution.all_ys)[0, :].size == 24
         np.testing.assert_allclose(
             [sim.solution.t[0], sim.solution.t[-1]],
             np.array([0, 2 * dt]),
@@ -861,12 +881,10 @@ class TestSimulation:
         param = model.default_parameter_values
         # Import drive cycle from file
         data_loader = pybamm.DataLoader()
-        drive_cycle = pd.read_csv(
+        drive_cycle = np.loadtxt(
             pybamm.get_parameters_filepath(data_loader.get_data("US06.csv")),
-            comment="#",
-            skip_blank_lines=True,
-            header=None,
-        ).to_numpy()
+            delimiter=",",
+        )
 
         current_interpolant = pybamm.Interpolant(
             drive_cycle[:, 0], drive_cycle[:, 1], pybamm.t
@@ -885,6 +903,23 @@ class TestSimulation:
             while abs(sim.solution.t[i] - t) < 1e-6:
                 i += 1
                 assert i < len(sim.solution.t)
+
+    def test_esoh_model_ignores_drive_cycle_whatever_its_name(self):
+        options = {"working electrode": "positive"}
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = model.default_parameter_values
+        parameter_values["Current function [A]"] = pybamm.Interpolant(
+            np.array([0.0, 10.0, 20.0]), np.array([0.0, 1.0, 0.0]), pybamm.t
+        )
+        inputs = {"Q_w": parameter_values.evaluate(model.param.p.prim.Q_init)}
+        x_100 = []
+        for name in ["ElectrodeSOH model", "Half-cell balance"]:
+            esoh_model = pybamm.lithium_ion.ElectrodeSOHHalfCell(name, options=options)
+            sim = pybamm.Simulation(esoh_model, parameter_values=parameter_values)
+            assert sim.operating_mode == sim.MODE_DRIVE_CYCLE
+            # A drive-cycle t_eval check would raise a SolverWarning here
+            x_100.append(sim.solve([0], inputs=inputs)["x_100"].data[0])
+        np.testing.assert_allclose(x_100[0], x_100[1])
 
     def test_drive_cycle_t_eval_warnings_for_missing_points_and_resolution(self):
         model = pybamm.lithium_ion.SPM()
@@ -1221,7 +1256,6 @@ class TestSimulation:
                 "Secondary: Initial hysteresis state in negative electrode": h0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
 
@@ -1230,6 +1264,92 @@ class TestSimulation:
         h = sol["X-averaged negative electrode secondary hysteresis state"]
         assert h(0) == pytest.approx(h0)
         assert sol["Voltage [V]"](0) == pytest.approx(3.9, abs=1e-4)
+
+    @pytest.mark.parametrize("h0", [-1, 1])
+    def test_initial_soc_starts_composite_at_rest(self, h0):
+        options = {
+            "particle phases": ("2", "1"),
+            "open-circuit potential": (("single", "one-state hysteresis"), "single"),
+        }
+        model = pybamm.lithium_ion.SPM(options=options)
+        param = pybamm.ParameterValues("Chen2020_composite")
+        param.update(
+            {
+                "Secondary: Negative particle lithiation hysteresis decay rate": 10,
+                "Secondary: Negative particle delithiation hysteresis decay rate": 10,
+                "Secondary: Initial hysteresis state in negative electrode": h0,
+                "Current function [A]": 0,
+            },
+        )
+        sim = pybamm.Simulation(model, parameter_values=param)
+
+        sol = sim.solve([0, 3600], initial_soc=0.5)
+
+        # The phases start in equilibrium, so no current flows between them at rest
+        V = sol["Voltage [V]"]
+        assert V(3600) == pytest.approx(V(0), abs=1e-5)
+
+    @pytest.mark.parametrize("cache_esoh", [True, False])
+    def test_initial_soc_composite_hysteresis_state_unset(self, cache_esoh):
+        options = {
+            "particle phases": ("2", "1"),
+            "open-circuit potential": (("single", "one-state hysteresis"), "single"),
+        }
+        model = pybamm.lithium_ion.SPM(options=options)
+        param = pybamm.ParameterValues("Chen2020_composite")
+        param.update(
+            {
+                "Secondary: Negative particle lithiation hysteresis decay rate": 10,
+                "Secondary: Negative particle delithiation hysteresis decay rate": 10,
+            },
+        )
+        sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
+
+        sol = sim.solve([0, 1], initial_soc=0.5)
+
+        h = sol["X-averaged negative electrode secondary hysteresis state"]
+        assert h(0) == pytest.approx(0)
+
+    def test_cache_esoh_composite_initial_hysteresis_state_change(self):
+        options = {
+            "particle phases": ("2", "1"),
+            "open-circuit potential": (("single", "one-state hysteresis"), "single"),
+        }
+        model = pybamm.lithium_ion.SPM(options=options)
+        param = pybamm.ParameterValues("Chen2020_composite")
+        name = "Secondary: Initial hysteresis state in negative electrode"
+        param.update(
+            {
+                "Secondary: Negative particle lithiation hysteresis decay rate": 10,
+                "Secondary: Negative particle delithiation hysteresis decay rate": 10,
+                name: -1,
+                "Current function [A]": 0,
+            },
+        )
+        sim = pybamm.Simulation(model, parameter_values=param)
+        sim.solve([0, 1], initial_soc=0.5)
+
+        param.update({name: 1})
+        sol = sim.solve([0, 3600], initial_soc=0.5)
+
+        # The split is solved again on the new initial hysteresis state
+        V = sol["Voltage [V]"]
+        assert V(3600) == pytest.approx(V(0), abs=1e-5)
+
+    def test_cache_esoh_parameter_change_in_place(self):
+        model = pybamm.lithium_ion.SPM()
+        param = pybamm.ParameterValues("Chen2020")
+        sim = pybamm.Simulation(model, parameter_values=param)
+        sim.solve([0, 1], initial_soc=0.5)
+
+        name = "Initial concentration in positive electrode [mol.m-3]"
+        param.update({name: 0.9 * param[name]})
+        sol = sim.solve([0, 1], initial_soc=0.5)
+
+        fresh = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), parameter_values=param.copy()
+        ).solve([0, 1], initial_soc=0.5)
+        assert sol["Voltage [V]"](0) == pytest.approx(fresh["Voltage [V]"](0))
 
     @pytest.mark.parametrize("cache_esoh", [True, False])
     @pytest.mark.parametrize("h0", [-1, 0.5])
@@ -1247,7 +1367,6 @@ class TestSimulation:
                 "Initial hysteresis state in negative electrode": h0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=cache_esoh)
 
@@ -1271,7 +1390,6 @@ class TestSimulation:
                 "Initial hysteresis state in negative electrode": "[input]",
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
         sim = pybamm.Simulation(model, parameter_values=param, cache_esoh=True)
 
@@ -1384,6 +1502,54 @@ class TestSimulation:
         assert fp1 is fp2
 
         sim._model.param = original_param
+
+    @pytest.mark.parametrize("cache_esoh", [True, False])
+    @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
+    @pytest.mark.parametrize("initial_soc", [0.4, "3.6 V"])
+    def test_initial_soc_equivalent_circuit(self, initial_soc, experiment, cache_esoh):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        expected = pybamm.equivalent_circuit.set_initial_state(
+            initial_soc, parameter_values, inplace=False
+        )["Initial SoC"]
+        # parameter values built from a dict are not tagged as an ECM set, so the
+        # model decides how the initial state is set
+        for values in [
+            parameter_values,
+            pybamm.ParameterValues(dict(parameter_values)),
+        ]:
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=values,
+                experiment=experiment,
+                cache_esoh=cache_esoh,
+            )
+            t_eval = None if experiment else [0, 60]
+            solution = sim.solve(t_eval, initial_soc=initial_soc)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
+
+    def test_initial_soc_equivalent_circuit_resolve(self):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        ocv = parameter_values["Open-circuit voltage [V]"]
+        parameter_values["Open-circuit voltage [V]"] = lambda soc: (
+            ocv(soc) + pybamm.InputParameter("OCV shift [V]")
+        )
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        # the initial state follows changes to initial_soc and to the inputs of the
+        # open-circuit voltage
+        for initial_soc, shift in [
+            (0.4, 0),
+            ("3.6 V", 0),
+            ("3.6 V", 0.05),
+            (0.4, 0.05),
+        ]:
+            inputs = {"OCV shift [V]": shift}
+            expected = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc, parameter_values, inplace=False, inputs=inputs
+            )["Initial SoC"]
+            solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
 
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
@@ -1515,11 +1681,6 @@ class TestSimulation:
             pybamm.Simulation._normalise_experiment_model_mode("unified") == "unified"
         )
 
-    def test_experiment_step_index_input_name_deprecation(self):
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            name = pybamm.Simulation._experiment_step_index_input_name()
-        assert name == "Experiment step index"
-
     def test_experiment_can_use_unified_model_ode_solver(self):
         model = pybamm.lithium_ion.SPM()
         exp = pybamm.Experiment(["Discharge at 1C for 10 seconds"])
@@ -1616,13 +1777,6 @@ class TestSimulation:
         with pytest.raises(pybamm.SolverError, match="infeasible"):
             sim._check_infeasible_steps([empty], step, str(step), 1)
 
-    def test_set_up_and_parameterise_experiment_deprecation(self):
-        model = pybamm.lithium_ion.SPM()
-        exp = pybamm.Experiment(["Discharge at 1C for 10 seconds"])
-        sim = pybamm.Simulation(model, experiment=exp)
-        with pytest.warns(DeprecationWarning, match="deprecated"):
-            sim.set_up_and_parameterise_experiment()
-
     def test_experiment_model_mode_invalid_raises(self):
         model = pybamm.lithium_ion.SPM()
         with pytest.raises(ValueError, match="experiment_model_mode"):
@@ -1706,7 +1860,10 @@ def _initial_soc_simulation(names, model=None, **kwargs):
         model or pybamm.lithium_ion.SPM(),
         parameter_values=parameter_values,
         var_pts={"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 8, "r_p": 8},
-        solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12),
+        # finite differences divide the solver error by the step, so solve tightly
+        solver=pybamm.IDAKLUSolver(
+            rtol=1e-12, atol=1e-14, options={"sensitivity_error_control": True}
+        ),
         **kwargs,
     )
 
@@ -1733,10 +1890,15 @@ class TestSimulationInitialSocSensitivities:
             for var in variables
             for name in inputs
         }
+
+        step = 1e-4
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
         for name, value in inputs.items():
-            h = 1e-5 * value
+            h = step * value
+            # fresh simulations: a reused one warm-starts the initial state solve
             plus, minus = (
-                sim.solve(
+                _initial_soc_simulation(inputs).solve(
                     [0, 600],
                     t_interp=t,
                     inputs={**inputs, name: value + sign * h},
@@ -1746,12 +1908,11 @@ class TestSimulationInitialSocSensitivities:
             )
             for var in variables:
                 finite_difference = (plus[var](t) - minus[var](t)) / (2 * h)
-                scale = np.max(np.abs(finite_difference))
                 np.testing.assert_allclose(
                     sensitivities[var, name],
                     finite_difference,
-                    rtol=1e-6,
-                    atol=1e-6 * scale + 1e-12,
+                    rtol=rtol,
+                    atol=rtol * np.max(np.abs(finite_difference)),
                 )
 
     def test_multiple_input_sets(self):
@@ -1911,23 +2072,28 @@ class TestSimulationInitialSocSensitivities:
 
         def solve(inputs, **kwargs):
             sim = _initial_soc_simulation(inputs, experiment=experiment)
-            return sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
+            return sim, sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
 
-        solution = solve(inputs, calculate_sensitivities=True)
-        h = 1e-5 * inputs[EPS_P]
-        plus = solve({EPS_P: inputs[EPS_P] + h})
-        minus = solve({EPS_P: inputs[EPS_P] - h})
+        sim, solution = solve(inputs, calculate_sensitivities=True)
+        step = 1e-5
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
+        h = step * inputs[EPS_P]
+        (_, plus), (_, minus) = (
+            solve({EPS_P: inputs[EPS_P] + sign * h}) for sign in [1, -1]
+        )
         for cycle in range(2):
-            step = solution.cycles[cycle].steps[0]
-            t = step.t[1:-1]
+            first_step = solution.cycles[cycle].steps[0]
+            t = first_step.t[1:-1]
             finite_difference = (
                 plus.cycles[cycle].steps[0]["Voltage [V]"](t)
                 - minus.cycles[cycle].steps[0]["Voltage [V]"](t)
             ) / (2 * h)
             np.testing.assert_allclose(
-                step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
+                first_step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
                 finite_difference,
-                rtol=1e-6,
+                rtol=rtol,
+                atol=rtol * np.max(np.abs(finite_difference)),
             )
 
     def test_esoh_cache_tracks_inputs_in_ocp(self):

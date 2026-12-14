@@ -16,6 +16,7 @@ enum class NonlinearResult {
   LSETUP_FAIL,
   LSOLVE_FAIL,
   MAX_ITER_NO_CONVERGE,
+  NONFINITE_RESIDUAL,
 };
 
 inline bool nonlinear_success(NonlinearResult r) {
@@ -32,6 +33,7 @@ inline const char* nonlinear_result_reason(NonlinearResult r) {
     case NonlinearResult::LSETUP_FAIL:                   return "lsetup fail";
     case NonlinearResult::LSOLVE_FAIL:                   return "lsolve fail";
     case NonlinearResult::MAX_ITER_NO_CONVERGE:          return "max_iter, no convergence";
+    case NonlinearResult::NONFINITE_RESIDUAL:            return "non-finite residual";
   }
   return "unknown";
 }
@@ -101,6 +103,7 @@ private:
 
   void ComputeEwt();
   void SaveIterate();
+  void RestoreIterate();
   void RevertAndApply(sunrealtype alpha);
 
   void ZeroDiffComponents(sunrealtype* v) const;

@@ -338,8 +338,7 @@ class ElectrodeSOHSolver:
     parameter_values : :class:`pybamm.ParameterValues.Parameters`
         The parameters of the simulation
     direction : str, optional
-        The OCV branch to use in the electrode SOH model. Can be "charge" or
-        "discharge".
+        Not used; the solving methods take their own ``direction``.
     param : :class:`pybamm.LithiumIonParameters`, optional
         Specific instance of the symbolic lithium-ion parameter class. If not provided,
         the default set of symbolic lithium-ion parameters will be used.
@@ -368,7 +367,7 @@ class ElectrodeSOHSolver:
         self.known_value = known_value
         self.options = options or pybamm.BatteryModelOptions({})
 
-        self.lims_ocp = self._get_lims_ocp(direction)
+        self.lims_ocp = self._get_lims_ocp()
         self.OCV_function = None
         self._get_electrode_soh_sims_full = lru_cache()(
             self.__get_electrode_soh_sims_full
@@ -377,6 +376,14 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+
+    @property
+    def variable_names(self) -> list[str]:
+        """Names of the variables returned by :meth:`solve`."""
+        names = list(self._get_electrode_soh_sims_full(None).model.variables)
+        if self.options["open-circuit potential"] != "MSMR":
+            names.append("Maximum theoretical energy [W.h]")
+        return names
 
     def __getstate__(self):
         """
@@ -401,7 +408,7 @@ class ElectrodeSOHSolver:
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
 
-    def _get_lims_ocp(self, direction):
+    def _get_lims_ocp(self):
         parameter_values = self.parameter_values
 
         # Check whether each electrode OCP is a function (False) or data (True)
@@ -1066,6 +1073,26 @@ class ElectrodeSOHSolver:
         )
 
     def theoretical_energy_integral(self, inputs, points=1000, direction="discharge"):
+        """
+        Integrate the open-circuit voltage over the capacity between two pairs of
+        stoichiometries.
+
+        Parameters
+        ----------
+        inputs : dict
+            The stoichiometries at the start ("x_100", "y_100") and end ("x_0",
+            "y_0") of the integral, the positive electrode capacity ("Q_p") and any
+            other input parameters.
+        points : int, optional
+            The number of points at which to evaluate the voltage. Default is 1000.
+        direction : str, optional
+            The OCV branch to use. Default is "discharge".
+
+        Returns
+        -------
+        E
+            The energy in Wh
+        """
         x_0 = inputs["x_0"]
         y_0 = inputs["y_0"]
         x_100 = inputs["x_100"]
@@ -1140,7 +1167,6 @@ def get_initial_stoichiometries(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,
@@ -1189,7 +1215,6 @@ def get_min_max_stoichiometries(
     """
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
-        direction=direction,
         param=param,
         known_value=known_value,
         options=options,
@@ -1249,7 +1274,6 @@ def get_initial_ocps(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,
@@ -1296,7 +1320,6 @@ def get_min_max_ocps(
     """
     esoh_solver = ElectrodeSOHSolver(
         parameter_values,
-        direction=direction,
         param=param,
         known_value=known_value,
         options=options,
@@ -1325,9 +1348,7 @@ def theoretical_energy_integral(parameter_values, param, inputs, points=100):
     E
         The total energy of the cell in Wh
     """
-    esoh_solver = ElectrodeSOHSolver(
-        parameter_values, direction="discharge", param=param
-    )
+    esoh_solver = ElectrodeSOHSolver(parameter_values, param=param)
     return esoh_solver.theoretical_energy_integral(inputs, points=points)
 
 
@@ -1355,24 +1376,18 @@ def calculate_theoretical_energy(
     E
         The total energy of the cell in Wh
     """
-    direction = "discharge"
-    # Get initial and final stoichiometric values.
-    x_100, y_100 = get_initial_stoichiometries(
-        initial_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    esoh_solver = ElectrodeSOHSolver(parameter_values)
+    x_100, y_100 = esoh_solver.get_initial_stoichiometries(
+        initial_soc, direction="discharge", tol=tol
     )
-    x_0, y_0 = get_initial_stoichiometries(
-        final_soc, direction=direction, parameter_values=parameter_values, tol=tol
+    x_0, y_0 = esoh_solver.get_initial_stoichiometries(
+        final_soc, direction="discharge", tol=tol
     )
-    Q_p = parameter_values.evaluate(
-        pybamm.LithiumIonParameters().p.prim.Q_init, inputs=inputs
-    )
-    E = theoretical_energy_integral(
-        parameter_values,
-        pybamm.LithiumIonParameters(),
+    Q_p = parameter_values.evaluate(esoh_solver.param.p.prim.Q_init, inputs=inputs)
+    return esoh_solver.theoretical_energy_integral(
         {"x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p},
         points=points,
     )
-    return E
 
 
 def _soc_stoichiometries(soc, x_0, x_100, y_100, y_0):
