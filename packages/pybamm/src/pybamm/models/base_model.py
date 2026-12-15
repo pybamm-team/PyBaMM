@@ -177,10 +177,6 @@ class BaseModel:
     state_scales: dict
         The discretised ``(scale, reference)`` of each state variable, set on
         discretisation.
-    bounds: tuple of numpy.ndarray
-        The lower and upper bounds of the state vector, set on discretisation.
-    bcs: dict
-        The discretised boundary conditions, set on discretisation.
     """
 
     _DEFAULT_CONVERT_TO_FORMAT = "casadi"
@@ -535,7 +531,7 @@ class BaseModel:
         self,
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """
-        The lower and upper bounds of the state vector.
+        The lower and upper bounds of the state vector, set on discretisation.
 
         Raises
         ------
@@ -557,7 +553,7 @@ class BaseModel:
     @property
     def bcs(self) -> BoundaryConditions:
         """
-        The discretised boundary conditions.
+        The discretised boundary conditions, set on discretisation.
 
         Raises
         ------
