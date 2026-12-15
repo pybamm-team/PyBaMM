@@ -214,7 +214,7 @@ class SubMesh1D(SubMesh):
         if symbolic and not isinstance(self, SymbolicSubMesh1D):
             object.__setattr__(self, "__class__", self._symbolic_class())
         elif not symbolic and isinstance(self, SymbolicSubMesh1D):
-            object.__setattr__(self, "__class__", self._numeric_class())
+            object.__setattr__(self, "__class__", self.numeric_class())
         super().__setstate__(state)
 
     def _migrate_old_style_symbolic(self) -> None:
@@ -230,7 +230,8 @@ class SymbolicSubMesh1D(SubMesh1D):
     ``min + length * x`` in physical coordinates, and the domain runs from 0 to 1. A
     submesh that combines several domains keeps the scaled points of each, with the
     ``min`` of the first and their total ``length``. A custom submesh with symbolic
-    limits subclasses this class.
+    limits subclasses this class, and overrides :meth:`numeric_class` if its physical
+    points need their own methods.
 
     Parameters
     ----------
@@ -269,7 +270,7 @@ class SymbolicSubMesh1D(SubMesh1D):
         """
         scale = _evaluate_limit(self.length, inputs)
         offset = _evaluate_limit(self.min, inputs)
-        submesh = object.__new__(self._numeric_class())
+        submesh = object.__new__(self.numeric_class())
         vars(submesh).update(vars(self))
         del vars(submesh)["length"], vars(submesh)["min"]
         submesh.edges = offset + scale * self.edges
@@ -279,8 +280,18 @@ class SymbolicSubMesh1D(SubMesh1D):
         return submesh
 
     @classmethod
-    def _numeric_class(cls) -> type[SubMesh1D]:
-        """The class of a submesh of this kind whose points are physical."""
+    def numeric_class(cls) -> type[SubMesh1D]:
+        """
+        The class of this submesh's points in physical coordinates, which
+        :meth:`at_inputs` returns. :class:`SubMesh1D` by default. A subclass whose
+        physical submesh needs its own methods overrides this to return a
+        :class:`SubMesh1D` subclass with those methods.
+
+        Returns
+        -------
+        type[:class:`SubMesh1D`]
+            The numeric submesh class.
+        """
         return SubMesh1D
 
     def to_json(self) -> dict[str, Any]:
@@ -934,7 +945,7 @@ class SymbolicSymmetricPolynomialGalerkin1DSubMesh(
         self.min: GeometryLimit = 0
 
     @classmethod
-    def _numeric_class(cls) -> type[SymmetricPolynomialGalerkin1DSubMesh]:
+    def numeric_class(cls) -> type[SymmetricPolynomialGalerkin1DSubMesh]:
         return SymmetricPolynomialGalerkin1DSubMesh
 
     @classmethod
@@ -959,7 +970,7 @@ class _CustomSymbolicSubMesh1D(SymbolicSubMesh1D):
     _custom_class: type[SubMesh1D] = SubMesh1D
 
     @classmethod
-    def _numeric_class(cls) -> type[SubMesh1D]:
+    def numeric_class(cls) -> type[SubMesh1D]:
         return cls._custom_class
 
     def __reduce__(self) -> tuple[object, ...]:

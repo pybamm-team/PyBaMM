@@ -26,6 +26,32 @@ class CustomSPGSubMeshWithLabel(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
         self.label = label
 
 
+class CustomLimsMixin:
+    """A mixin whose ``read_lims`` calls ``super()`` and adds a custom method."""
+
+    def read_lims(self, lims):
+        return super().read_lims(lims)
+
+    def custom_method(self):
+        return "custom method"
+
+
+class MyNumericSubMesh(CustomLimsMixin, pybamm.Uniform1DSubMesh):
+    """The numeric class of :class:`MySymbolicSubMesh`."""
+
+
+class MySymbolicSubMesh(CustomLimsMixin, pybamm.SymbolicUniform1DSubMesh):
+    """A symbolic submesh that names its numeric class."""
+
+    @classmethod
+    def numeric_class(cls):
+        return MyNumericSubMesh
+
+
+class NoHookSymbolicSubMesh(pybamm.SymbolicUniform1DSubMesh):
+    """A symbolic submesh that keeps the parent's numeric class."""
+
+
 class OldStyleJsonSubMesh(pybamm.SubMesh1D):
     """A deprecated custom symbolic submesh with a JSON reader."""
 
@@ -223,6 +249,24 @@ class TestSymbolicSubMesh1D:
         assert physical.npts == 4
         assert physical.at_inputs({"L": 1.0}) is physical
         np.testing.assert_array_equal(submesh.edges, np.linspace(0, 1, 5))
+
+    def test_subclass_names_numeric_class(self, x):
+        submesh = MySymbolicSubMesh(
+            {x: {"min": 0, "max": pybamm.InputParameter("L")}}, {"x": 3}
+        )
+        physical = submesh.at_inputs({"L": 2.0})
+        assert type(physical) is MyNumericSubMesh
+        assert physical.custom_method() == "custom method"
+        spatial_var, limits, tabs = physical.read_lims({x: {"min": 5, "max": 7}})
+        assert spatial_var == x
+        assert limits == {"min": 5, "max": 7}
+        assert tabs is None
+        np.testing.assert_array_equal(physical.edges, np.linspace(0, 2, 4))
+
+        no_hook = NoHookSymbolicSubMesh(
+            {x: {"min": 0, "max": pybamm.InputParameter("L")}}, {"x": 3}
+        )
+        assert type(no_hook.at_inputs({"L": 2.0})) is pybamm.SubMesh1D
 
     def test_ghost_cells(self):
         submesh = self.submesh()
