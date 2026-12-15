@@ -7,7 +7,15 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable
-from typing import Any, ClassVar, Literal, TypeAlias, TypeVar
+from typing import (
+    Any,
+    ClassVar,
+    Literal,
+    Protocol,
+    TypeAlias,
+    TypeVar,
+    runtime_checkable,
+)
 
 import numpy as np
 import numpy.typing as npt
@@ -45,6 +53,12 @@ def _evaluate_bound(bound: pybamm.Symbol, unbounded: float) -> ChildValue:
 # legacy current-collector tab BC side names, converted to left/right for
 # 1D meshes by Discretisation.check_tab_conditions
 LEGACY_TAB_SIDES = frozenset({"negative tab", "positive tab", "no tab"})
+
+
+@runtime_checkable
+class _TwoDimensionalSubMesh(Protocol):
+    npts_lr: int
+    npts_tb: int
 
 
 class Discretisation:
@@ -517,25 +531,19 @@ class Discretisation:
                 for child in children:
                     meshes[child] = [spatial_method.mesh[dom] for dom in child.domain]
                     if dimension == 2:
-                        submeshes_2d = []
+                        lr_points[child] = 0
+                        tb_points[child] = 0
                         for domain, submesh in zip(
                             child.domain, meshes[child], strict=True
                         ):
-                            if not isinstance(
-                                submesh, pybamm.SubMesh2D | pybamm.UnstructuredSubMesh
-                            ):
+                            if not isinstance(submesh, _TwoDimensionalSubMesh):
                                 raise pybamm.DiscretisationError(
                                     "A ConcatenationVariable needs a 2D submesh "
                                     f"with npts_lr and npts_tb, but '{domain}' has "
                                     f"a {type(submesh).__name__}"
                                 )
-                            submeshes_2d.append(submesh)
-                        lr_points[child] = sum(
-                            submesh.npts_lr for submesh in submeshes_2d
-                        )
-                        tb_points[child] = sum(
-                            submesh.npts_tb for submesh in submeshes_2d
-                        )
+                            lr_points[child] += submesh.npts_lr
+                            tb_points[child] += submesh.npts_tb
                 sec_points = spatial_method._get_auxiliary_domain_repeats(
                     variable.domains
                 )
@@ -1338,11 +1346,9 @@ class Discretisation:
         self, symbol: pybamm.BoundaryMass, disc_children: tuple[pybamm.Symbol, ...]
     ) -> pybamm.Symbol:
         spatial_method = self._child_spatial_method(symbol)
-        if not isinstance(
-            spatial_method,
-            pybamm.FiniteVolumeUnstructured
-            | pybamm.ScikitFiniteElement
-            | pybamm.ScikitFiniteElement3D,
+        if (
+            type(spatial_method).boundary_mass_matrix
+            is pybamm.SpatialMethod.boundary_mass_matrix
         ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
@@ -1388,12 +1394,9 @@ class Discretisation:
         disc_children: tuple[pybamm.Symbol, ...],
     ) -> pybamm.Symbol:
         spatial_method = self._child_spatial_method(symbol)
-        if not isinstance(
-            spatial_method,
-            pybamm.FiniteVolume
-            | pybamm.FiniteVolumeUnstructured
-            | pybamm.ScikitFiniteElement
-            | pybamm.ScikitFiniteElement3D,
+        if (
+            type(spatial_method).definite_integral_matrix
+            is pybamm.SpatialMethod.definite_integral_matrix
         ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
@@ -1409,7 +1412,10 @@ class Discretisation:
         disc_children: tuple[pybamm.Symbol, ...],
     ) -> pybamm.Symbol:
         spatial_method = self.spatial_methods[symbol.integration_domain[0]]
-        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+        if (
+            type(spatial_method).one_dimensional_integral
+            is pybamm.SpatialMethod.one_dimensional_integral
+        ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
                 f"one_dimensional_integral, which {symbol.name!r} needs"
@@ -1480,7 +1486,12 @@ class Discretisation:
         self, symbol: pybamm.UpwindDownwind2D, disc_children: tuple[pybamm.Symbol, ...]
     ) -> pybamm.Symbol:
         spatial_method = self._require_spatial_method(symbol)
-        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+        method = type(spatial_method).upwind_or_downwind
+        # FiniteVolume implements only the 1D operator.
+        if (
+            method is pybamm.SpatialMethod.upwind_or_downwind
+            or method is pybamm.FiniteVolume.upwind_or_downwind
+        ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
                 f"upwind_or_downwind for two dimensions, which {symbol.name!r} needs"
@@ -1497,7 +1508,12 @@ class Discretisation:
         self, symbol: pybamm.NodeToEdge2D, disc_children: tuple[pybamm.Symbol, ...]
     ) -> pybamm.Symbol:
         spatial_method = self._require_spatial_method(symbol)
-        if not isinstance(spatial_method, pybamm.FiniteVolume2D):
+        method = type(spatial_method).node_to_edge
+        # FiniteVolume implements only the 1D operator.
+        if (
+            method is pybamm.SpatialMethod.node_to_edge
+            or method is pybamm.FiniteVolume.node_to_edge
+        ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
                 f"node_to_edge, which {symbol.name!r} needs"
@@ -1520,7 +1536,12 @@ class Discretisation:
                 "'downwind'"
             )
         spatial_method = self._require_spatial_method(symbol)
-        if not isinstance(spatial_method, pybamm.FiniteVolume):
+        method = type(spatial_method).upwind_or_downwind
+        # FiniteVolume2D implements only the 2D operator.
+        if (
+            method is pybamm.SpatialMethod.upwind_or_downwind
+            or method is pybamm.FiniteVolume2D.upwind_or_downwind
+        ):
             raise pybamm.DiscretisationError(
                 f"{type(spatial_method).__name__} does not implement "
                 f"upwind_or_downwind, which {symbol.name!r} needs"

@@ -20,6 +20,36 @@ from tests import (
 from tests.shared import SpatialMethodForTesting, pickle_with_state
 
 
+class _CustomOperatorMethod(pybamm.SpatialMethod):
+    def boundary_mass_matrix(self, symbol, boundary_conditions):
+        return pybamm.Scalar(1)
+
+    def definite_integral_matrix(self, child, vector_type="row"):
+        return pybamm.Scalar(1)
+
+    def one_dimensional_integral(
+        self, symbol, child, discretised_child, integration_domain, direction
+    ):
+        return pybamm.Scalar(1)
+
+    def node_to_edge(self, discretised_symbol, method="arithmetic", direction="lr"):
+        return pybamm.Scalar(1)
+
+    def upwind_or_downwind(
+        self, symbol, discretised_symbol, bcs, direction, tb_direction=None
+    ):
+        return pybamm.Scalar(1)
+
+
+class _Custom2DSubMesh(pybamm.SubMesh):
+    def __init__(self, npts_lr=2, npts_tb=2):
+        super().__init__()
+        self.dimension = 2
+        self.npts_lr = npts_lr
+        self.npts_tb = npts_tb
+        self.npts = npts_lr * npts_tb
+
+
 def _missing_operator_setup(case):
     if case == "upwind_downwind_finite_volume_2d":
         mesh = get_2p1d_mesh_for_testing(include_particles=False, ypts=4, zpts=3)
@@ -30,13 +60,25 @@ def _missing_operator_setup(case):
         disc.set_variable_slices([variable])
         return disc, pybamm.UpwindDownwind("upwind", variable)
 
-    disc = get_discretisation_for_testing()
+    if case in (
+        "upwind_downwind_2d_finite_volume",
+        "node_to_edge_2d_finite_volume",
+    ):
+        disc = pybamm.Discretisation(
+            get_mesh_for_testing(), {"macroscale": pybamm.FiniteVolume()}
+        )
+    else:
+        disc = get_discretisation_for_testing()
     variable = pybamm.Variable("var", domain=["negative electrode"])
     disc.set_variable_slices([variable])
     symbols = {
         "upwind_downwind": pybamm.UpwindDownwind("upwind", variable),
         "upwind_downwind_2d": pybamm.UpwindDownwind2D(variable, "upwind", "upwind"),
+        "upwind_downwind_2d_finite_volume": pybamm.UpwindDownwind2D(
+            variable, "upwind", "upwind"
+        ),
         "node_to_edge_2d": pybamm.NodeToEdge2D(variable, "lr"),
+        "node_to_edge_2d_finite_volume": pybamm.NodeToEdge2D(variable, "lr"),
         "one_dimensional_integral": pybamm.OneDimensionalIntegral(
             variable, ["negative electrode"], "lr"
         ),
@@ -132,7 +174,17 @@ class TestDiscretise:
                 "upwind_or_downwind",
             ),
             ("upwind_downwind_2d", "SpatialMethodForTesting", "upwind_or_downwind"),
+            (
+                "upwind_downwind_2d_finite_volume",
+                "FiniteVolume",
+                "upwind_or_downwind",
+            ),
             ("node_to_edge_2d", "SpatialMethodForTesting", "node_to_edge"),
+            (
+                "node_to_edge_2d_finite_volume",
+                "FiniteVolume",
+                "node_to_edge",
+            ),
             (
                 "one_dimensional_integral",
                 "SpatialMethodForTesting",
@@ -153,6 +205,36 @@ class TestDiscretise:
             match=rf"{method_name} does not implement {operator}",
         ):
             disc.process_symbol(symbol)
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "upwind_downwind",
+            "upwind_downwind_2d",
+            "node_to_edge_2d",
+            "one_dimensional_integral",
+            "boundary_mass",
+            "definite_integral_vector",
+        ],
+    )
+    def test_custom_spatial_method_operator(self, case):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": _CustomOperatorMethod()})
+        variable = pybamm.Variable("var", domain=["negative electrode"])
+        disc.set_variable_slices([variable])
+        symbols = {
+            "upwind_downwind": pybamm.UpwindDownwind("upwind", variable),
+            "upwind_downwind_2d": pybamm.UpwindDownwind2D(variable, "upwind", "upwind"),
+            "node_to_edge_2d": pybamm.NodeToEdge2D(variable, "lr"),
+            "one_dimensional_integral": pybamm.OneDimensionalIntegral(
+                variable, ["negative electrode"], "lr"
+            ),
+            "boundary_mass": pybamm.BoundaryMass(variable),
+            "definite_integral_vector": pybamm.DefiniteIntegralVector(variable),
+        }
+        result = disc.process_symbol(symbols[case])
+        assert isinstance(result, pybamm.Scalar)
+        assert result.value == 1
 
     def test_bounds_and_y_slices_explicit_not_set(self):
         disc = pybamm.Discretisation()
@@ -1345,6 +1427,23 @@ class TestDiscretise:
             match=r"npts_lr and npts_tb.*ScikitUniform2DSubMesh",
         ):
             disc.set_variable_slices([conc])
+
+    def test_concatenation_variable_with_custom_2d_submeshes(self, mesh_2d):
+        mesh_2d["negative electrode"] = _Custom2DSubMesh(2, 2)
+        mesh_2d["separator"] = _Custom2DSubMesh(2, 2)
+        disc = pybamm.Discretisation(
+            mesh_2d,
+            {
+                "negative electrode": SpatialMethodForTesting(),
+                "separator": SpatialMethodForTesting(),
+            },
+        )
+        a = pybamm.Variable("a", domain=["negative electrode"])
+        b = pybamm.Variable("b", domain=["separator"])
+        conc = pybamm.ConcatenationVariable(a, b)
+        disc.set_variable_slices([conc])
+        assert disc.y_slices[a] == [slice(0, 2), slice(4, 6)]
+        assert disc.y_slices[b] == [slice(2, 4), slice(6, 8)]
 
     def test_exceptions(self):
         c_n = pybamm.Variable("c_n", domain=["negative electrode"])

@@ -676,6 +676,25 @@ class TestFiniteVolume2D:
         # Verify it's a VectorField
         assert isinstance(result_both_ghost, pybamm.VectorField)
 
+    def test_upwind_downwind_2d_lr_direction_keyword(self, mesh_2d):
+        spatial_method = _MarkedFiniteVolume2D()
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
+        disc.set_variable_slices([var])
+        # The keyword is accepted; the missing boundary conditions then raise
+        with pytest.raises(pybamm.ModelError, match=r"Boundary conditions must be"):
+            spatial_method.upwind_or_downwind(
+                var, disc.process_symbol(var), {}, lr_direction="upwind"
+            )
+
+    def test_definite_integral_vector_needs_integration_variable(self, mesh_2d):
+        spatial_method = _MarkedFiniteVolume2D()
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
+        disc.set_variable_slices([var])
+        with pytest.raises(ValueError, match=r"Integration variable must be provided"):
+            disc.process_symbol(pybamm.DefiniteIntegralVector(var))
+
     def test_upwind_downwind_2d_boundary_values(self, mesh_2d):
         spatial_method = pybamm.FiniteVolume2D()
         spatial_method.build(mesh_2d)

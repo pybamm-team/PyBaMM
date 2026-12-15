@@ -1939,13 +1939,20 @@ class FiniteVolume(pybamm.SpatialMethod):
         return self.shift(discretised_symbol, "edge to node", method)
 
     def node_to_edge(
-        self, discretised_symbol: pybamm.Symbol, method: str = "arithmetic"
+        self,
+        discretised_symbol: pybamm.Symbol,
+        method: str = "arithmetic",
+        direction: Literal["lr", "tb"] = "lr",
     ) -> pybamm.Symbol:
         """
         Convert a discretised symbol evaluated on the cell nodes to a discretised symbol
         evaluated on the cell edges.
         See :meth:`pybamm.FiniteVolume.shift`
         """
+        if direction != "lr":
+            raise NotImplementedError(
+                f"Edge direction {direction!r} is not implemented for 1D finite volumes"
+            )
         return self.shift(discretised_symbol, "node to edge", method)
 
     def shift(
@@ -2277,7 +2284,8 @@ class FiniteVolume(pybamm.SpatialMethod):
         symbol: pybamm.Symbol,
         discretised_symbol: pybamm.Symbol,
         bcs: BoundaryConditions,
-        direction: Literal["upwind", "downwind"],
+        direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None = None,
     ) -> pybamm.Symbol:
         """
         Implement an upwinding operator. Currently, this requires the symbol to have
@@ -2296,7 +2304,13 @@ class FiniteVolume(pybamm.SpatialMethod):
             (e.g. "Dirichlet")
         direction : str
             Direction in which to apply the operator (upwind or downwind)
+        tb_direction : str, optional
+            Top-bottom direction for a 2D operator; unsupported for 1D finite volumes
         """
+        if tb_direction is not None:
+            raise NotImplementedError(
+                "Top-bottom upwinding is not implemented for 1D finite volumes"
+            )
         if symbol not in bcs:
             raise pybamm.ModelError(
                 f"Boundary conditions must be provided for {direction}ing '{symbol}'"
@@ -2306,6 +2320,8 @@ class FiniteVolume(pybamm.SpatialMethod):
             bc_side = "left"
         elif direction == "downwind":
             bc_side = "right"
+        else:
+            raise ValueError(f"Direction {direction!r} not supported")
 
         if bcs[symbol][bc_side][1] != "Dirichlet":
             raise pybamm.ModelError(

@@ -456,7 +456,8 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
         return direction
 
-    def definite_integral_matrix(
+    # Returns the raw matrix its integrals use; DefiniteIntegralVector is 1D only
+    def definite_integral_matrix(  # pyrefly: ignore[bad-override]
         self,
         child: pybamm.Symbol,
         vector_type: str = "row",
@@ -2881,7 +2882,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
         discretised_symbol: pybamm.Symbol,
         bcs: BoundaryConditions,
         lr_direction: Literal["upwind", "downwind"] | None,
-        tb_direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None = None,
     ) -> pybamm.Symbol:
         """
         Implement an upwinding operator. Currently, this requires the symbol to have

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -589,6 +589,124 @@ class SpatialMethod:
         """
         raise NotImplementedError
 
+    def definite_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        vector_type: Literal["row", "column"] = "row",
+    ) -> pybamm.Symbol:
+        """
+        Matrix for the definite integral over the whole domain.
+
+        Parameters
+        ----------
+        child : :class:`pybamm.Symbol`
+            The symbol being integrated.
+        vector_type : str, optional
+            Whether to return a row or column vector (default is row).
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The definite integral matrix.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement definite_integral_matrix"
+        )
+
+    def one_dimensional_integral(
+        self,
+        symbol: pybamm.Symbol,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_domain: list[str],
+        direction: Literal["lr", "tb"],
+    ) -> pybamm.Symbol:
+        """
+        Integral over the edges of one dimension of a 2D domain.
+
+        Parameters
+        ----------
+        symbol : :class:`pybamm.Symbol`
+            The symbol being integrated.
+        child : :class:`pybamm.Symbol`
+            The undiscretised child of ``symbol``.
+        discretised_child : :class:`pybamm.Symbol`
+            The discretised child.
+        integration_domain : list of str
+            The domain over whose edges to integrate.
+        direction : str
+            Direction in which to integrate (``"lr"`` or ``"tb"``).
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The discretised integral.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement one_dimensional_integral"
+        )
+
+    def node_to_edge(
+        self,
+        discretised_symbol: pybamm.Symbol,
+        method: Literal["arithmetic", "harmonic"] = "arithmetic",
+        direction: Literal["lr", "tb"] = "lr",
+    ) -> pybamm.Symbol:
+        """
+        Convert a discretised symbol evaluated on cell nodes to cell edges.
+
+        Parameters
+        ----------
+        discretised_symbol : :class:`pybamm.Symbol`
+            The discretised symbol evaluated on nodes.
+        method : str, optional
+            The averaging method (default is ``"arithmetic"``).
+        direction : str, optional
+            Direction of the edges for a 2D domain (default is ``"lr"``).
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The discretised symbol evaluated on edges.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement node_to_edge"
+        )
+
+    def upwind_or_downwind(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        bcs: BoundaryConditions,
+        direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None = None,
+        /,
+    ) -> pybamm.Symbol:
+        """
+        Discretise an upwinding or downwinding operator.
+
+        Parameters
+        ----------
+        symbol : :class:`pybamm.Symbol`
+            The symbol being upwinded or downwinded.
+        discretised_symbol : :class:`pybamm.Symbol`
+            The discretised symbol.
+        bcs : dict
+            The boundary conditions of the model.
+        direction : str or None
+            Direction in which to apply the operator.
+        tb_direction : str or None, optional
+            Top-bottom direction for a 2D operator (default is None).
+
+        Returns
+        -------
+        :class:`pybamm.Symbol`
+            The discretised operator.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement upwind_or_downwind"
+        )
+
     def mass_matrix(
         self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
     ) -> pybamm.Matrix:
@@ -628,6 +746,28 @@ class SpatialMethod:
         # CSR, as required by some solvers
         mass = self._block_diagonal(prim_mass, second_dim_repeats)
         return pybamm.Matrix(mass)
+
+    def boundary_mass_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
+        """
+        Calculates the mass matrix assembled over the domain boundary.
+
+        Parameters
+        ----------
+        symbol : :class:`pybamm.Variable`
+            The variable corresponding to the equation.
+        boundary_conditions : dict
+            The boundary conditions of the model.
+
+        Returns
+        -------
+        :class:`pybamm.Matrix`
+            The boundary mass matrix for the spatial method.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement boundary_mass_matrix"
+        )
 
     def process_binary_operators(
         self,
