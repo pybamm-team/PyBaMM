@@ -3627,22 +3627,12 @@ dependencies = [
     { name = "pybamm", extra = ["cite", "plot"] },
 ]
 
-[package.optional-dependencies]
-zoo-all = [
-    { name = "pybamm", extra = ["fem"] },
-]
-zoo-multilayer-3d-thermal = [
-    { name = "pybamm", extra = ["fem"] },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "packaging", specifier = ">=26.4" },
     { name = "pybamm", extras = ["cite", "plot"], editable = "packages/pybamm" },
-    { name = "pybamm", extras = ["fem"], marker = "extra == 'zoo-multilayer-3d-thermal'", editable = "packages/pybamm" },
-    { name = "pybamm-model-zoo", extras = ["zoo-multilayer-3d-thermal"], marker = "extra == 'zoo-all'" },
 ]
-provides-extras = ["zoo-all", "zoo-multilayer-3d-thermal"]
+provides-extras = ["zoo-all"]
 
 [[package]]
 name = "pybammsolvers"

@@ -51,8 +51,7 @@ Paten2026_3D_NMC = "pybamm_model_zoo.dual_continuum.parameter_sets:paten2026_3d_
 [project.optional-dependencies]
 # The aggregate is deliberately not named `all`: `uv sync --extra all` applies it
 # to every member, dragging every model's heavy dependencies into the dev env.
-zoo-all = ["pybamm-model-zoo[zoo-multilayer-3d-thermal]"]
-zoo-multilayer-3d-thermal = ["pybamm[fem]"]
+zoo-all = []
 
 # The repository's .gitignore excludes data files (*.csv, *.txt, *.mat, ...) that a
 # model folder may track, and hatchling would silently drop them from both targets.
