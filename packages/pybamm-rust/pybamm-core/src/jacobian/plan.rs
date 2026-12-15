@@ -65,6 +65,9 @@ impl<'a> ColorSweep<'a> {
     }
 
     /// Whether the sweep seeds this state, in constant time.
+    ///
+    /// # Panics
+    /// If `state` is outside the model's state vector.
     pub const fn seeds(self, state: usize) -> bool {
         self.coloring.colors()[state] == self.color
     }
@@ -76,7 +79,7 @@ impl<'a> ColorSweep<'a> {
 }
 
 /// One reverse tape for a group of dense rows.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct DenseBlock<'a> {
     pub tape: &'a AdjointTape,
     /// Global output row for each local row of the tape.
