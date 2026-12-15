@@ -357,6 +357,15 @@ class TestMesh:
                 physical.internal_boundaries, expected.internal_boundaries, rtol=1e-15
             )
 
+    def test_submesh_coord_sys_unset_raises_like_a_missing_attribute(self):
+        class BareSubMesh(pybamm.SubMesh):
+            pass
+
+        submesh = BareSubMesh()
+        assert not hasattr(submesh, "coord_sys")
+        with pytest.raises(AttributeError, match=r"coord_sys"):
+            submesh.coord_sys
+
     def test_combined_symbolic_submesh_json_round_trip(self):
         symbolic, _, domains, inputs = self._combined_symbolic_and_numeric_meshes()
         submesh = symbolic[tuple(domains)]

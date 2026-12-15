@@ -421,7 +421,7 @@ class ScikitFemSubMesh3D(pybamm.SubMesh):
         self._skfem_mesh = skfem_mesh
         self.nodes: npt.NDArray[np.float64] = nodes
         self.elements: npt.NDArray[np.int64] = elements
-        self.coord_sys = coord_sys
+        self.coord_sys: str = coord_sys
         self.tabs: dict[str, GeometryLimits] | None = tabs
         self.dimension: int = 3
         self.npts: int = nodes.shape[0]

@@ -115,7 +115,7 @@ class UnstructuredSubMesh(SubMesh):
         self.vertices: npt.NDArray[np.float64] = np.asarray(vertices, dtype=float)
         self.elements: npt.NDArray[np.int64] = np.asarray(elements, dtype=int)
         self.dimension: int = self.vertices.shape[1]
-        self.coord_sys = coord_sys
+        self.coord_sys: str | None = coord_sys
 
         verts_per_cell = self.elements.shape[1]
         if self.dimension == 2 and verts_per_cell == 4:

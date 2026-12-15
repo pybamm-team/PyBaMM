@@ -61,6 +61,11 @@ class _TwoDimensionalSubMesh(Protocol):
     npts_tb: int
 
 
+@runtime_checkable
+class _HasCoordSys(Protocol):
+    coord_sys: str | None
+
+
 class Discretisation:
     """The discretisation class, with methods to process a model and replace
     Spatial Operators with Matrices and Variables with StateVectors
@@ -801,7 +806,13 @@ class Discretisation:
             # than no flux
             for subdomain in key.domain:
                 mesh = self._require_mesh()
-                coord_sys = mesh[subdomain].coord_sys
+                submesh = mesh[subdomain]
+                if not isinstance(submesh, _HasCoordSys):
+                    raise AttributeError(
+                        f"{type(submesh).__name__!r} object has no attribute "
+                        "'coord_sys'"
+                    )
+                coord_sys = submesh.coord_sys
                 if (
                     coord_sys in ["spherical polar", "cylindrical polar"]
                     and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
