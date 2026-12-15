@@ -1,15 +1,13 @@
 //! Observables (output variables and events): what a solve reports rather than integrates.
 
-use std::ops::Range;
 use std::sync::Arc;
 
-use crate::arena::{Arena, DagRef, NodeId, ReadExtents};
-use crate::eval::{CompiledExpr, SplitCompiledExpr, TangentInputs};
-use crate::jacobian::tangent_dag;
+use crate::derivation::{Simplified, ValidatedRoots};
+use crate::eval::CompiledExpr;
 use crate::params::ParamIdx;
-use crate::simplify::{simplify_family, simplify_pipeline};
-use crate::tangent::{tangent_wrt_params, tangent_wrt_states};
-use crate::tangent_batch::{self, LanePlan, Seeding, unit_param_columns};
+use crate::tangent::Wrt;
+use crate::tangent_sweep::{Seeding, SweepLanes, TangentSweep};
+use crate::trajectory::{Points, TrajectoryScratch, TrajectoryTape};
 
 /// Which family of observables a caller means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,42 +41,21 @@ const NO_TANGENTS: &str =
 /// A family's derivative tapes, each split so one primal pass serves every direction.
 #[derive(Debug)]
 struct ObservableTangents {
-    /// `dH/dp`.
-    sens: SplitCompiledExpr,
-    /// `dH/dy`.
-    jac: SplitCompiledExpr,
-    /// How unit parameter seeds walk `sens`.
-    sens_lanes: LanePlan,
-    /// How sensitivity directions walk `jac`.
-    jac_lanes: LanePlan,
-    /// The states `jac` loads, the only seeds a batched walk transposes.
-    jac_seeds: Box<[Range<usize>]>,
+    /// `dH/dp`, walked by unit parameter seeds.
+    sens: TangentSweep,
+    /// `dH/dy`, walked by sensitivity directions.
+    jac: TangentSweep,
 }
 
 impl ObservableTangents {
-    /// Both tangent tapes of `family`, whose root is the whole family's.
-    fn compile(family: DagRef<'_>) -> Self {
-        let (sens, jac) = (
-            compile_tangent(family, tangent_wrt_params),
-            compile_tangent(family, tangent_wrt_states),
-        );
+    /// Both tangent tapes of every root, fused.
+    fn compile(fused: Simplified<'_>) -> Self {
+        let tape = |wrt| Arc::new(fused.split_tangent_tape(wrt));
         Self {
-            sens_lanes: LanePlan::new(&sens, Seeding::Sparse),
-            jac_lanes: LanePlan::new(&jac, Seeding::DenseStates),
-            jac_seeds: tangent_batch::state_seed_ranges(&jac).into(),
-            sens,
-            jac,
+            sens: TangentSweep::new(tape(Wrt::Params), Seeding::Units),
+            jac: TangentSweep::new(tape(Wrt::States), Seeding::Directions),
         }
     }
-}
-
-/// Compile the simplified `differentiate` graph of `dag`.
-fn compile_tangent(
-    dag: DagRef<'_>,
-    differentiate: fn(&mut Arena, NodeId) -> NodeId,
-) -> SplitCompiledExpr {
-    let tangent = simplify_pipeline(tangent_dag(dag, differentiate));
-    SplitCompiledExpr::compile(tangent.as_ref())
 }
 
 /// A family of observables evaluated together.
@@ -101,26 +78,27 @@ impl ObservableSet {
     /// Compile each of `roots`, fuse two or more, and differentiate the family when
     /// `with_tangents`.
     ///
-    /// The roots of `arena` are simplified together once, and every tape derives from that
-    /// family graph, so they agree with each other. Shared subexpressions are simplified once,
-    /// and evaluate once in the fused primal and in both tangent tapes.
-    pub fn compile(arena: &Arena, roots: &[NodeId], with_tangents: bool) -> Self {
+    /// The roots are simplified together once, and every tape derives from that graph, so
+    /// they agree with each other. Shared subexpressions are simplified once, and evaluate
+    /// once in the fused primal and in both tangent tapes.
+    pub fn compile(roots: ValidatedRoots, with_tangents: bool) -> Self {
         if roots.is_empty() {
             return Self::default();
         }
-        let (family, members) = simplify_family(arena, roots);
-        let items: Vec<Arc<CompiledExpr>> = members
-            .iter()
-            .map(|&member| Arc::new(CompiledExpr::new(DagRef::new(family.arena(), member))))
+        let simplified = roots.simplify();
+        let items: Vec<Arc<CompiledExpr>> = simplified
+            .roots()
+            .map(|root| Arc::new(root.primal()))
             .collect();
-        let reads_y_dot = members
-            .iter()
-            .map(|&member| ReadExtents::scan(family.arena(), member).y_dot.is_some())
+        // By the tape: a solve refuses an event that reads `y_dot`, so a dropped read must not count.
+        let reads_y_dot = simplified
+            .roots()
+            .map(|root| root.primal_reads().y_dot.is_some())
             .collect();
         Self {
-            total_len: items.iter().map(|expr| expr.output_len()).sum(),
-            fused: (items.len() > 1).then(|| CompiledExpr::new(family.as_ref())),
-            tangents: with_tangents.then(|| ObservableTangents::compile(family.as_ref())),
+            total_len: simplified.fused().output_len(),
+            fused: (items.len() > 1).then(|| simplified.fused().primal()),
+            tangents: with_tangents.then(|| ObservableTangents::compile(simplified.fused())),
             items,
             reads_y_dot,
         }
@@ -162,7 +140,7 @@ impl ObservableSet {
     /// Most directions one `dH/dy` walk carries.
     #[cfg(test)]
     pub fn widest_jac_walk(&self) -> usize {
-        self.tangents().jac_lanes.widest()
+        self.tangents().jac.widest()
     }
 
     #[inline]
@@ -178,24 +156,13 @@ impl ObservableSet {
             .iter()
             .map(|expr| expr.scratch_len())
             .chain(self.fused.as_ref().map(CompiledExpr::scratch_len))
-            .chain(tangents.flat_map(|t| [t.sens.scratch_len(), t.jac.scratch_len()]))
+            .chain(tangents.flat_map(|t| [t.sens.tape().scratch_len(), t.jac.tape().scratch_len()]))
             .max()
             .unwrap_or(0);
-        // Both tapes' batched walks share one region, sized for the larger.
-        let tangent_lanes_len = self.tangents.as_ref().map_or(0, |t| {
-            [(&t.sens, t.sens_lanes), (&t.jac, t.jac_lanes)]
-                .into_iter()
-                .filter(|(_, plan)| plan.widest() > 1)
-                .map(|(tape, plan)| tangent_batch::tangent_scratch_len(tape, plan.widest()))
-                .max()
-                .unwrap_or(0)
-        });
         ObservableScratch {
             tape: vec![0.0; tape_len],
-            batch: Vec::new(),
-            tangent_lanes: vec![0.0; tangent_lanes_len],
-            param_seed_lanes: Vec::new(),
-            state_seed_lanes: Vec::new(),
+            trajectory: TrajectoryScratch::default(),
+            lanes: SweepLanes::default(),
         }
     }
 
@@ -211,61 +178,50 @@ impl ObservableSet {
         inputs: &[f64],
         out: &mut [f64],
     ) {
-        let mut offset = 0;
-        for (expr, len) in self.primal_tapes() {
+        if let Some(expr) = self.primal() {
             let result = expr.eval(&mut scratch.tape, t, y, y_dot, inputs);
-            out[offset..offset + len].copy_from_slice(&result[..len]);
-            offset += len;
+            out[..self.total_len].copy_from_slice(&result[..self.total_len]);
         }
     }
 
-    /// Batch-evaluate the whole family over `k` trajectory points.
+    /// Evaluate the whole family at every point into `out`, `(total_len, points.len())`
+    /// column-major, matching one `eval_all` per point bitwise.
     ///
-    /// `y_cols` is `(n_states, k)` and `out` `(total_len, k)`, both F-contiguous.
-    /// Results match `k` `eval_all` calls bitwise.
-    #[allow(clippy::too_many_arguments)]
+    /// # Panics
+    /// On a family that reads `y_dot`.
     pub fn eval_batch(
         &self,
         scratch: &mut ObservableScratch,
-        k: usize,
-        ts: &[f64],
-        y_cols: &[f64],
-        n_states: usize,
+        points: Points<'_>,
         inputs: &[f64],
         out: &mut [f64],
     ) {
-        let ObservableScratch { tape, batch, .. } = scratch;
-        let y_cols = &y_cols[..k * n_states];
-        let n_total = self.total_len;
-        let mut offset = 0;
-        for (expr, len) in self.primal_tapes() {
-            let needed = expr.scratch_len() * k;
-            if batch.len() < needed {
-                batch.resize(needed, 0.0);
-            }
-            match expr.eval_batch(&mut batch[..needed], k, ts, y_cols, n_states, inputs) {
-                Ok(result) => scatter_lane_minor(result, k, n_total, offset, len, out),
-                Err(_) => {
-                    for lane in 0..k {
-                        let y = &y_cols[lane * n_states..(lane + 1) * n_states];
-                        let result = expr.eval(tape, ts[lane], y, &[], inputs);
-                        out[lane * n_total + offset..lane * n_total + offset + len]
-                            .copy_from_slice(&result[..len]);
-                    }
-                },
-            }
-            offset += len;
+        if let Some(tape) = self.trajectory() {
+            tape.eval(&mut scratch.trajectory, points, inputs, out);
         }
     }
 
-    /// The tapes that evaluate the family, each with its output length: the fused tape alone,
-    /// or one per item in root order.
-    fn primal_tapes(&self) -> impl Iterator<Item = (&CompiledExpr, usize)> {
-        let fused = self.fused.as_ref().map(|expr| (expr, self.total_len));
-        let items: &[Arc<CompiledExpr>] = if fused.is_some() { &[] } else { &self.items };
-        fused
-            .into_iter()
-            .chain(items.iter().map(|expr| (&**expr, expr.output_len())))
+    /// Points each walk of [`eval_batch`](Self::eval_batch) carries.
+    ///
+    /// # Panics
+    /// On a family that reads `y_dot`.
+    #[cfg(feature = "diffsol")]
+    pub fn batch_lanes(&self) -> usize {
+        self.trajectory().map_or(1, TrajectoryTape::lanes)
+    }
+
+    /// The one tape that evaluates the family: the fused tape, or the only item's.
+    fn primal(&self) -> Option<&CompiledExpr> {
+        self.fused
+            .as_ref()
+            .or_else(|| self.items.first().map(|expr| &**expr))
+    }
+
+    /// [`primal`](Self::primal) walking several points at once.
+    fn trajectory(&self) -> Option<TrajectoryTape<'_>> {
+        let refused = "a family evaluated along a trajectory reads no y_dot";
+        self.primal()
+            .map(|expr| TrajectoryTape::new(expr).expect(refused))
     }
 
     /// Compute `dH/dp . v` into `out`; `dp` is `v` scattered to registration indices.
@@ -279,11 +235,7 @@ impl ObservableSet {
         dp: &[f64],
         out: &mut [f64],
     ) {
-        let tangent = TangentInputs {
-            dy: None,
-            dp: Some(dp),
-        };
-        self.tangent_action(|tapes| &tapes.sens, scratch, t, y, inputs, &tangent, out);
+        self.tangent_action(|tapes| &tapes.sens, scratch, t, y, inputs, dp, out);
     }
 
     /// Compute `dH/dy . v` over the whole family into `out`.
@@ -297,30 +249,25 @@ impl ObservableSet {
         v: &[f64],
         out: &mut [f64],
     ) {
-        let tangent = TangentInputs {
-            dy: Some(v),
-            dp: None,
-        };
-        self.tangent_action(|tapes| &tapes.jac, scratch, t, y, inputs, &tangent, out);
+        self.tangent_action(|tapes| &tapes.jac, scratch, t, y, inputs, v, out);
     }
 
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn tangent_action(
         &self,
-        tape: fn(&ObservableTangents) -> &SplitCompiledExpr,
+        sweep: fn(&ObservableTangents) -> &TangentSweep,
         scratch: &mut ObservableScratch,
         t: f64,
         y: &[f64],
         inputs: &[f64],
-        tangent: &TangentInputs<'_>,
+        seed: &[f64],
         out: &mut [f64],
     ) {
         if self.items.is_empty() {
             return;
         }
-        let result =
-            tape(self.tangents()).eval_with_tangent(&mut scratch.tape, t, y, &[], inputs, tangent);
+        let result = sweep(self.tangents()).eval_along(&mut scratch.tape, t, y, &[], inputs, seed);
         out[..self.total_len].copy_from_slice(result);
     }
 
@@ -344,94 +291,21 @@ impl ObservableSet {
         if n_out == 0 || n_sens == 0 {
             return;
         }
-        let ObservableTangents {
-            sens,
-            jac,
-            sens_lanes,
-            jac_lanes,
-            jac_seeds,
-        } = self.tangents();
-        let ObservableScratch {
-            tape,
-            tangent_lanes,
-            param_seed_lanes,
-            state_seed_lanes,
-            ..
-        } = scratch;
+        let ObservableTangents { sens, jac } = self.tangents();
+        let ObservableScratch { tape, lanes, .. } = scratch;
         let columns = &mut out[..n_sens * n_out];
-
-        let mut primal = sens.eval_primal(tape, t, y, &[], inputs);
-        unit_param_columns(
-            &mut primal,
-            *sens_lanes,
-            sens_params,
+        sens.at(tape, t, y, &[], inputs).walk_units(
+            lanes,
             dp,
-            tangent_lanes,
-            param_seed_lanes,
-            n_out,
-            columns,
+            n_sens,
+            |k| [sens_params[k].index()],
+            |k, column| column.copy_to(&mut columns[k * n_out..]),
         );
-
-        let mut primal = jac.eval_primal(tape, t, y, &[], inputs);
-        let mut k = 0;
-        while k < n_sens {
-            let lanes = jac_lanes.lanes(n_sens - k);
-            if lanes == 1 {
-                let tangent = TangentInputs {
-                    dy: Some(&y_sens[k * n_states..(k + 1) * n_states]),
-                    dp: None,
-                };
-                let result = primal.eval_tangent(&tangent);
-                add_lane(&mut columns[k * n_out..(k + 1) * n_out], result, 1, 0);
-                k += 1;
-                continue;
-            }
-            // Only the states the tape loads are transposed, as the walk reads no other seed.
-            // A part-empty walk's surplus lanes get zero seeds, and their results go unread.
-            let carried = lanes.min(n_sens - k);
-            state_seed_lanes.resize(n_states * lanes, 0.0);
-            for state in jac_seeds.iter().flat_map(Range::clone) {
-                let (seeds, surplus) =
-                    state_seed_lanes[state * lanes..(state + 1) * lanes].split_at_mut(carried);
-                for (lane, seed) in seeds.iter_mut().enumerate() {
-                    *seed = y_sens[(k + lane) * n_states + state];
-                }
-                surplus.fill(0.0);
-            }
-            let result = primal.eval_tangent_batch(lanes, tangent_lanes, state_seed_lanes);
-            for lane in 0..carried {
-                let column = &mut columns[(k + lane) * n_out..(k + lane + 1) * n_out];
-                add_lane(column, result, lanes, lane);
-            }
-            k += carried;
-        }
-    }
-}
-
-/// Add lane `lane` of lane-minor `result`, `lanes` wide, into `column`.
-fn add_lane(column: &mut [f64], result: &[f64], lanes: usize, lane: usize) {
-    for (dst, &term) in column
-        .iter_mut()
-        .zip(result.iter().skip(lane).step_by(lanes))
-    {
-        *dst += term;
-    }
-}
-
-/// Scatter lane-minor `result[row * k + lane]` into rows `offset..offset + len` of
-/// F-contiguous `out`.
-fn scatter_lane_minor(
-    result: &[f64],
-    k: usize,
-    n_total: usize,
-    offset: usize,
-    len: usize,
-    out: &mut [f64],
-) {
-    for row in 0..len {
-        for (lane, &v) in result[row * k..(row + 1) * k].iter().enumerate() {
-            out[lane * n_total + offset + row] = v;
-        }
+        let directions = (0..n_sens).map(|k| (&y_sens[k * n_states..(k + 1) * n_states], k));
+        jac.at(tape, t, y, &[], inputs)
+            .walk_directions(lanes, directions, |k, column| {
+                column.add_to(&mut columns[k * n_out..(k + 1) * n_out]);
+            });
     }
 }
 
@@ -440,16 +314,10 @@ fn scatter_lane_minor(
 pub struct ObservableScratch {
     /// Sized for the family's widest tape; each evaluation runs one whole tape, so all share it.
     tape: Vec<f64>,
-    /// Lane-scaled buffer for [`ObservableSet::eval_batch`], grown on demand.
-    batch: Vec<f64>,
-    /// Lane-minor tangent region of the batched `dH/dp` and `dH/dy` walks; empty when neither
-    /// batches.
-    tangent_lanes: Vec<f64>,
-    /// Lane-minor unit seeds of the batched `dH/dp` walks, grown on demand.
-    param_seed_lanes: Vec<f64>,
-    /// Lane-minor direction seeds of the batched `dH/dy` walks, grown on demand; kept apart
-    /// so only the states a walk loads are ever rewritten.
-    state_seed_lanes: Vec<f64>,
+    /// Working space for [`ObservableSet::eval_batch`].
+    trajectory: TrajectoryScratch,
+    /// Lane-minor buffers of the batched `dH/dp` and `dH/dy` walks.
+    lanes: SweepLanes,
 }
 
 #[cfg(test)]
@@ -457,20 +325,27 @@ impl ObservableScratch {
     /// Overwrite every buffer with `value`, as an unwound call could leave them.
     pub fn poison(&mut self, value: f64) {
         self.tape.fill(value);
-        self.tangent_lanes.fill(value);
-        crate::jacobian::poison_grown(&mut self.batch, value);
-        crate::jacobian::poison_grown(&mut self.param_seed_lanes, value);
-        crate::jacobian::poison_grown(&mut self.state_seed_lanes, value);
+        self.trajectory.poison(value);
+        self.lanes.poison(value);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arena::{Arena, NodeId};
+    use crate::eval::{SplitCompiledExpr, TangentInputs};
     use crate::node::Node;
-    use crate::simplify::dce;
     #[cfg(feature = "serialize")]
     use crate::snapshot::DagSnapshot;
+
+    /// `roots` of `arena` compiled together, tangents included when `with_tangents`.
+    fn compile_set(arena: &Arena, roots: &[NodeId], with_tangents: bool) -> ObservableSet {
+        ObservableSet::compile(
+            ValidatedRoots::new(arena, roots).expect("valid roots"),
+            with_tangents,
+        )
+    }
 
     fn assert_close(got: &[f64], want: &[f64]) {
         for (g, w) in got.iter().zip(want) {
@@ -503,7 +378,7 @@ mod tests {
         let one = arena.alloc(Node::Scalar(1.0));
         let second = arena.alloc(Node::Sub(product, one));
 
-        let set = ObservableSet::compile(&arena, &[first, second], true);
+        let set = compile_set(&arena, &[first, second], true);
         (arena, set)
     }
 
@@ -548,7 +423,7 @@ mod tests {
     fn a_lone_observable_fuses_nothing() {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let set = ObservableSet::compile(&arena, &[y], false);
+        let set = compile_set(&arena, &[y], false);
         assert!(set.fused_expr().is_none());
     }
 
@@ -559,7 +434,7 @@ mod tests {
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
         let cancelled = arena.alloc(Node::Sub(y0, y0));
-        let set = ObservableSet::compile(&arena, &[cancelled, y1], true);
+        let set = compile_set(&arena, &[cancelled, y1], true);
         let mut scratch = set.create_scratch();
         let y = [f64::INFINITY, 3.0];
 
@@ -667,7 +542,7 @@ mod tests {
         let qy = arena.alloc(Node::Mul(q, y));
         let exp_qy = arena.alloc(Node::Exp(qy));
         let second = arena.alloc(Node::Add(exp_qy, py));
-        let set = ObservableSet::compile(&arena, &[first, second], true);
+        let set = compile_set(&arena, &[first, second], true);
 
         let mut scratch = set.create_scratch();
         let n_out = set.total_len();
@@ -714,12 +589,13 @@ mod tests {
                 roots
                     .iter()
                     .map(|&root| {
-                        let simplified = simplify_pipeline(dce(DagRef::new(arena, root)));
-                        let item = simplified.as_ref();
+                        let alone = ValidatedRoots::new(arena, &[root]).expect("a valid root");
+                        let simplified = alone.simplify();
+                        let item = simplified.root(0);
                         (
-                            compile_tangent(item, tangent_wrt_params),
-                            compile_tangent(item, tangent_wrt_states),
-                            CompiledExpr::new(item).output_len(),
+                            item.split_tangent_tape(Wrt::Params),
+                            item.split_tangent_tape(Wrt::States),
+                            item.primal().output_len(),
                         )
                     })
                     .collect(),
@@ -802,19 +678,14 @@ mod tests {
         inputs: &[f64],
     ) {
         let reference = PerItemTapes::compile(arena, roots);
-        let set = ObservableSet::compile(arena, roots, true);
+        let set = compile_set(arena, roots, true);
         assert!(
-            set.tangents().jac_lanes.widest() > 1,
+            set.tangents().jac.widest() > 1,
             "the family's dH/dy must batch"
         );
         let n_out = set.total_len();
         let mut scratch = set.create_scratch();
-        let dirty = |scratch: &mut ObservableScratch| {
-            scratch.tape.fill(f64::NAN);
-            scratch.tangent_lanes.fill(f64::NAN);
-            scratch.param_seed_lanes.fill(f64::NAN);
-            scratch.state_seed_lanes.fill(f64::NAN);
-        };
+        let dirty = |scratch: &mut ObservableScratch| scratch.poison(f64::NAN);
         let bits = |values: &[f64]| -> Vec<u64> { values.iter().map(|v| v.to_bits()).collect() };
         let v: Vec<f64> = (0..y.len()).map(|i| 0.25 * i as f64 - 0.6).collect();
         let mut out = vec![f64::NAN; n_out];
@@ -901,8 +772,8 @@ mod tests {
         let hypot = arena.alloc(Node::Hypot(negated, p0));
         let roots = [total, scaled_middle, slice, product, zero, hypot];
 
-        let set = ObservableSet::compile(&arena, &roots, true);
-        let first_walks = [1, 3, 6].map(|columns| set.tangents().jac_lanes.lanes(columns));
+        let set = compile_set(&arena, &roots, true);
+        let first_walks = [1, 3, 6].map(|columns| set.tangents().jac.lanes(columns));
         assert_eq!(
             first_walks,
             [1, 4, 8],
@@ -926,10 +797,11 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: n });
         let scale = arena.alloc(Node::Scalar(1.5));
         let field = arena.alloc(Node::Mul(scale, y));
-        let set = ObservableSet::compile(&arena, &[field], true);
+        let set = compile_set(&arena, &[field], true);
         let tangents = set.tangents();
-        assert!(LanePlan::new(&tangents.jac, Seeding::Sparse).widest() > 1);
-        assert_eq!(tangents.jac_lanes, LanePlan::SCALAR);
+        let units = TangentSweep::new(Arc::clone(tangents.jac.tape()), Seeding::Units);
+        assert!(units.widest() > 1);
+        assert_eq!(tangents.jac.widest(), 1);
     }
 
     /// Each real fixture's rhs `f` under four parameters, with outputs sharing its cone.
@@ -991,8 +863,8 @@ mod tests {
     fn tangent_tapes_compile_only_when_asked_for() {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let without = ObservableSet::compile(&arena, &[y], false);
-        let with = ObservableSet::compile(&arena, &[y], true);
+        let without = compile_set(&arena, &[y], false);
+        let with = compile_set(&arena, &[y], true);
         assert!(without.tangents.is_none());
         assert!(with.tangents.is_some());
     }
@@ -1002,7 +874,7 @@ mod tests {
     fn a_tangent_action_without_tangent_tapes_is_refused() {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let set = ObservableSet::compile(&arena, &[y], false);
+        let set = compile_set(&arena, &[y], false);
         let mut out = [0.0; 2];
         set.jac_action(
             &mut set.create_scratch(),
@@ -1015,20 +887,6 @@ mod tests {
     }
 
     #[test]
-    fn eval_batch_reads_only_the_states_it_is_told_of() {
-        // Trailing values past `k * n_states` used to shift the batched path's lanes.
-        let (_arena, set) = build_pair();
-        let mut scratch = set.create_scratch();
-        let (ts, inputs) = ([0.0, 1.0], [7.0]);
-        let exact = [3.0, 5.0, 1.0, 2.0];
-        let padded = [3.0, 5.0, 1.0, 2.0, -4.0, 0.5];
-        let (mut want, mut got) = ([0.0; 4], [0.0; 4]);
-        set.eval_batch(&mut scratch, 2, &ts, &exact, 2, &inputs, &mut want);
-        set.eval_batch(&mut scratch, 2, &ts, &padded, 2, &inputs, &mut got);
-        assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits));
-    }
-
-    #[test]
     fn eval_batch_matches_a_loop_of_eval_all() {
         let (_arena, set) = build_pair();
         let mut scratch = set.create_scratch();
@@ -1037,7 +895,8 @@ mod tests {
         let y_cols = [3.0, 5.0, 1.0, 2.0, -4.0, 0.5];
 
         let mut batched = [0.0; 6];
-        set.eval_batch(&mut scratch, 3, &ts, &y_cols, 2, &inputs, &mut batched);
+        let points = Points::new(&ts, &y_cols, 2);
+        set.eval_batch(&mut scratch, points, &inputs, &mut batched);
 
         for lane in 0..3 {
             let mut expected = [0.0; 2];

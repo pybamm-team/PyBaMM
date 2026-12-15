@@ -277,6 +277,15 @@ class BaseModel:
         # Model has already been discretised and parameterised
         instance.is_discretised = True
         instance.is_parameterised = True
+        # Processing outputs erases the distinction between explicit and optional inputs.
+        if optional := properties.get("optional_input_parameters"):
+            instance.fixed_input_parameters = set(optional)
+            optional_names = {parameter.name for parameter in optional}
+            instance._required_input_parameters = [
+                parameter
+                for parameter in instance.input_parameters
+                if parameter.name not in optional_names
+            ]
         instance._solution_observable = ModelSolutionObservability[
             properties.get(
                 "_solution_observable", ModelSolutionObservability.DISABLED.value
@@ -1283,6 +1292,17 @@ class BaseModel:
             fixed_input_parameters,
             (event.expression for event in self.events),
         )
+        if self.is_discretised and self.y_slices is None:
+            # Loaded models retain the concatenated equations and processed outputs only.
+            all_items = chain(
+                all_items,
+                (
+                    self.concatenated_rhs,
+                    self.concatenated_algebraic,
+                    self.concatenated_initial_conditions,
+                ),
+                self._variables_processed.values(),
+            )
         if include_geometry:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters

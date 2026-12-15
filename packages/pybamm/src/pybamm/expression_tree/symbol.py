@@ -1413,6 +1413,7 @@ class Symbol:
         """
         return any(
             isinstance(node, symbol_classes) for node in self.pre_order(unique=True)
+            isinstance(symbol, symbol_classes) for symbol in self.pre_order(unique=True)
         )
 
     def to_casadi(

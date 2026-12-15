@@ -126,7 +126,12 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
                 child._print_name = (
                     f"pybamm.Interpolant([{x_arrays}], {y_array}, {input_vars}, "
                     f'name="{child.name}", interpolator="{child.interpolator}", '
-                    f"extrapolate={child.extrapolate})"
+                    f"extrapolate={child.extrapolate}"
+                    + (
+                        f", _num_derivatives={child._num_derivatives})"
+                        if child._num_derivatives
+                        else ")"
+                    )
                 )
             elif isinstance(child, pybamm.FunctionParameter):
                 # Replace FunctionParameter with a constructor call
@@ -213,6 +218,16 @@ class Serialise:
             "mass_matrix": encode(model.mass_matrix),
             "_solution_observable": model._solution_observable.name,
         }
+
+        if model.fixed_input_parameters:
+            required = {p.name for p in model.required_input_parameters}
+            optional = [
+                p for p in model.fixed_input_parameters if p.name not in required
+            ]
+            if optional:
+                model_json["optional_input_parameters"] = [
+                    encode(p) for p in sorted(optional, key=lambda p: p.name)
+                ]
 
         if isinstance(model, pybamm.BaseBatteryModel):
             from pybamm.models.full_battery_models.battery_model_options import (
@@ -336,6 +351,10 @@ class Serialise:
                 model_data["concatenated_initial_conditions"]
             ),
             "events": [self._decode_model_node(e) for e in model_data["events"]],
+            "optional_input_parameters": [
+                self._decode_model_node(p)
+                for p in model_data.get("optional_input_parameters", [])
+            ],
             "mass_matrix": self._decode_model_node(model_data["mass_matrix"]),
         }
 
