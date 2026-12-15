@@ -42,6 +42,8 @@ pub mod tangent_sweep;
 #[cfg(test)]
 mod test_support;
 pub mod trajectory;
+#[cfg(feature = "unstable-codegen")]
+pub mod unstable;
 mod zero_propagate;
 
 #[cfg(feature = "diffsol")]
