@@ -79,13 +79,14 @@ bounded as the number of points grows.
 Only primal evaluation accepts independent inputs. Hermite interpolation,
 Jacobian-vector products and sensitivities still use shared inputs.
 
-## Experimental code generation
+## Experimental compiled model views
 
 The optional `unstable-codegen` feature exposes compiler views under
 `pybamm_core::unstable`. Pin an exact revision and rebuild with each upgrade.
 The default build omits this interface.
 
-For `jacobian_plan(model)`, copy the template and run each colour's tangent
+`jacobian_plan(model)` allocates one state vector per colour. Reuse the
+plan across evaluations. Copy the template and run each colour's tangent
 sweep. Each dense block provides a reverse tape. Call `eval_forward` once
 per block, then `assemble_row` once per local row and scatter the gradient.
 Use `mass_slots(model)` to subtract the mass term in merged CSC order.

@@ -211,7 +211,7 @@ impl ObservableSet {
     }
 
     /// The one tape that evaluates the family: the fused tape, or the only item's.
-    pub fn primal(&self) -> Option<&CompiledExpr> {
+    pub(crate) fn primal(&self) -> Option<&CompiledExpr> {
         self.fused
             .as_ref()
             .or_else(|| self.items.first().map(|expr| &**expr))

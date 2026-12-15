@@ -1,4 +1,4 @@
-//! Experimental views for out-of-tree code generators, enabled by `unstable-codegen`.
+//! Experimental views of compiled models, enabled by `unstable-codegen`.
 //!
 //! Pin the exact core revision. These functions and the representation they expose
 //! can change whenever the compiler changes.
@@ -32,6 +32,9 @@ pub const fn root_slot(ir: &TypedIr) -> Slot {
 }
 
 /// Constant values for a `LoadArray` instruction.
+///
+/// # Panics
+/// If the range falls outside the pool's array data.
 pub fn array(pool: &ConstPool, index: ArrayIdx, width: Width) -> &[f64] {
     pool.get_array(index, width)
 }
@@ -81,11 +84,18 @@ pub fn linear(table: &InterpolantData, x: f64, derivative: bool) -> f64 {
 }
 
 /// Fold a linear interpolation or its derivative with computed ordinates.
+///
+/// Pass the strictly increasing knots from the table. A single knot is constant.
+///
+/// # Panics
+/// If `knots` is empty.
 pub fn linear_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64, derivative: bool) -> f64 {
-    if derivative {
-        eval::interp_linear_1d_slope_by(knots, x, ordinate)
-    } else {
-        eval::interp_linear_1d_by(knots, x, ordinate)
+    match knots {
+        [] => panic!("linear interpolation needs at least one knot"),
+        [_] if derivative => 0.0,
+        [_] => ordinate(0),
+        _ if derivative => eval::interp_linear_1d_slope_by(knots, x, ordinate),
+        _ => eval::interp_linear_1d_by(knots, x, ordinate),
     }
 }
 

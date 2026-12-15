@@ -12,6 +12,7 @@ pub type ColorSweep = (Vec<f64>, Vec<(usize, usize)>);
 pub struct AssemblyPlan<'a> {
     /// The tangent tape for the colour sweeps, with dense rows masked off.
     pub tape: &'a SplitCompiledExpr,
+    /// One full state seed per colour, allocated when the plan is requested.
     pub colors: Vec<ColorSweep>,
     /// Each group shares a single forward pass across its reverse sweeps.
     pub dense: Vec<DenseBlock<'a>>,

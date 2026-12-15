@@ -1,22 +1,17 @@
+//! Compare the experimental views with evaluation by the compiled model.
+
 use super::*;
 use crate::model::test_fixtures::{compile, compile_with, dense_row_model, identity_mass_matrix};
 use crate::test_support::bits;
-use crate::{Arena, CompiledModelOptions, Node, TangentInputs, Wrt};
+use crate::{Arena, CompiledModelOptions, Node, Shape, TangentInputs, Wrt};
 
 fn check_assembly(model: &CompiledModel, state: &[f64], dense_rows: &[usize]) {
     let plan = jacobian_plan(model);
     let mut assembled = plan.template.to_vec();
-    let tape = CompiledExpr::from_ir(plan.tape.ir().clone());
-    let mut scratch = vec![0.0; tape.scratch_len()];
+    let mut scratch = vec![0.0; plan.tape.scratch_len()];
+    let mut primal = plan.tape.eval_primal(&mut scratch, 0.0, state, &[], &[]);
     for (seed, scatter) in plan.colors {
-        let values = tape.eval_with_tangent(
-            &mut scratch,
-            0.0,
-            state,
-            &[],
-            &[],
-            &TangentInputs::along(Wrt::States, &seed),
-        );
+        let values = primal.eval_tangent(&TangentInputs::along(Wrt::States, &seed));
         for (row, slot) in scatter {
             assembled[slot] = values[row];
         }
@@ -58,7 +53,14 @@ fn colour_sweeps_reproduce_the_merged_jacobian() {
     let mut arena = Arena::new();
     let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
     let rhs = arena.alloc(Node::Mul(y, y));
-    let model = compile(&arena, rhs, identity_mass_matrix(2), 2, 0);
+    let mass = CsrData::try_new(
+        vec![0, 1, 2],
+        vec![1, 0],
+        vec![3.0, -0.5],
+        Shape::matrix(2, 2),
+    )
+    .expect("off-diagonal mass");
+    let model = compile(&arena, rhs, mass, 2, 0);
     check_assembly(&model, &[3.0, -2.0], &[]);
 }
 
@@ -70,6 +72,32 @@ fn dense_reverse_sweeps_handle_shared_and_mass_only_slots() {
     let last = dense_row_model(n, 0..n, false, identity_mass_matrix(n));
     check_assembly(&first, &state, &[0]);
     check_assembly(&last, &state, &[n - 1]);
+}
+
+#[test]
+fn dense_rows_share_a_forward_pass_and_scatter_separate_gradients() {
+    let n = 32;
+    let mut arena = Arena::new();
+    let y = arena.alloc(Node::StateVector { start: 0, end: n });
+    let squares = arena.alloc(Node::Mul(y, y));
+    let weights = CsrData::try_new(
+        vec![0, n, 2 * n],
+        (0..n).chain(0..n).collect(),
+        (1..=2 * n).map(|i| i as f64).collect(),
+        Shape::matrix(2, n),
+    )
+    .expect("two dense rows");
+    let weights = arena.alloc(Node::SparseMatrix(Box::new(weights)));
+    let dense = arena.alloc(Node::MatMul(weights, squares));
+    let rest = arena.alloc(Node::StateVector { start: 2, end: n });
+    let diagonal = arena.alloc(Node::Sin(rest));
+    let rhs = arena.alloc(Node::Concat(vec![dense, diagonal]));
+    let model = compile(&arena, rhs, identity_mass_matrix(n), n, 0);
+    let plan = jacobian_plan(&model);
+    assert_eq!(plan.dense.len(), 1);
+    assert_eq!(plan.dense[0].rows, &[0, 1]);
+    let state: Vec<_> = (0..n).map(|i| i as f64 + 0.25).collect();
+    check_assembly(&model, &state, &[0, 1]);
 }
 
 #[test]
@@ -89,12 +117,24 @@ fn the_observable_tape_returns_outputs_in_declaration_order() {
 }
 
 #[test]
-fn a_generator_can_fold_the_same_table_with_constant_or_computed_ordinates() {
+fn computed_ordinates_match_constant_ordinates() {
     let table = InterpolantData::try_new(vec![0.0, 2.0, 3.0], vec![1.0, 5.0, 4.0])
         .expect("a valid linear table");
     let (knots, values, slopes) = linear_table(&table);
     assert_eq!(slopes, &[2.0, -1.0]);
     for x in [-0.5, 0.0, 1.0, 2.0, 2.5, 3.5] {
+        for derivative in [false, true] {
+            let computed = linear_by(knots, x, |k| values[k], derivative);
+            assert_eq!(computed.to_bits(), linear(&table, x, derivative).to_bits());
+        }
+    }
+}
+
+#[test]
+fn one_knot_has_constant_value_and_zero_slope() {
+    let table = InterpolantData::try_new(vec![0.0], vec![3.0]).expect("a valid constant table");
+    let (knots, values, _) = linear_table(&table);
+    for x in [-1.0, 0.0, 1.0] {
         for derivative in [false, true] {
             let computed = linear_by(knots, x, |k| values[k], derivative);
             assert_eq!(computed.to_bits(), linear(&table, x, derivative).to_bits());

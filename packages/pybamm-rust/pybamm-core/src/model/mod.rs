@@ -33,6 +33,8 @@ use sens::{compile_sensitivities, verify_sensitivities};
 
 #[cfg(feature = "unstable-codegen")]
 pub(crate) mod codegen {
+    //! Read-only access to the model's Jacobian and mass layouts.
+
     use super::CompiledModel;
     use crate::jacobian::plan::AssemblyPlan;
 
