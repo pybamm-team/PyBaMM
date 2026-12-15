@@ -441,7 +441,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                 DeprecationWarning,
                 stacklevel=pybamm.util.user_stacklevel(),
             )
-            value.__class__ = value._symbolic_class()
+            value._migrate_old_style_symbolic()
         super().__setitem__(domains, value)
 
     def combine_submeshes(self, *submeshnames: str) -> pybamm.SubMesh:
@@ -775,6 +775,8 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         for domain, submesh in zip(
             snippet["sub_mesh_domains"], snippet["children"], strict=True
         ):
+            if isinstance(submesh, pybamm.SubMesh1D):
+                submesh._migrate_old_style_symbolic()
             instance[domain] = submesh
         # Interface data links two submeshes, so it is not serialised with either
         instance._compute_unstructured_interfaces()

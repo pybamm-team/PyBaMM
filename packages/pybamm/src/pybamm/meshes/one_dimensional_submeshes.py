@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+import copy
 import functools
 import itertools
 import warnings
@@ -112,9 +113,21 @@ class SubMesh1D(SubMesh):
     def at_inputs(self, inputs: dict[str, Any]) -> SubMesh1D:
         """
         This submesh in physical coordinates for ``inputs``. Its points are physical
-        coordinates already, so it is returned as is.
+        coordinates already, unless it sets ``length`` without subclassing
+        :class:`SymbolicSubMesh1D`, which is deprecated.
         """
-        return self
+        length = vars(self).get("length")
+        if length is None:
+            return self
+        scale = _evaluate_limit(length, inputs)
+        offset = _evaluate_limit(vars(self).get("min", 0), inputs)
+        submesh = copy.copy(self)
+        vars(submesh).pop("length")
+        submesh.edges = offset + scale * self.edges
+        submesh.nodes = offset + scale * self.nodes
+        submesh.d_edges = scale * self.d_edges
+        submesh.d_nodes = scale * self.d_nodes
+        return submesh
 
     def read_lims(
         self, lims: DomainGeometry
@@ -149,6 +162,10 @@ class SubMesh1D(SubMesh):
         if self.tabs is not None:
             json_dict["tabs"] = self.tabs
 
+        if "length" in vars(self):
+            json_dict["length"] = _limit_to_json(vars(self)["length"])
+            json_dict["min"] = _limit_to_json(vars(self)["min"])
+
         return json_dict
 
     def create_ghost_cell(self, side: str) -> SubMesh1D:
@@ -182,6 +199,11 @@ class SubMesh1D(SubMesh):
         elif not symbolic and isinstance(self, SymbolicSubMesh1D):
             object.__setattr__(self, "__class__", self._numeric_class())
         super().__setstate__(state)
+
+    def _migrate_old_style_symbolic(self) -> None:
+        """Give a deprecated submesh that sets length the symbolic class."""
+        if "length" in vars(self) and not isinstance(self, SymbolicSubMesh1D):
+            object.__setattr__(self, "__class__", self._symbolic_class())
 
 
 class SymbolicSubMesh1D(SubMesh1D):
@@ -228,15 +250,8 @@ class SymbolicSubMesh1D(SubMesh1D):
         This submesh in physical coordinates for ``inputs``: its points are scaled by
         the length and shifted by the minimum, evaluated at ``inputs``.
         """
-
-        def evaluate(value: GeometryLimit) -> float:
-            if isinstance(value, pybamm.Symbol):
-                evaluated = value.evaluate(inputs=inputs)
-            else:
-                evaluated = value
-            return float(np.squeeze(evaluated))
-
-        scale, offset = evaluate(self.length), evaluate(self.min)
+        scale = _evaluate_limit(self.length, inputs)
+        offset = _evaluate_limit(self.min, inputs)
         submesh = object.__new__(self._numeric_class())
         vars(submesh).update(vars(self))
         del vars(submesh)["length"], vars(submesh)["min"]
@@ -1014,6 +1029,15 @@ def _symmetric_polynomial_edge_matrix(
     series = SymmetricPolynomialGalerkin1DSubMesh.edge_lagrange_series(n)
     legendre = np.polynomial.legendre.legvander(2 * x**2 - 1, 2 * n)
     return x[..., None] * legendre @ series
+
+
+def _evaluate_limit(value: GeometryLimit, inputs: dict[str, Any]) -> float:
+    """Evaluate a limit, which may be a symbol, at ``inputs`` as a float."""
+    if isinstance(value, pybamm.Symbol):
+        evaluated = value.evaluate(inputs=inputs)
+    else:
+        evaluated = value
+    return float(np.squeeze(evaluated))
 
 
 def _tab_sides(tabs: Mapping[str, GeometryLimits | str]) -> dict[str, str]:

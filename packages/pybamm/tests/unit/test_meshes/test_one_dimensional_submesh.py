@@ -26,6 +26,32 @@ class CustomSPGSubMeshWithLabel(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
         self.label = label
 
 
+class OldStyleJsonSubMesh(pybamm.SubMesh1D):
+    """A deprecated custom symbolic submesh with a JSON reader."""
+
+    supports_symbolic_limits = True
+
+    def __init__(self, lims, npts):
+        super().__init__(np.linspace(0, 1, 3), "cartesian")
+        self.length = pybamm.InputParameter("L")
+        self.min = 0
+
+    @classmethod
+    def _from_json(cls, snippet):
+        from pybamm.expression_tree.operations.serialise import convert_symbol_from_json
+
+        instance = cls.__new__(cls)
+        pybamm.SubMesh1D.__init__(
+            instance,
+            np.array(snippet["edges"]),
+            snippet["coord_sys"],
+            tabs=snippet.get("tabs"),
+        )
+        instance.length = convert_symbol_from_json(snippet["length"])
+        instance.min = convert_symbol_from_json(snippet["min"])
+        return instance
+
+
 @pytest.fixture()
 def r():
     r = pybamm.SpatialVariable(
@@ -226,6 +252,36 @@ class TestSymbolicSubMesh1D:
         assert type(loaded) is pybamm.SymbolicSubMesh1D
         assert loaded.length == submesh.length
         assert loaded.npts == submesh.npts
+
+    def test_old_style_custom_json_round_trip(self, x):
+        geometry = {
+            "negative electrode": {x: {"min": 0, "max": pybamm.InputParameter("L")}}
+        }
+        with pytest.warns(DeprecationWarning, match=r"OldStyleJsonSubMesh sets length"):
+            mesh = pybamm.Mesh(
+                geometry, {"negative electrode": OldStyleJsonSubMesh}, {x: 3}
+            )
+        submesh = mesh["negative electrode"]
+        loaded = decode(json.loads(json.dumps(encode(submesh))))
+        np.testing.assert_array_equal(loaded.at_inputs({"L": 2.0}).edges, [0, 1, 2])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            restored = decode(json.loads(json.dumps(encode(mesh))))
+        assert not [
+            warning
+            for warning in caught
+            if issubclass(warning.category, DeprecationWarning)
+        ]
+        np.testing.assert_array_equal(
+            restored["negative electrode"].at_inputs({"L": 2.0}).edges, [0, 1, 2]
+        )
+        direct = OldStyleJsonSubMesh(
+            {x: {"min": 0, "max": pybamm.InputParameter("L")}}, {x: 3}
+        )
+        direct_loaded = decode(json.loads(json.dumps(encode(direct))))
+        np.testing.assert_array_equal(
+            direct_loaded.at_inputs({"L": 2.0}).edges, [0, 1, 2]
+        )
 
 
 class TestUniform1DSubMesh:
