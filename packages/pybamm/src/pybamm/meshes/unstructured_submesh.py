@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict
 
@@ -100,6 +100,8 @@ class UnstructuredSubMesh(SubMesh):
     # None until contains_points fills it; class-level so meshes unpickled from
     # older versions get it too
     _cached_boundary_loops: list[Path] | None = None
+    # Operators FiniteVolumeUnstructured assembles; each key holds its own kind
+    _fv_operator_cache: dict[Hashable, Any] | None = None
 
     def __init__(
         self,

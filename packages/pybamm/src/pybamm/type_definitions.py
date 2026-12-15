@@ -101,3 +101,7 @@ class BatteryModelOptionsLike(OptionValues, Protocol):
 
     @property
     def whole_cell_domains(self) -> list[str]: ...
+
+
+# scikit-fem hands its forms its own objects, which it does not type
+FormArgument: TypeAlias = Any

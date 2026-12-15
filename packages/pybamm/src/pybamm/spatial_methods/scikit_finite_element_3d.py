@@ -1,7 +1,19 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, Literal
+
 import numpy as np
-from scipy.sparse import csc_matrix
+import numpy.typing as npt
+from scipy.sparse import csc_matrix, csr_matrix
 
 import pybamm
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    FormArgument,
+    IntegrationDimension,
+    IntegrationDirection,
+)
 from pybamm.util import import_optional_dependency
 
 
@@ -16,16 +28,16 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         A dictionary of options to be passed to the spatial method.
     """
 
-    def __init__(self, options=None):
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
         super().__init__(options)
         pybamm.citations.register("Gustafsson2020")
 
-    def build(self, mesh):
+    def build(self, mesh: pybamm.Mesh) -> None:
         super().build(mesh)
         for dom in mesh:
             mesh[dom].npts_for_broadcast_to_nodes = mesh[dom].npts
 
-    def spatial_variable(self, symbol):
+    def spatial_variable(self, symbol: pybamm.SpatialVariable) -> pybamm.Symbol:
         """
         Creates a discretised spatial variable for x, y, z, r or theta.
 
@@ -62,7 +74,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             )  # pragma: no cover
         return pybamm.Vector(entries, domains=symbol.domains)
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Concatenation:
         """
         Matrix-vector multiplication to implement the 3D gradient operator.
         Returns a Concatenation of [grad_x, grad_y, grad_z] or [grad_r, grad_theta, grad_z].
@@ -93,7 +110,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         )
 
         @skfem.BilinearForm
-        def mass_form(u, v, w):
+        def mass_form(u: FormArgument, v: FormArgument, w: FormArgument):
             return u * v
 
         mass = skfem.asm(mass_form, mesh.basis)
@@ -114,10 +131,13 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
                 grad_x, grad_y, grad_z, check_domain=False, concat_fun=np.hstack
             )
         elif coord_sys == "cylindrical polar":
-            x_nodes = pybamm.Vector(mesh.nodes[:, 0][:, np.newaxis])
-            y_nodes = pybamm.Vector(mesh.nodes[:, 1][:, np.newaxis])
-            r_nodes = pybamm.sqrt(x_nodes**2 + y_nodes**2)
-            r_nodes.entries[r_nodes.entries < 1e-12] = 1e-12
+            x = mesh.nodes[:, 0][:, np.newaxis]
+            y = mesh.nodes[:, 1][:, np.newaxis]
+            r = np.sqrt(x**2 + y**2)
+            r[r < 1e-12] = 1e-12
+            x_nodes = pybamm.Vector(x)
+            y_nodes = pybamm.Vector(y)
+            r_nodes = pybamm.Vector(r)
 
             cos_theta = x_nodes / r_nodes
             sin_theta = y_nodes / r_nodes
@@ -137,7 +157,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         return grad
 
-    def gradient_squared(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient_squared(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Multiplication to implement the inner product of the gradient operator
         with itself in 3D.
@@ -146,7 +171,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         grad_x, grad_y, grad_z = grad.orphans
         return grad_x**2 + grad_y**2 + grad_z**2
 
-    def gradient_matrix(self, symbol, boundary_conditions):
+    def gradient_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> tuple[pybamm.Matrix, pybamm.Matrix, pybamm.Matrix]:
         """
         Gradient matrices for finite elements in 3D.
 
@@ -167,15 +194,15 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         mesh = self._submesh(domain, pybamm.ScikitFemSubMesh3D)
 
         @skfem.BilinearForm
-        def gradient_dx(u, v, w):
+        def gradient_dx(u: FormArgument, v: FormArgument, w: FormArgument):
             return u.grad[0] * v
 
         @skfem.BilinearForm
-        def gradient_dy(u, v, w):
+        def gradient_dy(u: FormArgument, v: FormArgument, w: FormArgument):
             return u.grad[1] * v
 
         @skfem.BilinearForm
-        def gradient_dz(u, v, w):
+        def gradient_dz(u: FormArgument, v: FormArgument, w: FormArgument):
             return u.grad[2] * v
 
         grad_x = skfem.asm(gradient_dx, mesh.basis)
@@ -184,7 +211,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         return pybamm.Matrix(grad_x), pybamm.Matrix(grad_y), pybamm.Matrix(grad_z)
 
-    def laplacian(self, symbol, discretised_symbol, boundary_conditions):
+    def laplacian(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Matrix-vector multiplication to implement the 3D Laplacian operator.
         This should be called only after boundary conditions have been properly
@@ -209,7 +241,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         return -stiffness_matrix @ discretised_symbol + boundary_load
 
-    def divergence(self, symbol, discretised_symbol, boundary_conditions):
+    def divergence(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Matrix-vector multiplication to implement the 3D divergence operator.
         Expects discretised_symbol to be a Concatenation of [Fx, Fy, Fz].
@@ -251,10 +288,13 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             Fx, Fy, Fz = discretised_symbol.orphans
         elif coord_sys == "cylindrical polar":
             Fr, Ftheta, Fz_cyl = discretised_symbol.orphans
-            x_nodes = pybamm.Vector(mesh.nodes[:, 0][:, np.newaxis])
-            y_nodes = pybamm.Vector(mesh.nodes[:, 1][:, np.newaxis])
-            r_nodes = pybamm.sqrt(x_nodes**2 + y_nodes**2)
-            r_nodes.entries[r_nodes.entries < 1e-12] = 1e-12
+            x = mesh.nodes[:, 0][:, np.newaxis]
+            y = mesh.nodes[:, 1][:, np.newaxis]
+            r = np.sqrt(x**2 + y**2)
+            r[r < 1e-12] = 1e-12
+            x_nodes = pybamm.Vector(x)
+            y_nodes = pybamm.Vector(y)
+            r_nodes = pybamm.Vector(r)
 
             cos_theta = x_nodes / r_nodes
             sin_theta = y_nodes / r_nodes
@@ -268,7 +308,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             )  # pragma: no cover
 
         @skfem.BilinearForm
-        def mass_form(u, v, w):
+        def mass_form(u: FormArgument, v: FormArgument, w: FormArgument):
             return u * v
 
         mass = skfem.asm(mass_form, mesh.basis)
@@ -286,7 +326,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         div_result = div_result.without_domains()
         return div_result
 
-    def stiffness_matrix(self, symbol, boundary_conditions):
+    def stiffness_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
         """
         Laplacian (stiffness) matrix for finite elements in 3D.
 
@@ -307,7 +349,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         mesh = self._submesh(domain, pybamm.ScikitFemSubMesh3D)
 
         @skfem.BilinearForm
-        def stiffness_form(u, v, w):
+        def stiffness_form(u: FormArgument, v: FormArgument, w: FormArgument):
             return u.grad[0] * v.grad[0] + u.grad[1] * v.grad[1] + u.grad[2] * v.grad[2]
 
         stiffness = skfem.asm(stiffness_form, mesh.basis)
@@ -322,7 +364,11 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         return pybamm.Matrix(stiffness)
 
-    def laplacian_boundary_load(self, symbol_for_laplacian, boundary_conditions_dict):
+    def laplacian_boundary_load(
+        self,
+        symbol_for_laplacian: pybamm.Symbol,
+        boundary_conditions_dict: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """
         Assembles the boundary load vector for the 3D Laplacian.
 
@@ -352,7 +398,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         if any(bc_type == "Neumann" for _, (_, bc_type) in bcs_for_symbol.items()):
 
             @skfem.LinearForm
-            def _unit_bc_load_form(v, w):
+            def _unit_bc_load_form(v: FormArgument, w: FormArgument):
                 return v
 
             unit_bc_load_form = _unit_bc_load_form
@@ -377,8 +423,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         return current_boundary_load_symbol
 
     def integral(
-        self, child, discretised_child, integration_dimension, integration_variable
-    ):
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.SpatialVariable],
+    ) -> pybamm.Symbol:
         """
         Vector-vector dot product to implement the 3D integral operator.
 
@@ -400,7 +450,11 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         out = integration_vector @ discretised_child
         return out
 
-    def definite_integral_matrix(self, child, vector_type="row"):
+    def definite_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        vector_type: Literal["row", "column"] = "row",
+    ) -> pybamm.Matrix:
         """
         Matrix for definite integral *vector* (vector of ones).
         The child is used to determine the domain and size.
@@ -424,7 +478,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         # make form for the integral
         @skfem.LinearForm
-        def integral_form(v, w):
+        def integral_form(v: FormArgument, w: FormArgument):
             return v
 
         vector = skfem.asm(integral_form, mesh.basis)
@@ -434,7 +488,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         elif vector_type == "column":  # pragma: no cover
             return pybamm.Matrix(vector[:, np.newaxis])
 
-    def indefinite_integral(self, child, discretised_child, direction):
+    def indefinite_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        direction: IntegrationDirection,
+    ) -> pybamm.Symbol:
         """
         Implementation of the indefinite integral operator in 3D.
         """
@@ -442,7 +501,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             "Indefinite integral not implemented for 3D finite elements"
         )
 
-    def boundary_integral(self, child, discretised_child, region):
+    def boundary_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        region: str | None,
+    ) -> pybamm.Symbol:
         """
         Implementation of the 3D boundary integral operator.
 
@@ -465,7 +529,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         out = out.without_domains()
         return out
 
-    def boundary_integral_vector(self, domain, region):
+    def boundary_integral_vector(
+        self, domain: Sequence[str], region: str | None
+    ) -> pybamm.Matrix:
         """
         A vector representing an integral operator over the boundary.
 
@@ -485,7 +551,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         mesh = self._submesh(domain[0], pybamm.ScikitFemSubMesh3D)
 
         @skfem.LinearForm
-        def integral_form(v, w):
+        def integral_form(v: FormArgument, w: FormArgument):
             return v
 
         if region == "entire":
@@ -502,7 +568,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
 
         return pybamm.Matrix(integration_vector[np.newaxis, :])
 
-    def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
+    def boundary_value_or_flux(
+        self,
+        symbol: pybamm.BoundaryOperator,
+        discretised_child: pybamm.Symbol,
+        bcs: BoundaryConditions | None = None,
+    ) -> pybamm.Symbol:
         """
         Returns the boundary value or flux of a variable in 3D.
 
@@ -543,7 +614,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
                 "BoundaryGradient"
             )
 
-    def mass_matrix(self, symbol, boundary_conditions):
+    def mass_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
         """
         Calculates the mass matrix for the 3D finite element method.
 
@@ -561,7 +634,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         """
         return self.assemble_mass_form(symbol, boundary_conditions)
 
-    def boundary_mass_matrix(self, symbol, boundary_conditions):
+    def boundary_mass_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
         """
         Calculates the mass matrix assembled over the 3D boundary.
 
@@ -579,7 +654,12 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         """
         return self.assemble_mass_form(symbol, boundary_conditions, region="boundary")
 
-    def assemble_mass_form(self, symbol, boundary_conditions, region="interior"):
+    def assemble_mass_form(
+        self,
+        symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+        region: Literal["interior", "boundary"] = "interior",
+    ) -> pybamm.Matrix:
         """
         Assembles the form of the 3D finite element mass matrix.
 
@@ -602,7 +682,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         mesh = self._submesh(domain, pybamm.ScikitFemSubMesh3D)
 
         @skfem.BilinearForm
-        def mass_form(u, v, w):
+        def mass_form(u: FormArgument, v: FormArgument, w: FormArgument):
             return u * v
 
         if region == "interior":
@@ -619,7 +699,9 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
                         self.bc_apply(mass, boundary_dofs, zero=True)
         return pybamm.Matrix(mass)
 
-    def bc_apply(self, M, boundary_dofs, zero=False):
+    def bc_apply(
+        self, M: csr_matrix, boundary_dofs: npt.NDArray[np.int64], zero: bool = False
+    ) -> None:
         """
         Adjusts matrices for 3D boundary conditions.
 
@@ -643,9 +725,16 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         M.data = M_csr.data
         M.indices = M_csr.indices
         M.indptr = M_csr.indptr
-        M._shape = M_csr._shape
+        M._shape = M_csr._shape  # pyrefly: ignore[missing-attribute] scipy stubs omit _shape
 
-    def process_binary_operators(self, bin_op, left, right, disc_left, disc_right):
+    def process_binary_operators(
+        self,
+        bin_op: pybamm.BinaryOperator,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """
         Process binary operators, with a specific fix for Inner products
         involving Concatenations that may have been created without a
@@ -675,7 +764,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
                 and disc_left.concatenation_function is None
             ):
                 target_domain = bin_op.domain
-                new_children = [
+                new_children: list[pybamm.Symbol] = [
                     pybamm.PrimaryBroadcast(child, target_domain)
                     for child in disc_left.children
                 ]
