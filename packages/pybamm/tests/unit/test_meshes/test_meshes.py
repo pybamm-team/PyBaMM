@@ -328,8 +328,19 @@ class TestMesh:
         symbolic, numeric, domains, inputs = (
             self._combined_symbolic_and_numeric_meshes()
         )
+        nested_key = (("negative electrode", "separator"), "positive electrode")
+        nested = symbolic[nested_key]
+        np.testing.assert_allclose(
+            [
+                float(np.squeeze(boundary.evaluate(inputs=inputs)))
+                for boundary in nested.internal_boundaries
+            ],
+            [1.0, 3.0],
+            rtol=1e-15,
+        )
         keys = [
             tuple(domains),
+            nested_key,
             ("negative electrode_left ghost cell", "negative electrode"),
         ]
         for key in keys:

@@ -570,9 +570,13 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                 submesh_1d = pybamm.SubMesh1D(combined_submesh_edges, first.coord_sys)
 
             # add in internal boundaries
-            for part in parts[1:]:
-                offset = part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
-                submesh_1d.internal_boundaries.append(part.edges[0] + offset)
+            for index, part in enumerate(parts):
+                if index > 0:
+                    offset = (
+                        part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
+                    )
+                    submesh_1d.internal_boundaries.append(part.edges[0] + offset)
+                submesh_1d.internal_boundaries.extend(part.internal_boundaries)
             return submesh_1d
         elif isinstance(first, pybamm.SubMesh2D):
             parts_2d = self._submeshes_of_kind(submeshnames, pybamm.SubMesh2D)
