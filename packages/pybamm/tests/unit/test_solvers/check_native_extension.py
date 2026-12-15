@@ -29,6 +29,8 @@ class TestExtension:
         assert compiled.graph is local.graph
         assert compiled.outputs[0].output_len == 1
         initial = local.function(model.concatenated_initial_conditions, "ic")
+        assert type(initial) is extension.CompiledFunction
+        assert not isinstance(initial, pybamm.rust.CompiledFunction)
         state = model.concatenated_initial_conditions.evaluate().ravel()
         np.testing.assert_allclose(
             initial(0.0, state, []), state, rtol=1e-13, atol=1e-14

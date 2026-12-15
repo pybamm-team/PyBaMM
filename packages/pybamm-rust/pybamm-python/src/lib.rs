@@ -31,6 +31,7 @@ mod solver;
 /// must compile its own model. Classes from a separately loaded extension are distinct.
 pub mod bindings {
     pub use crate::arrays::{IndexVector, RealMatrix, RealVector};
+    pub use crate::compiled_function::CompiledFunction;
     pub use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
     pub use crate::expr::{Expr, ExprGraph};
     pub use crate::model::CompiledModel;
