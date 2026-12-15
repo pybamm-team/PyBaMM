@@ -466,7 +466,7 @@ class _DroppedObject:
         pass
 
 
-def get_parameters_filepath(path: str) -> str:
+def get_parameters_filepath(path: str | os.PathLike[str]) -> str | os.PathLike[str]:
     """Returns path if it exists in current working dir,
     otherwise get it from package dir"""
     if os.path.exists(path):
