@@ -155,6 +155,12 @@ class BaseKinetics(BaseInterface):
                 eta_sei = pybamm.x_average(eta_sei)
         else:
             eta_sei = pybamm.Scalar(0)
+        # A size-resolved DFN needs the averaged film drop on the electrode
+        # before it can be broadcast across particle sizes.
+        if eta_sei.domain == ["current collector"] and eta_r.secondary_domain == [
+            f"{domain} electrode"
+        ]:
+            eta_sei = pybamm.PrimaryBroadcast(eta_sei, f"{domain} electrode")
         eta_r += eta_sei
 
         j0 = self._broadcast_to_eta_r_domain(j0, eta_r)
