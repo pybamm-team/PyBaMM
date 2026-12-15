@@ -1,7 +1,7 @@
 //! Jacobian construction: symbolic derivative, sparsity, coloring, assembly.
 //!
-//! [`JacobianData::assemble_into`] is the *only* implementation of the sweep; a
-//! consumer supplies a [`JacobianLayout`] and a [`JacobianScratch`].
+//! [`JacobianData::assemble_into`] is the *only* way to assemble one; a consumer supplies a
+//! [`JacobianLayout`] and a [`JacobianScratch`].
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -10,26 +10,14 @@ use crate::adjoint::AdjointTape;
 use crate::arena::{Arena, Dag, DagRef, NodeId};
 use crate::coloring::{ColumnColoring, EntryMask, color_columns_masked};
 use crate::const_entries::classify_constant_entries;
-use crate::eval::{PrimalCache, SplitCompiledExpr, TangentInputs};
-use crate::ir::{NodeWidths, infer_sizes};
+use crate::derivation::Simplified;
+use crate::eval::SplitCompiledExpr;
+use crate::ir::NodeWidths;
 use crate::node::Node;
 use crate::row_extract::extract_scalar_rows;
-use crate::simplify::{dce, simplify_pipeline};
-use crate::sparsity::{CsrPattern, detect_sparsity_per_output, transpose};
-use crate::tangent::{DiffTarget, tangent_wrt_params, tangent_wrt_states, tangent_wrt_subset};
-use crate::tangent_batch::{self, LanePlan, MAX_LANES, Seeding};
-
-/// `differentiate`'s graph of `dag`, built over only the nodes its root reaches.
-///
-/// Copying the reachable subgraph, not the whole arena, compiles to the same tapes.
-pub(crate) fn tangent_dag(
-    dag: DagRef<'_>,
-    differentiate: impl FnOnce(&mut Arena, NodeId) -> NodeId,
-) -> Dag {
-    let mut tangent = dce(dag);
-    tangent.rewrite_in_place(differentiate);
-    tangent
-}
+use crate::sparsity::{CsrPattern, sparsity_pattern, transpose};
+use crate::tangent::Wrt;
+use crate::tangent_sweep::{Seeding, SweepAt, SweepLanes, TangentSweep};
 
 /// CSC sparsity pattern, the ordering KLU expects.
 ///
@@ -240,79 +228,39 @@ pub struct JacobianScratch {
     seed: Vec<f64>,
     /// Adjoint `bar` buffer, parallel to the widest dense-row value tape.
     bar: Vec<f64>,
-    lanes: usize,
-    /// Lane-minor tangent region; empty when `lanes == 1`.
-    tangent_lanes: Vec<f64>,
-    /// Lane-minor colour seeds; empty when `lanes == 1`.
-    seed_lanes: Vec<f64>,
-    /// Buffers for [`JvpAt::apply_lanes`], allocated on first use.
-    action_tangent_lanes: Vec<f64>,
-    action_seed_lanes: Vec<f64>,
+    /// Lane-minor buffers of the batched colour and action walks, which never run at once.
+    lanes: SweepLanes,
 }
 
 impl JacobianScratch {
-    /// Buffers for `jac`, wide enough for the widest walk its assembly takes.
+    /// Buffers for `jac`; the batched walks' lane buffers grow on first use.
     pub fn new(jac: &JacobianData) -> Self {
-        Self::with_lanes(jac, jac.lane_width())
+        Self::with_lanes(jac, SweepLanes::default())
     }
 
     /// Buffers pinned to the scalar one-colour-per-walk path.
     #[cfg(test)]
     pub(crate) fn scalar(jac: &JacobianData) -> Self {
-        Self::with_lanes(jac, 1)
+        Self::with_lanes(jac, SweepLanes::scalar())
     }
 
-    fn with_lanes(jac: &JacobianData, lanes: usize) -> Self {
-        let batched = lanes > 1;
+    fn with_lanes(jac: &JacobianData, lanes: SweepLanes) -> Self {
         Self {
             tape: vec![0.0; jac.max_scratch_len()],
             seed: vec![0.0; jac.seed_dim.max(1)],
             bar: vec![0.0; jac.max_adjoint_tape_len().max(1)],
             lanes,
-            tangent_lanes: vec![
-                0.0;
-                if batched {
-                    tangent_batch::tangent_scratch_len(jac.assembly_tape(), lanes)
-                } else {
-                    0
-                }
-            ],
-            seed_lanes: vec![0.0; if batched { jac.seed_dim * lanes } else { 0 }],
-            action_tangent_lanes: Vec::new(),
-            action_seed_lanes: Vec::new(),
         }
-    }
-
-    /// Colours this scratch sweeps per walk of the tangent tape.
-    #[cfg(test)]
-    pub(crate) const fn lane_width(&self) -> usize {
-        self.lanes
     }
 
     /// Overwrite every buffer with `value`, as an unwound call could leave them.
     #[cfg(test)]
     pub(crate) fn poison(&mut self, value: f64) {
-        let fixed = [
-            &mut self.tape,
-            &mut self.seed,
-            &mut self.bar,
-            &mut self.tangent_lanes,
-            &mut self.seed_lanes,
-        ];
-        for buffer in fixed {
+        for buffer in [&mut self.tape, &mut self.seed, &mut self.bar] {
             buffer.fill(value);
         }
-        poison_grown(&mut self.action_tangent_lanes, value);
-        poison_grown(&mut self.action_seed_lanes, value);
+        self.lanes.poison(value);
     }
-}
-
-/// Fill a buffer grown on demand with `value`, first growing it past any test model's need so
-/// that the next call finds it long enough and must not trust its contents.
-#[cfg(test)]
-pub(crate) fn poison_grown(buffer: &mut Vec<f64>, value: f64) {
-    buffer.resize(buffer.len().max(1 << 16), value);
-    buffer.fill(value);
 }
 
 /// Everything `finish_with_options` switches on.
@@ -339,12 +287,14 @@ struct ColoringDecision {
 /// [`JacobianScratch`] and [`JacobianLayout`].
 #[derive(Debug)]
 pub struct JacobianData {
-    jvp_expr: Arc<SplitCompiledExpr>,
-    assembly_jvp_expr: Arc<SplitCompiledExpr>,
+    /// Matrix-free actions' walks of the unpruned tangent tape.
+    action: TangentSweep,
+    /// Colour sweeps' walks of the tangent tape with every row no sweep recovers masked off.
+    assembly: TangentSweep,
     sparsity: CsrPattern,
     csc: CscPattern,
     coloring: ColumnColoring,
-    wrt: DiffTarget,
+    wrt: Wrt,
     /// Global state index per local column for a subset build; empty means identity.
     col_to_global: Vec<usize>,
     /// Seed buffer length: `n_cols`, or the full state dimension for a subset build.
@@ -356,10 +306,6 @@ pub struct JacobianData {
     /// Per CSR entry of `sparsity`: whether a sweep must recover it.
     swept_entries: Vec<bool>,
     constant_csr_entries: Vec<(usize, f64)>,
-    /// How colour sweeps walk `assembly_jvp_expr`.
-    assembly_lanes: LanePlan,
-    /// How [`JvpAt::apply_lanes`] walks `jvp_expr`.
-    action_lanes: LanePlan,
     /// This artifact's own-CSC layout, built lazily and shared.
     own_layout: OnceLock<JacobianLayout>,
     /// The COO triplet for that layout, on the same terms.
@@ -367,33 +313,25 @@ pub struct JacobianData {
 }
 
 impl JacobianData {
-    /// `df/dy` over the full state vector, with dense-row splitting.
-    pub fn new_wrt_states(dag: DagRef<'_>, n_rows: usize, n_states: usize) -> Self {
-        Self::new_wrt_states_inner(dag, n_rows, n_states, true)
+    /// `df/dy` of `root` over `n_states` states, with dense-row splitting.
+    ///
+    /// # Panics
+    /// If `root` read a state at or past `n_states` as built.
+    pub fn new_wrt_states(root: Simplified<'_>, n_states: usize) -> Self {
+        Self::new_wrt_states_inner(root, n_states, true)
     }
 
     /// As [`Self::new_wrt_states`], but sweeping every entry, constants included.
-    pub fn new_wrt_states_sweeping_constants(
-        dag: DagRef<'_>,
-        n_rows: usize,
-        n_states: usize,
-    ) -> Self {
-        Self::new_wrt_states_inner(dag, n_rows, n_states, false)
+    pub fn new_wrt_states_sweeping_constants(root: Simplified<'_>, n_states: usize) -> Self {
+        Self::new_wrt_states_inner(root, n_states, false)
     }
 
-    fn new_wrt_states_inner(
-        dag: DagRef<'_>,
-        n_rows: usize,
-        n_states: usize,
-        split_constants: bool,
-    ) -> Self {
-        let tangent = tangent_dag(dag, tangent_wrt_states);
-        let sparsity = detect_sparsity_per_output(dag, n_rows, n_states);
+    fn new_wrt_states_inner(root: Simplified<'_>, n_states: usize, split_constants: bool) -> Self {
         Self::finish_with_options(
-            dag,
-            tangent,
-            sparsity,
-            DiffTarget::States,
+            root,
+            root.tangent(Wrt::States),
+            state_sparsity(root, n_states),
+            Wrt::States,
             Vec::new(),
             n_states,
             BuildOptions {
@@ -403,21 +341,13 @@ impl JacobianData {
         )
     }
 
-    /// `df/dp` over the full parameter vector, with the sparsity taken as dense.
-    ///
-    /// # Panics
-    /// If `dag` is not `n_rows` wide.
-    pub fn new_wrt_params(dag: DagRef<'_>, n_rows: usize, n_params: usize) -> Self {
-        let (arena, root) = (dag.arena(), dag.root());
-        let width = infer_sizes(arena, &arena.topological_order(root))[root.index()];
-        assert_eq!(width, n_rows, "the root is {width} wide, not {n_rows}");
-        let tangent = tangent_dag(dag, tangent_wrt_params);
-        let sparsity = CsrPattern::dense(n_rows, n_params);
+    /// `df/dp` of `root` over `n_params` parameters, with the sparsity taken as dense.
+    pub fn new_wrt_params(root: Simplified<'_>, n_params: usize) -> Self {
         Self::finish_with_options(
-            dag,
-            tangent,
-            sparsity,
-            DiffTarget::Params,
+            root,
+            root.tangent(Wrt::Params),
+            CsrPattern::dense(root.output_len(), n_params),
+            Wrt::Params,
             Vec::new(),
             n_params,
             BuildOptions {
@@ -427,17 +357,12 @@ impl JacobianData {
         )
     }
 
-    /// `dg/dy_subset` for an algebraic block, with local columns `0..subset.len()`.
+    /// `dg/dy_subset` of `root` for an algebraic block, with local columns `0..subset.len()`.
     ///
     /// # Panics
-    /// If `subset` is not strictly ascending, as the CSR/CSC column maps rely on, or names a
-    /// state at or past `n_states`.
-    pub fn new_wrt_state_subset(
-        dag: DagRef<'_>,
-        n_rows: usize,
-        n_states: usize,
-        subset: &[usize],
-    ) -> Self {
+    /// If `subset` is not strictly ascending, as the CSR/CSC column maps rely on, names a state
+    /// at or past `n_states`, or `root` read one as built.
+    pub fn new_wrt_state_subset(root: Simplified<'_>, n_states: usize, subset: &[usize]) -> Self {
         assert!(
             subset.is_sorted_by(|a, b| a < b),
             "subset must be strictly ascending"
@@ -446,15 +371,11 @@ impl JacobianData {
             subset.last().is_none_or(|&last| last < n_states),
             "subset names a state past n_states = {n_states}"
         );
-        let tangent = tangent_dag(dag, |diff_arena, root| {
-            tangent_wrt_subset(diff_arena, root, subset)
-        });
-        let full = detect_sparsity_per_output(dag, n_rows, n_states);
         Self::finish_with_options(
-            dag,
-            tangent,
-            restrict_columns(&full, subset),
-            DiffTarget::States,
+            root,
+            root.state_subset_tangent(subset),
+            restrict_columns(&state_sparsity(root, n_states), subset),
+            Wrt::States,
             subset.to_vec(),
             n_states,
             BuildOptions {
@@ -466,20 +387,18 @@ impl JacobianData {
         )
     }
 
-    /// Assemble the artifact.
+    /// Assemble the artifact from `tangent`, the simplified derivative of `primal`.
     ///
-    /// `primal` is the original graph, which dense-row splitting extracts from.
+    /// Dense-row splitting extracts its rows from `primal`.
     fn finish_with_options(
-        primal: DagRef<'_>,
-        tangent: Dag,
+        primal: Simplified<'_>,
+        mut tangent: Dag,
         sparsity: CsrPattern,
-        wrt: DiffTarget,
+        wrt: Wrt,
         col_to_global: Vec<usize>,
         seed_dim: usize,
         options: BuildOptions,
     ) -> Self {
-        let mut tangent = simplify_pipeline(tangent);
-
         let csc = CscPattern::from(&sparsity);
 
         // Classify on the simplified tape, so folds follow the sweep's operator order.
@@ -494,7 +413,7 @@ impl JacobianData {
             swept: swept_entries,
             dense_rows,
             n_candidate_rows,
-        } = Self::decide_coloring(primal, &sparsity, swept, options.split_dense_rows);
+        } = Self::decide_coloring(primal.dag(), &sparsity, swept, options.split_dense_rows);
         let skip_rows: Vec<usize> = dense_rows
             .iter()
             .flat_map(|split| split.rows.iter().copied())
@@ -516,11 +435,9 @@ impl JacobianData {
         } else {
             Arc::new(SplitCompiledExpr::compile(tangent.as_ref()))
         };
-        let assembly_lanes = LanePlan::new(&assembly_jvp_expr, Seeding::Sparse);
-        let action_lanes = LanePlan::new(&jvp_expr, Seeding::DenseStates);
         Self {
-            jvp_expr,
-            assembly_jvp_expr,
+            action: TangentSweep::new(jvp_expr, Seeding::Directions),
+            assembly: TangentSweep::new(assembly_jvp_expr, Seeding::Units),
             sparsity,
             csc,
             coloring,
@@ -531,8 +448,6 @@ impl JacobianData {
             n_candidate_rows,
             swept_entries,
             constant_csr_entries,
-            assembly_lanes,
-            action_lanes,
             own_layout: OnceLock::new(),
             own_coo: OnceLock::new(),
         }
@@ -702,7 +617,7 @@ impl JacobianData {
     }
 
     #[inline]
-    pub const fn wrt(&self) -> DiffTarget {
+    pub const fn wrt(&self) -> Wrt {
         self.wrt
     }
 
@@ -740,26 +655,26 @@ impl JacobianData {
     /// The unpruned tangent tape, which every matrix-free action walks.
     #[inline]
     pub const fn action_tape(&self) -> &Arc<SplitCompiledExpr> {
-        &self.jvp_expr
+        self.action.tape()
     }
 
     /// The tape colored assembly walks, with every row that has no swept entry masked off.
     #[inline]
     pub const fn assembly_tape(&self) -> &Arc<SplitCompiledExpr> {
-        &self.assembly_jvp_expr
+        self.assembly.tape()
     }
 
     /// Most colours one walk of the assembly tape carries, or 1 for the scalar path.
     #[inline]
     pub(crate) fn lane_width(&self) -> usize {
-        self.assembly_lanes.lanes(self.coloring.n_colors())
+        self.assembly.lanes(self.coloring.n_colors())
     }
 
     /// Scratch length covering the parent tape and every dense-row value tape, which share it.
     pub fn max_scratch_len(&self) -> usize {
-        self.jvp_expr
+        self.action_tape()
             .scratch_len()
-            .max(self.assembly_jvp_expr.scratch_len())
+            .max(self.assembly_tape().scratch_len())
             .max(self.max_adjoint_tape_len())
     }
 
@@ -834,14 +749,31 @@ impl JacobianData {
         );
         out[..n_slots].copy_from_slice(&layout.template);
 
-        if scratch.lanes > 1 {
-            self.sweep_colors_batched(scratch, layout, t, y, y_dot, inputs, out);
-        } else {
-            self.sweep_colors_scalar(scratch, layout, t, y, y_dot, inputs, out);
+        let n_colors = self.coloring.n_colors();
+        if n_colors > 0 {
+            let JacobianScratch {
+                tape, seed, lanes, ..
+            } = scratch;
+            let jac = self;
+            let columns = move |color| {
+                let columns = jac.coloring.columns_with_color(color).iter();
+                columns.map(move |&col| jac.global_column(col))
+            };
+            self.assembly.at(tape, t, y, y_dot, inputs).walk_units(
+                lanes,
+                seed,
+                n_colors,
+                columns,
+                |color, tangent| {
+                    for entry in &layout.color_to_slots[color] {
+                        out[entry.slot] = tangent.get(entry.row);
+                    }
+                },
+            );
         }
 
-        // After the colour sweeps, which free `tape` and dirty `seed`; zeroed once, `seed` is
-        // every group's `grad`, and each group leaves it zero again.
+        // After the colour sweeps, which free `tape`; zeroed once, `seed` is every group's `grad`,
+        // and each group leaves it zero again.
         if !self.dense_rows.is_empty() {
             let JacobianScratch {
                 tape, bar, seed, ..
@@ -850,139 +782,6 @@ impl JacobianData {
             for (split, slots) in self.dense_rows.iter().zip(&layout.dense_row_slots) {
                 split.assemble_into(tape, bar, seed, t, y, y_dot, inputs, slots, out);
             }
-        }
-    }
-
-    /// One tangent-tape walk per colour.
-    #[allow(clippy::too_many_arguments)]
-    fn sweep_colors_scalar(
-        &self,
-        scratch: &mut JacobianScratch,
-        layout: &JacobianLayout,
-        t: f64,
-        y: &[f64],
-        y_dot: &[f64],
-        inputs: &[f64],
-        out: &mut [f64],
-    ) {
-        if self.coloring.n_colors() == 0 {
-            return;
-        }
-        let JacobianScratch { tape, seed, .. } = scratch;
-        let mut primal = self
-            .assembly_jvp_expr
-            .eval_primal(tape, t, y, y_dot, inputs);
-        for color in 0..self.coloring.n_colors() {
-            self.sweep_one_color_scalar(&mut primal, seed, layout, color, out);
-        }
-    }
-
-    /// Sweep colours in blocks by the assembly [`LanePlan`], one tangent-tape walk per block.
-    ///
-    /// Per-lane arithmetic is width-independent, so block widths cannot change the values.
-    #[allow(clippy::too_many_arguments)]
-    fn sweep_colors_batched(
-        &self,
-        scratch: &mut JacobianScratch,
-        layout: &JacobianLayout,
-        t: f64,
-        y: &[f64],
-        y_dot: &[f64],
-        inputs: &[f64],
-        out: &mut [f64],
-    ) {
-        let n_colors = self.coloring.n_colors();
-        if n_colors == 0 {
-            return;
-        }
-        let JacobianScratch {
-            tape,
-            seed,
-            tangent_lanes,
-            seed_lanes,
-            ..
-        } = scratch;
-        let mut primal = self
-            .assembly_jvp_expr
-            .eval_primal(tape, t, y, y_dot, inputs);
-
-        // Zeroed once so a sweep unwound mid-block cannot leak seeds into the next; after that,
-        // undo each block's seeds rather than memset: O(n_states), not O(n * blocks).
-        seed_lanes.fill(0.0);
-        let mut block = 0;
-        while block < n_colors {
-            let stride = self.assembly_lanes.lanes(n_colors - block);
-            if stride == 1 {
-                // Too few colours left for a batched walk to pay.
-                self.sweep_one_color_scalar(&mut primal, seed, layout, block, out);
-                block += 1;
-                continue;
-            }
-            // Surplus lanes in a tail block are never seeded, so they scatter nothing.
-            let carried = stride.min(n_colors - block);
-            self.write_seed_lanes(seed_lanes, block, carried, stride, 1.0);
-
-            let result = primal.eval_tangent_batch(stride, tangent_lanes, seed_lanes);
-
-            for lane in 0..carried {
-                for entry in &layout.color_to_slots[block + lane] {
-                    out[entry.slot] = result[entry.row * stride + lane];
-                }
-            }
-            self.write_seed_lanes(seed_lanes, block, carried, stride, 0.0);
-            block += carried;
-        }
-    }
-
-    /// One colour through the scalar tangent section, reusing the filled primal region.
-    fn sweep_one_color_scalar(
-        &self,
-        primal: &mut PrimalCache<'_>,
-        seed: &mut [f64],
-        layout: &JacobianLayout,
-        color: usize,
-        out: &mut [f64],
-    ) {
-        seed.fill(0.0);
-        for &col in self.coloring.columns_with_color(color) {
-            seed[self.global_column(col)] = 1.0;
-        }
-        let result = primal.eval_tangent(&self.seed_as_tangent(seed));
-        for entry in &layout.color_to_slots[color] {
-            out[entry.slot] = result[entry.row];
-        }
-    }
-
-    /// Write `value` into the seed lanes of the `carried` colours starting at `block`.
-    ///
-    /// Called with 1.0 before the sweep and 0.0 after, keeping `seed_lanes` zero between blocks.
-    fn write_seed_lanes(
-        &self,
-        seed_lanes: &mut [f64],
-        block: usize,
-        carried: usize,
-        stride: usize,
-        value: f64,
-    ) {
-        for lane in 0..carried {
-            for &col in self.coloring.columns_with_color(block + lane) {
-                seed_lanes[self.global_column(col) * stride + lane] = value;
-            }
-        }
-    }
-
-    /// Point the seed buffer at whichever tangent input this artifact seeds.
-    #[inline]
-    const fn seed_as_tangent<'s>(&self, seed: &'s [f64]) -> TangentInputs<'s> {
-        match self.wrt {
-            DiffTarget::States => TangentInputs {
-                dy: Some(seed),
-                dp: None,
-            },
-            DiffTarget::Params => TangentInputs {
-                dy: None,
-                dp: Some(seed),
-            },
         }
     }
 
@@ -1003,15 +802,17 @@ impl JacobianData {
         let JacobianScratch { tape, seed, .. } = scratch;
         let seed = self.direction_seed(v, seed);
         self.assert_output_fits(out);
-        let result =
-            self.jvp_expr
-                .eval_with_tangent(tape, t, y, y_dot, inputs, &self.seed_as_tangent(seed));
+        let result = self.action.eval_along(tape, t, y, y_dot, inputs, seed);
         out[..result.len()].copy_from_slice(result);
     }
 
     /// Run the primal pass at `(t, y)`, returning a [`JvpAt`] for `J · v` there.
     ///
     /// Each product matches [`Self::action_into`] bit for bit.
+    ///
+    /// # Panics
+    /// If this is not a build over every state, the only one whose columns a state direction
+    /// spans.
     pub(crate) fn action_at<'a>(
         &'a self,
         scratch: &'a mut JacobianScratch,
@@ -1020,19 +821,15 @@ impl JacobianData {
         y_dot: &[f64],
         inputs: &[f64],
     ) -> JvpAt<'a> {
-        let JacobianScratch {
-            tape,
-            seed,
-            action_tangent_lanes,
-            action_seed_lanes,
-            ..
-        } = scratch;
+        assert!(
+            matches!(self.wrt, Wrt::States) && self.col_to_global.is_empty(),
+            "batched actions take directions over every state, which only a full-state build has"
+        );
+        let JacobianScratch { tape, lanes, .. } = scratch;
         JvpAt {
             jac: self,
-            primal: self.jvp_expr.eval_primal(tape, t, y, y_dot, inputs),
-            seed,
-            tangent_lanes: action_tangent_lanes,
-            seed_lanes: action_seed_lanes,
+            sweep: self.action.at(tape, t, y, y_dot, inputs),
+            lanes,
         }
     }
 
@@ -1068,97 +865,40 @@ impl JacobianData {
 #[derive(Debug)]
 pub(crate) struct JvpAt<'a> {
     jac: &'a JacobianData,
-    /// The action tape with this point's primal section evaluated.
-    primal: PrimalCache<'a>,
-    seed: &'a mut [f64],
-    tangent_lanes: &'a mut Vec<f64>,
-    seed_lanes: &'a mut Vec<f64>,
+    /// The action tape's walks, from this point's primal pass.
+    sweep: SweepAt<'a>,
+    lanes: &'a mut SweepLanes,
 }
 
 impl JvpAt<'_> {
-    /// Write `J · v` into `out`.
-    pub fn apply(&mut self, v: &[f64], out: &mut [f64]) {
-        let jac = self.jac;
-        let seed = jac.direction_seed(v, self.seed);
-        jac.assert_output_fits(out);
-        let result = self.primal.eval_tangent(&jac.seed_as_tangent(seed));
-        out[..result.len()].copy_from_slice(result);
-    }
-
     /// Write `J · v` into the matching `outs` entry for each `v` in `directions`.
     ///
-    /// Batched by the action tape's [`LanePlan`]; each result matches [`Self::apply`] bit for bit.
+    /// Each result matches [`JacobianData::action_into`] bit for bit.
     pub fn apply_lanes<'d, 'o>(
         &mut self,
         directions: impl ExactSizeIterator<Item = &'d [f64]>,
         outs: impl ExactSizeIterator<Item = &'o mut [f64]>,
     ) {
-        let mut remaining = directions.len();
         assert_eq!(
-            remaining,
+            directions.len(),
             outs.len(),
             "jacobian action needs one output per direction"
         );
-        let mut pairs = directions.zip(outs);
-        while remaining > 0 {
-            let width = self.jac.action_lanes.lanes(remaining);
-            if width == 1 {
-                let Some((v, out)) = pairs.next() else {
-                    return;
-                };
-                self.apply(v, out);
-                remaining -= 1;
-            } else {
-                let carried = self.apply_block(width, &mut pairs);
-                if carried == 0 {
-                    return;
-                }
-                remaining -= carried;
-            }
-        }
-    }
-
-    /// Evaluate up to `width` directions in one batched pass, returning how many ran.
-    fn apply_block<'d, 'o>(
-        &mut self,
-        width: usize,
-        pairs: &mut impl Iterator<Item = (&'d [f64], &'o mut [f64])>,
-    ) -> usize {
         let jac = self.jac;
-        let tangent_len = tangent_batch::tangent_scratch_len(&jac.jvp_expr, width);
-        if self.tangent_lanes.len() < tangent_len {
-            self.tangent_lanes.resize(tangent_len, 0.0);
-        }
-        self.seed_lanes.clear();
-        self.seed_lanes.resize(jac.seed_dim * width, 0.0);
-
-        let mut outs: [Option<&'o mut [f64]>; MAX_LANES] = Default::default();
-        let mut carried = 0;
-        for (out_slot, (v, out)) in outs.iter_mut().zip(pairs.take(width)) {
+        let n_cols = jac.n_cols();
+        // Checked as each pair is drawn, before the walk that carries it.
+        let directions = directions.inspect(|v| {
             assert!(
-                v.len() >= jac.n_cols(),
-                "jacobian tangent buffer too small: need {}, got {}",
-                jac.n_cols(),
+                v.len() >= n_cols,
+                "jacobian tangent buffer too small: need {n_cols}, got {}",
                 v.len()
             );
-            jac.assert_output_fits(out);
-            for (col, &value) in v.iter().enumerate().take(jac.n_cols()) {
-                self.seed_lanes[jac.global_column(col) * width + carried] = value;
-            }
-            *out_slot = Some(out);
-            carried += 1;
-        }
-
-        let result = self
-            .primal
-            .eval_tangent_batch(width, self.tangent_lanes, self.seed_lanes);
-        for (lane, out) in outs.iter_mut().take(carried).enumerate() {
-            let out = out.take().expect("every carried lane has an output");
-            for (row, value) in out.iter_mut().take(result.len() / width).enumerate() {
-                *value = result[row * width + lane];
-            }
-        }
-        carried
+        });
+        let outs = outs.inspect(|out| jac.assert_output_fits(out));
+        self.sweep
+            .walk_directions(self.lanes, directions.zip(outs), |out, tangent| {
+                tangent.copy_to(out);
+            });
     }
 }
 
@@ -1196,6 +936,19 @@ fn retain_outside_rows(pattern: &CsrPattern, rows: &[usize], entries: &mut Vec<(
         dropped[pattern.row_span(row)].fill(true);
     }
     entries.retain(|&(csr_idx, _)| !dropped[csr_idx]);
+}
+
+/// `root`'s pattern over `n_states` columns.
+///
+/// # Panics
+/// If `root` read a state at or past `n_states` as built, which bounds what it reads now.
+fn state_sparsity(root: Simplified<'_>, n_states: usize) -> CsrPattern {
+    let extent = root.reads().y;
+    assert!(
+        extent <= n_states,
+        "the root reads {extent} states, past n_states = {n_states}"
+    );
+    sparsity_pattern(root.dag(), n_states)
 }
 
 /// `pattern` restricted to the columns in `subset`, renumbered to their positions there.
@@ -1344,13 +1097,29 @@ pub(crate) mod tests {
     use super::*;
     use crate::arena::Arena;
     use crate::coloring::color_columns;
-    use crate::eval::CompiledExpr;
+    use crate::eval::{CompiledExpr, TangentInputs};
     use crate::ir::TypedIr;
     use crate::node::{ArrayData, Node, Shape};
     #[cfg(feature = "serialize")]
     use crate::snapshot::DagSnapshot;
     use crate::sparsity::tests::pattern_from_rows;
-    use crate::test_support::bits;
+    use crate::tangent_batch::MAX_LANES;
+    use crate::test_support::{bits, simplified};
+
+    /// `df/dy` of `root` over `n_states` states, derived as a model derives its Jacobian.
+    fn wrt_states(arena: &Arena, root: NodeId, n_states: usize) -> JacobianData {
+        JacobianData::new_wrt_states(simplified(arena, &[root]).root(0), n_states)
+    }
+
+    /// `df/dy` of `root` over the `subset` of `n_states` states, derived as a model derives it.
+    fn wrt_state_subset(
+        arena: &Arena,
+        root: NodeId,
+        n_states: usize,
+        subset: &[usize],
+    ) -> JacobianData {
+        JacobianData::new_wrt_state_subset(simplified(arena, &[root]).root(0), n_states, subset)
+    }
 
     /// f(y, p) = [y0*y1 + p0, sin(y0) * p1].
     fn toy(arena: &mut Arena) -> NodeId {
@@ -1451,8 +1220,7 @@ pub(crate) mod tests {
     fn a_batched_sweep_matches_the_scalar_one_bit_for_bit() {
         let (n, w) = (64, 3);
         let (arena, root) = banded_nonlinear(n, w);
-        let n_rows = CompiledExpr::new(DagRef::new(&arena, root)).output_len();
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+        let jac = wrt_states(&arena, root, n);
         assert_batched_matches_scalar(&jac, &batching_probe_states(n));
     }
 
@@ -1461,13 +1229,12 @@ pub(crate) mod tests {
         // As if a sweep had unwound between seeding a block and undoing it.
         let (n, w) = (64, 3);
         let (arena, root) = banded_nonlinear(n, w);
-        let n_rows = CompiledExpr::new(DagRef::new(&arena, root)).output_len();
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+        let jac = wrt_states(&arena, root, n);
         let y = batching_probe_states(n);
         let mut scratch = JacobianScratch::new(&jac);
-        assert!(scratch.lane_width() > 1, "the fixture must batch");
+        assert!(jac.lane_width() > 1, "the fixture must batch");
         let clean = assemble_with(&jac, &mut scratch, &y);
-        scratch.seed_lanes.fill(1.0);
+        scratch.lanes.poison(1.0);
         assert_eq!(bits(&assemble_with(&jac, &mut scratch, &y)), bits(&clean));
     }
 
@@ -1475,13 +1242,9 @@ pub(crate) mod tests {
     fn batching_action_jac() -> (JacobianData, usize, usize) {
         let (n, w) = (64, 3);
         let (arena, root) = banded_nonlinear(n, w);
-        let n_rows = CompiledExpr::new(DagRef::new(&arena, root)).output_len();
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
-        assert_eq!(
-            jac.action_lanes.widest(),
-            MAX_LANES,
-            "the fixture must batch"
-        );
+        let jac = wrt_states(&arena, root, n);
+        assert_eq!(jac.action.widest(), MAX_LANES, "the fixture must batch");
+        let n_rows = jac.n_rows();
         (jac, n, n_rows)
     }
 
@@ -1489,7 +1252,7 @@ pub(crate) mod tests {
     fn batched_actions_match_one_whole_tape_action_each() {
         // 11 directions: one 8-wide batch, then a 4-wide batch with a spare lane.
         let (jac, n, n_rows) = batching_action_jac();
-        assert_eq!([11, 3].map(|left| jac.action_lanes.lanes(left)), [8, 4]);
+        assert_eq!([11, 3].map(|left| jac.action.lanes(left)), [8, 4]);
         let y = batching_probe_states(n);
         let directions: Vec<Vec<f64>> = (0..11)
             .map(|j| {
@@ -1571,9 +1334,8 @@ pub(crate) mod tests {
     #[test]
     fn lane_plans_follow_the_tapes_shape() {
         let plans = |arena: &Arena, root: NodeId, n: usize| {
-            let n_rows = CompiledExpr::new(DagRef::new(arena, root)).output_len();
-            let jac = JacobianData::new_wrt_states(DagRef::new(arena, root), n_rows, n);
-            (jac.n_colors(), jac.lane_width(), jac.action_lanes.widest())
+            let jac = wrt_states(arena, root, n);
+            (jac.n_colors(), jac.lane_width(), jac.action.widest())
         };
         // Short scalar rows are dispatch-bound: three colours take one part-empty 4-lane walk.
         let (arena, root) = banded_nonlinear(64, 1);
@@ -1594,9 +1356,10 @@ pub(crate) mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: n });
         let scale = arena.alloc(Node::Scalar(1.5));
         let root = arena.alloc(Node::Mul(scale, y));
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n, n);
-        assert!(LanePlan::new(&jac.jvp_expr, Seeding::Sparse).widest() > 1);
-        assert_eq!(jac.action_lanes, LanePlan::SCALAR);
+        let jac = wrt_states(&arena, root, n);
+        let units = TangentSweep::new(Arc::clone(jac.action_tape()), Seeding::Units);
+        assert!(units.widest() > 1);
+        assert_eq!(jac.action.widest(), 1);
     }
 
     /// The bench fixtures' tapes batch, so real models take the lane-batched sweep.
@@ -1610,11 +1373,9 @@ pub(crate) mod tests {
         for (bytes, colours_per_walk) in fixtures.into_iter().zip([4, MAX_LANES]) {
             let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
             let (arena, root) = (snapshot.dag().arena(), snapshot.dag().root());
-            let n_rows = CompiledExpr::new(DagRef::new(arena, root)).output_len();
-            let jac =
-                JacobianData::new_wrt_states(DagRef::new(arena, root), n_rows, snapshot.n_states);
+            let jac = wrt_states(arena, root, snapshot.n_states);
             assert_eq!(jac.lane_width(), colours_per_walk);
-            assert_eq!(jac.action_lanes.widest(), MAX_LANES);
+            assert_eq!(jac.action.widest(), MAX_LANES);
         }
     }
 
@@ -1708,11 +1469,10 @@ pub(crate) mod tests {
     fn a_merged_layout_only_renumbers_the_slots() {
         let (n, w) = (32, 2);
         let (arena, root) = banded_nonlinear(n, w);
-        let n_rows = CompiledExpr::new(DagRef::new(&arena, root)).output_len();
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+        let jac = wrt_states(&arena, root, n);
 
         // Make every merged row wider, so no slot number survives by luck.
-        let extra = CsrPattern::dense(n_rows, n);
+        let extra = CsrPattern::dense(jac.n_rows(), n);
         let mut merged = jac.sparsity().clone();
         merged.merge_with(&extra);
         let merged_csc = CscPattern::from(&merged);
@@ -1776,7 +1536,7 @@ pub(crate) mod tests {
         let dense = arena.alloc(Node::Add(sum, root_of_sign));
         let diagonal = arena.alloc(Node::Sin(y));
         let root = arena.alloc(Node::Concat(vec![dense, diagonal]));
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n + 1, n);
+        let jac = wrt_states(&arena, root, n);
         assert_eq!(jac.n_dense_rows(), 1);
 
         let mut merged = jac.sparsity().clone();
@@ -1801,11 +1561,11 @@ pub(crate) mod tests {
         // Same rows, more colours: a release build once scattered this silently.
         let (n, w) = (32, 2);
         let (banded, banded_root) = banded_nonlinear(n, w);
-        let wide = JacobianData::new_wrt_states(DagRef::new(&banded, banded_root), n, n);
+        let wide = wrt_states(&banded, banded_root, n);
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: n });
         let root = arena.alloc(Node::Sin(y));
-        let diagonal = JacobianData::new_wrt_states(DagRef::new(&arena, root), n, n);
+        let diagonal = wrt_states(&arena, root, n);
         assert!(wide.n_colors() > diagonal.n_colors());
 
         let mut out = vec![0.0; wide.layout().n_slots()];
@@ -1818,35 +1578,6 @@ pub(crate) mod tests {
             &[],
             &mut out,
         );
-    }
-
-    /// [`tangent_dag`] renumbers nodes; every tape must still match a whole-arena copy's.
-    #[cfg(feature = "serialize")]
-    #[test]
-    fn a_reachable_copy_compiles_what_a_whole_arena_copy_does() {
-        let bytes = include_bytes!("../benches/fixtures/dfn.bin");
-        let snapshot = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
-        let arena = snapshot.dag().arena();
-        let Node::Concat(rows) = &arena[snapshot.dag().root()] else {
-            panic!("the fixture's rhs is a concatenation");
-        };
-        // Interior blocks, so the whole arena holds nodes a reachable copy drops.
-        let compile = |dag: Dag| {
-            format!(
-                "{:?}",
-                SplitCompiledExpr::compile(simplify_pipeline(dag).as_ref())
-            )
-        };
-        for &root in &rows[1..rows.len() - 1] {
-            for differentiate in [tangent_wrt_states, tangent_wrt_params] {
-                let mut whole = Dag::new(arena.clone(), root);
-                whole.rewrite_in_place(differentiate);
-                assert_eq!(
-                    compile(tangent_dag(DagRef::new(arena, root), differentiate)),
-                    compile(whole),
-                );
-            }
-        }
     }
 
     #[test]
@@ -1902,14 +1633,13 @@ pub(crate) mod tests {
     fn a_subset_build_batches_onto_the_same_values() {
         let (n, w) = (64, 3);
         let (arena, root) = banded_nonlinear(n, w);
-        let n_rows = CompiledExpr::new(DagRef::new(&arena, root)).output_len();
         let subset: Vec<usize> = (0..n).collect();
-        let jac = JacobianData::new_wrt_state_subset(DagRef::new(&arena, root), n_rows, n, &subset);
+        let jac = wrt_state_subset(&arena, root, n, &subset);
         let y = batching_probe_states(n);
         assert_batched_matches_scalar(&jac, &y);
 
         let subset_values = assemble_with(&jac, &mut JacobianScratch::new(&jac), &y);
-        let full = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+        let full = wrt_states(&arena, root, n);
         let reference = assemble_with(&full, &mut JacobianScratch::new(&full), &y);
         assert_eq!(
             jac.csc().entries().collect::<Vec<_>>(),
@@ -1922,7 +1652,7 @@ pub(crate) mod tests {
     fn jacobian_wrt_states_matches_analytic() {
         let mut arena = Arena::new();
         let root = toy(&mut arena);
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), 2, 2);
+        let jac = wrt_states(&arena, root, 2);
         let (y, p) = ([0.5, 2.0], [3.0, 4.0]);
         let dense = assemble_full(&jac, 0.0, &y, &p);
         // df0/dy = [y1, y0]; df1/dy = [cos(y0)*p1, 0]
@@ -1936,7 +1666,7 @@ pub(crate) mod tests {
     fn jacobian_wrt_params_matches_analytic() {
         let mut arena = Arena::new();
         let root = toy(&mut arena);
-        let jac = JacobianData::new_wrt_params(DagRef::new(&arena, root), 2, 2);
+        let jac = JacobianData::new_wrt_params(simplified(&arena, &[root]).root(0), 2);
         let (y, p) = ([0.5, 2.0], [3.0, 4.0]);
         let dense = assemble_full(&jac, 0.0, &y, &p);
         // df0/dp = [1, 0]; df1/dp = [0, sin(y0)]
@@ -1952,7 +1682,7 @@ pub(crate) mod tests {
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
         let root = arena.alloc(Node::Mul(y0, y1));
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), 1, 2);
+        let jac = wrt_states(&arena, root, 2);
         assert_eq!((jac.n_rows(), jac.n_cols()), (1, 2));
     }
 
@@ -1966,7 +1696,7 @@ pub(crate) mod tests {
         let prod = arena.alloc(Node::Mul(y0, y2));
         let root = arena.alloc(Node::Add(prod, y1));
 
-        let jac = JacobianData::new_wrt_state_subset(DagRef::new(&arena, root), 1, 3, &[0, 2]);
+        let jac = wrt_state_subset(&arena, root, 3, &[0, 2]);
 
         assert_eq!((jac.n_rows(), jac.n_cols()), (1, 2));
         assert_eq!(jac.seed_dim, 3);
@@ -2005,7 +1735,7 @@ pub(crate) mod tests {
         let r1 = arena.alloc(Node::Mul(y0, p0));
         let root = arena.alloc(Node::Concat(vec![r0, r1]));
 
-        let jac = JacobianData::new_wrt_params(DagRef::new(&arena, root), 2, 1);
+        let jac = JacobianData::new_wrt_params(simplified(&arena, &[root]).root(0), 1);
         let dense = assemble_full(&jac, 0.0, &[3.0, 5.0], &[7.0]);
         assert!(
             dense[0][0].abs() < 1e-12,
@@ -2030,7 +1760,7 @@ pub(crate) mod tests {
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let root = arena.alloc(Node::Concat(vec![cv, y0]));
 
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), 3, 1);
+        let jac = wrt_states(&arena, root, 1);
         let dense = assemble_full(&jac, 0.0, &[9.0], &[]);
         assert!(
             dense[0][0].abs() < 1e-12,
@@ -2065,7 +1795,7 @@ pub(crate) mod tests {
         let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
         let root = arena.alloc(Node::Add(y0, y1));
-        let _ = JacobianData::new_wrt_state_subset(DagRef::new(&arena, root), 1, 2, &[1, 0]);
+        let _ = wrt_state_subset(&arena, root, 2, &[1, 0]);
     }
 
     fn make_pattern_with_dense_row(ncols: usize, nrows: usize) -> CsrPattern {
@@ -2268,7 +1998,7 @@ pub(crate) mod tests {
             }));
         }
         let root = arena.alloc(Node::Concat(rows));
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n, n);
+        let jac = wrt_states(&arena, root, n);
         assert_eq!(jac.n_dense_rows(), 1);
         // Pruned rows become zero loads in the primal section, run once per point.
         let swept_len = |tape: &SplitCompiledExpr| {
@@ -2287,7 +2017,7 @@ pub(crate) mod tests {
         };
         let mut full_scratch = vec![0.0; jac.action_tape().scratch_len()];
         let full = jac
-            .jvp_expr
+            .action_tape()
             .eval_with_tangent(&mut full_scratch, 0.0, &values, &[], &[], &tangent)
             .to_vec();
         let mut assembly_scratch = vec![0.0; jac.assembly_tape().scratch_len()];
@@ -2321,9 +2051,9 @@ pub(crate) mod tests {
         let ones = ones_row(&mut arena, n);
         let row = arena.alloc(Node::MatMul(ones, remainders));
         let root = arena.alloc(Node::Concat(vec![diagonal, row]));
-        let reverse = JacobianData::new_wrt_states(DagRef::new(&arena, root), n + 1, n);
+        let reverse = wrt_states(&arena, root, n);
         let all: Vec<usize> = (0..n).collect();
-        let swept = JacobianData::new_wrt_state_subset(DagRef::new(&arena, root), n + 1, n, &all);
+        let swept = wrt_state_subset(&arena, root, n, &all);
         assert_eq!((reverse.n_dense_rows(), swept.n_dense_rows()), (1, 0));
 
         let mut y = vec![0.1; n];
@@ -2342,7 +2072,7 @@ pub(crate) mod tests {
     fn an_unmasked_build_shares_its_two_tapes() {
         let mut arena = Arena::new();
         let root = toy(&mut arena);
-        let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), 2, 2);
+        let jac = wrt_states(&arena, root, 2);
         assert!(Arc::ptr_eq(jac.action_tape(), jac.assembly_tape()));
     }
 }

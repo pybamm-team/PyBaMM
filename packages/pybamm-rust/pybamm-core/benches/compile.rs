@@ -9,7 +9,7 @@ use pybamm_core::{
     TypedIr,
 };
 #[cfg(feature = "serialize")]
-use pybamm_core::{DagSnapshot, ObservableKind, SplitCompiledExpr};
+use pybamm_core::{DagSnapshot, SplitCompiledExpr};
 
 fn build_linear_chain(arena: &mut Arena, depth: usize, vec_len: usize) -> NodeId {
     let y = arena.alloc(Node::StateVector {
@@ -249,7 +249,7 @@ fn bench_real_models_with_observables(c: &mut Criterion) {
     for fixture in helpers::FIXTURES {
         let snap = DagSnapshot::from_bytes(fixture.bytes).expect("fixture decodes");
         // The observables extend a clone of the snapshot's arena, whose root reaches none of
-        // them, so the snapshot compiles the same model.
+        // them, so the clone compiles the snapshot's model.
         let mut arena = snap.dag().arena().clone();
         let root = snap.dag().root();
         let n = snap.n_states;
@@ -274,14 +274,12 @@ fn bench_real_models_with_observables(c: &mut Criterion) {
             &fixture.name,
             |b, _| {
                 b.iter_with_large_drop(|| {
-                    let mut model = helpers::compile_fixture(black_box(&snap));
-                    model
-                        .set_observables(ObservableKind::Outputs, &arena, &rows)
-                        .expect("valid outputs");
-                    model
-                        .set_observables(ObservableKind::Events, &arena, &events)
-                        .expect("valid events");
-                    model
+                    let options = CompiledModelOptions {
+                        outputs: &rows,
+                        events: &events,
+                        ..CompiledModelOptions::default()
+                    };
+                    helpers::compile_fixture_in(black_box(&snap), &arena, options)
                 });
             },
         );

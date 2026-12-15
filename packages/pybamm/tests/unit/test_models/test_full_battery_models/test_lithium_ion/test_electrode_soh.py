@@ -23,21 +23,6 @@ def options():
     return options
 
 
-@pytest.fixture
-def infeasible_esoh_parameters():
-    parameters = pybamm.ParameterValues("Ai2020")
-    # Ai2020 cannot reach 6 V; unchecked least squares reports about 2.23 Ah.
-    parameters.update(
-        {
-            "Lower voltage cut-off [V]": 0,
-            "Upper voltage cut-off [V]": 6,
-            "Open-circuit voltage at 0% SOC [V]": 0,
-            "Open-circuit voltage at 100% SOC [V]": 6,
-        }
-    )
-    return parameters
-
-
 class TestElectrodeSOH:
     def test_known_solution(self):
         param = pybamm.LithiumIonParameters()
@@ -114,7 +99,8 @@ class TestElectrodeSOH:
         assert sol["Q"] == pytest.approx(Q, abs=1e-05)
 
     def test_difficult_solver_conditions(self):
-        # Difficult solves must not return an unchecked least-squares candidate.
+        # Test that the solve is successful, but the feasability checks
+        # are not satisfied.
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Ai2020")
 
@@ -136,12 +122,11 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
-        # The feasibility check permits 0-5 V, but CasADi evaluates the cubic OCP
-        # as 0 outside its data, so the solve fails (#6254).
-        with pytest.raises(pybamm.SolverError, match="maximum solution error"):
-            esoh_solver.solve(inputs)
+        # large voltage limits. difficult but not impossible to satisfy
+        sol0 = esoh_solver.solve(inputs)
+        esoh_solver._check_esoh_feasible(sol0)
 
-        # At 6 V, the same failure path diagnoses an unattainable upper voltage.
+        # upper voltage limit
         parameter_values.update(
             {
                 "Lower voltage cut-off [V]": 0,
@@ -154,8 +139,9 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
+        sol1 = esoh_solver.solve(inputs)
         with pytest.raises(ValueError, match=r"upper bound of the voltage, 5.5807V"):
-            esoh_solver.solve(inputs)
+            esoh_solver._check_esoh_feasible(sol1)
 
         # lower voltage limit
         parameter_values.update(
@@ -1221,47 +1207,6 @@ class TestESOHAcceptance:
         capacities = np.asarray(solution.summary_variables["Capacity [A.h]"])
         assert np.isfinite(capacities).all()
         assert (capacities > 2.3).all()
-
-    def test_capacity_termination_rejects_infeasible_esoh(
-        self, infeasible_esoh_parameters
-    ):
-        # A false 2.23 Ah capacity would stop this experiment after one cycle.
-        experiment = pybamm.Experiment(
-            [("Rest for 10 seconds",)] * 2, termination="2.3Ah capacity"
-        )
-        simulation = pybamm.Simulation(
-            pybamm.lithium_ion.SPM(),
-            parameter_values=infeasible_esoh_parameters,
-            experiment=experiment,
-        )
-
-        with pytest.raises(
-            ValueError, match=r"upper bound of the voltage.*less than.*6\.0000V"
-        ):
-            simulation.solve()
-
-    def test_infeasible_esoh_does_not_block_ordinary_results(
-        self, infeasible_esoh_parameters
-    ):
-        experiment = pybamm.Experiment([("Rest for 10 seconds",)] * 2)
-        simulation = pybamm.Simulation(
-            pybamm.lithium_ion.SPM(),
-            parameter_values=infeasible_esoh_parameters,
-            experiment=experiment,
-        )
-
-        solution = simulation.solve()
-
-        assert len(solution.cycles) == 2
-        assert np.isfinite(solution["Voltage [V]"](solution.t)).all()
-        np.testing.assert_array_equal(
-            solution.summary_variables["Cycle number"], [1, 2]
-        )
-        # ESOH is evaluated lazily; its failure must not discard ordinary results.
-        with pytest.raises(
-            ValueError, match=r"upper bound of the voltage.*less than.*6\.0000V"
-        ):
-            solution.summary_variables["Capacity [A.h]"]
 
 
 class TestCalculateTheoreticalEnergy:

@@ -450,10 +450,10 @@ class BaseSolver:
             model.concatenated_algebraic, "algebraic", vars_for_processing
         )
 
-        # combine rhs and algebraic functions
-        if len(model.rhs) == 0:
+        # Saved models keep the block lengths but can lack the equation dictionaries.
+        if model.len_rhs == 0:
             rhs_algebraic = model.concatenated_algebraic
-        elif len(model.algebraic) == 0:
+        elif model.len_alg == 0:
             rhs_algebraic = model.concatenated_rhs
         else:
             rhs_algebraic = pybamm.NumpyConcatenation(
@@ -497,7 +497,7 @@ class BaseSolver:
                 cast(casadi.Function, algebraic),
             )
             # can use DAE solver to solve model with algebraic equations only
-            if len(model.rhs) > 0:
+            if model.len_rhs > 0:
                 t_casadi = vars_for_processing["t_casadi"]
                 y_casadi = vars_for_processing["y_casadi"]
                 p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
