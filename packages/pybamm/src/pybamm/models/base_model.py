@@ -1684,6 +1684,7 @@ class BaseModel:
         to avoid issues with shared objects.
         """
         new_model = copy.copy(self)
+        new_model.calculate_sensitivities = self.calculate_sensitivities.copy()
         new_model._rhs = self.rhs.copy()
         new_model._algebraic = self.algebraic.copy()
         new_model._initial_conditions = self.initial_conditions.copy()

@@ -602,6 +602,13 @@ class TestBaseModel:
         assert new_model.use_jacobian == model.use_jacobian
         assert new_model.convert_to_format == model.convert_to_format
 
+    def test_new_copy_copies_calculate_sensitivities(self):
+        model = pybamm.BaseModel()
+        model.calculate_sensitivities = ["Current [A]"]
+        new_model = model.new_copy()
+        new_model.calculate_sensitivities.append("Voltage [V]")
+        assert model.calculate_sensitivities == ["Current [A]"]
+
     def test_check_no_repeated_keys(self):
         model = pybamm.BaseModel()
 
