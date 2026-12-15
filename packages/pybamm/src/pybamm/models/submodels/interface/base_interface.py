@@ -350,7 +350,7 @@ class BaseInterface(pybamm.BaseSubModel):
 
         # Size average. For j0 variables that depend on particle size, see
         # "_get_standard_size_distribution_exchange_current_variables"
-        if j0.domain in [["negative particle size"], ["positive particle size"]]:
+        if j0.domain and j0.domain[0].endswith("particle size"):
             j0 = pybamm.size_average(j0)
         # Average, and broadcast if necessary
         j0_av = pybamm.x_average(j0)

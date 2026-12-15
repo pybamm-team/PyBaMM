@@ -32,6 +32,7 @@ class SwellingOnly(BaseMechanics):
 
     def get_fundamental_variables(self):
         domain, Domain = self.domain_Domain
+        phase_name = self.phase_name
 
         zero = pybamm.FullBroadcast(
             pybamm.Scalar(0), f"{domain} electrode", "current collector"
@@ -40,8 +41,8 @@ class SwellingOnly(BaseMechanics):
         variables = self._get_standard_variables(zero)
         variables.update(
             {
-                f"{Domain} particle cracking rate [m.s-1]": zero,
-                f"X-averaged {domain} particle cracking rate [m.s-1]": zero_av,
+                f"{Domain} {phase_name}particle cracking rate [m.s-1]": zero,
+                f"X-averaged {domain} {phase_name}particle cracking rate [m.s-1]": zero_av,
             }
         )
         return variables
