@@ -676,7 +676,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         bc_rhs = pybamm.Vector(np.zeros(n * repeats))
         if bcs:
             L, bc_rhs = self._apply_bcs_to_laplacian(
-                submesh, L, bc_rhs, bcs, repeats=repeats, gradient=gradient
+                submesh, L, bc_rhs, bcs, gradient, repeats=repeats
             )
 
         if K is not None:
@@ -1183,8 +1183,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         L: csr_matrix,
         bc_rhs: pybamm.Symbol,
         bcs: BoundaryConditionsOf,
+        gradient: Callable[[], LeastSquaresGradient],
         repeats: int = 1,
-        gradient: Callable[[], LeastSquaresGradient] | None = None,
     ) -> tuple[csr_matrix, pybamm.Symbol]:
         """Return the Laplacian matrix and RHS modified for boundary
         conditions.
@@ -1192,10 +1192,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         ``bc_rhs`` is a pybamm expression (symbolic vector of size
         ``npts * repeats``). ``L`` is not mutated (it may be cached).
         ``gradient`` is a zero-argument callable returning the
-        ``(matrices, bc_vecs)`` of the cell gradient; it is only called for
+        ``(matrices, bc_vecs)`` of the cell gradient; it is called for
         Dirichlet faces whose centroid direction is not normal to the face,
-        which need the cross term ``A k · grad(u)``.  Without it those
-        faces get the two-point term only.
+        which need the cross term ``A k · grad(u)``.
         """
         n = submesh.npts
         d = submesh.dimension
@@ -1217,9 +1216,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 bc_rhs = bc_rhs + self._bc_contribution(
                     n, n_bnd, owners, coeffs, bc_value, repeats=repeats
                 )
-                if gradient is not None:
-                    for k in range(d):
-                        np.add.at(cross_diag[k], owners, a_over_v * k_vec[:, k])
+                for k in range(d):
+                    np.add.at(cross_diag[k], owners, a_over_v * k_vec[:, k])
 
             elif bc_type == "Neumann":
                 coeffs = self._neumann_sign(side) * a_over_v
@@ -1229,8 +1227,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         if np.any(diag_correction):
             L = csr_matrix(L + diags(diag_correction))
-        # cross_diag is only filled when a gradient was given
-        if gradient is not None and cross_diag.any():
+        if cross_diag.any():
             G_components, grad_bc_vecs, _ = gradient()
             for k in range(d):
                 scale = diags(cross_diag[k])

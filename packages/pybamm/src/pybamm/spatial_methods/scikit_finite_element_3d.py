@@ -689,6 +689,11 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
             mass = skfem.asm(mass_form, mesh.basis)
         elif region == "boundary":  # pragma: no cover
             mass = skfem.asm(mass_form, mesh.facet_basis)
+        else:
+            raise pybamm.DiscretisationError(
+                f"Cannot assemble a mass matrix over region '{region}'; "
+                "expected 'interior' or 'boundary'"
+            )
 
         if symbol in boundary_conditions:
             bcs = boundary_conditions[symbol]

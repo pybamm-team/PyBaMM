@@ -1573,21 +1573,42 @@ class TestFiniteVolumeUnstructuredBehavior:
 
         face_count = len(mesh.boundary_faces["top"])
         vector_bc = pybamm.Vector(np.arange(face_count) + 1)
+        bcs = {"top": (vector_bc, "Dirichlet")}
+
+        def gradient():
+            return method._least_squares_gradient(mesh, bcs)
+
         _, rhs = method._apply_bcs_to_laplacian(
             mesh,
             method._tpfa_matrix(mesh),
             pybamm.Vector(np.zeros(mesh.npts)),
-            {"top": (vector_bc, "Dirichlet")},
+            bcs,
+            gradient,
         )
         faces = mesh.boundary_faces["top"]
         owners = mesh.face_owner[faces]
-        distance, alpha, _ = method._boundary_decomposition(mesh, faces)
-        coefficients = (
-            mesh.face_areas[faces] * alpha / distance / mesh.cell_volumes[owners]
-        )
+        distance, alpha, k_vec = method._boundary_decomposition(mesh, faces)
+        a_over_v = mesh.face_areas[faces] / mesh.cell_volumes[owners]
+        coefficients = a_over_v * alpha / distance
         expected_rhs = np.zeros(mesh.npts)
         np.add.at(expected_rhs, owners, coefficients * (np.arange(face_count) + 1))
+        _, grad_bc_vecs, _ = gradient()
+        for k in range(mesh.dimension):
+            cross_diag = np.zeros(mesh.npts)
+            np.add.at(cross_diag, owners, a_over_v * k_vec[:, k])
+            expected_rhs += cross_diag * grad_bc_vecs[k].evaluate()[:, 0]
         np.testing.assert_allclose(rhs.evaluate()[:, 0], expected_rhs)
+
+    def test_apply_bcs_to_laplacian_requires_gradient(self):
+        mesh = _make_2d_mesh(2, 2)
+        method = _method_with_mesh(mesh)
+        with pytest.raises(TypeError, match=r"gradient"):
+            method._apply_bcs_to_laplacian(
+                mesh,
+                method._tpfa_matrix(mesh),
+                pybamm.Vector(np.zeros(mesh.npts)),
+                {"top": (pybamm.Scalar(1), "Dirichlet")},
+            )
 
     def test_gradient_and_gradient_squared(self):
         mesh = _make_2d_mesh(2, 2)

@@ -512,6 +512,18 @@ class TestScikitFiniteElement:
         ):
             spatial_method.boundary_integral_vector(["current collector"], "right")
 
+    def test_assemble_mass_form_unknown_region(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot assemble a mass matrix over region 'invalid'; "
+            r"expected 'interior' or 'boundary'",
+        ):
+            spatial_method.assemble_mass_form(var, {}, region="invalid")
+
     def test_boundary_value_or_flux_unknown_side(self):
         mesh = get_2p1d_mesh_for_testing(include_particles=False)
         spatial_method = pybamm.ScikitFiniteElement()
