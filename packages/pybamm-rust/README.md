@@ -67,6 +67,15 @@ as `pybamm.rust.ExprGraph`. Catch `graph.InvalidInputError` for that graph's inp
 errors. Mixing objects from different extensions or pickling an extension's model
 can fail. Exchange the discretised model and numerical inputs instead.
 
+## Evaluating independent inputs
+
+`TrajectoryTape::eval_lanes` takes one time, state and input vector per
+point. States, inputs and the caller's output buffer store the same
+component for consecutive points contiguously. The evaluator checks the
+required widths, walks at most `tape.lanes()` points at once and uses
+the scalar evaluator's power rules. Scratch space for the walk stays
+bounded as the population grows.
+
 ## Building
 
 Build through the workspace, not `cargo` or `maturin` directly:
