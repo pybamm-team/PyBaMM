@@ -269,6 +269,8 @@ def find_symbols(
             symbol_str = f"np.minimum({children_vars[0]},{children_vars[1]})"
         elif isinstance(symbol, pybamm.Maximum):
             symbol_str = f"np.maximum({children_vars[0]},{children_vars[1]})"
+        elif isinstance(symbol, pybamm.Hypot):
+            symbol_str = f"np.hypot({children_vars[0]},{children_vars[1]})"
 
         elif isinstance(symbol, pybamm.MatrixMultiplication):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
@@ -291,6 +293,12 @@ def find_symbols(
         # Index has a different syntax than other univariate operations
         if isinstance(symbol, pybamm.Index):
             symbol_str = f"{children_vars[0]}[{symbol.slice.start}:{symbol.slice.stop}]"
+        elif isinstance(symbol, pybamm.Sign):
+            symbol_str = f"np.sign({children_vars[0]})"
+        elif isinstance(symbol, pybamm.Floor):
+            symbol_str = f"np.floor({children_vars[0]})"
+        elif isinstance(symbol, pybamm.Ceiling):
+            symbol_str = f"np.ceil({children_vars[0]})"
         else:
             symbol_str = symbol.name + "(" + children_vars[0] + ")"
 
@@ -307,7 +315,11 @@ def find_symbols(
             constant_symbols[symbol.id] = symbol._function_evaluate
             funct_var = id_to_python_variable(symbol.id, True)
             symbol_str = f"{funct_var}([{children_str}])"
-        elif isinstance(symbol.function, np.ufunc):
+        elif output_jax and isinstance(symbol, pybamm.Erf):
+            symbol_str = f"jax.scipy.special.erf({children_str})"
+        elif isinstance(symbol.function, np.ufunc) and hasattr(
+            np, symbol.function.__name__
+        ):
             # write any numpy functions directly
             symbol_str = f"np.{symbol.function.__name__}({children_str})"
         else:
@@ -555,6 +567,9 @@ class EvaluatorJax:
             raise ModuleNotFoundError(
                 "Jax or jaxlib is not installed, please see https://docs.pybamm.org/en/latest/source/user_guide/installation/index.html#optional-jaxsolver"
             )
+
+        # binds jax.scipy.special for the generated code
+        import jax.scipy.special
 
         constants, python_str = pybamm.to_python(symbol, debug=False, output_jax=True)
 

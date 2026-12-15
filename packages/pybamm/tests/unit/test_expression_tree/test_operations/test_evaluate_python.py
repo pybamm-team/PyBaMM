@@ -484,6 +484,26 @@ class TestEvaluate:
         result = reg._casadi_evaluate(4, 0.5, 1.0)
         assert float(result) == pytest.approx(2.0)
 
+    @staticmethod
+    def _sign_floor_ceiling_hypot_erf_expressions():
+        a = pybamm.StateVector(slice(0, 3))
+        b = pybamm.StateVector(slice(3, 6))
+        return [
+            pybamm.sign(a),
+            pybamm.Floor(a),
+            pybamm.Ceiling(a),
+            pybamm.hypot(a, b),
+            pybamm.erf(a),
+            pybamm.erfc(a) * pybamm.sign(b - a),
+        ]
+
+    @pytest.mark.parametrize("index", range(6))
+    def test_evaluator_python_sign_floor_ceiling_hypot_erf(self, index):
+        expr = self._sign_floor_ceiling_hypot_erf_expressions()[index]
+        y = np.array([[0.7], [-1.3], [2.2], [0.5], [0.9], [-3.1]])
+        evaluator = pybamm.EvaluatorPython(expr)
+        np.testing.assert_allclose(evaluator(t=0, y=y), expr.evaluate(t=0, y=y))
+
     @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
     def test_find_symbols_jax(self):
         # test sparse conversion
@@ -680,6 +700,24 @@ class TestEvaluate:
             result_test = evaluator_jac_test(t=None, y=y)
             result_true = evaluator_jac(t=None, y=y)
             np.testing.assert_allclose(result_test, result_true)
+
+    @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
+    @pytest.mark.parametrize("index", range(6))
+    def test_evaluator_jax_sign_floor_ceiling_hypot_erf(self, index):
+        expr = self._sign_floor_ceiling_hypot_erf_expressions()[index]
+        y = np.array([[0.7], [-1.3], [2.2], [0.5], [0.9], [-3.1]])
+        evaluator = pybamm.EvaluatorJax(expr)
+        np.testing.assert_allclose(evaluator(t=0, y=y), expr.evaluate(t=0, y=y))
+
+        expr_jac = expr.jac(pybamm.StateVector(slice(0, 6))).evaluate(t=0, y=y)
+        if scipy.sparse.issparse(expr_jac):
+            expr_jac = expr_jac.toarray()
+        np.testing.assert_allclose(
+            evaluator.get_jacobian()(t=0, y=y).reshape(3, 6),
+            np.broadcast_to(expr_jac, (3, 6)),
+            rtol=1e-7,
+            atol=1e-12,
+        )
 
     @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
     def test_evaluator_jax_jvp(self):
