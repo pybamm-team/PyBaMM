@@ -497,10 +497,16 @@ class DomainConcatenation(Concatenation):
             children_eval, self._children_slices, strict=True
         ):
             if not isinstance(child_vector, np.ndarray):
-                raise pybamm.ModelError(
+                message = (
                     "a domain concatenation only concatenates arrays, not "
                     f"{type(child_vector).__name__}"
                 )
+                try:
+                    child_vector = np.asarray(child_vector, dtype=float)
+                except (TypeError, ValueError) as error:
+                    raise pybamm.ModelError(message) from error
+                if child_vector.ndim == 0:
+                    raise pybamm.ModelError(message)
             for child_dom, child_slice in slices.items():
                 for i, _slice in enumerate(child_slice):
                     vector[self._slices[child_dom][i]] = child_vector[_slice]
