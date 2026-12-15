@@ -190,10 +190,14 @@ class SubMesh1D(SubMesh):
         """
         return _symbolic_subclass(cls, SymbolicSubMesh1D)
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
+    def __setstate__(
+        self,
+        state: dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any] | None],
+    ) -> None:
         # Before the symbolic classes, a submesh had symbolic limits if it had a length.
         # Pyrefly types self.__class__ as type[Self], so it is set through object.
-        symbolic = "length" in state
+        mapping = state[0] if isinstance(state, tuple) else state
+        symbolic = mapping is not None and "length" in mapping
         if symbolic and not isinstance(self, SymbolicSubMesh1D):
             object.__setattr__(self, "__class__", self._symbolic_class())
         elif not symbolic and isinstance(self, SymbolicSubMesh1D):

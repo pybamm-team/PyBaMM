@@ -872,9 +872,18 @@ class SubMesh:
     def dimension(self, value: int) -> None:
         self._dimension = value
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
+    def __setstate__(
+        self,
+        state: dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any] | None],
+    ) -> None:
         # Submeshes pickled before these were properties hold them under their own names
-        state = dict(state)
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+            state = {} if dict_state is None else dict(dict_state)
+            for name, value in (slot_state or {}).items():
+                setattr(self, name, value)
+        else:
+            state = dict(state)
         for name in ("npts", "dimension"):
             if name in state:
                 state[f"_{name}"] = state.pop(name)

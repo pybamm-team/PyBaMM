@@ -31,6 +31,24 @@ class LengthSubMesh(pybamm.SubMesh1D):
         return f"{self.npts} points"
 
 
+class SlottedSubMesh(pybamm.SubMesh):
+    __slots__ = ("extra",)
+
+    def __init__(self):
+        self._npts = 2
+        self._dimension = 1
+        self.coord_sys = "cartesian"
+        self.extra = "hello"
+
+
+class SlottedSubMesh1D(pybamm.SubMesh1D):
+    __slots__ = ("extra",)
+
+    def __init__(self):
+        super().__init__(np.linspace(0, 1, 3), "cartesian")
+        self.extra = "hello"
+
+
 def get_param():
     return pybamm.ParameterValues(
         {
@@ -991,6 +1009,14 @@ class TestSubMesh:
         assert loaded.npts == 1
         assert "npts" not in vars(loaded)
         np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
+
+    def test_slotted_submesh_pickle(self):
+        for obj in [SlottedSubMesh(), SlottedSubMesh1D()]:
+            loaded = pickle.loads(pickle.dumps(obj))
+            assert type(loaded) is type(obj)
+            assert loaded.extra == "hello"
+            assert loaded.npts == obj.npts
+            assert loaded.dimension == obj.dimension
 
     def test_dimension_not_set(self):
         class NoDimension(pybamm.SubMesh):
