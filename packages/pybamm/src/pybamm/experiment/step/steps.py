@@ -39,10 +39,11 @@ def string(text, **kwargs):
         be of the form "Do this for this long" or "Do this until this happens". For
         example, "Charge at 1 C for 1 hour", or "Charge at 1 C until 4.2 V", or "Charge
         at 1 C for 1 hour or until 4.2 V". The instructions can be of the form
-        "(Dis)charge at x A/C/W", "Rest", or "Hold at x V until y A". The running
-        time should be a time in seconds, minutes or hours, e.g. "10 seconds",
-        "3 minutes" or "1 hour". The stopping conditions should be
-        a circuit state, e.g. "1 A", "C/50" or "3 V".
+        "(Dis)charge at x A/C/W", "Rest", or "Hold at x V until y A". "(Dis)charge at
+        x V" is the same as "Hold at x V": the current direction is not enforced. The
+        running time should be a time in seconds, minutes or hours, e.g. "10 seconds",
+        "3 minutes" or "1 hour". The stopping conditions should be a circuit state,
+        e.g. "1 A", "C/50" or "3 V".
     **kwargs
         Any other keyword arguments are passed to the step class
 
@@ -134,8 +135,9 @@ def string(text, **kwargs):
             )
         # extract units (type) and convert value to float
         typ, value = _convert_electric(value_string)
-        # Make current positive for discharge and negative for charge
-        value *= sign
+        # Charge/discharge sets the sign of a current; a voltage has no direction
+        if typ != "voltage":
+            value *= sign
 
         # Use the appropriate step class
         step_class = {
