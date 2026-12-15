@@ -1869,6 +1869,29 @@ class TestSolution:
         np.testing.assert_allclose(joined.entries, [value], rtol=1e-6)
         np.testing.assert_allclose(joined.sensitivities["a"], [sensitivity], rtol=1e-6)
 
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    @pytest.mark.parametrize("integrand", ["scalar", "input"])
+    def test_explicit_time_integral_post_sum_state_independent_integrand(
+        self, integrand, use_output_var
+    ):
+        # The integrand evaluates to a 0-d value, not a vector
+        model = pybamm.BaseModel()
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {c: 1}
+        if integrand == "scalar":
+            current = pybamm.Scalar(2)
+        else:
+            current = pybamm.InputParameter("current")
+        model.variables["value"] = pybamm.ExplicitTimeIntegral(current, 0) ** 2
+        solver = pybamm.IDAKLUSolver(
+            output_variables=["value"] if use_output_var else None
+        )
+
+        sol = solver.solve(model, [0, 3], inputs={"current": 2.0})
+
+        np.testing.assert_allclose(sol["value"].entries, [36.0])
+
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_output_var", [False, True])
     @pytest.mark.parametrize("sensitivity_name", ["a", "b"])
