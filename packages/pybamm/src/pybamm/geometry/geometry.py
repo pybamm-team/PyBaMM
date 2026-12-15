@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import pybamm
@@ -83,10 +84,14 @@ def tab_positions(
     Raises
     ------
     :class:`pybamm.GeometryError`
-        If a tab is not a dict of positions.
+        If the tabs are not a dict, or a tab is not a dict of positions.
     """
+    if not isinstance(tabs, Mapping):
+        raise pybamm.GeometryError(
+            f"The tabs must be a dict of positions, not {tabs!r}"
+        )
     checked = {
-        tab: position for tab, position in tabs.items() if isinstance(position, dict)
+        tab: position for tab, position in tabs.items() if isinstance(position, Mapping)
     }
     if len(checked) < len(tabs):
         flat = sorted(tab for tab in tabs if tab not in checked)

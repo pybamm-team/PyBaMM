@@ -62,6 +62,10 @@ class SubMesh1D(SubMesh):
         self.dimension: int = 1
 
         # Add tab locations in terms of "left" and "right"
+        if tabs is not None and not isinstance(tabs, Mapping):
+            raise pybamm.GeometryError(
+                f"The tabs must be a dict of positions, not {tabs!r}"
+            )
         if tabs and "negative tab" not in tabs:
             self.tabs = {}
             l_z = self.edges[-1]
@@ -70,14 +74,23 @@ class SubMesh1D(SubMesh):
                 return abs(x - point) < tol
 
             for tab in ["negative", "positive"]:
-                position = tabs[tab]
-                if isinstance(position, str):
+                raw_position: object = tabs[tab]
+                if isinstance(raw_position, str):
                     raise pybamm.GeometryError(
-                        f"Tab '{tab}' is the side {position!r}, but must be a dict of "
+                        f"Tab '{tab}' is the side {raw_position!r}, but must be a dict "
+                        "of positions"
+                    )
+                if not isinstance(raw_position, Mapping):
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' is {raw_position!r}, but must be a dict of "
                         "positions"
                     )
+                if "z_centre" not in raw_position:
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' has no 'z_centre' position"
+                    )
                 tab_location = numeric_limit(
-                    f"The position 'z_centre' of tab '{tab}'", position["z_centre"]
+                    f"The position 'z_centre' of tab '{tab}'", raw_position["z_centre"]
                 )
                 if near(tab_location, 0):
                     self.tabs[tab + " tab"] = "left"

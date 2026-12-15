@@ -120,6 +120,18 @@ class TestSubMesh1D:
                 r"Tab 'negative' is the side 'left'",
             ),
             (
+                {"negative": 0.5, "positive": {"z_centre": 1}},
+                r"Tab 'negative'.*must be a dict of positions",
+            ),
+            (
+                {"negative": [0.5], "positive": {"z_centre": 1}},
+                r"Tab 'negative'.*must be a dict of positions",
+            ),
+            (
+                {"negative": None, "positive": {"z_centre": 1}},
+                r"Tab 'negative'.*must be a dict of positions",
+            ),
+            (
                 {"negative tab": "left", "positive tab": 1},
                 r"The sides of the tabs \['positive tab'\] are not strings",
             ),
@@ -128,6 +140,14 @@ class TestSubMesh1D:
     def test_malformed_tabs(self, tabs, match):
         with pytest.raises(pybamm.GeometryError, match=match):
             pybamm.SubMesh1D(np.linspace(0, 1, 5), None, tabs=tabs)
+
+    @pytest.mark.parametrize("tabs", [0.5, [], [("negative", {"z_centre": 0})]])
+    def test_malformed_tabs_container(self, tabs, x):
+        with pytest.raises(pybamm.GeometryError, match=r"tabs.*must be a dict"):
+            pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian", tabs=tabs)
+        lims = {x: {"min": 0, "max": 1}, "tabs": tabs}
+        with pytest.raises(pybamm.GeometryError, match=r"tabs.*must be a dict"):
+            pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian").read_lims(lims)
 
     def test_interpolation_defaults(self):
         edges = np.linspace(0, 1, 10)
