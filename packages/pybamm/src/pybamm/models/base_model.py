@@ -192,6 +192,9 @@ class BaseModel:
     _bcs: BoundaryConditions | None = None
     _variables_and_events: dict[str, pybamm.Symbol] | None = None
     _convert_to_format: str = _DEFAULT_CONVERT_TO_FORMAT
+    # Each model family sets its own parameters object, with no common interface
+    _param: Any = None
+    _jacobian_rhs: pybamm.Symbol | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -242,8 +245,6 @@ class BaseModel:
 
     def __init__(self, name: str = "Unnamed model"):
         self._name: str = name
-        # Each model family sets its own parameters object, with no common interface
-        self._param: Any = None
         # Each model family sets its own options object, with no common interface
         self._options: Any = dict[str, Any]()
         self._built: bool = False
@@ -269,7 +270,6 @@ class BaseModel:
         self._mass_matrix: pybamm.Matrix | None = None
         self._mass_matrix_inv: pybamm.Matrix | None = None
         self._jacobian: pybamm.Symbol | None = None
-        self._jacobian_rhs: pybamm.Symbol | None = None
         self._jacobian_algebraic: pybamm.Symbol | None = None
         self._parameters: list[pybamm.Symbol] | None = None
         self._input_parameters: list[pybamm.InputParameter] | None = None
@@ -973,8 +973,18 @@ class BaseModel:
 
     @property
     def jacobian_rhs(self) -> pybamm.Symbol | None:
-        """Returns the Jacobian matrix for the right-hand side (RHS) part of the model, computed
-        if `use_jacobian` is True."""
+        """
+        The Jacobian matrix for the right-hand side (RHS) part of the model.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If no Jacobian has been set.
+        """
+        if "_jacobian_rhs" not in self.__dict__:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no jacobian_rhs until it is set"
+            )
         return self._jacobian_rhs
 
     @jacobian_rhs.setter
@@ -1060,8 +1070,19 @@ class BaseModel:
 
     @property
     def param(self) -> Any:
-        """The parameter symbols of the model, or None if its family sets none."""
+        """
+        The parameters object of the model.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If the model family has not set its parameters.
+        """
         # Each family sets its own class, with no common interface
+        if "_param" not in self.__dict__:
+            raise pybamm.NotSetUpError(
+                f"Model '{self.name}' has no param until its model family sets it"
+            )
         return self._param
 
     @param.setter

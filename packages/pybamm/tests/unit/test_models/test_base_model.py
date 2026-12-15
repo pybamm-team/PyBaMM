@@ -1959,6 +1959,19 @@ class TestBaseModel:
             with pytest.raises(pybamm.NotSetUpError, match=f"has no {name}"):
                 getattr(model, name)
 
+    def test_param_and_jacobian_rhs_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in ("param", "jacobian_rhs"):
+            assert not hasattr(model, name)
+            with pytest.raises(pybamm.NotSetUpError, match=f"has no {name}"):
+                getattr(model, name)
+
+        # Explicit None is a real value, as on a sabotaged simulation model
+        model.param = None
+        model.jacobian_rhs = None
+        assert model.param is None
+        assert model.jacobian_rhs is None
+
     def test_y0_list_legacy_state_loads(self):
         state = pybamm.BaseModel().__getstate__()
         state.pop("_y0_list", None)
