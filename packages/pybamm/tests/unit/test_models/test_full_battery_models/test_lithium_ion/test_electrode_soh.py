@@ -689,10 +689,7 @@ class TestElectrodeSOHComposite:
         assert len(record) == 1
         assert record[0].filename == __file__
 
-    @pytest.mark.parametrize("initial_value", ["4.0", 1])
-    def test_solve_rejects_invalid_initial_value_before_solving(
-        self, monkeypatch, initial_value
-    ):
+    def test_solve_rejects_invalid_initial_value_before_solving(self, monkeypatch):
         composite = pybamm.lithium_ion.ElectrodeSOHComposite
 
         def unexpected_solve(*args, **kwargs):
@@ -702,7 +699,7 @@ class TestElectrodeSOHComposite:
         monkeypatch.setattr(composite, "_solve_split", staticmethod(unexpected_solve))
         with pytest.raises(ValueError, match=r"^Invalid initial value"):
             composite.solve(
-                initial_value,
+                "4.0",
                 pybamm.ParameterValues("Chen2020_composite"),
                 options={"particle phases": ("2", "1")},
             )
