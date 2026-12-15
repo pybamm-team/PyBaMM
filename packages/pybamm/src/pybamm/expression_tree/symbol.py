@@ -1411,7 +1411,9 @@ class Symbol:
         symbol_classes : pybamm class or iterable of classes
             The classes to test the symbol against
         """
-        return any(isinstance(symbol, symbol_classes) for symbol in self.pre_order())
+        return any(
+            isinstance(symbol, symbol_classes) for symbol in self.pre_order(unique=True)
+        )
 
     def to_casadi(
         self,

@@ -138,10 +138,11 @@ class Latexify:
                 bc_value, bc_type = bcs[side]
                 bcs_side = sympy.latex(bc_value.to_equation())
                 bcs_side_latex = bcs_side + f"\\quad  \\text{{at }} {var_name} = {rng}"
+                var_print_name = var.print_name or var.name
                 if bc_type == "Dirichlet":
-                    lhs = sympy.Symbol(var.print_name)
+                    lhs = sympy.Symbol(var_print_name)
                 else:
-                    lhs = sympy.Symbol(r"\nabla " + var.print_name)
+                    lhs = sympy.Symbol(r"\nabla " + var_print_name)
                 bcs_eqn = sympy.Eq(lhs, sympy.Symbol(bcs_side_latex), evaluate=False)
                 bcs_eqn_list.append(bcs_eqn)
 
@@ -209,7 +210,7 @@ class Latexify:
 
         for eqn_type in ["rhs", "algebraic"]:
             for var, eqn in getattr(self.model, eqn_type).items():
-                var_symbol = sympy.Symbol(var.print_name)
+                var_symbol = sympy.Symbol(var.print_name or var.name)
 
                 # Add equation name to the list
                 eqn_list.append(sympy.Symbol(r"\\ \textbf{" + str(var) + "}"))
