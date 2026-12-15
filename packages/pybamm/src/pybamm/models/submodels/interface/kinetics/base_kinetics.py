@@ -136,7 +136,15 @@ class BaseKinetics(BaseInterface):
         elif self.options["SEI film resistance"] == "average":
             R_sei = self.phase_param.R_sei
             L_sei_av = variables[f"X-averaged {domain} {phase_name}SEI thickness [m]"]
-            eta_sei = -j_tot_av * L_sei_av * R_sei
+            if phase_name == "":
+                j_film_av = j_tot_av
+            else:
+                # j_tot_av is the current of the whole electrode, not of this phase
+                j_film_av = variables[
+                    f"X-averaged total {domain} electrode {phase_name}"
+                    "interfacial current density variable [A.m-2]"
+                ]
+            eta_sei = -j_film_av * L_sei_av * R_sei
         elif self.options["SEI film resistance"] == "distributed":
             R_sei = self.phase_param.R_sei
             L_sei = variables[f"{Domain} {phase_name}SEI thickness [m]"]

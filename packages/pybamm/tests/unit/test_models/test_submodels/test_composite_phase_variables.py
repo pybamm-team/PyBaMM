@@ -43,6 +43,29 @@ class TestCompositePhaseVariables:
     @pytest.mark.parametrize(
         "model_class", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN]
     )
+    def test_average_film_resistance_uses_phase_current(self, model_class):
+        parameter_values = pybamm.ParameterValues("Bonkile2024")
+        model = model_class(
+            {**COMPOSITE, "SEI": "constant", "SEI film resistance": "average"}
+        )
+        sol = pybamm.Simulation(model, parameter_values=parameter_values).solve(
+            [0, 600]
+        )
+        param = pybamm.LithiumIonParameters(model.options)
+        for phase in PHASES:
+            R_sei = parameter_values.evaluate(param.n.phase_params[phase].R_sei)
+            j = sol[
+                f"X-averaged negative electrode {phase} interfacial current density [A.m-2]"
+            ](600)
+            L_sei = sol[f"X-averaged negative {phase} SEI thickness [m]"](600)
+            eta_sei = sol[
+                f"X-averaged negative electrode {phase} SEI film overpotential [V]"
+            ](600)
+            np.testing.assert_allclose(eta_sei, -j * L_sei * R_sei, rtol=1e-3)
+
+    @pytest.mark.parametrize(
+        "model_class", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN]
+    )
     def test_exchange_current_is_size_averaged(self, model_class):
         model = model_class({**COMPOSITE, "particle size": "distribution"})
         for phase in PHASES:
