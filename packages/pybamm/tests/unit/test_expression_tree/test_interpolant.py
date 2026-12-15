@@ -14,6 +14,16 @@ import pybamm
 
 
 class TestInterpolant:
+    def test_rust_rejection_includes_the_casadi_fallback(self):
+        from pybamm.rust import ExprGraph, InvalidInputError
+
+        table = pybamm.Interpolant(
+            np.array([0.0, np.inf]), np.array([1.0, 2.0]), pybamm.t
+        )
+        with pytest.raises(pybamm.ModelError, match=r"(?i)casadi") as caught:
+            table.to_rust(ExprGraph(), {})
+        assert isinstance(caught.value.__cause__, InvalidInputError)
+
     def test_errors(self):
         with pytest.raises(ValueError, match=r"x1"):
             pybamm.Interpolant(np.ones(10), np.ones(11), pybamm.Symbol("a"))
