@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, Self
 
@@ -188,6 +189,18 @@ class Function(pybamm.Symbol):
         special = sys.modules.get("scipy.special")
         if special is not None and self.function is special.erf:
             return casadi.erf(*converted_children)
+        if type(self)._function_evaluate is not Function._function_evaluate:
+            warnings.warn(
+                f"{type(self).__name__} overrides _function_evaluate but not "
+                "_casadi_evaluate; converting it to CasADi through "
+                "_function_evaluate is deprecated and will be removed in 27.2. "
+                "Implement _casadi_evaluate instead.",
+                DeprecationWarning,
+                stacklevel=pybamm.util.user_stacklevel(),
+            )
+            # The deprecated numeric hook receives CasADi values on this path
+            legacy_children: Any = list(converted_children)
+            return self._function_evaluate(legacy_children)
         return self.function(*converted_children)
 
     def _to_casadi(
