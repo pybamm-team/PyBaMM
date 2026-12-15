@@ -20,7 +20,7 @@ Numeric: TypeAlias = int | float | np.number
 SparseMatrix: TypeAlias = "_spbase[Any, Any]"
 
 # expression tree
-ChildValue: TypeAlias = "float | npt.NDArray[Any] | SparseMatrix"
+ChildValue: TypeAlias = "int | float | npt.NDArray[Any] | SparseMatrix"
 ChildSymbol: TypeAlias = Numeric | npt.NDArray[Any] | pybamm.Symbol
 
 # A SymPy expression, or a plain number (an unnamed scalar), from ``to_equation``

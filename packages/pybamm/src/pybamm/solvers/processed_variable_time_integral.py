@@ -370,6 +370,13 @@ class ProcessedVariableTimeIntegral:
         initial_condition = self.initial_condition
         if isinstance(initial_condition, pybamm.Symbol):
             initial_condition = initial_condition.evaluate(inputs=inputs)
+            if isinstance(initial_condition, bool) or not isinstance(
+                initial_condition, int | float | np.number | np.ndarray
+            ):
+                raise TypeError(
+                    "Time-integral initial condition must be a number or array, "
+                    f"not {type(initial_condition).__name__}"
+                )
         return np.asarray(initial_condition, dtype=float).reshape(-1)
 
     def initial_condition_sensitivities(
