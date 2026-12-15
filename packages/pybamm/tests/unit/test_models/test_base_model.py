@@ -2054,3 +2054,16 @@ class TestModelSolutionObservability:
     def test_only_enabled_is_truthy(self):
         for reason in pybamm.ModelSolutionObservability:
             assert bool(reason) is (reason is pybamm.ModelSolutionObservability.ENABLED)
+
+    def test_loaded_model_legacy_state_loads_as_not_observable(self):
+        # A loaded model pickled before LOADED_MODEL existed stored False.
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("calculate_sensitivities", None)
+        state["_solution_observable"] = False
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert (
+            legacy.solution_observable_status
+            is pybamm.ModelSolutionObservability.LOADED_MODEL
+        )
+        assert not legacy.solution_observable

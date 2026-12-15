@@ -408,6 +408,12 @@ class BaseModel:
             state = {**state, "_convert_to_format": "python"}
         # Models pickled before a solver recorded sensitivities had none
         state = {"calculate_sensitivities": [], **state}
+        # A loaded custom model pickled before LOADED_MODEL existed stored False
+        if state.get("_solution_observable") is False:
+            state = {
+                **state,
+                "_solution_observable": ModelSolutionObservability.LOADED_MODEL,
+            }
         # State now behind a property: earlier versions pickled the public name
         state = {_RENAMED_STATE.get(key, key): value for key, value in state.items()}
         # Older pickles carry no observer cache or Rust lowering
