@@ -223,6 +223,53 @@ class TestDFNWithSizeDistribution:
         )
         modeltest.test_all()
 
+    def test_average_sei_film_drop_across_particle_sizes(self):
+        model = pybamm.lithium_ion.DFN(
+            {
+                "particle size": "distribution",
+                "SEI": ("constant", "none"),
+                "SEI film resistance": "average",
+            }
+        )
+        solution = pybamm.Simulation(
+            model, parameter_values=self.params, var_pts=self.var_pts
+        ).solve([0, 60])
+
+        prefix = "X-averaged negative electrode "
+        delta_phi = solution[prefix + "surface potential difference [V]"](60)
+        ocp = solution[prefix + "open-circuit potential distribution [V]"](60)
+        eta = solution[prefix + "reaction overpotential distribution [V]"](60)
+        current = solution[prefix + "total interfacial current density [A.m-2]"](60)
+        thickness = solution["X-averaged negative SEI thickness [m]"](60)
+        film_drop = current * thickness * self.params["SEI resistivity [Ohm.m]"]
+        np.testing.assert_allclose(eta, delta_phi - ocp - film_drop, atol=1e-12)
+
+    @pytest.mark.parametrize("resistance", ["average", "distributed"])
+    @pytest.mark.parametrize("secondary_sei", ["constant", "none"])
+    def test_disabled_sei_needs_no_resistivity(self, resistance, secondary_sei):
+        model = pybamm.lithium_ion.DFN(
+            {
+                "particle phases": ("2", "1"),
+                "particle size": "distribution",
+                "SEI": (("constant", secondary_sei), "none"),
+                "SEI film resistance": resistance,
+            }
+        )
+        # Bonkile2024 supplies resistivity only for the two negative phases.
+        params = pybamm.get_size_distribution_parameters(
+            pybamm.ParameterValues("Bonkile2024"), composite="negative"
+        )
+        if secondary_sei == "none":
+            del params["Secondary: SEI resistivity [Ohm.m]"]
+        solution = pybamm.Simulation(
+            model, parameter_values=params, var_pts=self.var_pts
+        ).solve([0, 60])
+        eta = solution["X-averaged positive electrode SEI film overpotential [V]"](60)
+        assert eta == pytest.approx(0)
+        if secondary_sei == "none":
+            name = "X-averaged negative electrode secondary SEI film overpotential [V]"
+            assert solution[name](60) == pytest.approx(0)
+
     @staticmethod
     def _composite_model_and_parameters():
         options = {
