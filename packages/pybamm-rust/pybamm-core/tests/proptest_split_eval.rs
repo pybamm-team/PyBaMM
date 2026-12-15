@@ -4,79 +4,47 @@ use common::cases::{TangentCase, arb_split_eval_case, targeted_split_eval_cases}
 use common::numeric_eq::assert_bitwise_eq;
 use proptest::prelude::*;
 use pybamm_core::{
-    Arena, CompiledExpr, CsrData, DagRef, Node, NodeId, Shape, SplitCompiledExpr, TangentInputs,
-    TypedIr, cse, dce, simplify, tangent_wrt_states, zero_propagate,
+    Arena, CompiledExpr, CsrData, Node, NodeId, Shape, SplitCompiledExpr, TangentInputs,
 };
 
-/// Every seed's sweep on one cached primal matches a monolithic tangent tape.
+/// Every seed's sweep on one cached primal matches the tangent tape lowered whole, for the
+/// tangent a model compiles and for the unsimplified one.
 fn check_split_eval_matches_monolithic(case: &TangentCase) {
-    let mut arena = case.arena.clone();
-    let tangent_root = tangent_wrt_states(&mut arena, case.root);
+    for tangent in case.state_tangents() {
+        let mono = CompiledExpr::new(tangent.as_ref());
+        let mut s_mono = vec![0.0; mono.scratch_len()];
+        let split = SplitCompiledExpr::compile(tangent.as_ref());
+        let mut s_split = vec![0.0; split.scratch_len()];
+        let mut cache = split.eval_primal(&mut s_split, 0.0, &case.y, &[], &[]);
 
-    let mono = CompiledExpr::new(DagRef::new(&arena, tangent_root));
-    let mut s_mono = vec![0.0; mono.scratch_len()];
-    let split = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
-    let mut s_split = vec![0.0; split.scratch_len()];
-    let mut cache = split.eval_primal(&mut s_split, 0.0, &case.y, &[], &[]);
-
-    for seed in &case.seeds {
-        let tangent_inputs = TangentInputs {
-            dy: Some(seed),
-            dp: None,
-        };
-        let mono_result =
-            mono.eval_with_tangent(&mut s_mono, 0.0, &case.y, &[], &[], &tangent_inputs);
-        assert_bitwise_eq(mono_result, cache.eval_tangent(&tangent_inputs));
+        for seed in &case.seeds {
+            let tangent_inputs = TangentInputs {
+                dy: Some(seed),
+                dp: None,
+            };
+            let mono_result =
+                mono.eval_with_tangent(&mut s_mono, 0.0, &case.y, &[], &[], &tangent_inputs);
+            assert_bitwise_eq(mono_result, cache.eval_tangent(&tangent_inputs));
+        }
     }
 }
 
 fn check_repeated_tangent_stable(case: &TangentCase) {
-    let mut arena = case.arena.clone();
-    let tangent_root = tangent_wrt_states(&mut arena, case.root);
+    for tangent in case.state_tangents() {
+        let compiled = SplitCompiledExpr::compile(tangent.as_ref());
+        let mut s = vec![0.0; compiled.scratch_len()];
+        let mut cache = compiled.eval_primal(&mut s, 0.0, &case.y, &[], &[]);
 
-    let compiled = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
-    let mut s = vec![0.0; compiled.scratch_len()];
-    let mut cache = compiled.eval_primal(&mut s, 0.0, &case.y, &[], &[]);
+        for seed in &case.seeds {
+            let tangent_inputs = TangentInputs {
+                dy: Some(seed),
+                dp: None,
+            };
 
-    for seed in &case.seeds {
-        let tangent_inputs = TangentInputs {
-            dy: Some(seed),
-            dp: None,
-        };
-
-        let first = cache.eval_tangent(&tangent_inputs).to_vec();
-        let second = cache.eval_tangent(&tangent_inputs).to_vec();
-        assert_bitwise_eq(&first, &second);
-    }
-}
-
-fn check_split_eval_after_pipeline(case: &TangentCase) {
-    let mut arena = case.arena.clone();
-    let root = tangent_wrt_states(&mut arena, case.root);
-    let root = simplify(&mut arena, root);
-    let folded = zero_propagate(DagRef::new(&arena, root));
-    let shared = cse(folded.as_ref());
-    let pruned = dce(shared.as_ref());
-
-    for seed in &case.seeds {
-        let tangent_inputs = TangentInputs {
-            dy: Some(seed),
-            dp: None,
-        };
-
-        let ir_mono = TypedIr::from_dag(pruned.as_ref());
-        let mono = CompiledExpr::from_ir(ir_mono);
-        let mut s_mono = vec![0.0; mono.scratch_len()];
-        let mono_result = mono
-            .eval_with_tangent(&mut s_mono, 0.0, &case.y, &[], &[], &tangent_inputs)
-            .to_vec();
-
-        let split = SplitCompiledExpr::compile(pruned.as_ref());
-        let mut s_split = vec![0.0; split.scratch_len()];
-        let mut cache = split.eval_primal(&mut s_split, 0.0, &case.y, &[], &[]);
-        let split_result = cache.eval_tangent(&tangent_inputs).to_vec();
-
-        assert_bitwise_eq(&mono_result, &split_result);
+            let first = cache.eval_tangent(&tangent_inputs).to_vec();
+            let second = cache.eval_tangent(&tangent_inputs).to_vec();
+            assert_bitwise_eq(&first, &second);
+        }
     }
 }
 
@@ -91,11 +59,6 @@ proptest! {
     #[test]
     fn split_eval_repeated_tangent_is_stable(case in arb_split_eval_case()) {
         check_repeated_tangent_stable(&case);
-    }
-
-    #[test]
-    fn split_eval_after_production_pipeline(case in arb_split_eval_case()) {
-        check_split_eval_after_pipeline(&case);
     }
 }
 
@@ -212,6 +175,5 @@ fn targeted_split_eval_cases_pass() {
     {
         check_split_eval_matches_monolithic(&case);
         check_repeated_tangent_stable(&case);
-        check_split_eval_after_pipeline(&case);
     }
 }

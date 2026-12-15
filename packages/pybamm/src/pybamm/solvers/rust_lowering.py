@@ -153,6 +153,10 @@ class RustModelLowering:
         """
         return symbol.to_rust(self.graph, self._symbols)
 
+    def lowered(self, symbol: pybamm.Symbol) -> Expr | None:
+        """The node ``symbol`` was lowered to, or ``None`` if it has not been."""
+        return self._symbols.get(symbol.id)
+
     def cached(self, key: Any, build: Callable[[], Any]) -> Any:
         """The value cached under ``key`` for this graph, built on first use."""
         if key not in self._cache:

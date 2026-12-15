@@ -17,6 +17,13 @@ from .util import (
 )
 
 
+def _equilibrium_branch(soc_state, electrode, options):
+    """OCP branch the eSOH model equilibrates ``electrode`` on at ``soc_state``."""
+    return get_lithiation_delithiation(
+        get_equilibrium_direction(soc_state, electrode, options), electrode, options
+    )
+
+
 class _BaseElectrodeSOH(pybamm.BaseModel):
     def __init__(self):
         pybamm.citations.register("Mohtat2019")
@@ -162,20 +169,12 @@ class _ElectrodeSOH(_BaseElectrodeSOH):
         Un_100 = Un(
             x_100,
             T_ref,
-            get_lithiation_delithiation(
-                get_equilibrium_direction("100", "negative", options),
-                "negative",
-                options,
-            ),
+            _equilibrium_branch("100", "negative", options),
         )
         Up_100 = Up(
             y_100,
             T_ref,
-            get_lithiation_delithiation(
-                get_equilibrium_direction("100", "positive", options),
-                "positive",
-                options,
-            ),
+            _equilibrium_branch("100", "positive", options),
         )
 
         # Define equations for 100% state of charge
@@ -205,20 +204,12 @@ class _ElectrodeSOH(_BaseElectrodeSOH):
             Un_0 = Un(
                 x_0,
                 T_ref,
-                get_lithiation_delithiation(
-                    get_equilibrium_direction("0", "negative", options),
-                    "negative",
-                    options,
-                ),
+                _equilibrium_branch("0", "negative", options),
             )
             Up_0 = Up(
                 y_0,
                 T_ref,
-                get_lithiation_delithiation(
-                    get_equilibrium_direction("0", "positive", options),
-                    "positive",
-                    options,
-                ),
+                _equilibrium_branch("0", "positive", options),
             )
             self.algebraic[var] = Up_0 - Un_0 - V_min
             self.initial_conditions[var] = pybamm.Scalar(0.1)
@@ -409,37 +400,29 @@ class ElectrodeSOHSolver:
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
 
     def _get_lims_ocp(self):
-        parameter_values = self.parameter_values
+        """
+        Stoichiometry limits ``(x0_min, x100_max, y100_min, y0_max)`` set by the
+        range of tabulated OCP data, each read from the OCP branch the eSOH model
+        evaluates that limit on.
+        """
 
-        # Check whether each electrode OCP is a function (False) or data (True)
-        # Set to false for MSMR models
-        if self.options["open-circuit potential"] == "MSMR":
-            OCPp_data = False
-            OCPn_data = False
-        else:
-            OCPp_data = isinstance(
-                parameter_values["Positive electrode OCP [V]"], tuple
-            )
-            OCPn_data = isinstance(
-                parameter_values["Negative electrode OCP [V]"], tuple
-            )
+        def data_range(electrode, soc_state):
+            if self.options["open-circuit potential"] == "MSMR":
+                return 0, 1
+            branch = _equilibrium_branch(soc_state, electrode, self.options)
+            branch = f"{branch} " if branch else ""
+            ocp = self.parameter_values[
+                f"{electrode.capitalize()} electrode {branch}OCP [V]"
+            ]
+            if not isinstance(ocp, tuple):
+                return 0, 1
+            sto = ocp[1][0]
+            return max(np.min(sto), 0), min(np.max(sto), 1)
 
-        # Calculate stoich limits for the open-circuit potentials
-        if OCPp_data:
-            Up_sto = parameter_values["Positive electrode OCP [V]"][1][0]
-            y100_min = max(np.min(Up_sto), 0) + 1e-6
-            y0_max = min(np.max(Up_sto), 1) - 1e-6
-        else:
-            y100_min = 1e-6
-            y0_max = 1 - 1e-6
-
-        if OCPn_data:
-            Un_sto = parameter_values["Negative electrode OCP [V]"][1][0]
-            x0_min = max(np.min(Un_sto), 0) + 1e-6
-            x100_max = min(np.max(Un_sto), 1) - 1e-6
-        else:
-            x0_min = 1e-6
-            x100_max = 1 - 1e-6
+        x0_min = data_range("negative", "0")[0] + 1e-6
+        x100_max = data_range("negative", "100")[1] - 1e-6
+        y100_min = data_range("positive", "100")[0] + 1e-6
+        y0_max = data_range("positive", "0")[1] - 1e-6
         return (x0_min, x100_max, y100_min, y0_max)
 
     def __get_electrode_soh_sims_full(self, direction):
@@ -504,7 +487,7 @@ class ElectrodeSOHSolver:
                 sol = self._solve_split(inputs, ics, direction)
             except pybamm.SolverError:
                 # check if the error is due to the simulation not being feasible
-                self._check_esoh_feasible(inputs, direction)
+                self._check_esoh_feasible(inputs)
                 # if that didn't raise an error, raise the original error instead
                 raise
 
@@ -694,7 +677,7 @@ class ElectrodeSOHSolver:
 
         return (x0_min, x100_max, y100_min, y0_max)
 
-    def _check_esoh_feasible(self, inputs, direction):
+    def _check_esoh_feasible(self, inputs):
         """
         Check that the electrode SOH calculation is feasible, based on voltage limits
         """
@@ -716,22 +699,21 @@ class ElectrodeSOHSolver:
                 T = self.parameter_values["Reference temperature [K]"]
                 x = pybamm.InputParameter("x")
                 y = pybamm.InputParameter("y")
-                self.OCV_function = self.parameter_values.process_symbol(
-                    self.param.p.prim.U(
-                        y,
-                        T,
-                        get_lithiation_delithiation(
-                            direction, "positive", self.options
-                        ),
+                self.OCV_function = {
+                    soc_state: self.parameter_values.process_symbol(
+                        self.param.p.prim.U(
+                            y,
+                            T,
+                            _equilibrium_branch(soc_state, "positive", self.options),
+                        )
+                        - self.param.n.prim.U(
+                            x,
+                            T,
+                            _equilibrium_branch(soc_state, "negative", self.options),
+                        )
                     )
-                    - self.param.n.prim.U(
-                        x,
-                        T,
-                        get_lithiation_delithiation(
-                            direction, "negative", self.options
-                        ),
-                    )
-                )
+                    for soc_state in ["0", "100"]
+                }
 
         # Evaluate OCP function
         if self.options["open-circuit potential"] == "MSMR":
@@ -755,9 +737,13 @@ class ElectrodeSOHSolver:
             # address numpy 1.25 deprecation warning: array should have ndim=0
             # before conversion
             all_inputs = {**inputs, "x": x0_min, "y": y0_max}
-            V_lower_bound = float(self.OCV_function.evaluate(inputs=all_inputs).item())
+            V_lower_bound = float(
+                self.OCV_function["0"].evaluate(inputs=all_inputs).item()
+            )
             all_inputs.update({"x": x100_max, "y": y100_min})
-            V_upper_bound = float(self.OCV_function.evaluate(inputs=all_inputs).item())
+            V_upper_bound = float(
+                self.OCV_function["100"].evaluate(inputs=all_inputs).item()
+            )
 
         # Check that the min and max achievable voltages span wider than the desired
         # voltage range
