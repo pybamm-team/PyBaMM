@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import cast
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -18,6 +18,9 @@ from pybamm.type_definitions import (
     Numeric,
     SympyExpression,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pybamm.type_definitions import ChildValue
 
 
 class Broadcast(pybamm.SpatialOperator):
@@ -56,7 +59,7 @@ class Broadcast(pybamm.SpatialOperator):
         *,
         broadcast_domain: Sequence[str] | str,
         broadcast_type: str,
-    ):
+    ) -> None:
         if name is None:
             name = "broadcast"
         self.broadcast_domain = _domain_list(broadcast_domain)
@@ -64,34 +67,36 @@ class Broadcast(pybamm.SpatialOperator):
         super().__init__(name, child, domains=domains)
 
     @property
-    def broadcasts_to_nodes(self):
+    def broadcasts_to_nodes(self) -> bool:
         return bool(self.broadcast_type.endswith("nodes"))
 
     def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
         return child
 
-    def _diff(self, variable):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # Differentiate the child and broadcast the result in the same way
         return self._unary_new_copy(self.child.diff(variable))
 
-    def reduce_one_dimension(self):  # pragma: no cover
+    def reduce_one_dimension(self) -> pybamm.Symbol:  # pragma: no cover
         """Reduce the broadcast by one dimension."""
         raise NotImplementedError
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         raise NotImplementedError(
             "pybamm.Broadcast: Serialisation is only implemented for discretised models"
         )
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         raise NotImplementedError(
             "pybamm.Broadcast: Please use a discretised model when reading in from JSON"
         )
 
-    def _unary_new_copy(self, child: pybamm.Symbol, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_new_copy()`."""
         # Concrete subclasses take (child, broadcast_domain), not the base's arguments
         # pyrefly: ignore[bad-argument-type, missing-argument]
@@ -124,13 +129,10 @@ class PrimaryBroadcast(Broadcast):
         child: Numeric | pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         # Convert child to scalar if it is a number
         if isinstance(child, float | int | np.number):
             child = pybamm.Scalar(child)
-
-        # cast child to Symbol for mypy
-        child = cast(pybamm.Symbol, child)
 
         # Convert domain to list if it's a string
         broadcast_domain = _domain_list(broadcast_domain)
@@ -144,7 +146,9 @@ class PrimaryBroadcast(Broadcast):
             broadcast_type="primary to nodes",
         )
 
-    def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domain: list[str]):
+    def check_and_set_domains(
+        self, child: pybamm.Symbol, broadcast_domain: list[str]
+    ) -> dict[str, Sequence[str]]:
         """See :meth:`Broadcast.check_and_set_domains`"""
         # Can only do primary broadcast from current collector to electrode,
         # particle-size or particle or from electrode to particle-size or particle.
@@ -190,7 +194,7 @@ class PrimaryBroadcast(Broadcast):
         elif child._domains["primary"][0] in ["negative particle", "positive particle"]:
             raise pybamm.DomainError("Cannot do primary broadcast from particle domain")
 
-        domains = {
+        domains: dict[str, Sequence[str]] = {
             "primary": broadcast_domain,
             "secondary": child._domains["primary"],
             "tertiary": child._domains["secondary"],
@@ -199,7 +203,7 @@ class PrimaryBroadcast(Broadcast):
 
         return domains
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns a vector of NaNs to represent the shape of a Broadcast.
         See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`
@@ -208,7 +212,7 @@ class PrimaryBroadcast(Broadcast):
         vec = pybamm.evaluate_for_shape_using_domain(self._domains["primary"])
         return np.outer(child_eval, vec).reshape(-1, 1)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -216,7 +220,7 @@ class PrimaryBroadcast(Broadcast):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # Legacy compact JSON omitted "name"; fall back to the __init__ default.
         return cls(
             snippet["children"][0],
@@ -224,7 +228,7 @@ class PrimaryBroadcast(Broadcast):
             name=snippet.get("name"),
         )
 
-    def reduce_one_dimension(self):
+    def reduce_one_dimension(self) -> pybamm.Symbol:
         """Reduce the broadcast by one dimension."""
         return self.orphans[0]
 
@@ -239,12 +243,12 @@ class PrimaryBroadcastToEdges(PrimaryBroadcast):
         child: Numeric | pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
         self.broadcast_type = "primary to edges"
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
 
 
@@ -277,7 +281,7 @@ class SecondaryBroadcast(Broadcast):
         child: pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         # Convert domain to list if it's a string
         broadcast_domain = _domain_list(broadcast_domain)
         # perform some basic checks and set attributes
@@ -290,7 +294,9 @@ class SecondaryBroadcast(Broadcast):
             broadcast_type="secondary to nodes",
         )
 
-    def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domain: list[str]):
+    def check_and_set_domains(
+        self, child: pybamm.Symbol, broadcast_domain: list[str]
+    ) -> dict[str, Sequence[str]]:
         """See :meth:`Broadcast.check_and_set_domains`"""
         if child._domains["primary"] == []:
             raise TypeError(
@@ -343,7 +349,7 @@ class SecondaryBroadcast(Broadcast):
         # Domain stays the same as child domain and broadcast domain is secondary
         # domain
         # Child's secondary domain becomes tertiary domain, tertiary becomes quaternary
-        domains = {
+        domains: dict[str, Sequence[str]] = {
             "primary": child._domains["primary"],
             "secondary": broadcast_domain,
             "tertiary": child._domains["secondary"],
@@ -352,7 +358,7 @@ class SecondaryBroadcast(Broadcast):
 
         return domains
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns a vector of NaNs to represent the shape of a Broadcast.
         See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`
@@ -361,7 +367,7 @@ class SecondaryBroadcast(Broadcast):
         vec = pybamm.evaluate_for_shape_using_domain(self._domains["secondary"])
         return np.outer(vec, child_eval).reshape(-1, 1)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -369,7 +375,7 @@ class SecondaryBroadcast(Broadcast):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # Legacy compact JSON omitted "name"; fall back to the __init__ default.
         return cls(
             snippet["children"][0],
@@ -377,7 +383,7 @@ class SecondaryBroadcast(Broadcast):
             name=snippet.get("name"),
         )
 
-    def reduce_one_dimension(self):
+    def reduce_one_dimension(self) -> pybamm.Symbol:
         """Reduce the broadcast by one dimension."""
         return self.orphans[0]
 
@@ -392,12 +398,12 @@ class SecondaryBroadcastToEdges(SecondaryBroadcast):
         child: pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
         self.broadcast_type = "secondary to edges"
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
 
 
@@ -430,7 +436,7 @@ class TertiaryBroadcast(Broadcast):
         child: pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         # Convert domain to list if it's a string
         broadcast_domain = _domain_list(broadcast_domain)
         # perform some basic checks and set attributes
@@ -445,7 +451,7 @@ class TertiaryBroadcast(Broadcast):
 
     def check_and_set_domains(
         self, child: pybamm.Symbol, broadcast_domain: Sequence[str] | str
-    ):
+    ) -> dict[str, Sequence[str]]:
         """See :meth:`Broadcast.check_and_set_domains`"""
         if child._domains["secondary"] == []:
             raise TypeError(
@@ -483,7 +489,7 @@ class TertiaryBroadcast(Broadcast):
             )
         # Primary and secondary domains stay the same as child's,
         # and broadcast domain is tertiary
-        domains = {
+        domains: dict[str, Sequence[str]] = {
             "primary": child._domains["primary"],
             "secondary": child._domains["secondary"],
             "tertiary": broadcast_domain,
@@ -492,7 +498,7 @@ class TertiaryBroadcast(Broadcast):
 
         return domains
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns a vector of NaNs to represent the shape of a Broadcast.
         See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`
@@ -501,7 +507,7 @@ class TertiaryBroadcast(Broadcast):
         vec = pybamm.evaluate_for_shape_using_domain(self._domains["tertiary"])
         return np.outer(vec, child_eval).reshape(-1, 1)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -509,7 +515,7 @@ class TertiaryBroadcast(Broadcast):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # Legacy compact JSON omitted "name"; fall back to the __init__ default.
         return cls(
             snippet["children"][0],
@@ -517,7 +523,7 @@ class TertiaryBroadcast(Broadcast):
             name=snippet.get("name"),
         )
 
-    def reduce_one_dimension(self):
+    def reduce_one_dimension(self) -> pybamm.Symbol:
         """Reduce the broadcast by one dimension."""
         raise NotImplementedError
 
@@ -532,12 +538,12 @@ class TertiaryBroadcastToEdges(TertiaryBroadcast):
         child: pybamm.Symbol,
         broadcast_domain: Sequence[str] | str,
         name: str | None = None,
-    ):
+    ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
         self.broadcast_type = "tertiary to edges"
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
 
 
@@ -557,12 +563,13 @@ class FullBroadcast(Broadcast):
         auxiliary_domains: AuxiliaryDomainType = None,
         broadcast_domains: DomainsType = None,
         name: str | None = None,
-    ):
+    ) -> None:
         # Convert child to scalar if it is a number
+        child: pybamm.Symbol
         if isinstance(child_input, float | int | np.number):
-            child: pybamm.Scalar = pybamm.Scalar(child_input)
+            child = pybamm.Scalar(child_input)
         else:
-            child: pybamm.Symbol = child_input  # type: ignore[no-redef]
+            child = child_input
 
         if isinstance(auxiliary_domains, str):
             auxiliary_domains = {"secondary": auxiliary_domains}
@@ -582,7 +589,9 @@ class FullBroadcast(Broadcast):
             broadcast_type="full to nodes",
         )
 
-    def check_and_set_domains(self, child: pybamm.Symbol, broadcast_domains: dict):
+    def check_and_set_domains(
+        self, child: pybamm.Symbol, broadcast_domains: dict[str, list[str]]
+    ) -> dict[str, list[str]]:
         """See :meth:`Broadcast.check_and_set_domains`"""
         if broadcast_domains["primary"] == []:
             raise pybamm.DomainError(
@@ -596,15 +605,17 @@ class FullBroadcast(Broadcast):
 
         return broadcast_domains
 
-    def _unary_new_copy(self, child, perform_simplifications=True):
+    def _unary_new_copy(
+        self, child: pybamm.Symbol, perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_new_copy()`."""
         return self.__class__(child, broadcast_domains=self._domains)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {"name": self.name, "domains": self.domains}
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # Legacy compact JSON omitted "name"; fall back to the __init__ default.
         return cls(
             snippet["children"][0],
@@ -612,7 +623,7 @@ class FullBroadcast(Broadcast):
             name=snippet.get("name"),
         )
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns a vector of NaNs to represent the shape of a Broadcast.
         See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`
@@ -622,7 +633,7 @@ class FullBroadcast(Broadcast):
 
         return child_eval * vec
 
-    def reduce_one_dimension(self):
+    def reduce_one_dimension(self) -> pybamm.Symbol:
         """Reduce the broadcast by one dimension."""
         if self._domains["secondary"] == []:
             return self.orphans[0]
@@ -652,17 +663,17 @@ class FullBroadcastToEdges(FullBroadcast):
         auxiliary_domains: AuxiliaryDomainType = None,
         broadcast_domains: DomainsType = None,
         name: str | None = None,
-    ):
+    ) -> None:
         name = name or "broadcast to edges"
         super().__init__(
             child, broadcast_domain, auxiliary_domains, broadcast_domains, name
         )
         self.broadcast_type = "full to edges"
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
 
-    def reduce_one_dimension(self):
+    def reduce_one_dimension(self) -> pybamm.Symbol:
         """Reduce the broadcast by one dimension."""
         if self._domains["secondary"] == []:
             return self.orphans[0]
@@ -729,7 +740,7 @@ def full_like(symbols: tuple[pybamm.Symbol, ...], fill_value: float) -> pybamm.S
             return FullBroadcast(fill_value, broadcast_domains=sum_symbol._domains)
 
 
-def zeros_like(*symbols: pybamm.Symbol):
+def zeros_like(*symbols: pybamm.Symbol) -> pybamm.Symbol:
     """
     Returns an array with the same shape and domains as the sum of the
     input symbols, with each entry equal to zero.
@@ -742,7 +753,7 @@ def zeros_like(*symbols: pybamm.Symbol):
     return full_like(symbols, 0)
 
 
-def ones_like(*symbols: pybamm.Symbol):
+def ones_like(*symbols: pybamm.Symbol) -> pybamm.Symbol:
     """
     Returns an array with the same shape and domains as the sum of the
     input symbols, with each entry equal to one.

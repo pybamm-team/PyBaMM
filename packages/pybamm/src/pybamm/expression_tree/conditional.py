@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numbers
+from typing import TYPE_CHECKING, Any, Self
 
 import casadi
 import numpy as np
@@ -9,6 +10,9 @@ import scipy.sparse
 
 import pybamm
 from pybamm.util import is_sparse
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pybamm.type_definitions import ChildValue, SympyExpression
 
 
 class Conditional(pybamm.Symbol):
@@ -22,7 +26,7 @@ class Conditional(pybamm.Symbol):
 
     __slots__ = ("_returns_scalar",)
 
-    def __init__(self, selector: pybamm.Symbol, *branches: pybamm.Symbol):
+    def __init__(self, selector: pybamm.Symbol, *branches: pybamm.Symbol) -> None:
         selector = pybamm.convert_to_symbol(selector)
         branch_symbols = [pybamm.convert_to_symbol(branch) for branch in branches]
         if not branch_symbols:
@@ -52,18 +56,18 @@ class Conditional(pybamm.Symbol):
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(*snippet["children"])
 
     @property
-    def selector(self):
+    def selector(self) -> pybamm.Symbol:
         return self._children[0]
 
     @property
-    def branches(self):
+    def branches(self) -> tuple[pybamm.Symbol, ...]:
         return self._children[1:]
 
-    def __str__(self):
+    def __str__(self) -> str:
         children = ", ".join(str(child) for child in self._children)
         return f"conditional({children})"
 
@@ -71,14 +75,14 @@ class Conditional(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         children = self._children_for_copying(new_children)
         if len(children) < 2:
             raise ValueError("Conditional must have a selector and at least one branch")
         return self.__class__(*children)
 
     @staticmethod
-    def _coerce_selector_value(value):
+    def _coerce_selector_value(value: ChildValue) -> float:
         if isinstance(value, numbers.Real):
             return float(value)
 
@@ -94,8 +98,8 @@ class Conditional(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> int | None:
         selector_value = self._coerce_selector_value(
             self.selector.evaluate(t, y, y_dot, inputs)
         )
@@ -105,7 +109,7 @@ class Conditional(pybamm.Symbol):
         return None
 
     @staticmethod
-    def _zero_like(template):
+    def _zero_like(template: ChildValue) -> ChildValue:
         if isinstance(template, numbers.Number):
             return 0
         if is_sparse(template):
@@ -117,8 +121,8 @@ class Conditional(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         branch_index = self._active_branch_index(t, y, y_dot, inputs)
         if branch_index is None:
             if self._returns_scalar:
@@ -129,7 +133,7 @@ class Conditional(pybamm.Symbol):
             return self._coerce_selector_value(value)
         return value
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         if self._returns_scalar:
             return np.nan
         return self.branches[0].evaluate_for_shape()
@@ -137,22 +141,29 @@ class Conditional(pybamm.Symbol):
     def _evaluates_on_edges(self, dimension: str) -> bool:
         return any(branch.evaluates_on_edges(dimension) for branch in self.branches)
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         return all(child.is_constant() for child in self._children)
 
-    def _diff(self, variable):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         return Conditional(
             self.selector,
             *[branch.diff(variable) for branch in self.branches],
         )
 
-    def _jac(self, variable):
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         return Conditional(
             self.selector,
             *[branch.jac(variable) for branch in self.branches],
         )
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`.
 
         Dispatch to per-branch Functions via a Switch (``casadi.Function.conditional``)
@@ -204,7 +215,7 @@ class Conditional(pybamm.Symbol):
         return switch(index, *shared)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict[Any, Any]
     ) -> pybamm.rust.Expr:
         converted_selector = self.selector._to_rust_inner(graph, rust_symbols)
         converted_branches = [
@@ -212,7 +223,7 @@ class Conditional(pybamm.Symbol):
         ]
         return graph.conditional(converted_selector, converted_branches)
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         import sympy
 
         if self.print_name is not None:
