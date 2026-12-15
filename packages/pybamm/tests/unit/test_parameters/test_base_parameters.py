@@ -133,7 +133,8 @@ class TestBaseParameters:
             pass
 
         param = pybamm.LithiumIonParameters()
-        assert vars(param)["options"] is param.options
+        options = param.options
+        assert param.options is options
         with pytest.raises(AttributeError, match="options"):
             param.options = InvalidOptions()
 

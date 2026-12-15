@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, overload
 
 import pybamm
 from pybamm.type_definitions import BatteryModelOptionsLike, OptionValues
@@ -25,48 +25,42 @@ class BaseParameters:
     _domain: str | None = None
     _Domain: str | None = None
     # Groups built for a set of model options keep them
-    options: ClassVar[OptionValues]
+    _options: OptionValues | None = None
 
     # It only rewords the error for a missing attribute; hidden from the checker,
     # which would otherwise accept any attribute name on a parameter group
     if not TYPE_CHECKING:
 
-        def __getattribute__(self, name: str) -> object:
+        def __getattr__(self, name: str) -> object:
             """
             Raise more informative error to users when they try to access a
             non-existent attribute, which may have recently changed name
             """
-            try:
-                return super().__getattribute__(name)
-            except AttributeError as e:
-                for domain in ["n", "s", "p"]:
-                    if f"_{domain}_" in name or name.endswith(f"_{domain}"):
-                        name_without_domain = name.replace(f"_{domain}_", "_").replace(
-                            f"_{domain}", ""
-                        )
-                        if hasattr(self, domain):
-                            self_domain = getattr(self, domain)
-                            if hasattr(self_domain, name_without_domain):
-                                raise AttributeError(
-                                    f"param.{name} does not exist. It has been renamed to "
-                                    f"param.{domain}.{name_without_domain}"
-                                ) from e
-                            elif hasattr(self_domain, "prim") and hasattr(
-                                self_domain.prim, name_without_domain
-                            ):
-                                raise AttributeError(
-                                    f"param.{name} does not exist. It has been renamed to "
-                                    f"param.{domain}.prim.{name_without_domain}"
-                                ) from e
-                            else:
-                                raise
-                        else:
-                            raise
-                raise
+            for domain in ["n", "s", "p"]:
+                if f"_{domain}_" in name or name.endswith(f"_{domain}"):
+                    name_without_domain = name.replace(f"_{domain}_", "_").replace(
+                        f"_{domain}", ""
+                    )
+                    if hasattr(self, domain):
+                        self_domain = getattr(self, domain)
+                        if hasattr(self_domain, name_without_domain):
+                            raise AttributeError(
+                                f"param.{name} does not exist. It has been renamed to "
+                                f"param.{domain}.{name_without_domain}"
+                            )
+                        elif hasattr(self_domain, "prim") and hasattr(
+                            self_domain.prim, name_without_domain
+                        ):
+                            raise AttributeError(
+                                f"param.{name} does not exist. It has been renamed to "
+                                f"param.{domain}.prim.{name_without_domain}"
+                            )
+                    break
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute '{name}'"
+            )
 
     def __setattr__(self, name: str, value: object) -> None:
-        if name == "options":
-            value = self._prepare_options(value)
         domain = self._domain
         if domain is None:
             try:
@@ -82,10 +76,9 @@ class BaseParameters:
         super().__setattr__(name, value)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        if "_options" in state:
+        if "options" in state and "_options" not in state:
             state = dict(state)
-            options = state.pop("_options")
-            state.setdefault("options", options)
+            state["_options"] = state.pop("options")
         self.__dict__.update(state)
 
     def _set_parameters(self) -> None:
@@ -94,20 +87,30 @@ class BaseParameters:
         nothing; a subclass may override it to add parameters.
         """
 
+    @property
+    def options(self) -> OptionValues:
+        """The model options the group was built for."""
+        options = self._options
+        if options is None:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'options'"
+            )
+        return options
+
+    @options.setter
+    def options(self, extra_options: Mapping[str, Any] | None) -> None:
+        self._set_options(extra_options)
+
     def _set_options(self, extra_options: Mapping[str, Any] | None) -> None:
         """Store ``extra_options``, turning ``None`` or a plain dict into options."""
-        super().__setattr__("options", self._prepare_options(extra_options))
+        self._options = self._prepare_options(extra_options)
 
-    def _prepare_options(self, extra_options: object) -> OptionValues:
+    def _prepare_options(self, extra_options: Mapping[str, Any] | None) -> OptionValues:
         if extra_options is None or (
             isinstance(extra_options, dict) and type(extra_options) is dict
         ):
             return pybamm.BatteryModelOptions(extra_options)
-        if isinstance(extra_options, OptionValues):
-            return extra_options
-        raise TypeError(
-            f"options must be a mapping, not {type(extra_options).__name__}"
-        )
+        return extra_options
 
     @property
     def domain(self) -> str:
@@ -177,21 +180,38 @@ class PhaseParameters(BaseParameters, Generic[MainT]):
 class ModelOptionsParameters(BaseParameters):
     """Base class for a group built for a set of battery model options."""
 
-    options: ClassVar[BatteryModelOptionsLike]
+    _model_options: BatteryModelOptionsLike | None = None
 
-    def _prepare_options(self, extra_options: object) -> BatteryModelOptionsLike:
-        if extra_options is None or (
-            isinstance(extra_options, dict) and type(extra_options) is dict
-        ):
-            options: object = pybamm.BatteryModelOptions(extra_options)
-        else:
-            options = extra_options
+    @property
+    def options(self) -> BatteryModelOptionsLike:
+        """The model options the group was built for."""
+        options = self._model_options
+        if options is None:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'options'"
+            )
+        return options
+
+    @options.setter
+    def options(self, extra_options: Mapping[str, Any] | None) -> None:
+        self._set_options(extra_options)
+
+    def _set_options(self, extra_options: Mapping[str, Any] | None) -> None:
+        options = self._prepare_options(extra_options)
         if isinstance(options, BatteryModelOptionsLike):
-            return options
-        raise AttributeError(
-            f"'{type(self).__name__}' options must provide the battery model "
-            "options views"
-        )
+            self._model_options = options
+            self._options = options
+        else:
+            raise AttributeError(
+                f"'{type(self).__name__}' options must provide the battery model "
+                "options views"
+            )
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        options = self._options
+        if isinstance(options, BatteryModelOptionsLike):
+            self._model_options = options
 
 
 class ConditionalParameter(Generic[T]):

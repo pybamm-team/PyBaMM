@@ -41,7 +41,6 @@ IntegrationDimension: TypeAlias = Literal[
 ]
 
 
-@runtime_checkable
 class OptionValues(Protocol):
     """Option values by name, such as a model's options or one electrode's."""
 
