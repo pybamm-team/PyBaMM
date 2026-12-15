@@ -470,11 +470,6 @@ impl CompiledModel {
         }
     }
 
-    /// The `df/dy` assembly on the merged CSC slots, spelled out for code generation.
-    pub fn jacobian_plan(&self) -> Option<crate::jacobian::AssemblyPlan<'_>> {
-        self.jac.assembly_plan(&self.jac_layout)
-    }
-
     /// Assemble `J = df/dy - cj * M` into a pre-allocated CSC data buffer.
     pub fn assemble_jacobian_csc_into(
         &self,
@@ -561,59 +556,6 @@ mod tests {
     use crate::jacobian::tests::banded_nonlinear;
     use crate::node::{Node, Shape};
     use crate::simplify::PIPELINE_RUNS;
-
-    #[test]
-    fn the_assembly_plan_reproduces_the_merged_csc_jacobian() {
-        use crate::{TangentInputs, Wrt};
-
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let rhs = arena.alloc(Node::Mul(y, y));
-        let model = compile(&arena, rhs, identity_mass_matrix(2), 2, 0);
-        let state = [3.0, -2.0];
-        let plan = model.jacobian_plan().expect("state derivative");
-        assert!(plan.dense.is_none());
-        let mut assembled = plan.template.to_vec();
-        let tape = CompiledExpr::from_ir(plan.tape.clone());
-        let mut scratch = vec![0.0; tape.scratch_len()];
-        for (seed, scatter) in plan.colors {
-            let values = tape.eval_with_tangent(
-                &mut scratch,
-                0.0,
-                &state,
-                &[],
-                &[],
-                &TangentInputs::along(Wrt::States, &seed),
-            );
-            for (row, slot) in scatter {
-                assembled[slot] = values[row];
-            }
-        }
-        let mut expected = vec![0.0; model.nnz()];
-        let mut ws = model.create_workspace();
-        model.assemble_jacobian_csc_no_mass(&mut ws, 0.0, &state, &[], &mut expected);
-        assert_eq!(assembled, expected);
-    }
-
-    #[test]
-    fn the_observable_tape_returns_outputs_in_declaration_order() {
-        use crate::ObservableKind;
-
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let rhs = arena.alloc(Node::Mul(y, y));
-        let options = CompiledModelOptions {
-            outputs: &[rhs, y],
-            ..CompiledModelOptions::default()
-        };
-        let model = compile_with(&arena, rhs, identity_mass_matrix(1), 1, 0, options);
-        assert!(model.observable_tape(ObservableKind::Events).is_none());
-        let tape = model
-            .observable_tape(ObservableKind::Outputs)
-            .expect("compiled outputs");
-        let mut scratch = vec![0.0; tape.scratch_len()];
-        assert_eq!(tape.eval(&mut scratch, 0.0, &[3.0], &[], &[]), &[9.0, 3.0]);
-    }
 
     #[test]
     fn the_time_derivative_follows_the_simplified_rhs() {

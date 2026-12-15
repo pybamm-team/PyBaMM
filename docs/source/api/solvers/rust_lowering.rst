@@ -1,23 +1,24 @@
-Rust model lowering
-===================
+Experimental Rust model lowering
+================================
 
-.. autoclass:: pybamm.RustModelLowering
+.. autoclass:: pybamm.solvers.rust_lowering.RustModelLowering
   :members: compile_model, function, lower, n_states, outputs_function
 
 Native extensions
 -----------------
 
-Extensions that link the Rust bindings can compile a discretised model in their
-own module. Supply the module that exports both ``ExprGraph`` and ``CompiledModel``.
-Each instance owns its graph, memo of lowered symbols and compiled functions.
-The model's usual solver can keep its cached graph.
+Supply the extension's graph class and the input dictionary keys in the order
+used to pack the inputs. Each instance owns its graph and compiled functions.
+The graph compiles the model, so its native types stay together.
 
 .. code-block:: python
 
-    lowering = pybamm.RustModelLowering(model, bindings=extension)
+    from pybamm.solvers.rust_lowering import RustModelLowering
+
+    lowering = RustModelLowering(model, inputs.keys(), graph_type=extension.ExprGraph)
     compiled = lowering.compile_model(output_variables=["Voltage [V]"])
     initial = lowering.function(model.concatenated_initial_conditions, "ic")
 
-Use ``lowering.input_widths`` to pack the inputs of both functions in the same
-order. Pass the discretised model and numerical inputs between modules. Compiled
-objects must stay in the module that created them.
+Use ``lowering.input_widths`` to pack inputs in graph order. A graph with a
+missing or incompatible ``LOWERING_API_VERSION`` is rejected before lowering.
+This extension interface is experimental and may change between releases.

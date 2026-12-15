@@ -16,7 +16,7 @@ impl CsrData {
     /// The row walk behind every sparse [`Product`]; [`CsrData::try_new`] guarantees the splits
     /// fit.
     #[inline(always)]
-    pub fn rows(&self) -> impl Iterator<Item = (&[usize], &[f64])> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (&[usize], &[f64])> {
         let (mut cols, mut vals) = (&self.indices[..], &self.data[..]);
         self.indptr.windows(2).map(move |w| {
             let (row_cols, rest_cols) = cols.split_at(w[1] - w[0]);

@@ -11,7 +11,6 @@ import pybamm
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
-    from types import ModuleType
 
     from pybamm.rust import CompiledFunction, CompiledModel, Expr, ExprGraph
 
@@ -88,12 +87,11 @@ class RustModelLowering:
     ----------
     model : :class:`pybamm.BaseModel`
         The discretised model.
-    input_names : iterable of str, optional
-        Input names in packed order. Defaults to all model inputs sorted by name.
-    bindings : module, optional
-        Native module providing both ``ExprGraph`` and ``CompiledModel``.
-        Defaults to :mod:`pybamm.rust`. Constructing a lowering directly leaves
-        the model's cached lowering unchanged.
+    input_names : iterable of str
+        Input names in packed order, normally the keys of the inputs dictionary.
+    graph_type : type, optional
+        Experimental. The extension's ``ExprGraph`` class, defaulting to
+        :class:`pybamm.rust.ExprGraph`. Each lowering owns a fresh graph.
 
     Attributes
     ----------
@@ -104,24 +102,30 @@ class RustModelLowering:
     def __init__(
         self,
         model: pybamm.BaseModel,
-        input_names: Iterable[str] | None = None,
+        input_names: Iterable[str],
         *,
-        bindings: ModuleType | None = None,
+        graph_type: type[ExprGraph] | None = None,
     ) -> None:
-        if bindings is None:
-            import pybamm.rust as bindings
+        from pybamm.rust import ExprGraph
+
+        if graph_type is None:
+            graph_type = ExprGraph
+        else:
+            version = getattr(graph_type, "LOWERING_API_VERSION", None)
+            expected = ExprGraph.LOWERING_API_VERSION
+            if version != expected:
+                raise pybamm.ModelError(
+                    f"Incompatible Rust lowering API (expected {expected}, got "
+                    f"{version!r}). Rebuild the extension against this PyBaMM version."
+                )
 
         self.model = model
         widths = rust_input_parameter_widths(model)
-        self.input_name_order = (
-            sorted(widths) if input_names is None else list(input_names)
-        )
+        self.input_name_order = list(input_names)
         self.input_widths = {
             name: widths.get(name, 1) for name in self.input_name_order
         }
-        # Native objects belong to the extension that created the graph.
-        self.graph: ExprGraph = bindings.ExprGraph()
-        self._compiled_model_type: type[CompiledModel] = bindings.CompiledModel
+        self.graph = graph_type()
         for name, width in self.input_widths.items():
             self.graph.input_parameter(name, width)
         self._symbols = _LoweredSymbols(self.input_name_order)
@@ -289,8 +293,7 @@ class RustModelLowering:
         )
         event_exprs = self._lower_termination_events(allow_y_dot_events)
         data, indptr, indices = self._mass_matrix_csr()
-        compiled = self._compiled_model_type.from_expr(
-            self.graph,
+        compiled = self.graph.compile_model(
             residual,
             data,
             indptr,

@@ -2,7 +2,15 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from os import PathLike
-from typing import Literal, Protocol, SupportsIndex, TypeAlias, TypedDict, final
+from typing import (
+    ClassVar,
+    Literal,
+    Protocol,
+    SupportsIndex,
+    TypeAlias,
+    TypedDict,
+    final,
+)
 
 import numpy as np
 import numpy.typing as npt
@@ -172,6 +180,8 @@ class DagView:
 class ExprGraph:
     """Arena of expression nodes; the build surface for every compiled artifact."""
 
+    LOWERING_API_VERSION: ClassVar[int]
+
     def __new__(cls) -> ExprGraph: ...
     @property
     def n_nodes(self) -> int:
@@ -308,6 +318,21 @@ class ExprGraph:
         self, expr: Expr, name: str | None = None, n_states: int | None = None
     ) -> CompiledFunction:
         """Compile ``expr`` into an immutable, shareable :class:`CompiledFunction`."""
+
+    def compile_model(
+        self,
+        expr: Expr,
+        mass_data: _RealVector,
+        mass_indptr: _IndexVector,
+        mass_indices: _IndexVector,
+        sens_param_indices: _IndexVector = ...,
+        output_exprs: Sequence[Expr] = ...,
+        algebraic_expr: Expr | None = None,
+        algebraic_variable_indices: _IndexVector = ...,
+        event_exprs: Sequence[Expr] = ...,
+        upsampling_expr: Expr | None = None,
+    ) -> CompiledModel:
+        """Build from an rhs expression and a CSR mass matrix."""
 
     def compile_outputs(
         self,

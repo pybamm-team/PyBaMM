@@ -11,6 +11,10 @@ repository.workspace = true
 name = "_core"
 crate-type = ["cdylib", "rlib"]
 
+[[example]]
+name = "lowering_example"
+crate-type = ["cdylib"]
+
 [features]
 default = ["module", "serialize", "diffsol"]
 # A native consumer can link the bindings without exporting a second PyInit__core.

@@ -3,8 +3,7 @@
 //! The module owns how many points each walk carries, the scratch that takes, states rebuilt
 //! between solver knots, a derivative along two directions, and the point-major layout every
 //! caller reads back. Every result matches evaluating the points one at a time, bit for bit,
-//! whatever the lane count; [`TrajectoryTape::eval_lanes`] walks points of a caller's
-//! count in their own layout, and with `fast_pow` is not bitwise.
+//! whatever the lane count.
 
 use std::ops::Range;
 
@@ -71,56 +70,6 @@ impl<'a> Points<'a> {
             &self.ts[range.clone()],
             &self.states[range.start * n..range.end * n],
         )
-    }
-}
-
-/// Points that each carry their own time, state and inputs, lane-minor: element `e` of point
-/// `l` at `e * k + l`.
-#[derive(Clone, Copy, Debug)]
-pub struct LanePoints<'a> {
-    pub(crate) ts: &'a [f64],
-    pub(crate) states: &'a [f64],
-    pub(crate) n_states: usize,
-    pub(crate) inputs: &'a [f64],
-}
-
-impl<'a> LanePoints<'a> {
-    /// One point per time in `ts`, each with `n_states` states and `input_width` inputs.
-    ///
-    /// # Panics
-    /// If there are no points, or `states` or `inputs` does not hold exactly that many
-    /// values for each.
-    pub fn new(
-        ts: &'a [f64],
-        states: &'a [f64],
-        n_states: usize,
-        inputs: &'a [f64],
-        input_width: usize,
-    ) -> Self {
-        let k = ts.len();
-        assert!(k >= 1, "lane points need at least one point");
-        assert_eq!(
-            states.len(),
-            n_states * k,
-            "lane points need n_states = {n_states} values for each of {k} points"
-        );
-        assert_eq!(
-            inputs.len(),
-            input_width * k,
-            "lane points need {input_width} inputs for each of {k} points"
-        );
-        Self {
-            ts,
-            states,
-            n_states,
-            inputs,
-        }
-    }
-
-    /// Points, at least one.
-    #[inline]
-    pub(crate) const fn count(self) -> usize {
-        self.ts.len()
     }
 }
 
@@ -299,21 +248,6 @@ impl<'e> TrajectoryTape<'e> {
             self.expr
                 .eval_batch(walk, ts.len(), ts, rebuilt, knots.n_states, inputs)
         });
-    }
-
-    /// Evaluate at every point of `points` in one walk, returning the root lane-minor, as
-    /// `points` holds them. `fast_pow` writes `x^c` for a few constant `c` as multiplies and
-    /// square roots: a few ulps from `pow`, and apart from it at `-0` and `-inf`.
-    pub fn eval_lanes<'s>(
-        self,
-        scratch: &'s mut TrajectoryScratch,
-        points: LanePoints<'_>,
-        fast_pow: bool,
-    ) -> &'s [f64] {
-        let walk = grown(&mut scratch.walk, self.expr.scratch_len() * points.count());
-        self.expr
-            .eval_lanes(walk, points, fast_pow)
-            .expect(PROVEN_BATCHABLE)
     }
 
     /// Walk points `0..n_points` [`lanes`](Self::lanes) at a time, gathering each point's
@@ -609,126 +543,6 @@ mod tests {
     fn points_with_states_of_the_wrong_length_are_refused() {
         // Trailing values once shifted a batched walk's lanes.
         let _ = Points::new(&[0.0, 1.0], &[3.0, 5.0, 1.0, 2.0, -4.0, 0.5], 2);
-    }
-
-    /// Point-major `values` of `k` points as lane-minor.
-    fn lane_minor(values: &[f64], k: usize) -> Vec<f64> {
-        let width = values.len() / k;
-        (0..width)
-            .flat_map(|e| (0..k).map(move |l| values[l * width + e]))
-            .collect()
-    }
-
-    #[test]
-    fn lane_points_with_their_own_inputs_match_each_point_bit_for_bit() {
-        let (expr, _, _) = pair_tapes();
-        let tape = TrajectoryTape::new(&expr).expect("a primal tape walks in lanes");
-        let k = 5;
-        let (ts, states) = points_data(k);
-        let inputs: Vec<f64> = (0..k).map(|l| 0.3 * l as f64 - 0.4).collect();
-        let want: Vec<f64> = (0..k)
-            .flat_map(|l| per_point(&expr, &ts[l..=l], &states[2 * l..2 * l + 2], &inputs[l..=l]))
-            .collect();
-        let lane_states = lane_minor(&states, k);
-        let points = LanePoints::new(&ts, &lane_states, 2, &inputs, 1);
-        let mut scratch = TrajectoryScratch::default();
-        scratch.poison(f64::NAN);
-        let got = tape.eval_lanes(&mut scratch, points, false);
-        assert_eq!(bits(got), bits(&lane_minor(&want, k)));
-    }
-
-    #[test]
-    fn each_lane_uses_its_own_input_interpolant_values_and_slopes() {
-        use crate::node::{InputInterpolantData, input_ordinates};
-
-        let mut arena = Arena::new();
-        let child = arena.alloc(Node::StateVector { start: 0, end: 2 });
-        let data = Box::new(
-            InputInterpolantData::try_new(
-                vec![0.0, 1.0, 2.0],
-                input_ordinates(&[2, 0, 1], &[2, 0, 1]),
-            )
-            .expect("valid table"),
-        );
-        let values = arena.alloc(Node::InputInterpolant1DLinear {
-            data: data.clone(),
-            child,
-        });
-        let slopes = arena.alloc(Node::InputInterpolant1DLinearDeriv { data, child });
-        let root = arena.alloc(Node::Concat(vec![values, slopes]));
-        let expr = CompiledExpr::new(DagRef::new(&arena, root));
-        let tape = TrajectoryTape::new(&expr).expect("primal tape");
-        let ts = [0.0; 3];
-        let states = [0.25, 1.5, 1.25, -1.0, 2.5, 1.0];
-        let inputs = [1.0, 4.0, 2.0, 5.0, 3.0, 4.0, 2.0, -1.0, 8.0];
-        let expected: Vec<_> = (0..3)
-            .flat_map(|i| {
-                per_point(
-                    &expr,
-                    &ts[i..=i],
-                    &states[2 * i..2 * i + 2],
-                    &inputs[3 * i..3 * i + 3],
-                )
-            })
-            .collect();
-        let mut scratch = TrajectoryScratch::default();
-        let states = lane_minor(&states, 3);
-        let inputs = lane_minor(&inputs, 3);
-        let points = LanePoints::new(&ts, &states, 2, &inputs, 3);
-        let got = tape.eval_lanes(&mut scratch, points, false);
-        assert_eq!(bits(got), bits(&lane_minor(&expected, 3)));
-    }
-
-    /// `y0^p0` on one state and one input.
-    fn power() -> CompiledExpr {
-        let mut arena = Arena::new();
-        let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
-        let p0 = arena.alloc(Node::InputParameter {
-            name: "p0".to_string(),
-            index: 0,
-            offset: 0,
-            width: 1,
-        });
-        let root = arena.alloc(Node::Pow(y, p0));
-        CompiledExpr::new(DagRef::new(&arena, root))
-    }
-
-    #[test]
-    fn fast_pow_writes_a_shared_exponent_as_its_form_and_any_other_as_pow() {
-        type Form = fn(f64) -> f64;
-        let expr = power();
-        let tape = TrajectoryTape::new(&expr).expect("a primal tape walks in lanes");
-        let ts = [0.0; 3];
-        let states = [0.7, 1.9, 2.5];
-        let mut scratch = TrajectoryScratch::default();
-        let fast: [(f64, Form); 5] = [
-            (2.0, |x| x * x),
-            (3.0, |x| x * x * x),
-            (0.5, f64::sqrt),
-            (1.5, |x| x * x.sqrt()),
-            (-1.0, |x| 1.0 / x),
-        ];
-        for (c, form) in fast {
-            let exponent = [c; 3];
-            let points = LanePoints::new(&ts, &states, 1, &exponent, 1);
-            let got = tape.eval_lanes(&mut scratch, points, true);
-            let want: Vec<f64> = states.iter().map(|&x| form(x)).collect();
-            assert_eq!(bits(got), bits(&want), "x^{c}");
-        }
-        // Exponents that differ across the lanes take pow, as one point at a time does.
-        let exponents = [2.0, 3.0, 0.5];
-        let points = LanePoints::new(&ts, &states, 1, &exponents, 1);
-        let got = tape.eval_lanes(&mut scratch, points, true).to_vec();
-        let want: Vec<f64> = (0..3)
-            .flat_map(|l| per_point(&expr, &ts[l..=l], &states[l..=l], &exponents[l..=l]))
-            .collect();
-        assert_eq!(bits(&got), bits(&want));
-    }
-
-    #[test]
-    #[should_panic(expected = "lane points need 1 inputs for each of 2 points")]
-    fn lane_points_with_inputs_of_the_wrong_width_are_refused() {
-        let _ = LanePoints::new(&[0.0, 1.0], &[0.0; 4], 2, &[0.0; 3], 1);
     }
 
     /// The identity on two states, so an evaluation shows the state it was handed.

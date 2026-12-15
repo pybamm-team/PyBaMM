@@ -1,0 +1,49 @@
+"""Exercise a real, independently linked graph alongside PyBaMM's own extension."""
+
+from __future__ import annotations
+
+from importlib import import_module
+
+import numpy as np
+import pytest
+
+import pybamm
+import pybamm.rust
+from pybamm.solvers.rust_lowering import RustModelLowering
+
+extension = import_module("lowering_example")
+
+
+class TestExtension:
+    def test_model_and_initial_conditions_stay_on_their_graph(self):
+        simulation = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        simulation.build()
+        model = simulation.built_model
+        shared = RustModelLowering.of(model, [])
+        original = shared.compile_model()
+
+        local = RustModelLowering(model, [], graph_type=extension.ExprGraph)
+        compiled = local.compile_model(output_variables=["Voltage [V]"])
+        assert type(compiled) is extension.CompiledModel
+        assert not isinstance(compiled, pybamm.rust.CompiledModel)
+        assert compiled.graph is local.graph
+        assert compiled.outputs[0].output_len == 1
+        initial = local.function(model.concatenated_initial_conditions, "ic")
+        state = model.concatenated_initial_conditions.evaluate().ravel()
+        np.testing.assert_allclose(
+            initial(0.0, state, []), state, rtol=1e-13, atol=1e-14
+        )
+        assert RustModelLowering.of(model, []) is shared
+        assert shared.compiled is original
+
+    @pytest.mark.parametrize("bindings", [pybamm.rust, extension])
+    def test_invalid_table_becomes_a_model_error(self, bindings):
+        assert extension.InvalidInputError is not pybamm.rust.InvalidInputError
+        graph = bindings.ExprGraph()
+        x = np.arange(5.0)
+        table = pybamm.Interpolant(x, x**2, pybamm.t, interpolator="cubic")
+        with pytest.raises(pybamm.ModelError, match=r"(?i)casadi") as caught:
+            table._rust_table(
+                graph.interpolant_1d_cubic, [0.0, np.nan], np.zeros(4), graph.time()
+            )
+        assert isinstance(caught.value.__cause__, bindings.InvalidInputError)

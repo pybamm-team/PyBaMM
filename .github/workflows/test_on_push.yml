@@ -426,6 +426,15 @@ jobs:
           uv sync --extra all --group dev
           uv run python -m pytest packages/pybamm/tests/unit/test_solvers/test_idaklu_solver.py -q
 
+      - name: Compile and exercise a second Rust extension without the built-in module
+        run: |
+          PYO3_PYTHON="$PWD/.venv/bin/python" PYO3_BUILD_EXTENSION_MODULE=1 \
+            cargo build --locked --manifest-path packages/pybamm-rust/Cargo.toml \
+              -p pybamm-python --no-default-features --features parallel --example lowering_example
+          cp packages/pybamm-rust/target/debug/examples/liblowering_example.so "$RUNNER_TEMP/lowering_example.so"
+          PYTHONPATH="$RUNNER_TEMP" uv run python -m pytest -n 0 -q \
+            packages/pybamm/tests/unit/test_solvers/check_native_extension.py
+
   run_doctests:
     needs: [changes, build_solver]
     if: ${{ needs.changes.outputs.run_docs_tests == 'true' }}

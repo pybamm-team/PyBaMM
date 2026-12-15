@@ -39,18 +39,26 @@ The compiler supports three integration paths:
   still works with an older IDAKLU. Bumping the Rust version means bumping the C++ one
   in the same change.
 
-- **Native Python extensions** can link `pybamm-python` as an `rlib` with
-  `default-features = false`. Re-export `bindings::ExprGraph` and
-  `bindings::CompiledModel` in the extension and pass it to
-  `pybamm.RustModelLowering(model, bindings=extension)`. The binding's
-  `compiled_model()` shares an immutable model within the extension. The
-  `parallel` feature enables cooperative cancellation and worker pools independently
-  of `diffsol`. Keep graph objects and compiled models within their own extension.
+- **Native Python extensions** can link `pybamm-python` as an `rlib`. Disable default
+  features to omit the built-in module. The optional `parallel` feature provides
+  cancellation and worker pools independently of `diffsol`. Rename the dependency
+  for imports such as `use pybamm_bindings::bindings::ExprGraph`.
 
-Rust consumers can evaluate distinct inputs in one tape walk with
-`TrajectoryTape::eval_lanes`, inspect the merged CSC Jacobian through
-`CompiledModel::jacobian_plan`, and access the ordered output and event tapes
-through `CompiledModel::observable_tape`.
+```toml
+[dependencies]
+pybamm-bindings = { package = "pybamm-python", path = "path/to/pybamm-python", default-features = false, features = ["parallel"] }
+```
+
+The [example extension](pybamm-python/examples/lowering_example.rs) uses the
+crate's default name `_core`. Its [Python test](../pybamm/tests/unit/test_solvers/check_native_extension.py)
+passes the extension's graph class to the experimental `RustModelLowering`.
+The graph builds the model and `compiled_model()` shares it within the extension.
+Bump `ExprGraph.LOWERING_API_VERSION` for incompatible changes to graph construction
+or lowering semantics. Extensions with a different version must be rebuilt.
+
+Classes from separate extensions have distinct identities even when both display
+as `pybamm.rust.ExprGraph`. Mixing their objects or pickling an extension's model
+can fail. Exchange the discretised model and numerical inputs instead.
 
 ## Building
 

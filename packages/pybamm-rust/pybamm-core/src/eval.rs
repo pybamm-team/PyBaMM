@@ -93,7 +93,7 @@ pub(crate) use with_unary_op;
 impl BinaryOp {
     /// This op's value at one pair of elements, as every interpreter computes it.
     #[inline]
-    pub fn apply(self, x: f64, y: f64) -> f64 {
+    pub(crate) fn apply(self, x: f64, y: f64) -> f64 {
         with_binary_op!(self, f => f(x, y))
     }
 }
@@ -101,7 +101,7 @@ impl BinaryOp {
 impl UnaryOp {
     /// This op's value at one element, as every interpreter computes it.
     #[inline]
-    pub fn apply(self, x: f64) -> f64 {
+    pub(crate) fn apply(self, x: f64) -> f64 {
         with_unary_op!(self, f => f(x))
     }
 }
@@ -153,14 +153,18 @@ pub(crate) fn lerp(y0: f64, y1: f64, t: f64) -> f64 {
 /// Linear interpolation over knots (at least two) whose ordinates `ordinate` reads by knot,
 /// extending the boundary segment outside the domain (no flat clamp).
 #[inline(always)]
-pub fn interp_linear_1d_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64) -> f64 {
+pub(crate) fn interp_linear_1d_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64) -> f64 {
     let (lo, t) = locate_fraction(knots, x);
     lerp(ordinate(lo), ordinate(lo + 1), t)
 }
 
 /// Slope of [`interp_linear_1d_by`] at `x`, as [`InterpolantData`] pre-computes its slopes.
 #[inline(always)]
-pub fn interp_linear_1d_slope_by(knots: &[f64], x: f64, ordinate: impl Fn(usize) -> f64) -> f64 {
+pub(crate) fn interp_linear_1d_slope_by(
+    knots: &[f64],
+    x: f64,
+    ordinate: impl Fn(usize) -> f64,
+) -> f64 {
     let lo = locate_segment(knots, x);
     (ordinate(lo + 1) - ordinate(lo)) / (knots[lo + 1] - knots[lo])
 }
@@ -190,7 +194,7 @@ pub(crate) fn expr_interp_apply(
 
 /// Linear interpolation of a table's own ordinates; a single knot is a constant.
 #[inline(always)]
-pub fn interp_linear_1d(table: &InterpolantData, x: f64) -> f64 {
+pub(crate) fn interp_linear_1d(table: &InterpolantData, x: f64) -> f64 {
     let (x_data, y_data) = (&table.x_data, &table.y_data);
     if x_data.len() == 1 {
         return y_data[0];
@@ -200,7 +204,7 @@ pub fn interp_linear_1d(table: &InterpolantData, x: f64) -> f64 {
 
 /// Slope of the linear interpolant at `x`, from the table's pre-computed slopes.
 #[inline(always)]
-pub fn interp_linear_1d_deriv(table: &InterpolantData, x: f64) -> f64 {
+pub(crate) fn interp_linear_1d_deriv(table: &InterpolantData, x: f64) -> f64 {
     let (x_data, slopes) = (&table.x_data, &table.slopes);
     if slopes.is_empty() {
         return 0.0;

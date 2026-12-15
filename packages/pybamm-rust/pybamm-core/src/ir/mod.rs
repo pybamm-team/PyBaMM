@@ -6,7 +6,6 @@ pub mod ids;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena::{Arena, Dag, DagRef, NodeId, NodeMap};
-pub use crate::branch_regions::active_branch;
 use crate::branch_regions::{
     RegionGroup, privatise_conditionals, region_owners, schedule_regions,
     schedule_regions_partitioned,
@@ -408,8 +407,7 @@ impl ConstPool {
         idx
     }
 
-    /// Values read by a `LoadArray` instruction with this index and width.
-    pub fn get_array(&self, idx: ArrayIdx, len: Width) -> &[f64] {
+    pub(crate) fn get_array(&self, idx: ArrayIdx, len: Width) -> &[f64] {
         let start = self.array_offsets[idx.index()];
         &self.array_data[start..start + len.index()]
     }
@@ -555,7 +553,7 @@ impl TypedIr {
 
     /// Output slot of the root expression.
     #[inline]
-    pub const fn root_slot(&self) -> Slot {
+    pub(crate) const fn root_slot(&self) -> Slot {
         self.root_slot
     }
 

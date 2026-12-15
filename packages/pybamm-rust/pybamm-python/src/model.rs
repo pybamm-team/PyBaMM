@@ -323,7 +323,7 @@ impl CompiledModel {
         upsampling_expr = None,
     ))]
     #[allow(clippy::too_many_arguments)] // PyO3 keyword args, all distinct concerns
-    fn from_expr(
+    pub(crate) fn from_expr(
         py: Python<'_>,
         graph: Py<ExprGraph>,
         expr: &Expr,

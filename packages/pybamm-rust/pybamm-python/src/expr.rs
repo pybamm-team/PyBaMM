@@ -359,6 +359,10 @@ pub fn check_lengths<'a>(
 
 #[pymethods]
 impl ExprGraph {
+    /// Bump on incompatible changes to graph construction or model lowering.
+    #[classattr]
+    const LOWERING_API_VERSION: u32 = 1;
+
     #[new]
     fn new() -> Self {
         Self {
@@ -826,6 +830,44 @@ impl ExprGraph {
         let vp_len = graph.params.index_extent();
         drop(graph);
         Ok(DagView::new(staged, vp_len))
+    }
+
+    /// Compile a model using this graph's own native types.
+    #[pyo3(signature = (
+        expr, mass_data, mass_indptr, mass_indices,
+        sens_param_indices = IndexVector::default(), output_exprs = vec![],
+        algebraic_expr = None, algebraic_variable_indices = IndexVector::default(),
+        event_exprs = vec![], upsampling_expr = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn compile_model(
+        slf: Py<Self>,
+        py: Python<'_>,
+        expr: &Expr,
+        mass_data: RealVector<'_>,
+        mass_indptr: IndexVector,
+        mass_indices: IndexVector,
+        sens_param_indices: IndexVector,
+        output_exprs: Vec<Bound<'_, Expr>>,
+        algebraic_expr: Option<&Expr>,
+        algebraic_variable_indices: IndexVector,
+        event_exprs: Vec<Bound<'_, Expr>>,
+        upsampling_expr: Option<&Expr>,
+    ) -> BindingResult<crate::model::CompiledModel> {
+        crate::model::CompiledModel::from_expr(
+            py,
+            slf,
+            expr,
+            mass_data,
+            mass_indptr,
+            mass_indices,
+            sens_param_indices,
+            output_exprs,
+            algebraic_expr,
+            algebraic_variable_indices,
+            event_exprs,
+            upsampling_expr,
+        )
     }
 
     /// Compile an expression into an immutable, shareable `CompiledFunction`.
