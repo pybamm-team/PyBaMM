@@ -1,3 +1,5 @@
+import pickle
+
 import casadi
 import numpy as np
 import pytest
@@ -5,7 +7,6 @@ from scipy.interpolate import CubicHermiteSpline
 
 import pybamm
 import tests
-from pybamm.solvers.processed_variable import ProcessedVariable0D
 
 _hermite_args = [True, False]
 
@@ -136,11 +137,123 @@ class TestProcessedVariable:
 
         data_t1 = processed_var(sol.t)
 
-        assert processed_var.xr_array_raw_initialized
-
         data_t2 = processed_var(sol.t)
 
         np.testing.assert_array_equal(data_t1, data_t2)
+
+    @pytest.mark.parametrize("hermite_interp", _hermite_args)
+    def test_processed_variable_0D_at_solution_times(self, hermite_interp):
+        y = pybamm.StateVector(slice(0, 1))
+        var = pybamm.t * y
+        t_sol = np.linspace(0, 1, 7)
+        y_sol = np.array([np.linspace(0, 5, 7)])
+        yp_sol = self._get_yps(y_sol, hermite_interp)
+        processed_var = pybamm.process_variable(
+            "test",
+            [var],
+            [to_casadi(var, y_sol)],
+            self._sol_default(t_sol, y_sol, yp_sol),
+        )
+
+        for t in [None, t_sol, list(t_sol)]:
+            data = processed_var(t)
+            np.testing.assert_array_equal(data, processed_var.entries)
+            assert data is not processed_var.entries
+
+        # A spatial coordinate is rejected for a 0D variable
+        with pytest.raises(ValueError, match=r"Cannot interpolate in \['x'\]"):
+            processed_var(t_sol, x=0.5)
+
+    def _build_0D_var(self, t_sol=None):
+        # No Hermite data, and entries are 5 * t, so linear interpolation is exact
+        if t_sol is None:
+            t_sol = np.linspace(0, 1)
+        y_sol = 5 * t_sol[np.newaxis, :]
+        var = pybamm.StateVector(slice(0, 1))
+        return pybamm.process_variable(
+            "test",
+            [var],
+            [to_casadi(var, y_sol)],
+            self._sol_default(t_sol, y_sol, model=pybamm.BaseModel()),
+        )
+
+    @pytest.mark.parametrize(
+        ("t_query", "shape"),
+        [
+            (0.5, ()),
+            (np.float64(0.5), ()),
+            (np.array(0.5), ()),
+            ([0.9, 0.3], (2,)),
+            (np.array([0.9, 0.3, 0.6]), (3,)),
+            (np.array([0.0, 0.5, 1.0, 2.0]), (4,)),
+            (np.array([0.5, -0.5, 2.0]), (3,)),
+        ],
+    )
+    def test_0D_call_interpolates_in_time(self, t_query, shape):
+        processed_var = self._build_0D_var()
+        values = processed_var(t_query)
+
+        assert isinstance(values, np.ndarray)
+        assert values.shape == shape
+        t_array = np.asarray(t_query)
+        in_range = (t_array >= 0) & (t_array <= 1)
+        np.testing.assert_allclose(values[in_range], 5 * t_array[in_range])
+        np.testing.assert_array_equal(
+            values,
+            np.interp(
+                t_query,
+                processed_var.t_pts,
+                processed_var.entries,
+                left=np.nan,
+                right=np.nan,
+            ),
+        )
+        # out-of-range queries take the fill value
+        assert np.isnan(values[~in_range]).all()
+
+    def test_0D_call_checks_its_time_grid_once(self):
+        processed_var = self._build_0D_var()
+        processed_var(0.25)
+        grid = processed_var._grid_raw
+        checked = grid._increasing["t"]
+        processed_var([0.5, 0.75])
+        assert processed_var._grid_raw is grid
+        assert grid._increasing["t"] is checked
+
+    def test_pickling_leaves_out_the_grid(self):
+        processed_var = self._build_0D_var()
+        expected = processed_var([0.25, 0.5])
+        assert "_grid_raw" in vars(processed_var)
+        pickled = pickle.dumps(processed_var)
+        assert b"RectilinearGrid" not in pickled
+        restored = pickle.loads(pickled)
+        assert "_grid_raw" not in vars(restored)
+        np.testing.assert_array_equal(restored([0.25, 0.5]), expected)
+
+    def test_0D_call_fill_value(self):
+        processed_var = self._build_0D_var()
+        t_query = np.array([0.5, 2.0])
+
+        np.testing.assert_array_equal(
+            processed_var(t_query, fill_value=-1.0), [2.5, -1.0]
+        )
+        np.testing.assert_allclose(
+            processed_var(t_query, fill_value="extrapolate"), [2.5, 10.0]
+        )
+
+    def test_0D_call_errors(self):
+        processed_var = self._build_0D_var()
+        with pytest.raises(ValueError, match=r"must be a scalar or 1D, not 2D"):
+            processed_var(np.array([[0.1], [0.2]]))
+
+        # a repeated solution time has no single value to interpolate from
+        processed_var = self._build_0D_var(np.array([0.0, 0.5, 0.5, 1.0]))
+        with pytest.raises(ValueError, match=r"repeats a point"):
+            processed_var(0.25)
+        # but reading at the stored times needs no interpolation
+        np.testing.assert_array_equal(
+            processed_var(processed_var.t_pts), processed_var.entries
+        )
 
     @pytest.mark.parametrize("hermite_interp", _hermite_args)
     def test_processed_variable_0D_discrete_data(self, hermite_interp):
@@ -242,6 +355,26 @@ class TestProcessedVariable:
         # test no sensitivity raises error
         with pytest.raises(ValueError, match=r"Cannot compute sensitivities"):
             print(processed_var.sensitivities)
+
+    def test_0D_call_at_repeated_solution_times(self):
+        # A repeated time, e.g. at a step boundary, keeps both stored values
+        t_sol = np.array([0.0, 0.5, 0.5, 1.0])
+        y_sol = np.array([[0.0, 1.0, 2.0, 3.0]])
+        var = pybamm.StateVector(slice(0, 1))
+        processed_var = pybamm.process_variable(
+            "test",
+            [var],
+            [to_casadi(var, y_sol)],
+            self._sol_default(t_sol, y_sol, model=pybamm.BaseModel()),
+        )
+        for t in [None, t_sol, list(t_sol)]:
+            np.testing.assert_array_equal(processed_var(t), y_sol[0])
+
+    def test_0D_call_fill_value_below_the_first_time(self):
+        # Only the first queried time must not be before the solution starts
+        processed_var = self._build_0D_var()
+        values = processed_var(np.array([0.5, -0.5, 2.0]), fill_value=-1.0)
+        np.testing.assert_array_equal(values, [2.5, -1.0, -1.0])
 
     @pytest.mark.parametrize("hermite_interp", _hermite_args)
     def test_processed_variable_1D(self, hermite_interp):
@@ -2180,36 +2313,14 @@ class TestProcessedVariable:
         solution = pybamm.Solution(t_sol, y_sol, pybamm.BaseModel(), {})
         return var, to_casadi(var, y_sol), solution
 
-    @pytest.mark.parametrize(
-        "constructor",
-        [pybamm.ProcessedVariable, ProcessedVariable0D, pybamm.process_variable],
-    )
-    def test_base_variables_casadi_keyword_is_deprecated(self, constructor):
+    def test_base_variables_casadi_is_removed(self):
         var, var_casadi, solution = self._scalar_variable()
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            processed_var = constructor(
+        with pytest.raises(TypeError, match=r"base_variables_casadi"):
+            pybamm.ProcessedVariable(
                 "test", [var], base_variables_casadi=[var_casadi], solution=solution
             )
-        assert processed_var._observer.leaves == [var_casadi]
-
-    def test_base_variables_casadi_keyword_cannot_repeat_the_observer(self):
-        var, var_casadi, solution = self._scalar_variable()
-        with pytest.raises(TypeError, match=r"once"):
-            pybamm.ProcessedVariable(
-                "test",
-                [var],
-                [var_casadi],
-                base_variables_casadi=[var_casadi],
-                solution=solution,
-            )
-
-    def test_base_variables_casadi_attribute_is_deprecated(self):
-        var, var_casadi, solution = self._scalar_variable()
         processed_var = pybamm.process_variable("test", [var], [var_casadi], solution)
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            assert processed_var.base_variables_casadi == [var_casadi]
-        with pytest.raises(AttributeError):
-            processed_var.base_variables_casadi = [var_casadi]
+        assert not hasattr(processed_var, "base_variables_casadi")
 
 
 class TestProcessedVariableUnstructuredFVM:
@@ -2473,9 +2584,10 @@ class TestProcessedVariableUnstructuredFVM:
         outside = pv(0.5, x=np.array([-1.0]), y=np.array([0.5]), z=np.array([0.5]))
         assert np.isnan(outside).all()
 
-    def test_vector_field_via_solution_2d(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_via_solution_2d(self, convert_to_format):
         """Requesting a VectorField variable from a Solution goes through the
-        per-component casadi wiring and the unstructured vector-field PV."""
+        per-component wiring and the unstructured vector-field PV."""
         geometry, submesh, disc, var, _ = self._make_setup(dim=2, n=4)
         domain = "negative electrode"
 
@@ -2489,6 +2601,7 @@ class TestProcessedVariableUnstructuredFVM:
         model.variables = {"u": var, "flux": flux}
         model_disc = disc.process_model(model, inplace=False)
         model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
 
         centroid_x = submesh.cell_centroids[:, 0]
         t_sol = np.array([0.0, 1.0])
@@ -2503,6 +2616,10 @@ class TestProcessedVariableUnstructuredFVM:
         assert flux_pv.is_vector_field
         assert flux_pv.n_components == 2
         assert flux_pv.dimensions == 2
+        # A rust model reads each component natively
+        observer = {"casadi": "CasadiObserver", "rust": "NativeObserver"}
+        for component in flux_pv._component_vars:
+            assert type(component._observer).__name__ == observer[convert_to_format]
 
         # entries returns one array per component
         entries = flux_pv.entries
@@ -2521,6 +2638,30 @@ class TestProcessedVariableUnstructuredFVM:
         quick_plot = pybamm.QuickPlot(solution, ["u"])
         assert list(quick_plot._unstructured_grids[("u",)]) == ["x", "z"]
         pybamm.close_plots()
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_with_time_integral_raises(self, convert_to_format):
+        geometry, _, disc, var, _ = self._make_setup(dim=2, n=4)
+        one = pybamm.PrimaryBroadcast(pybamm.Scalar(1), "negative electrode")
+        model = pybamm.BaseModel()
+        model.rhs = {var: pybamm.Scalar(0)}
+        model.initial_conditions = {var: pybamm.Scalar(0)}
+        model.variables = {
+            "u": var,
+            "flux": pybamm.VectorField(
+                2 * pybamm.ExplicitTimeIntegral(one, pybamm.Scalar(0)), one
+            ),
+        }
+        model_disc = disc.process_model(model, inplace=False)
+        model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
+        t_sol = np.array([0.0, 1.0])
+        solution = pybamm.Solution(
+            t_sol, np.zeros((model_disc.len_rhs_and_alg, 2)), model_disc, {}
+        )
+
+        with pytest.raises(NotImplementedError, match=r"'flux'.*time integral"):
+            solution["flux"]
 
     def test_vector_field_3d(self):
         geometry, submesh, disc, _, _ = self._make_setup(dim=3, n=3)
@@ -2598,3 +2739,16 @@ class TestProcessedVariableUnstructuredFVM:
         assert np.isnan(in_hole).all()
         in_domain = pv(0.5, x=np.array([1 / 6]), z=np.array([1 / 6]))
         np.testing.assert_allclose(in_domain, 3.0, rtol=1e-10)
+
+
+class TestProcessedVariableSecondaryUnstructuredFVM:
+    def test_call(self):
+        pv = tests.get_secondary_unstructured_solution_for_testing()["field"]
+        assert isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM)
+        n_cells = pv.mesh.npts
+        assert pv(t=0.5).shape == (2, n_cells)
+        assert pv(t=[0.0, 1.0]).shape == (2, n_cells, 2)
+        result = pv(t=0.5, x=[0.0, 0.25, 1.0], y=[1.0], z=[0.5])
+        assert result.shape == (3, 1, 1)
+        np.testing.assert_allclose(result, 1.0)
+        assert np.isnan(pv(t=0.5, x=[2.0], y=[1.0], z=[0.5])).all()

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 
 import numpy as np
@@ -47,7 +49,7 @@ class DiscreteTimeData(pybamm.Interpolant):
         )
 
     def create_copy(self, new_children=None, perform_simplifications=True):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return pybamm.DiscreteTimeData(self.x[0], self.y, self.name)
 
 
@@ -124,4 +126,9 @@ class DiscreteTimeSum(pybamm.UnaryOperator):
 
     def _unary_evaluate(self, child):
         # return result of evaluating the child, we'll only implement the sum once the model is solved (in pybamm.ProcessedVariable)
+        return child
+
+    def _rust_node(self, graph, child):
+        """See :meth:`pybamm.UnaryOperator._rust_node()`."""
+        # Pass-through: actual summation happens in ProcessedVariable
         return child

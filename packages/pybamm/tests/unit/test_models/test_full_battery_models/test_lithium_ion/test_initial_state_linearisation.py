@@ -31,7 +31,6 @@ def _hysteresis():
             "Negative electrode lithiation OCP [V]": lambda sto: ocp(sto) - 0.01,
             "Negative electrode delithiation OCP [V]": lambda sto: ocp(sto) + 0.01,
         },
-        check_already_exists=False,
     )
     return model, parameter_values
 
@@ -41,7 +40,6 @@ def _hysteresis_state():
     model, parameter_values = _hysteresis()
     parameter_values.update(
         {"Initial hysteresis state in negative electrode": 0.5},
-        check_already_exists=False,
     )
     return model, parameter_values
 
@@ -63,7 +61,6 @@ def _half_cell():
             ),
             OCP_SHIFT: 0.0,
         },
-        check_already_exists=False,
     )
     return model, parameter_values
 

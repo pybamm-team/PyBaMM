@@ -2,7 +2,6 @@ import warnings
 
 import casadi
 import numpy as np
-from scipy.interpolate import interp1d
 
 import pybamm
 
@@ -52,7 +51,11 @@ class CasadiSolver(pybamm.BaseSolver):
         The maximum global step size (in seconds) used in "safe" mode. If None
         the default value is 600 seconds.
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not. Default is 0.
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "error".
@@ -105,7 +108,7 @@ class CasadiSolver(pybamm.BaseSolver):
             "pybamm.CasadiSolver is deprecated and will be removed in a future "
             "release. Use pybamm.IDAKLUSolver instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         on_extrapolation = on_extrapolation or "error"
         super().__init__(
@@ -348,6 +351,8 @@ class CasadiSolver(pybamm.BaseSolver):
         event state using interpolation. The solution is then truncated
         so that only the times up to the event are returned
         """
+        from scipy.interpolate import interp1d
+
         pybamm.logger.debug("Solving for events")
 
         model = coarse_solution.all_models[-1]

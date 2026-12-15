@@ -51,7 +51,14 @@ meshes = [
 ]
 
 # discretise model
-disc_fv = pybamm.Discretisation(meshes[0], models[0].default_spatial_methods)
+disc_fv = pybamm.Discretisation(
+    meshes[0],
+    {
+        **models[0].default_spatial_methods,
+        "negative particle": pybamm.FiniteVolume(),
+        "positive particle": pybamm.FiniteVolume(),
+    },
+)
 disc_sv = pybamm.Discretisation(
     meshes[1],
     {

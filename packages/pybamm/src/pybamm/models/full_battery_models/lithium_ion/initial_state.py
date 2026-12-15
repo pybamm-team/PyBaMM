@@ -220,7 +220,6 @@ def _solve_initial_state(
     if esoh_solver is None:
         esoh_solver = ElectrodeSOHSolver(
             parameter_values,
-            direction=direction,
             param=param,
             known_value=known_value,
             options=options,

@@ -16,6 +16,8 @@ from numpy import testing
 
 import pybamm
 
+pytest_plugins = ["tests.conftest_rust"]
+
 
 class TestBaseModel:
     def test_rhs_set_get(self):
@@ -127,6 +129,15 @@ class TestBaseModel:
         assert variables == model.variables
         assert model.variable_names() == list(variables.keys())
 
+    def test_summary_variables_set_get(self):
+        model = pybamm.BaseModel()
+        assert model.summary_variables == []
+        model.variables = {"var": pybamm.Scalar(1)}
+        model.summary_variables = ["var"]
+        assert model.summary_variables == ["var"]
+        with pytest.raises(KeyError, match=r"No cycling variable defined"):
+            model.summary_variables = ["bad var"]
+
     def test_jac_set_get(self):
         model = pybamm.BaseModel()
         model.jacobian = "test"
@@ -226,6 +237,43 @@ class TestBaseModel:
         assert parameter_info["b"][1] == "InputParameter in ['test']"
         assert symbols in parameter_info
         assert parameter_info["g"][1] == "Parameter"
+
+    def test_get_parameter_info_geometry(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        a = pybamm.Parameter("a")
+        model.rhs = {u: -a * u}
+        model.initial_conditions = {u: 1}
+        x = pybamm.SpatialVariable("x", "domain")
+        model._default_geometry = pybamm.Geometry(
+            {
+                "domain": {
+                    x: {"min": a, "max": pybamm.Parameter("length")},
+                    "tabs": {"width": pybamm.InputParameter("width")},
+                }
+            }
+        )
+
+        parameter_info = model.get_parameter_info()
+        assert set(parameter_info) == {"a", "length", "width"}
+        assert parameter_info["length"][1] == "Parameter"
+        assert parameter_info["width"][1] == "InputParameter"
+        assert {p.name for p in model.parameters} == {"a"}
+
+    @pytest.mark.parametrize(
+        "particle_size, electrodes",
+        [
+            ("distribution", ["Negative", "Positive"]),
+            (("single", "distribution"), ["Positive"]),
+        ],
+    )
+    def test_get_parameter_info_size_distribution(self, particle_size, electrodes):
+        model = pybamm.lithium_ion.DFN({"particle size": particle_size})
+        parameter_info = model.get_parameter_info()
+        for electrode in electrodes:
+            for bound in ["minimum", "maximum"]:
+                name = f"{electrode} {bound} particle radius [m]"
+                assert parameter_info[name][1] == "Parameter"
 
     @pytest.mark.parametrize(
         "sub, key, parameter_value",
@@ -659,6 +707,19 @@ class TestBaseModel:
             pybamm.ModelError, match=r"time derivative of state vector found"
         ):
             model.check_well_posedness(post_discretisation=True)
+
+    def test_check_well_posedness_finds_a_shared_time_derivative(self):
+        # Each node is checked once, however many terms share it
+        c = pybamm.Variable("c")
+        d = pybamm.Variable("d")
+        rate = d.diff(pybamm.t)
+        model = pybamm.BaseModel()
+        model.rhs = {c: rate * c + rate, d: -1}
+        model.initial_conditions = {c: 1, d: 1}
+        with pytest.raises(
+            pybamm.ModelError, match=r"time derivative of variable found \(d'\)"
+        ):
+            model.check_well_posedness()
 
     def test_check_well_posedness_initial_boundary_conditions(self):
         # Well-posed model - Dirichlet
@@ -1224,6 +1285,34 @@ class TestBaseModel:
         np.testing.assert_array_equal(
             model_disc.initial_conditions[disc_var].entries, 10
         )
+
+    def test_set_initial_conditions_from_y_slices_spatial_scale(self):
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x_n", domain="negative electrode")
+        var = pybamm.Variable(
+            "test_var", domain="negative electrode", scale=1 + x, reference=2 * x
+        )
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(
+            geometry, {"negative electrode": pybamm.Uniform1DSubMesh}, {"x_n": 5}
+        )
+        disc = pybamm.Discretisation(
+            mesh, {"negative electrode": pybamm.FiniteVolume()}
+        )
+        model_disc = disc.process_model(model, inplace=False)
+
+        y = np.zeros((model_disc.len_rhs_and_alg, 2))
+        y[model_disc.y_slices[var][0], -1] = 10
+        sol = pybamm.Solution(np.array([0, 1]), y, model_disc, {})
+        model_disc.set_initial_conditions_from(sol)
+
+        np.testing.assert_allclose(
+            model_disc.initial_conditions[var].evaluate().ravel(), 10
+        )
+        mapper = model_disc.build_initial_state_mapper(model_disc)
+        np.testing.assert_allclose(mapper.evaluate(t=0, y=y[:, -1:]).ravel(), 10)
 
     def test_set_initial_condition_errors(self):
         model = pybamm.BaseModel()
@@ -1792,7 +1881,7 @@ class TestBaseModel:
 
     def test_convert_to_format_validated(self):
         model = pybamm.BaseModel()
-        for valid in ("python", "casadi", "jax"):
+        for valid in ("python", "casadi", "jax", "rust"):
             model.convert_to_format = valid
             assert model.convert_to_format == valid
         with pytest.raises(
@@ -1800,19 +1889,25 @@ class TestBaseModel:
         ):
             model.convert_to_format = "fortran"
 
-    def test_convert_to_format_none_deprecated(self):
+    def test_convert_to_format_none_raises(self):
         model = pybamm.BaseModel()
-        with pytest.warns(
-            DeprecationWarning, match=r"convert_to_format=None is deprecated"
+        with pytest.raises(
+            pybamm.OptionError, match="convert_to_format must be one of"
         ):
             model.convert_to_format = None
-        assert model.convert_to_format is None
-        assert model.uses_stacked_inputs is False
+
+    def test_legacy_none_convert_to_format_loads_as_python(self):
+        state = pybamm.BaseModel().__getstate__()
+        state["_convert_to_format"] = None
+        restored = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        restored.__setstate__(state)
+        assert restored.convert_to_format == "python"
 
     def test_uses_stacked_inputs(self):
         model = pybamm.BaseModel()
         for convert_to_format, stacked in [
             ("casadi", True),
+            ("rust", True),
             ("python", False),
             ("jax", False),
         ]:
@@ -1845,6 +1940,9 @@ class TestBaseModel:
         assert "convert_to_format" not in vars(restored)
         solution = pybamm.IDAKLUSolver().solve(restored, [0, 1])
         np.testing.assert_allclose(solution["u"](1.0), np.exp(-1.0), rtol=1e-3)
+
+    def test_rust_backend_fixture_drives_default(self, rust_backend):
+        assert pybamm.BaseModel().convert_to_format == "rust"
 
 
 class TestModelSolutionObservability:

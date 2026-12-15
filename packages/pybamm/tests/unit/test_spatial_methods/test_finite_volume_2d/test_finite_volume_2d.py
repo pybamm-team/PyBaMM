@@ -7,10 +7,24 @@ from tests import get_mesh_for_testing
 import pybamm
 
 
+class _MarkedFiniteVolume2D(pybamm.FiniteVolume2D):
+    def __init__(self, options=None):
+        super().__init__(options)
+        self.marker = "set by constructor"
+
+
 class TestFiniteVolume2D:
     def test_deprecated(self):
         with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
             pybamm.FiniteVolume2D()
+
+    def test_subclass_loads_through_its_constructor(self):
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            config = _MarkedFiniteVolume2D().to_config()
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            loaded = pybamm.SpatialMethod.from_config(config)
+        assert isinstance(loaded, _MarkedFiniteVolume2D)
+        assert loaded.marker == "set by constructor"
 
     def test_node_to_edge_to_node(self, mesh_2d):
         # Create discretisation
@@ -648,6 +662,55 @@ class TestFiniteVolume2D:
         )
         # Verify it's a VectorField
         assert isinstance(result_both_ghost, pybamm.VectorField)
+
+    def test_upwind_downwind_2d_boundary_values(self, mesh_2d):
+        spatial_method = pybamm.FiniteVolume2D()
+        spatial_method.build(mesh_2d)
+        disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc.set_variable_slices([var])
+        var_disc = disc.process_symbol(var)
+
+        submesh = mesh_2d["negative electrode"]
+        n_lr, n_tb = submesh.npts_lr, submesh.npts_tb
+        y = np.arange(1, n_lr * n_tb + 1, dtype=float)
+        y_grid = y.reshape(n_tb, n_lr)
+
+        def dirichlet(value):
+            if np.ndim(value) == 0:
+                return (pybamm.Scalar(value), "Dirichlet")
+            return (pybamm.Vector(value), "Dirichlet")
+
+        # Constant boundary values, and values varying along each boundary
+        for lr_value, tb_value in [
+            (7.0, 9.0),
+            (-np.arange(1.0, n_tb + 1), -np.arange(1.0, n_lr + 1)),
+        ]:
+            lr_bc, tb_bc = dirichlet(lr_value), dirichlet(tb_value)
+            bcs = {var: {"left": lr_bc, "right": lr_bc, "bottom": tb_bc, "top": tb_bc}}
+
+            upwind = spatial_method.upwind_or_downwind(
+                var, var_disc, bcs, "upwind", "upwind"
+            )
+            downwind = spatial_method.upwind_or_downwind(
+                var, var_disc, bcs, "downwind", "downwind"
+            )
+
+            # lr faces, row by row: the inflow face is the boundary value itself
+            lr_faces = upwind.lr_field.evaluate(None, y).reshape(n_tb, n_lr + 1)
+            np.testing.assert_array_equal(lr_faces[:, 0], lr_value)
+            np.testing.assert_array_equal(lr_faces[:, 1:], y_grid)
+            lr_faces = downwind.lr_field.evaluate(None, y).reshape(n_tb, n_lr + 1)
+            np.testing.assert_array_equal(lr_faces[:, -1], lr_value)
+            np.testing.assert_array_equal(lr_faces[:, :-1], y_grid)
+
+            # tb faces: upwinding uses the bottom value, downwinding the top one
+            tb_faces = upwind.tb_field.evaluate(None, y).reshape(n_tb + 1, n_lr)
+            np.testing.assert_array_equal(tb_faces[0], tb_value)
+            np.testing.assert_array_equal(tb_faces[1:], y_grid)
+            tb_faces = downwind.tb_field.evaluate(None, y).reshape(n_tb + 1, n_lr)
+            np.testing.assert_array_equal(tb_faces[-1], tb_value)
+            np.testing.assert_array_equal(tb_faces[:-1], y_grid)
 
     def test_2d_concatenations(self, mesh_2d):
         # Create discretisation

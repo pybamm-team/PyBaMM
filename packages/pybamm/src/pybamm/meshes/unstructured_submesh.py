@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 from enum import StrEnum
 
 import numpy as np
@@ -15,6 +16,12 @@ _CONTAINS_POINTS_CHUNK_PAIRS = 200_000
 _CONTAINS_POINTS_INFLATION = 1e-9
 # containment masks remembered per mesh, keyed by the query-point array
 _CONTAINS_POINTS_CACHE_SIZE = 8
+# hex faces whose diagonals miss each other by more than this fraction of the
+# face size are warped; leaves headroom for round-off on micron-scale faces
+_HEX_FACE_PLANARITY_TOLERANCE = 1e-6
+# quad faces with |diag1 x diag2| below this fraction of the squared face size
+# have zero area (collapsed, e.g. repeated nodes)
+_HEX_FACE_DEGENERACY_TOLERANCE = 1e-12
 
 
 class ElementType(StrEnum):
@@ -67,9 +74,24 @@ class UnstructuredSubMesh(SubMesh):
         built-in generator tags its own box output, file generators use
         the mesh file's boundary names), or call
         :meth:`detect_box_boundaries` for a hand-built axis-aligned box.
+    axis_names : list of str or None, optional
+        Spatial-variable name of each coordinate column, e.g. ``["y", "z"]``.
+        Generators take the leading token of each spatial variable's name
+        (``x_n`` -> ``"x"``) and ignore its ``direction``. Names are compared
+        verbatim, so neighbouring meshes pair only if their names match.
+        ``None`` means the mesh's plane is unknown: it is then read as
+        ``x``/``z`` in 2D and ``x``/``y``/``z`` in 3D (see
+        :attr:`resolved_axis_names`), and may pair with a mesh in any plane.
     """
 
-    def __init__(self, vertices, elements, coord_sys="cartesian", boundary_faces=None):
+    def __init__(
+        self,
+        vertices,
+        elements,
+        coord_sys="cartesian",
+        boundary_faces=None,
+        axis_names=None,
+    ):
         super().__init__()
         self.vertices = np.asarray(vertices, dtype=float)
         self.elements = np.asarray(elements, dtype=int)
@@ -95,12 +117,99 @@ class UnstructuredSubMesh(SubMesh):
         self._compute_face_geometry()
 
         self.boundary_faces = boundary_faces if boundary_faces is not None else {}
+        if axis_names is not None:
+            if len(axis_names) != self.dimension:
+                raise pybamm.GeometryError(
+                    f"axis_names {axis_names} do not match the mesh dimension "
+                    f"{self.dimension}"
+                )
+            axis_names = list(axis_names)
+        self.axis_names = axis_names
 
         self.npts = len(self.elements)
         self.npts_lr = self.npts
         self.npts_tb = 1
         self.internal_boundaries = []
         self.interface_data = {}
+
+    @property
+    def resolved_axis_names(self):
+        """:attr:`axis_names`, or ``["x", "z"]`` (2D) / ``["x", "y", "z"]``
+        (3D) when they are unknown."""
+        if self.axis_names is not None:
+            return self.axis_names
+        return ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
+
+    def to_json(self):
+        """
+        Return a JSON-serialisable dict that reconstructs this submesh.
+
+        Boundary faces are stored as the vertex indices of each face rather
+        than as face indices, so they survive any change of face numbering.
+        Interface data is not stored: it couples two submeshes, and
+        :class:`pybamm.Mesh` recomputes it from the boundary faces.
+
+        Returns
+        -------
+        dict
+            The vertices, elements, coordinate system, axis names and boundary
+            faces.
+        """
+        return {
+            "vertices": self.vertices.tolist(),
+            "elements": self.elements.tolist(),
+            "coord_sys": self.coord_sys,
+            "axis_names": self.axis_names,
+            "boundary_faces": {
+                name: self.faces[np.asarray(face_indices, dtype=int)].tolist()
+                for name, face_indices in self.boundary_faces.items()
+            },
+        }
+
+    @classmethod
+    def _from_json(cls, snippet: dict):
+        """
+        Reconstruct a submesh from the dict returned by :meth:`to_json`.
+
+        Parameters
+        ----------
+        snippet : dict
+            The serialised submesh.
+
+        Returns
+        -------
+        UnstructuredSubMesh
+            The reconstructed submesh.
+
+        Raises
+        ------
+        pybamm.GeometryError
+            If a stored boundary face is not a face of the reconstructed mesh.
+        """
+        submesh = cls(
+            np.array(snippet["vertices"], dtype=float),
+            np.array(snippet["elements"], dtype=int),
+            coord_sys=snippet["coord_sys"],
+            axis_names=snippet.get("axis_names"),
+        )
+        face_index = {
+            tuple(face): index
+            for index, face in enumerate(np.sort(submesh.faces, axis=1).tolist())
+        }
+        boundary_faces = {}
+        for name, faces in snippet["boundary_faces"].items():
+            keys = [tuple(sorted(face)) for face in faces]
+            missing = [key for key in keys if key not in face_index]
+            if missing:
+                raise pybamm.GeometryError(
+                    f"Boundary '{name}' has {len(missing)} face(s) that are not "
+                    f"faces of the mesh, e.g. vertices {list(missing[0])}."
+                )
+            boundary_faces[name] = np.array(
+                [face_index[key] for key in keys], dtype=int
+            )
+        submesh.boundary_faces = boundary_faces
+        return submesh
 
     # ------------------------------------------------------------------
     # Cell geometry
@@ -272,19 +381,21 @@ class UnstructuredSubMesh(SubMesh):
             # Quad areas, normals, and the 5-tet cell volumes are only
             # well-defined when all four vertices of a face are coplanar,
             # so warped (non-planar) faces are rejected outright.
-            plane_normal = _cross(v1 - v0, v2 - v0)
-            plane_norm = np.sqrt(_dot(plane_normal, plane_normal))
-            safe_norm = np.where(plane_norm < 1e-30, 1.0, plane_norm)
-            n_hat = plane_normal / safe_norm[:, None]
-            offset = np.abs(_dot(v3 - v0, n_hat))
-            diag_len = np.sqrt(_dot(v2 - v0, v2 - v0))
-            warped = offset > 1e-8 * np.maximum(diag_len, 1e-30)
+            warp, degenerate = _quad_face_warp(v0, v1, v2, v3)
+            if degenerate.any():
+                raise pybamm.GeometryError(
+                    f"{int(degenerate.sum())} hexahedral face(s) are "
+                    "degenerate (zero area), e.g. from repeated hexahedron "
+                    "nodes. Fix the mesh, or use tetrahedra."
+                )
+            warped = warp > _HEX_FACE_PLANARITY_TOLERANCE
             if warped.any():
                 raise pybamm.GeometryError(
                     f"{int(warped.sum())} hexahedral face(s) are non-planar "
-                    "(warped): the fourth vertex does not lie in the plane of "
-                    "the other three. Volumes and face fluxes are ill-defined "
-                    "on warped hexahedra. Fix the mesh, or use tetrahedra."
+                    f"(warped; worst relative deviation {warp.max():.3g}, "
+                    f"tolerance {_HEX_FACE_PLANARITY_TOLERANCE:.0e}). Volumes "
+                    "and face fluxes are ill-defined on warped hexahedra. Fix "
+                    "the mesh, or use tetrahedra."
                 )
 
             diag1 = v2 - v0
@@ -297,6 +408,10 @@ class UnstructuredSubMesh(SubMesh):
             # exact for planar non-parallelogram quads (e.g. trapezoids),
             # where the vertex mean is not. Signed areas taken along the face
             # normal keep non-convex planar quads exact too.
+            plane_normal = _cross(v1 - v0, v2 - v0)
+            plane_norm = np.sqrt(_dot(plane_normal, plane_normal))
+            safe_norm = np.where(plane_norm < 1e-30, 1.0, plane_norm)
+            n_hat = plane_normal / safe_norm[:, None]
             area1 = 0.5 * _dot(plane_normal, n_hat)
             area2 = 0.5 * _dot(_cross(v2 - v0, v3 - v0), n_hat)
             total = area1 + area2
@@ -409,6 +524,15 @@ class UnstructuredSubMesh(SubMesh):
                 f"types: {sorted(t.value for t in element_types)}. All domains "
                 f"must use the same element type."
             )
+        axis_names = {
+            tuple(sm.axis_names) for sm in submeshes if sm.axis_names is not None
+        }
+        # welding by coincident coordinates would join different places
+        if len(axis_names) > 1:
+            raise pybamm.GeometryError(
+                "Cannot combine unstructured submeshes with different axis "
+                f"names: {sorted(axis_names)}."
+            )
 
         # Weld coincident nodes across submeshes regardless of which face tag
         # they belong to, so that interfaces of arbitrary topology (star, tree,
@@ -434,6 +558,7 @@ class UnstructuredSubMesh(SubMesh):
             combined_nodes,
             combined_elements,
             coord_sys=submeshes[0].coord_sys,
+            axis_names=list(axis_names.pop()) if axis_names else None,
         )
 
         # The combined mesh starts with no tags: every tag is propagated from
@@ -768,9 +893,17 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     def __call__(self, lims, npts):
         spatial_vars, spatial_lims = self._parse_lims(lims)
+        for var in spatial_vars:
+            if npts.get(var.name) is None:
+                raise pybamm.GeometryError(
+                    f"UnstructuredMeshGenerator needs a number of cells for "
+                    f"'{var.name}', got None. 3D pouch models now default to "
+                    "finite volumes; to use scikit-fem instead, set "
+                    "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
+                )
         dim = len(spatial_vars)
         if dim == 2:
-            return self._generate_2d(spatial_vars, spatial_lims, npts)
+            return self._generate_2d(spatial_vars, spatial_lims, npts, lims.get("tabs"))
         elif dim == 3:
             return self._generate_3d(spatial_vars, spatial_lims, npts)
         else:
@@ -780,6 +913,17 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
     def __repr__(self):
         return "Generator for UnstructuredSubMesh"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        Returns
+        -------
+        dict
+            The coordinate system and element type.
+        """
+        return {"coord_sys": self.coord_sys, "element_type": self._element_type}
 
     # ------------------------------------------------------------------
 
@@ -800,7 +944,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
     # 2D
     # ------------------------------------------------------------------
 
-    def _generate_2d(self, spatial_vars, spatial_lims, npts):
+    def _generate_2d(self, spatial_vars, spatial_lims, npts, tabs=None):
         var_x, var_z = spatial_vars
         lim_x, lim_z = spatial_lims
         nx = npts[var_x.name]
@@ -808,6 +952,11 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
         x_edges = np.linspace(lim_x["min"], lim_x["max"], nx + 1)
         z_edges = np.linspace(lim_z["min"], lim_z["max"], nz + 1)
+        if tabs:
+            # tab ends become cell edges, so the mesh can have more cells than npts
+            tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
+            x_edges = _snap_edges(x_edges, [t["ends"] for t in tabs if t["along"] == 0])
+            z_edges = _snap_edges(z_edges, [t["ends"] for t in tabs if t["along"] == 1])
 
         etype = self._element_type or ElementType.TRIANGLE
         if etype == ElementType.QUAD:
@@ -816,9 +965,16 @@ class UnstructuredMeshGenerator(MeshGenerator):
             nodes, elements = _quad_to_tri(x_edges, z_edges)
         else:
             raise pybamm.GeometryError(f"Unsupported 2D element_type: {etype!r}")
-        submesh = UnstructuredSubMesh(nodes, elements, coord_sys=self.coord_sys)
+        submesh = UnstructuredSubMesh(
+            nodes,
+            elements,
+            coord_sys=self.coord_sys,
+            axis_names=_axis_names(spatial_vars),
+        )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
+        if tabs:
+            _tag_tabs(submesh, tabs)
         return submesh
 
     # ------------------------------------------------------------------
@@ -843,7 +999,12 @@ class UnstructuredMeshGenerator(MeshGenerator):
             nodes, elements = _hex_to_tet(x_edges, y_edges, z_edges)
         else:
             raise pybamm.GeometryError(f"Unsupported 3D element_type: {etype!r}")
-        submesh = UnstructuredSubMesh(nodes, elements, coord_sys=self.coord_sys)
+        submesh = UnstructuredSubMesh(
+            nodes,
+            elements,
+            coord_sys=self.coord_sys,
+            axis_names=_axis_names(spatial_vars),
+        )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
         return submesh
@@ -853,18 +1014,11 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
     """
     Load an unstructured mesh from an external file via *meshio*.
 
-    Supported cell types are tetrahedra (3D) and triangles or quadrilaterals
-    (2D). Hexahedral file meshes are rejected: file meshes commonly contain
-    warped (non-planar-faced) hexes, whose volumes and face fluxes are
-    ill-defined. Convert such meshes to tetrahedra before loading.
-
-    The interface between adjacent domains must be **conforming**: the two
-    sides must share the same interface nodes, so that welding in
-    :meth:`UnstructuredSubMesh.combine` turns the interface into internal
-    faces. In gmsh, build the regions from one geometry or fragment the parts
-    (``BooleanFragments`` / ``Coherence``) so the shared surface is meshed
-    once. A non-conforming interface raises a :class:`pybamm.GeometryError`
-    when the domains are combined.
+    Supported cells are tetrahedra or hexahedra (3D, not mixed) and
+    triangles or quadrilaterals (2D); hexahedra must have planar faces.
+    Adjacent domains must share their interface nodes (in gmsh, fragment the
+    parts with ``BooleanFragments``), or combining them raises a
+    :class:`pybamm.GeometryError`; warped hexahedra raise it on loading.
 
     Parameters
     ----------
@@ -873,7 +1027,9 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
     subdomain_mapping : dict[str, int] or None
         Maps PyBaMM domain name to physical group / cell-data tag.
     boundary_mapping : dict[str, int] or None
-        Maps boundary name to physical group / facet tag.
+        Maps boundary name to physical group / facet tag. Facets are triangles
+        for tetrahedral meshes, quadrilaterals for hexahedral meshes and lines
+        in 2D.
     coord_sys : str, optional
         Coordinate system, default ``"cartesian"``.
     merge_tolerance : float or None, optional
@@ -899,6 +1055,23 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         self.coord_sys = coord_sys
         self.merge_tolerance = merge_tolerance
         self._cached_mesh = None
+        self._cached_cells = None
+        self._cached_cells_source = None
+
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self.filepath}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
 
     def __call__(self, lims, npts):
         meshio = pybamm.import_optional_dependency("meshio")
@@ -912,8 +1085,11 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         # Determine which domain is being requested from the lims keys
         domain_name = self._domain_name_from_lims(lims)
 
-        # Extract supported cells (triangles/quads or tets/hexes)
-        cells, cell_type = self._extract_supported_cells(mesh)
+        # Extract (and validate) supported cells once per loaded mesh
+        if self._cached_cells_source is not mesh:
+            self._cached_cells = self._extract_supported_cells(mesh)
+            self._cached_cells_source = mesh
+        cells, cell_type = self._cached_cells
 
         if domain_name and domain_name in self.subdomain_mapping:
             tag_value = self.subdomain_mapping[domain_name]
@@ -946,12 +1122,22 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         if compact_nodes.shape[1] == 3 and np.allclose(compact_nodes[:, 2], 0):
             compact_nodes = compact_nodes[:, :2]
 
+        spatial_vars, _ = UnstructuredMeshGenerator._parse_lims(lims)
         submesh = UnstructuredSubMesh(
-            compact_nodes, compact_elements, coord_sys=self.coord_sys
+            compact_nodes,
+            compact_elements,
+            coord_sys=self.coord_sys,
+            # lims that don't name every column leave the plane unknown
+            axis_names=_axis_names(spatial_vars)
+            if len(spatial_vars) == compact_nodes.shape[1]
+            else None,
         )
 
         if self.boundary_mapping:
-            facet_type = "triangle" if cell_type == ElementType.TETRAHEDRON else "line"
+            facet_type = {
+                ElementType.TETRAHEDRON: "triangle",
+                ElementType.HEXAHEDRON: "quad",
+            }.get(cell_type, "line")
             facets, facet_tags = _extract_tagged_facets(mesh, facet_type)
             if facets is None:
                 pybamm.logger.warning(
@@ -1003,23 +1189,31 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
     @staticmethod
     def _extract_supported_cells(mesh):
-        # Hexahedra from files are rejected outright rather than silently
-        # dropped: file meshes commonly contain warped (non-planar-faced)
-        # hexes, for which cell volumes and face fluxes are ill-defined.
-        if any(
-            block.type == ElementType.HEXAHEDRON.meshio_name for block in mesh.cells
+        # Any other volume cell (wedge, pyramid, polyhedron, higher-order)
+        # would otherwise be dropped silently, leaving holes in the mesh
+        volume_types = sorted(
+            {block.type for block in mesh.cells if _is_volume_cell_type(block.type)}
+        )
+        if len(volume_types) > 1:
+            raise pybamm.GeometryError(
+                f"Mesh file mixes volume cell types {volume_types}; "
+                "mixed-element meshes are not supported. Mesh every region "
+                "with one element type (first-order tetra or hexahedron)."
+            )
+        if volume_types and volume_types[0] not in (
+            ElementType.TETRAHEDRON.meshio_name,
+            ElementType.HEXAHEDRON.meshio_name,
         ):
             raise pybamm.GeometryError(
-                "Hexahedral cells in mesh files are not supported: warped "
-                "(non-planar-faced) hexahedra have ill-defined volumes and "
-                "face fluxes. Convert the mesh to tetrahedra (e.g. with "
-                "gmsh or meshio) and reload. Hexahedral meshes are still "
-                "available through pybamm.UnstructuredMeshGenerator, whose "
-                "axis-aligned cells are always well-defined."
+                f"Unsupported volume cell type {volume_types[0]!r} in mesh "
+                "file; only first-order tetra and hexahedron cells are "
+                "supported in 3D."
             )
-        # Prefer 3D cells when present, otherwise fall back to 2D.
+        # Prefer 3D cells when present, otherwise fall back to 2D (in a 3D
+        # file, triangles and quads are boundary facets).
         for cell_type in (
             ElementType.TETRAHEDRON,
+            ElementType.HEXAHEDRON,
             ElementType.TRIANGLE,
             ElementType.QUAD,
         ):
@@ -1029,11 +1223,13 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
                 if block.type == cell_type.meshio_name
             ]
             if blocks:
-                if len(blocks) == 1:
-                    return blocks[0], cell_type
-                return np.concatenate(blocks, axis=0), cell_type
+                cells = np.concatenate(blocks, axis=0)
+                if cell_type == ElementType.HEXAHEDRON:
+                    _check_hexahedra_planar(mesh.points, cells)
+                return cells, cell_type
         raise pybamm.GeometryError(
-            "No supported cells found in mesh file (expected tetra/triangle/quad)"
+            "No supported cells found in mesh file (expected "
+            "tetra/hexahedron/triangle/quad)"
         )
 
     @staticmethod
@@ -1107,6 +1303,21 @@ class TaggedSubMeshGenerator(MeshGenerator):
         self.coord_sys = coord_sys
         self.boundary_mapping = boundary_mapping or {}
 
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"{type(self).__name__} reads its mesh from '{self._mesh_path}', which is not "
+            "stored with the serialised model, so it cannot be serialised. Build "
+            "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
+        )
+
     @classmethod
     def _read(cls, path):
         if path not in cls._mesh_cache:
@@ -1179,6 +1390,45 @@ class TaggedSubMeshGenerator(MeshGenerator):
 # ======================================================================
 # Interface data
 # ======================================================================
+
+
+def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
+    """
+    Store the interface data for two submeshes from their matched faces.
+
+    Used by graph auto-pairing (``FiniteVolumeUnstructured``) and when a saved
+    :class:`pybamm.Mesh` is loaded, which rebuilds the data from the
+    ``iface_<other>`` boundary tags that pairing left behind.
+
+    Parameters
+    ----------
+    a_mesh, b_mesh : :class:`UnstructuredSubMesh`
+        The two submeshes.
+    a_faces, b_faces : numpy.ndarray
+        Matched boundary-face indices, element-wise: ``a_faces[i]`` meets
+        ``b_faces[i]``.
+    a_name, b_name : str
+        The submeshes' domain names.
+    """
+    a_cells = a_mesh.face_owner[a_faces]
+    b_cells = b_mesh.face_owner[b_faces]
+    face_areas = a_mesh.face_areas[a_faces]
+    cell_distances = np.linalg.norm(
+        b_mesh.cell_centroids[b_cells] - a_mesh.cell_centroids[a_cells], axis=1
+    )
+    for mesh, other, name, own, theirs, own_cells, their_cells in (
+        (a_mesh, b_mesh, b_name, a_faces, b_faces, a_cells, b_cells),
+        (b_mesh, a_mesh, a_name, b_faces, a_faces, b_cells, a_cells),
+    ):
+        mesh.interface_data[name] = {
+            "left_cells": own_cells,
+            "right_cells": their_cells,
+            "left_faces": own,
+            "right_faces": theirs,
+            "face_areas": face_areas,
+            "cell_distances": cell_distances,
+            "other_mesh": other,
+        }
 
 
 def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=None):
@@ -1284,28 +1534,144 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
     return result
 
 
+def _axis_names(spatial_vars):
+    """Axis name of each spatial variable: its leading name token (e.g.
+    ``x_n`` -> ``"x"``)."""
+    return [var.name.split("_")[0] for var in spatial_vars]
+
+
+def _share_coordinate_frame(a_mesh, b_mesh):
+    """Whether two submeshes' vertex columns can describe the same space.
+
+    Meshes of different dimension never can; meshes whose known axis names
+    differ (e.g. an x-z and a y-z plane) cannot either.
+    """
+    if a_mesh.dimension != b_mesh.dimension:
+        return False
+    a_axes = a_mesh.axis_names
+    b_axes = b_mesh.axis_names
+    return a_axes is None or b_axes is None or a_axes == b_axes
+
+
 # ======================================================================
 # Geometric tolerance
 # ======================================================================
 
 
+def _is_volume_cell_type(meshio_type):
+    """Whether a meshio cell-type name denotes a 3D (volume) cell.
+
+    Parameters
+    ----------
+    meshio_type : str
+        Cell-type name, e.g. ``"tetra"``, ``"wedge15"`` or
+        ``"VTK_LAGRANGE_HEXAHEDRON"``.
+
+    Returns
+    -------
+    bool
+        True for tetrahedra, hexahedra, wedges and pyramids of any order,
+        and for VTU polyhedra (``"polyhedron8"`` etc.).
+    """
+    name = meshio_type.lower().removeprefix("vtk_lagrange_")
+    return name.startswith(("tetra", "hexahedron", "wedge", "pyramid", "polyhedron"))
+
+
+def _quad_face_warp(v0, v1, v2, v3):
+    """Relative non-planarity of quadrilateral faces.
+
+    The deviation is measured relative to the longer diagonal, so on a long,
+    thin face it bounds the out-of-plane offset by a fraction of the long
+    side, not the short one.
+
+    Parameters
+    ----------
+    v0, v1, v2, v3 : numpy.ndarray
+        Face vertex coordinates in order around each face, each of shape
+        ``(n_faces, 3)``.
+
+    Returns
+    -------
+    warp : numpy.ndarray
+        Distance between the lines through the two face diagonals, divided
+        by the longer diagonal: zero for a planar face.
+    degenerate : numpy.ndarray
+        True where the face has (numerically) zero area, so it has no
+        plane; its ``warp`` is reported as zero.
+    """
+    diag1 = v2 - v0
+    diag2 = v3 - v1
+    normal = _cross(diag1, diag2)
+    normal_norm = np.sqrt(_dot(normal, normal))
+    size = np.sqrt(np.maximum(_dot(diag1, diag1), _dot(diag2, diag2)))
+    degenerate = normal_norm <= _HEX_FACE_DEGENERACY_TOLERANCE * size**2
+    safe_norm = np.where(degenerate, 1.0, normal_norm)
+    offset = np.abs(_dot(v1 - v0, normal)) / safe_norm
+    warp = np.where(degenerate, 0.0, offset / np.where(degenerate, 1.0, size))
+    return warp, degenerate
+
+
+def _check_hexahedra_planar(points, hexahedra):
+    """Raise if any hexahedron has a degenerate or warped face.
+
+    Parameters
+    ----------
+    points : numpy.ndarray
+        Mesh node coordinates, shape ``(n_nodes, 3)``.
+    hexahedra : numpy.ndarray
+        Hexahedron node indices in VTK/gmsh ordering, shape ``(n_cells, 8)``.
+
+    Raises
+    ------
+    pybamm.GeometryError
+        If any face of any hexahedron has zero area or is non-planar.
+    """
+    faces = hexahedra[:, UnstructuredSubMesh._HEX_FACES].reshape(-1, 4)
+    warp, degenerate = _quad_face_warp(*(points[faces[:, i]] for i in range(4)))
+    degenerate = degenerate.reshape(-1, 6).any(axis=1)
+    if degenerate.any():
+        raise pybamm.GeometryError(
+            f"{int(degenerate.sum())} of {len(hexahedra)} hexahedral cells in "
+            "the mesh file have degenerate (zero-area) faces, e.g. from "
+            "repeated nodes. Collapsed hexahedra are not supported: mesh "
+            "without them or convert to tetrahedra."
+        )
+    warp = warp.reshape(-1, 6).max(axis=1)
+    warped = warp > _HEX_FACE_PLANARITY_TOLERANCE
+    if warped.any():
+        raise pybamm.GeometryError(
+            f"{int(warped.sum())} of {len(hexahedra)} hexahedral cells in the "
+            f"mesh file have non-planar (warped) faces; worst relative "
+            f"deviation {warp.max():.3g} (tolerance "
+            f"{_HEX_FACE_PLANARITY_TOLERANCE:.0e}, the distance between face "
+            "diagonals over the face size). Volumes and face fluxes are "
+            "ill-defined on warped hexahedra: mesh with planar faces (e.g. "
+            "gmsh transfinite + recombine on flat-sided volumes) or convert "
+            "to tetrahedra."
+        )
+
+
 def _geometric_tolerance(submeshes, rel=1e-3):
     """Distance below which two points of these meshes are the same point.
 
-    Scaled to the smallest sampled element edge: distinct nodes (and face
+    Scaled to the shortest element edge: distinct nodes (and face
     centroids) are at least one edge length apart, so a small fraction of
     it can never merge genuinely distinct entities, while absorbing the
     interface jitter that reduced-precision mesh files and unit
     conversions produce. An absolute tolerance cannot do both across mesh
     scales — battery meshes in SI units are ~1e-4 m across.
     """
+    # Every vertex pair, not one sampled edge: on thin hexahedra one edge can
+    # be orders of magnitude longer than the shortest
     min_edge = min(
         float(
             np.linalg.norm(
-                sm.vertices[sm.elements[:, 1]] - sm.vertices[sm.elements[:, 0]], axis=1
+                sm.vertices[sm.elements[:, j]] - sm.vertices[sm.elements[:, i]],
+                axis=-1,
             ).min()
         )
         for sm in submeshes
+        for i, j in itertools.combinations(range(sm.elements.shape[1]), 2)
     )
     return rel * min_edge
 
@@ -1349,6 +1715,94 @@ def _match_facets_to_boundary_faces(facets, submesh):
         if key in lookup
     }
     return np.array(sorted(matched), dtype=int)
+
+
+def _locate_tabs(tabs, spatial_vars, edges):
+    """Return each tab as its name, the box side it sits on and its end points.
+
+    Each tab is a segment of the box boundary centred on
+    ``(<var>_centre, ...)`` with length ``width``.
+    """
+    lower = np.array([e[0] for e in edges])
+    upper = np.array([e[-1] for e in edges])
+    tol = 1e-10 * np.max(upper - lower)
+    # a centre this close to a side, either side, is taken to be on it
+    edge_tol = 1e-6 * np.max(upper - lower)
+    located = []
+    for name, tab in tabs.items():
+        centre = np.array([float(tab[f"{var.name}_centre"]) for var in spatial_vars])
+        on_lower = np.isclose(centre, lower, rtol=0, atol=edge_tol)
+        on_upper = np.isclose(centre, upper, rtol=0, atol=edge_tol)
+        if (on_lower | on_upper).sum() != 1:
+            raise pybamm.GeometryError(
+                f"{name} tab centre {centre} is not on exactly one edge of the box"
+            )
+        normal = int(np.argmax(on_lower | on_upper))
+        along = 1 - normal
+        half_width = float(tab["width"]) / 2
+        ends = np.clip(
+            [centre[along] - half_width, centre[along] + half_width],
+            lower[along],
+            upper[along],
+        )
+        located.append(
+            {
+                "tag": f"{name} tab",
+                "normal": normal,
+                "position": (upper if on_upper[normal] else lower)[normal],
+                "along": along,
+                "ends": ends,
+                "tol": tol,
+            }
+        )
+    return located
+
+
+def _snap_edges(edges, tab_ends):
+    """Make every tab end point a cell edge.
+
+    Moves the nearest interior edge onto each end point, or inserts the end
+    point when that edge is a box corner or already holds another end point.
+    """
+    edges = edges.copy()
+    fixed = {0, len(edges) - 1}
+    inserted = []
+    for point in np.ravel(tab_ends):
+        i = int(np.argmin(np.abs(edges - point)))
+        if np.isclose(edges[i], point, rtol=0, atol=1e-12 * (edges[-1] - edges[0])):
+            fixed.add(i)
+        elif i in fixed:
+            inserted.append(point)
+        else:
+            edges[i] = point
+            fixed.add(i)
+    return np.unique(np.concatenate([edges, inserted]))
+
+
+def _tag_tabs(submesh, tabs):
+    """Move the boundary faces under each tab into a ``"<name> tab"`` bucket."""
+    centroids = submesh.face_centroids
+    for tab in tabs:
+        start, end = tab["ends"]
+        tol = tab["tol"]
+        for side, indices in list(submesh.boundary_faces.items()):
+            c = centroids[indices]
+            in_tab = (
+                (np.abs(c[:, tab["normal"]] - tab["position"]) < tol)
+                & (c[:, tab["along"]] > start)
+                & (c[:, tab["along"]] < end)
+            )
+            if in_tab.any():
+                submesh.boundary_faces[tab["tag"]] = np.concatenate(
+                    [submesh.boundary_faces.get(tab["tag"], []), indices[in_tab]]
+                ).astype(int)
+                if in_tab.all():
+                    # an empty side would silently drop any BC given on it
+                    del submesh.boundary_faces[side]
+                else:
+                    submesh.boundary_faces[side] = indices[~in_tab]
+        if tab["tag"] not in submesh.boundary_faces:
+            raise pybamm.GeometryError(f"no boundary faces under the {tab['tag']}")
 
 
 # ======================================================================

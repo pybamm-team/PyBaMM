@@ -4,6 +4,8 @@
 #include "IDAKLUSolver.hpp"
 #include "common.hpp"
 #include <cmath>
+#include <exception>
+#include <utility>
 #include <vector>
 #include <memory>  // For std::make_unique
 using std::vector;
@@ -79,7 +81,7 @@ public:
   int const number_of_events;
   int number_of_timesteps;
   int precon_type;
-  N_Vector yy, yyp, y_cache, avtol;  // y, y', y cache vector, and absolute tolerance
+  N_Vector yy, yyp, y_cache, yp_cache, avtol;  // y, y', their caches, and absolute tolerance
   N_Vector *yyS;
   N_Vector *yypS;
   N_Vector id;              // rhs_alg_id
@@ -95,6 +97,10 @@ public:
   vector<sunrealtype> res_dvar_dp;
   // Reused scratch for sparse->dense output sensitivity scatter (outputs-only mode)
   vector<sunrealtype> dvar_dp_dense;
+  // Staged (t, y) points for batched output evaluation (Rust ExprSet only).
+  vector<sunrealtype> stage_out_t_;
+  vector<sunrealtype> stage_out_y_;
+  size_t stage_out_first_ = 0;  // i_save_ index of the first staged point
   bool const sensitivity;
   bool const save_outputs_only;
   bool save_hermite;
@@ -134,8 +140,13 @@ public:
     std::vector<sunindextype> rowvals;
     std::vector<int> data_indices;
     std::vector<sunrealtype> full_jac_buf;
+    bool use_sparse = false;
+    // Sensitivity residuals F_y s + F_p - M s', one per parameter
+    N_Vector* sens_res = nullptr;
+    int number_of_sens_res = 0;
 
     ~SubBlockResources() {
+      if (sens_res) N_VDestroyVectorArray(sens_res, number_of_sens_res);
       if (res_nvec) N_VDestroy(res_nvec);
       if (delta_nvec) N_VDestroy(delta_nvec);
       if (LS) SUNLinSolFree(LS);
@@ -260,6 +271,21 @@ public:
   int Step(sunrealtype tout, sunrealtype &t_val);
 
   /**
+   * @brief Take the first step after a (re)initialization at t_start
+   *
+   * IDA skips events that read yp in this step, whose flag is ignored. With yp
+   * at t_start from it, those events are evaluated at both ends of the step.
+   * One non-positive at t_start returns IDA_ROOT_RETURN there; otherwise, one
+   * at the end makes IDA restart at t_start with that yp and retake the step,
+   * its root search locating the crossing.
+   * @param t_start The time of the (re)initialization
+   * @param tout The time IDASolve integrates towards
+   * @param t_val Set to the time reached
+   * @return The IDASolve return flag
+   */
+  int FirstStep(sunrealtype t_start, sunrealtype tout, sunrealtype &t_val);
+
+  /**
    * @brief Concrete implementation of initialization method
    */
   void Initialize() override;
@@ -323,15 +349,10 @@ public:
   void SaveStats();
 
   /**
-   * @brief Set a consistent initialization for ODEs
+   * @brief Restart IDAS at t_val from yy, yyp, yyS and yypS
+   * @param ism The sensitivity method IDAS uses from here
    */
-  void ReinitializeIntegrator(const sunrealtype& t_val);
-
-  /**
-   * @brief The IDAS sensitivity corrector: IDA_STAGGERED with sensitivity
-   * error control, else IDA_SIMULTANEOUS
-   */
-  int SensitivityMethod() const;
+  void ReinitializeIntegrator(const sunrealtype& t_val, int ism = IDA_STAGGERED);
 
   /**
    * @brief Hand IDAS the per-parameter scales held in sens_scales_.
@@ -342,25 +363,35 @@ public:
   void ApplySensitivityScales();
 
   /**
-   * @brief Set a consistent initialization for the system of equations.
+   * @brief Make the states and sensitivities consistent at t_val, then hand
+   * them to IDAS.
+   * @param calc_states If false, only the sensitivities are made consistent
    */
   void ConsistentInitialization(
     const sunrealtype& t_val,
     const sunrealtype& t_next,
-    const int& icopt);
+    const int& icopt,
+    bool calc_states = true);
 
   /**
    * @brief Set a consistent initialization for DAEs.
+   * @param with_sensitivities Whether IDACalcIC also solves the sensitivities
    */
   void ConsistentInitializationDAE(
     const sunrealtype& t_val,
     const sunrealtype& t_next,
-    const int& icopt);
+    const int& icopt,
+    bool with_sensitivities);
 
   /**
    * @brief Use the custom Newton IC solver; returns true on success.
    */
   bool NonlinearSolverInitialConditions(const sunrealtype& t_val);
+
+  /**
+   * @brief Rethrow, and clear, an exception a guarded IDA callback caught.
+   */
+  void RethrowCallbackError();
 
   /**
    * @brief Set a consistent initialization for ODEs
@@ -374,10 +405,47 @@ public:
   void RecoverYp(const sunrealtype& t_val);
 
   /**
+   * @brief Run IDACalcIC from the current yy/yyp and copy its result back,
+   * keeping the current values if it fails.
+   * @param with_sensitivities Whether IDACalcIC also solves for yyS/yypS
+   */
+  void CalcICWithIDAS(
+    const sunrealtype& t_val,
+    const sunrealtype& t_next,
+    int icopt,
+    bool with_sensitivities);
+
+  /**
+   * @brief Make a DAE's sensitivities consistent with the current states.
+   *
+   * Keeps the differential sensitivities, solves the algebraic rows for the
+   * algebraic ones with the algebraic sub-block, and sets yypS = F_y s + F_p,
+   * exact as the sub-block is built only for M = I. Requires the sub-block.
+   * @return False if its solve failed
+   */
+  bool SensitivityConsistentInitialization(const sunrealtype& t_val);
+
+  /**
+   * @brief Evaluate and factorise the algebraic sub-block of the Jacobian at
+   * (t, yy)
+   * @return Zero on success
+   */
+  int FactorizeAlgebraicJacobian(sunrealtype t);
+
+  /**
+   * @brief Solve with the factorised algebraic sub-block
+   * @param rhs The len_alg_ right-hand side
+   * @param solution The len_alg_ solution, which may alias rhs
+   * @return Zero on success
+   */
+  int SolveAlgebraicJacobian(const sunrealtype* rhs, sunrealtype* solution);
+
+  /**
    * @brief Build the algebraic Newton solver for consistent initial conditions.
    * Only built when mass matrix has zeros in algebraic rows (standard-form).
    * Not built for a full-system solve with an iterative linear solver, which
-   * leaves the initial conditions to IDACalcIC.
+   * leaves the initial conditions to IDACalcIC. Without calc_ic, it is built
+   * only for a standard-form DAE's sensitivities.
    */
   void BuildAlgebraicSolver(const sunrealtype* id_val);
 
@@ -550,10 +618,20 @@ public:
    */
   void SetStepOutput(sunrealtype &tval);
 
+  /** @brief Evaluate and store any staged batched-output points */
+  void FlushOutputBatch();
+
   /**
    * @brief Save the output function sensitivities at the requested time
    */
   void SetStepOutputSensitivities(sunrealtype &tval);
+
+  /** @brief Save output sensitivities via native projection, into yS's (output, param) layout */
+  void NativeSetStepOutputSensitivities(sunrealtype &tval);
+
+  // Native-projection scratch: [n_params * n_states] and [n_params * length_of_return_vector].
+  std::vector<sunrealtype> yS_flat_;
+  std::vector<sunrealtype> out_sens_flat_;
 
   /**
    * @brief Save Hermite interpolation derivatives at the requested time

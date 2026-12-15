@@ -359,3 +359,47 @@ class TestRegulariseSqrtAndPower:
         # Check that all sqrts were replaced
         has_sqrt = any(isinstance(n, pybamm.Sqrt) for n in result.pre_order())
         assert not has_sqrt
+
+    def test_value_equality(self):
+        """Regularisers with the same scales and inputs are equal and hash
+        equally, whatever the order of the scales, so equally regularised
+        FunctionParameters have the same id. Different scales give a different
+        regulariser and a different id."""
+        c = pybamm.Variable("c")
+        c_max = pybamm.Parameter("c_max")
+        inputs = {"c": c, "c_max": c_max}
+
+        def regularised(scales):
+            regulariser = pybamm.RegulariseSqrtAndPower(scales, inputs=inputs)
+            return pybamm.FunctionParameter("j0", inputs, post_processor=regulariser)
+
+        scales = [(c, c_max), (c_max - c, c_max)]
+        reg = pybamm.RegulariseSqrtAndPower(dict(scales), inputs=inputs)
+        same = pybamm.RegulariseSqrtAndPower(dict(scales), inputs=inputs)
+        assert reg == same
+        assert hash(reg) == hash(same)
+        assert regularised(dict(scales)).id == regularised(dict(scales)).id
+        assert regularised(dict(scales)).id == regularised(dict(scales[::-1])).id
+
+        different = {c: 2 * c_max, c_max - c: c_max}
+        assert reg != pybamm.RegulariseSqrtAndPower(different, inputs=inputs)
+        assert regularised(dict(scales)).id != regularised(different).id
+
+    def test_numeric_scale(self):
+        """A plain number as a scale is stored as a Scalar, so it equals and
+        hashes like the same Scalar scale, and the regulariser can be applied."""
+        c = pybamm.Variable("c")
+        inputs = {"c": c}
+        numeric = pybamm.RegulariseSqrtAndPower({c: 2.0}, inputs=inputs)
+        scalar = pybamm.RegulariseSqrtAndPower({c: pybamm.Scalar(2.0)}, inputs=inputs)
+        assert numeric == scalar
+        assert hash(numeric) == hash(scalar)
+        assert (
+            pybamm.FunctionParameter("j0", inputs, post_processor=numeric).id
+            == pybamm.FunctionParameter("j0", inputs, post_processor=scalar).id
+        )
+
+        result = numeric(pybamm.sqrt(c), inputs=inputs)
+        expected = scalar(pybamm.sqrt(c), inputs=inputs)
+        assert not any(isinstance(n, pybamm.Sqrt) for n in result.pre_order())
+        assert result == expected

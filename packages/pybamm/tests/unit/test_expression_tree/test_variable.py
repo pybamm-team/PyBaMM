@@ -63,6 +63,12 @@ class TestVariable:
         # Test name
         assert pybamm.Variable("name").to_equation() == sympy.Symbol("name")
 
+        # Without a print name it is still a symbol, so expressions on it convert
+        var = pybamm.Variable("name")
+        var.print_name = None
+        assert var.to_equation() == sympy.Symbol("name")
+        assert (-var).to_equation() == -sympy.Symbol("name")
+
     def test_to_json(self):
         func = pybamm.Variable(
             "test_string", scale=pybamm.Scalar(2.0), reference=pybamm.Scalar(1.0)
@@ -89,6 +95,11 @@ class TestVariableDot:
         a4 = pybamm.VariableDot("a", domain=["positive electrode"])
         assert a1 != a3
         assert a1 != a4
+
+    def test_get_variable(self):
+        # a time derivative identifies its variable, reference and bounds included
+        a = pybamm.Variable("a", domain="test", bounds=(0, 1), scale=2, reference=3)
+        assert a.diff(pybamm.t).get_variable() == a
 
     def test_variable_diff(self):
         a = pybamm.VariableDot("a")
