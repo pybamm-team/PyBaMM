@@ -241,7 +241,7 @@ class BaseInterface(pybamm.BaseSubModel):
         Average total interfacial current density of the whole electrode.
 
         Exact only if all the particles have the same radius. With multiple phases it
-        is not the current density of any one phase.
+        is averaged over their combined surface area.
         """
         domain = self.domain
         i_boundary_cc = variables["Current collector current density [A.m-2]"]
@@ -253,10 +253,15 @@ class BaseInterface(pybamm.BaseSubModel):
             j_total_average = i_boundary_cc
             a_j_total_average = i_boundary_cc
         else:
-            a_av = variables[
-                f"X-averaged {domain} electrode {self.phase_name}"
-                "surface area to volume ratio [m-1]"
-            ]
+            phases = self.options.phases[domain]
+            phase_names = [f"{phase} " for phase in phases] if len(phases) > 1 else [""]
+            a_av = sum(
+                variables[
+                    f"X-averaged {domain} electrode {phase_name}"
+                    "surface area to volume ratio [m-1]"
+                ]
+                for phase_name in phase_names
+            )
             sgn = 1 if self.domain == "negative" else -1
 
             a_j_total_average = sgn * i_boundary_cc / (self.domain_param.L)

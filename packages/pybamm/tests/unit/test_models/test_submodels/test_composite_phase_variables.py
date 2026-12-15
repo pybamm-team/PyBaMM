@@ -66,6 +66,28 @@ class TestCompositePhaseVariables:
     @pytest.mark.parametrize(
         "model_class", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN]
     )
+    def test_total_current_density_uses_combined_area(self, model_class):
+        sol = pybamm.Simulation(
+            model_class(COMPOSITE),
+            parameter_values=pybamm.ParameterValues("Bonkile2024"),
+        ).solve([0, 600])
+        area, current = 0, 0
+        for phase in PHASES:
+            a = sol[
+                f"X-averaged negative electrode {phase} surface area to volume ratio [m-1]"
+            ](600)
+            area += a
+            current += a * sol[
+                f"X-averaged negative electrode {phase} interfacial current density [A.m-2]"
+            ](600)
+        j_tot = sol[
+            "X-averaged negative electrode total interfacial current density [A.m-2]"
+        ](600)
+        np.testing.assert_allclose(j_tot, current / area, rtol=1e-5)
+
+    @pytest.mark.parametrize(
+        "model_class", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN]
+    )
     def test_exchange_current_is_size_averaged(self, model_class):
         model = model_class({**COMPOSITE, "particle size": "distribution"})
         for phase in PHASES:
