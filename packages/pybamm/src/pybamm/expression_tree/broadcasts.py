@@ -98,6 +98,14 @@ class Broadcast(pybamm.SpatialOperator):
         self, child: pybamm.Symbol, perform_simplifications: bool = True
     ) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_new_copy()`."""
+        if type(self) is Broadcast:
+            return Broadcast(
+                child,
+                self.domains,
+                name=self.name,
+                broadcast_domain=self.broadcast_domain,
+                broadcast_type=self.broadcast_type,
+            )
         # Concrete subclasses take (child, broadcast_domain), not the base's arguments
         # pyrefly: ignore[bad-argument-type, missing-argument]
         return self.__class__(child, self.broadcast_domain)

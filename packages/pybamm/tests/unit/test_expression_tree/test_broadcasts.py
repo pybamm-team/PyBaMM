@@ -358,6 +358,24 @@ class TestBroadcasts:
         with pytest.raises(TypeError, match=r"broadcast_domain"):
             pybamm.Broadcast(a, domains)
 
+    def test_base_broadcast_copy_and_diff(self):
+        a = pybamm.Symbol("a")
+        broad_a = pybamm.Broadcast(
+            a,
+            {"primary": ["negative electrode"]},
+            broadcast_domain="negative electrode",
+            broadcast_type="primary to nodes",
+        )
+        copied = broad_a.create_copy()
+        assert isinstance(copied, pybamm.Broadcast)
+        assert copied.broadcast_domain == ["negative electrode"]
+        assert copied.broadcast_type == "primary to nodes"
+        derivative = broad_a.diff(a)
+        assert isinstance(derivative, pybamm.Broadcast)
+        assert derivative.broadcast_domain == ["negative electrode"]
+        assert derivative.broadcast_type == "primary to nodes"
+        assert derivative.child == pybamm.Scalar(1)
+
     def test_to_equation(self):
         a = pybamm.PrimaryBroadcast(0, "test").to_equation()
         assert a == 0
