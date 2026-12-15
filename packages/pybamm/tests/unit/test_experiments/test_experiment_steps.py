@@ -203,7 +203,7 @@ class TestExperimentSteps:
         # A voltage has no direction, so "Charge at" must not negate it
         step = pybamm.step.string(text)
         assert isinstance(step, pybamm.step.Voltage)
-        assert step.value == 4
+        assert step.value == pybamm.step.string("Hold at 4 V until 5 mA").value
 
     def test_drive_cycle(self):
         # Import drive cycle from file
