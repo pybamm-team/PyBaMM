@@ -254,9 +254,9 @@ def _solve_secondary_stoichiometry(
     return sol["z_2"].data[0]
 
 
-def _parse_initial_value(initial_value: float | str) -> tuple[str, float | None]:
+def _parse_initial_value(initial_value: float | str) -> tuple[str, float]:
     """
-    Parse an initial SOC or voltage.
+    Parse an initial SOC or voltage, and warn if an SOC is outside [0, 1].
 
     Parameters
     ----------
@@ -266,45 +266,37 @@ def _parse_initial_value(initial_value: float | str) -> tuple[str, float | None]
     Returns
     -------
     tuple
-        The initialization method ("SOC" or "voltage") and the initial voltage
-        [V], which is None for an initial SOC.
+        The initialization method ("SOC" or "voltage") and the initial SOC or
+        voltage [V].
 
     Raises
     ------
     ValueError
-        If ``initial_value`` is neither a float nor a string ending in 'V'.
+        If ``initial_value`` is neither a float nor a string ending in 'V', or is not
+        finite.
     """
     if isinstance(initial_value, str) and initial_value.endswith("V"):
-        return "voltage", float(initial_value[:-1])
-    if isinstance(initial_value, float):
-        return "SOC", None
-    raise ValueError(
-        "Invalid initial value. Expected a float (for SoC, 1.0 for 100%) or a "
-        "string ending in 'V' (for voltage), got "
-        f"{initial_value!r} of type {type(initial_value).__name__}"
-    )
-
-
-def _warn_if_soc_out_of_range(initial_value: float | str, stacklevel: int) -> None:
-    """
-    Warn if an initial SOC is outside [0, 1].
-
-    Parameters
-    ----------
-    initial_value : float or str
-        Initial SOC or voltage. Voltages are not checked.
-    stacklevel : int
-        Passed to :func:`warnings.warn`.
-    """
-    if not isinstance(initial_value, float):
-        return
-    if initial_value > 1:
-        message = f"Initial SoC {initial_value} is greater than 1"
-    elif initial_value < 0:
-        message = f"Initial SoC {initial_value} is less than 0"
+        method, value = "voltage", float(initial_value[:-1])
+    elif isinstance(initial_value, float):
+        method, value = "SOC", initial_value
     else:
-        return
-    warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
+        raise ValueError(
+            "Invalid initial value. Expected a float (for SoC, 1.0 for 100%) or a "
+            "string ending in 'V' (for voltage), got "
+            f"{initial_value!r} of type {type(initial_value).__name__}"
+        )
+    if not np.isfinite(value):
+        raise ValueError(
+            f"Invalid initial value. Expected a finite value, got {initial_value!r}"
+        )
+    if method == "SOC" and not 0 <= value <= 1:
+        side = "greater than 1" if value > 1 else "less than 0"
+        warnings.warn(
+            f"Initial SoC {value} is {side}",
+            UserWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+    return method, value
 
 
 class ElectrodeSOHComposite(pybamm.BaseModel):
@@ -632,8 +624,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             If ``initial_value`` is invalid, if the cyclable lithium or the voltage
             limits cannot be reached, or if the solve fails.
         """
-        _parse_initial_value(initial_value)
-        _warn_if_soc_out_of_range(initial_value, stacklevel=2)
+        initial_state = _parse_initial_value(initial_value)
         param = param or pybamm.LithiumIonParameters(options)
         parameter_values = _default_initial_hysteresis_states(parameter_values, options)
         kwargs = {
@@ -645,7 +636,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
         }
         try:
             return ElectrodeSOHComposite._solve_full(
-                initial_value, parameter_values, esoh_sim=esoh_sim, **kwargs
+                initial_state, parameter_values, esoh_sim=esoh_sim, **kwargs
             )
         except (pybamm.SolverError, ValueError) as first_error:
             message = f"Failed to solve composite electrode SOH: {first_error}"
@@ -653,7 +644,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             if try_split_solve:
                 try:
                     split_results = ElectrodeSOHComposite._solve_split(
-                        initial_value, parameter_values, **kwargs
+                        initial_state, parameter_values, **kwargs
                     )
                 except (pybamm.SolverError, ValueError) as split_error:
                     message = (
@@ -666,7 +657,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
                     # A fresh simulation, so the split-solve guess stays out of esoh_sim
                     try:
                         return ElectrodeSOHComposite._solve_full(
-                            initial_value,
+                            initial_state,
                             parameter_values,
                             initial_conditions=split_results,
                             **kwargs,
@@ -693,7 +684,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
     ) -> None:
         """
         Check that the cyclable lithium and the voltage limits can be reached with
-        every phase stoichiometry in (0, 1).
+        every phase stoichiometry in [0, 1].
 
         Parameters
         ----------
@@ -713,7 +704,6 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             a voltage limit is outside the range the open-circuit potentials span.
         """
         inputs = inputs or {}
-        sto_min, sto_max = 1e-6, 1 - 1e-6
 
         def evaluate(symbol):
             return np.asarray(parameter_values.evaluate(symbol, inputs=inputs)).item()
@@ -732,12 +722,10 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             for electrode in ["negative", "positive"]
         )
         Q_Li = evaluate(param.Q_Li_particles_init)
-        Q_Li_min = sto_min * (Q_n + Q_p)
-        Q_Li_max = sto_max * (Q_n + Q_p)
-        if not Q_Li_min <= Q_Li <= Q_Li_max:
+        if not 0 <= Q_Li <= Q_n + Q_p:
             raise ValueError(
                 f"Q_Li={Q_Li:.4f} Ah is outside the range of possible values "
-                f"[{Q_Li_min:.4f}, {Q_Li_max:.4f}]."
+                f"[0.0000, {Q_n + Q_p:.4f}]."
             )
 
         def ocps(electrode, sto, soc):
@@ -761,16 +749,16 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         # Phases of an electrode share a potential and OCPs fall with stoichiometry,
         # so the potential is bounded by each phase's OCP at the mean stoichiometry
-        lithium_n = min(sto_max * Q_n, Q_Li - sto_min * Q_p)
+        lithium_n = min(Q_n, Q_Li)
         x, y = lithium_n / Q_n, (Q_Li - lithium_n) / Q_p
         V_upper_bound = min(
-            max(ocps("positive", y, "100")), min(ocps("positive", sto_min, "100"))
-        ) - max(min(ocps("negative", x, "100")), max(ocps("negative", sto_max, "100")))
-        lithium_n = max(sto_min * Q_n, Q_Li - sto_max * Q_p)
+            max(ocps("positive", y, "100")), min(ocps("positive", 0, "100"))
+        ) - max(min(ocps("negative", x, "100")), max(ocps("negative", 1, "100")))
+        lithium_n = max(0, Q_Li - Q_p)
         x, y = lithium_n / Q_n, (Q_Li - lithium_n) / Q_p
         V_lower_bound = max(
-            min(ocps("positive", y, "0")), max(ocps("positive", sto_max, "0"))
-        ) - min(max(ocps("negative", x, "0")), min(ocps("negative", sto_min, "0")))
+            min(ocps("positive", y, "0")), max(ocps("positive", 1, "0"))
+        ) - min(max(ocps("negative", x, "0")), min(ocps("negative", 0, "0")))
         V_max = evaluate(param.ocp_soc_100)
         V_min = evaluate(param.ocp_soc_0)
         if V_upper_bound < V_max:
@@ -801,8 +789,9 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             DeprecationWarning,
             stacklevel=2,
         )
-        _warn_if_soc_out_of_range(initial_value, stacklevel=2)
-        return ElectrodeSOHComposite._solve_split(initial_value, *args, **kwargs)
+        return ElectrodeSOHComposite._solve_split(
+            _parse_initial_value(initial_value), *args, **kwargs
+        )
 
     @staticmethod
     def solve_full(
@@ -822,12 +811,13 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             DeprecationWarning,
             stacklevel=2,
         )
-        _warn_if_soc_out_of_range(initial_value, stacklevel=2)
-        return ElectrodeSOHComposite._solve_full(initial_value, *args, **kwargs)
+        return ElectrodeSOHComposite._solve_full(
+            _parse_initial_value(initial_value), *args, **kwargs
+        )
 
     @staticmethod
     def _solve_split(
-        initial_value: float | str,
+        initial_state: tuple[str, float],
         parameter_values: pybamm.ParameterValues,
         direction: str | None = None,
         param: pybamm.LithiumIonParameters | None = None,
@@ -838,8 +828,8 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
         """
         Split solve approach for composite electrode SOH.
 
-        Step 1: Solve for primary stoichiometries using non-composite model
-        Step 2: Solve U_prim(z_1) = U_sec(z_2) for secondary stoichiometries
+        Solves the primary phases with the non-composite model, then
+        U_prim(z_1) = U_sec(z_2) for the secondary phases.
 
         The equilibrium stoichiometries (x_100, x_0, y_100, y_0) are calculated
         using direction=None (equilibrium branch). Only initial stoichiometries
@@ -848,9 +838,8 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         Parameters
         ----------
-        initial_value : float or str
-            Target initial value. If float (0-1), interpreted as SOC.
-            If string ending in 'V', interpreted as voltage.
+        initial_state : tuple
+            Result of :func:`_parse_initial_value`
         parameter_values : pybamm.ParameterValues
             Parameter values for the simulation
         direction : str, optional
@@ -888,7 +877,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         Q_Li = parameter_values.evaluate(param.Q_Li_particles_init, inputs=inputs)
 
-        initialization_method, V_init = _parse_initial_value(initial_value)
+        initialization_method, value = initial_state
 
         Q_n_total = Q_n_1 + (Qs.get("Q_n_2", 0))
         Q_p_total = Q_p_1 + (Qs.get("Q_p_2", 0))
@@ -981,7 +970,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             Un = get_initial_ocp(
                 param.n.prim, x_init, T_init, direction, "negative", options, "primary"
             )
-            soc_model.algebraic[x_init] = Up - Un - V_init
+            soc_model.algebraic[x_init] = Up - Un - value
             soc_model.initial_conditions[x_init] = (x_0_1 + x_100_1) / 2
             soc_model.variables["x_init"] = x_init
             soc_model.variables["y_init"] = y_init
@@ -994,9 +983,8 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             x_init_1 = soc_sol["x_init"].data[0]
             y_init_1 = soc_sol["y_init"].data[0]
         else:  # SOC initialization
-            soc = initial_value
-            x_init_1 = x_0_1 + soc * (x_100_1 - x_0_1)
-            y_init_1 = y_0_1 + soc * (y_100_1 - y_0_1)
+            x_init_1 = x_0_1 + value * (x_100_1 - x_0_1)
+            y_init_1 = y_0_1 + value * (y_100_1 - y_0_1)
 
         result["x_init_1"] = x_init_1
         result["y_init_1"] = y_init_1
@@ -1030,11 +1018,12 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
                 tol,
             )
 
+        _check_stoichiometry_limits(result)
         return result
 
     @staticmethod
     def _solve_full(
-        initial_value: float | str,
+        initial_state: tuple[str, float],
         parameter_values: pybamm.ParameterValues,
         direction: str | None = None,
         param: pybamm.LithiumIonParameters | None = None,
@@ -1055,9 +1044,8 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         Parameters
         ----------
-        initial_value : float or str
-            Target initial value. If float (0-1), interpreted as SOC.
-            If string ending in 'V', interpreted as voltage.
+        initial_state : tuple
+            Result of :func:`_parse_initial_value`
         parameter_values : pybamm.ParameterValues
             Parameter values for the simulation
         direction : str, optional
@@ -1100,13 +1088,11 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         Q_Li = parameter_values.evaluate(param.Q_Li_particles_init, inputs=inputs)
 
-        initialization_method, V_init = _parse_initial_value(initial_value)
+        initialization_method, value = initial_state
 
         all_inputs = {**inputs, **Qs, "Q_Li": Q_Li}
-        if initialization_method == "voltage":
-            all_inputs["V_init"] = V_init
-        else:
-            all_inputs["SOC_init"] = initial_value
+        name = "V_init" if initialization_method == "voltage" else "SOC_init"
+        all_inputs[name] = value
 
         if esoh_sim is None:
             model = ElectrodeSOHComposite(
