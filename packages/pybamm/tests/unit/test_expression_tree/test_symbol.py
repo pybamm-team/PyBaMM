@@ -738,6 +738,24 @@ class TestSymbol:
         assert pybamm.Scalar(2) == 2 + 0j
         assert pybamm.Scalar(2) != 2 + 1j
 
+    def test_custom_symbol_scale_and_reference(self):
+        class ScaledSymbol(pybamm.Symbol):
+            __slots__ = ("_reference", "_scale")
+
+            def __init__(self):
+                super().__init__("scaled")
+                self._scale = pybamm.Scalar(2)
+                self._reference = pybamm.Scalar(3)
+
+        symbol = ScaledSymbol()
+        assert symbol.scale == pybamm.Scalar(2)
+        assert symbol.reference == pybamm.Scalar(3)
+        scalar = pybamm.Scalar(2)
+        with pytest.raises(AttributeError, match=r"no attribute 'scale'"):
+            scalar.scale
+        with pytest.raises(AttributeError, match=r"no attribute 'reference'"):
+            scalar.reference
+
     def test_create_copy_with_new_scale(self):
         a = pybamm.Variable("a", domain="negative electrode", scale=2, reference=1)
         b = a.create_copy(scale=3)

@@ -897,14 +897,24 @@ class Symbol:
     @property
     def scale(self) -> Symbol:
         """The scale of the symbol; only variables store one."""
-        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'scale'")
+        # Custom subclasses may store this slot without overriding the property
+        try:
+            return self.__getattribute__("_scale")
+        except AttributeError:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'scale'"
+            ) from None
 
     @property
     def reference(self) -> Symbol:
         """The reference value of the symbol; only variables store one."""
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute 'reference'"
-        )
+        # Custom subclasses may store this slot without overriding the property
+        try:
+            return self.__getattribute__("_reference")
+        except AttributeError:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'reference'"
+            ) from None
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, numbers.Number):
