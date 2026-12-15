@@ -11,7 +11,7 @@ def check_if_composite(options, electrode):
 
 def _check_stoichiometry_limits(solution, tol=1e-6):
     """
-    Check that the stoichiometries at 0% and 100% SOC are in [0, 1].
+    Check that endpoint and initial stoichiometries are in [0, 1].
 
     Parameters
     ----------
@@ -28,7 +28,7 @@ def _check_stoichiometry_limits(solution, tol=1e-6):
     outside = {
         name: value
         for name, value in solution.items()
-        if name.startswith(("x_0", "x_100", "y_0", "y_100"))
+        if name.startswith(("x_0", "x_100", "x_init", "y_0", "y_100", "y_init"))
         and not -tol <= value <= 1 + tol
     }
     if outside:

@@ -89,6 +89,18 @@ class TestElectrodeSOH:
         }
         assert set(esoh_solver.variable_names) == set(esoh_solver.solve(inputs))
 
+    def test_cell_capacity_rejects_unphysical_solution(self):
+        param = pybamm.LithiumIonParameters()
+        values = pybamm.ParameterValues("Chen2020")
+        values.update({"Open-circuit voltage at 100% SOC [V]": 6})
+        solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            values, param=param, known_value="cell capacity"
+        )
+        Q_n = values.evaluate(param.n.Q_init)
+        Q_p = values.evaluate(param.p.Q_init)
+        with pytest.raises(pybamm.SolverError, match=r"outside \[0, 1\]: y_100"):
+            solver.solve({"Q": 0.95 * Q_n, "Q_n": Q_n, "Q_p": Q_p})
+
     def test_known_solution_cell_capacity(self):
         param = pybamm.LithiumIonParameters()
         parameter_values = pybamm.ParameterValues("Mohtat2020")
@@ -758,6 +770,13 @@ class TestElectrodeSOHComposite:
         with pytest.raises(ValueError, match=message):
             pybamm.lithium_ion.ElectrodeSOHComposite.solve(
                 0.5, pvals, options={"particle phases": ("2", "1")}
+            )
+
+    def test_solve_rejects_unphysical_initial_stoichiometry(self):
+        values = pybamm.ParameterValues("Chen2020_composite")
+        with pytest.raises(ValueError, match=r"outside \[0, 1\]: x_init_1"):
+            pybamm.lithium_ion.ElectrodeSOHComposite.solve(
+                "6V", values, options={"particle phases": ("2", "1")}
             )
 
     def test_solve_rejects_unphysical_stoichiometries(self, monkeypatch):

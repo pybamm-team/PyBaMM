@@ -483,7 +483,10 @@ class ElectrodeSOHSolver:
         try:
             sol = self._solve_full(inputs, ics, direction)
         except pybamm.SolverError:
-            # just in case solving one by one works better
+            # A known cell capacity couples the two SOC endpoints.
+            if self.known_value == "cell capacity":
+                self._check_esoh_feasible(inputs)
+                raise
             try:
                 sol = self._solve_split(inputs, ics, direction)
             except pybamm.SolverError:

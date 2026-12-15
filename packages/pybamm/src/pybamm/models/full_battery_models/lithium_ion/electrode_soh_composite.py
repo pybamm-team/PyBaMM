@@ -1000,6 +1000,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
         result["x_init_1"] = x_init_1
         result["y_init_1"] = y_init_1
+        _check_stoichiometry_limits(result)
 
         T_for_init = (
             parameter_values["Initial temperature [K]"]
