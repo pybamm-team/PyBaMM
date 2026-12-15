@@ -85,9 +85,11 @@ The optional `unstable-codegen` feature exposes compiler views under
 `pybamm_core::unstable`. Pin an exact revision and rebuild with each upgrade.
 The default build omits this interface.
 
-`jacobian_plan(model)` allocates one state vector per colour. Reuse the
-plan across evaluations. Copy the template and run each colour's tangent
-sweep. Each dense block provides a reverse tape. Call `eval_forward` once
+`jacobian_plan(model)` borrows the model's tapes, colouring and slot maps.
+Copy `template()`, then iterate over `colors()`. For each colour, set its
+`columns()` to one in a zeroed seed buffer, evaluate the tangent, copy the
+entries listed by `scatter()` and clear those columns for the next sweep.
+Each block in `dense()` provides a reverse tape. Call `eval_forward` once
 per block, then `assemble_row` once per local row and scatter the gradient.
 Use `mass_slots(model)` to subtract the mass term in merged CSC order.
 The tests in `pybamm-core/src/unstable/tests.rs` show both steps.

@@ -40,7 +40,10 @@ pub(crate) mod codegen {
 
     /// The model's state Jacobian on the merged CSC slots.
     pub fn jacobian_plan(model: &CompiledModel) -> AssemblyPlan<'_> {
-        model.jac.assembly_plan(&model.jac_layout)
+        AssemblyPlan {
+            jac: &model.jac,
+            layout: &model.jac_layout,
+        }
     }
 
     /// CSC slot for each mass entry in CSR order. Subtract `cj * M` after filling `df/dy`.

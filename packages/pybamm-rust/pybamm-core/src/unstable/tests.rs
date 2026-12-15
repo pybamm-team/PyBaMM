@@ -7,18 +7,28 @@ use crate::{Arena, CompiledModelOptions, Node, Shape, TangentInputs, Wrt};
 
 fn check_assembly(model: &CompiledModel, state: &[f64], dense_rows: &[usize]) {
     let plan = jacobian_plan(model);
-    let mut assembled = plan.template.to_vec();
-    let mut scratch = vec![0.0; plan.tape.scratch_len()];
-    let mut primal = plan.tape.eval_primal(&mut scratch, 0.0, state, &[], &[]);
-    for (seed, scatter) in plan.colors {
+    let mut assembled = plan.template().to_vec();
+    let mut scratch = vec![0.0; plan.tape().scratch_len()];
+    let mut primal = plan.tape().eval_primal(&mut scratch, 0.0, state, &[], &[]);
+    let mut seed = vec![0.0; state.len()];
+    for color in plan.colors() {
+        for &column in color.columns() {
+            seed[column] = 1.0;
+        }
+        for (i, &value) in seed.iter().enumerate() {
+            assert_eq!(color.seeds(i), value != 0.0);
+        }
         let values = primal.eval_tangent(&TangentInputs::along(Wrt::States, &seed));
-        for (row, slot) in scatter {
+        for (row, slot) in color.scatter() {
             assembled[slot] = values[row];
+        }
+        for &column in color.columns() {
+            seed[column] = 0.0;
         }
     }
 
     let mut rows = Vec::new();
-    for block in plan.dense {
+    for block in plan.dense() {
         let mut values = vec![0.0; block.tape.scratch_len()];
         let mut bar = vec![0.0; values.len()];
         let mut grad = vec![0.0; state.len()];
@@ -65,6 +75,24 @@ fn colour_sweeps_reproduce_the_merged_jacobian() {
 }
 
 #[test]
+fn colors_skip_constant_columns_and_keep_global_state_indices() {
+    let mut arena = Arena::new();
+    let x = arena.alloc(Node::StateVector { start: 0, end: 1 });
+    let y = arena.alloc(Node::StateVector { start: 1, end: 2 });
+    let z = arena.alloc(Node::StateVector { start: 2, end: 3 });
+    let product = arena.alloc(Node::Mul(x, z));
+    let rhs = arena.alloc(Node::Concat(vec![product, y, z]));
+    let model = compile(&arena, rhs, identity_mass_matrix(3), 3, 0);
+    let plan = jacobian_plan(&model);
+    assert_eq!(plan.colors().len(), 2);
+    assert!(plan.colors().all(|color| !color.seeds(1)));
+    check_assembly(&model, &[3.0, -2.0, 7.0], &[]);
+
+    let linear = compile(&arena, x, identity_mass_matrix(1), 1, 0);
+    assert_eq!(jacobian_plan(&linear).colors().len(), 0);
+}
+
+#[test]
 fn dense_reverse_sweeps_handle_shared_and_mass_only_slots() {
     let n = 20;
     let state: Vec<_> = (0..n).map(|i| (i as f64).cos() + 0.6).collect();
@@ -94,8 +122,8 @@ fn dense_rows_share_a_forward_pass_and_scatter_separate_gradients() {
     let rhs = arena.alloc(Node::Concat(vec![dense, diagonal]));
     let model = compile(&arena, rhs, identity_mass_matrix(n), n, 0);
     let plan = jacobian_plan(&model);
-    assert_eq!(plan.dense.len(), 1);
-    assert_eq!(plan.dense[0].rows, &[0, 1]);
+    assert_eq!(plan.dense().len(), 1);
+    assert_eq!(plan.dense().next().expect("one block").rows, &[0, 1]);
     let state: Vec<_> = (0..n).map(|i| i as f64 + 0.25).collect();
     check_assembly(&model, &state, &[0, 1]);
 }
