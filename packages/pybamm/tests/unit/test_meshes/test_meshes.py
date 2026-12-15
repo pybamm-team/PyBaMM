@@ -782,6 +782,21 @@ class TestMesh:
         combined = mesh[tuple(x_domains)]
         assert isinstance(combined, pybamm.SymbolicSubMesh1D)
 
+    def test_input_dependent_geometry_with_array_limit_raises(self):
+        x_n = pybamm.SpatialVariable(
+            "x_n", ["negative electrode"], coord_sys="cartesian"
+        )
+        x_s = pybamm.SpatialVariable("x_s", ["separator"], coord_sys="cartesian")
+        geometry = {
+            "negative electrode": {x_n: {"min": 0, "max": pybamm.InputParameter("L")}},
+            "separator": {x_s: {"min": 1, "max": np.array([2.0, 3.0])}},
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        with pytest.raises(
+            pybamm.GeometryError, match=r"'negative electrode' \(Uniform1DSubMesh\)"
+        ):
+            pybamm.Mesh(geometry, submesh_types, {x_n: 3, x_s: 3})
+
     def test_input_dependent_tabs_raise(self):
         z = pybamm.SpatialVariable("z", ["current collector"])
         geometry = {

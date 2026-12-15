@@ -355,10 +355,11 @@ class Mesh(dict[MeshKey, "SubMesh"]):
 
         def same_limit(first: GeometryLimit, second: GeometryLimit) -> bool:
             # A limit that depends on inputs only equals another symbol
-            first_symbolic = isinstance(first, pybamm.Symbol)
-            if first_symbolic != isinstance(second, pybamm.Symbol):
+            if isinstance(first, pybamm.Symbol):
+                return isinstance(second, pybamm.Symbol) and bool(first == second)
+            if isinstance(second, pybamm.Symbol):
                 return False
-            return bool(first == second)
+            return bool(np.array_equal(first, second))
 
         found = set(domains)
         pending = [domain for domain in found if domain in intervals]
