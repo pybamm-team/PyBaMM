@@ -582,6 +582,8 @@ class Index(UnaryOperator):
 
     def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
+        if isinstance(child, np.ndarray):
+            return child[self.slice]
         if is_sparse(child):
             # SciPy's stubs declare __getitem__ on the formats, not on _spbase
             return child[self.slice]  # pyrefly: ignore[bad-index]
