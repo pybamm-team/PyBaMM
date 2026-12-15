@@ -67,7 +67,7 @@ class TestStateVector:
     @pytest.mark.parametrize("cls", [pybamm.StateVector, pybamm.StateVectorDot])
     def test_jac_of_a_variable_that_is_not_a_state_vector(self, cls):
         with pytest.raises(TypeError, match=r"'StateVector' or 'StateVectorDot'"):
-            cls(slice(0, 1))._jac(pybamm.Variable("x"))
+            pybamm.Jacobian().jac(cls(slice(0, 1)), pybamm.Variable("x"))
 
     def test_slice_without_start(self):
         y = pybamm.StateVector(slice(3))

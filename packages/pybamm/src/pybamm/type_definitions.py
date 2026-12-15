@@ -23,8 +23,8 @@ SparseMatrix: TypeAlias = "_spbase[Any, Any]"
 ChildValue: TypeAlias = "int | float | npt.NDArray[Any] | SparseMatrix"
 ChildSymbol: TypeAlias = Numeric | npt.NDArray[Any] | pybamm.Symbol
 
-# A SymPy expression, or a plain number (an unnamed scalar), from ``to_equation``
-SympyExpression: TypeAlias = "sympy.Expr | float"
+# A SymPy expression, or a plain scalar (an unnamed value), from ``to_equation``
+SympyExpression: TypeAlias = "sympy.Basic | float"
 
 # Rust expressions already built, by symbol id (and a tag for a second form)
 RustSymbols: TypeAlias = "dict[int | tuple[int, str], pybamm.rust.Expr]"

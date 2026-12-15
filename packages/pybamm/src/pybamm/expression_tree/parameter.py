@@ -11,7 +11,7 @@ import numpy as np
 
 import pybamm
 from pybamm.expression_tree.symbol import _ImmutableSequence
-from pybamm.type_definitions import Numeric, SympyExpression
+from pybamm.type_definitions import ChildValue, Numeric, SympyExpression
 
 
 class InputNames(_ImmutableSequence):
@@ -274,7 +274,7 @@ class FunctionParameter(pybamm.Symbol):
             post_processor=self.post_processor,
         )
 
-    def _evaluate_for_shape(self) -> float:
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns the sum of the evaluated children
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
