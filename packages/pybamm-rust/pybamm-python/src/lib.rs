@@ -24,7 +24,7 @@ mod release;
 mod scratch_pool;
 #[cfg(feature = "parallel")]
 mod signal_watch;
-#[cfg(feature = "diffsol")]
+#[cfg(all(feature = "diffsol", feature = "module"))]
 mod solver;
 
 /// Components for native modules that build their own expression graphs. A module

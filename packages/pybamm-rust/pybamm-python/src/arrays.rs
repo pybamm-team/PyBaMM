@@ -445,7 +445,7 @@ pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntyped
 }
 
 /// `values` as a new 1-D array, which takes ownership of them.
-#[cfg(feature = "diffsol")]
+#[cfg(all(feature = "diffsol", feature = "module"))]
 pub fn vector(py: Python<'_>, values: Vec<f64>) -> Py<PyArray1<f64>> {
     PyArray1::from_vec(py, values).unbind()
 }
