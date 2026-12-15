@@ -1412,7 +1412,7 @@ class Symbol:
             The classes to test the symbol against
         """
         return any(
-            isinstance(symbol, symbol_classes) for symbol in self.pre_order(unique=True)
+            isinstance(node, symbol_classes) for node in self.pre_order(unique=True)
         )
 
     def to_casadi(

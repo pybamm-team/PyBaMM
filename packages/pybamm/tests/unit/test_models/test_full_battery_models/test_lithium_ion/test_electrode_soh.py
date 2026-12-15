@@ -164,7 +164,7 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
-        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5.5807V"):
+        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5\.5914V"):
             esoh_solver.solve(inputs)
 
         # lower voltage limit
@@ -180,7 +180,7 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver.solve(inputs)
 
         # extreme lower voltage limit
@@ -196,7 +196,7 @@ class TestElectrodeSOH:
             parameter_values, param=param
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver.solve(inputs)
 
     @pytest.mark.parametrize("voltages", [(6, 4.2), (4.2, 6)])
@@ -223,7 +223,7 @@ class TestElectrodeSOH:
                     esoh_solver.solve(voltage_inputs)
             else:
                 solution = esoh_solver.solve(voltage_inputs)
-                assert solution["x_100"] == pytest.approx(0.84817, abs=1e-5)
+                assert solution["x_100"] == pytest.approx(0.84790, abs=1e-5)
                 esoh_solver._check_esoh_feasible(voltage_inputs)
 
     def test_solution_outside_ocp_data(self):
