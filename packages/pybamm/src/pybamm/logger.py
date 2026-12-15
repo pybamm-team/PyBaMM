@@ -63,7 +63,10 @@ if TYPE_CHECKING:
     # The type checker cannot see _add_levels, so getLogger is declared here
     _get_logger: Callable[[str], PyBaMMLogger]
 else:
-    _get_logger = logging.getLogger
+
+    def _get_logger(name: str) -> logging.Logger:
+        # Looked up per call, as before, so a patched logging.getLogger applies
+        return logging.getLogger(name)
 
 
 FORMAT = (
