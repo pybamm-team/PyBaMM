@@ -238,19 +238,10 @@ class BaseInterface(pybamm.BaseSubModel):
 
     def _get_average_total_interfacial_current_density(self, variables):
         """
-        Method to obtain the average total interfacial current density.
+        Average total interfacial current density of the whole electrode.
 
-        Note: for lithium-ion models this is only exact if all the particles have
-        the same radius. For the current set of models implemeted in pybamm,
-        having the radius as a function of through-cell distance only makes sense
-        for the DFN model. In the DFN, the correct average interfacial current density
-        is computed in 'base_kinetics.py' by averaging the actual interfacial current
-        density. The approximation here is only used to get the approximate constant
-        additional resistance term for the "average" SEI film resistance model
-        (if using), where only negligible errors will be introduced.
-
-        For "leading-order" and "composite" submodels (as used in the SPM and SPMe)
-        there is only a single particle radius, so this method returns correct result.
+        Exact only if all the particles have the same radius. With multiple phases it
+        is not the current density of any one phase.
         """
         domain = self.domain
         i_boundary_cc = variables["Current collector current density [A.m-2]"]

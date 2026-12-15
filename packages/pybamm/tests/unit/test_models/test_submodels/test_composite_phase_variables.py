@@ -100,8 +100,13 @@ class TestCompositePhaseVariables:
     def test_extent_of_lithiation_distribution_is_per_phase(self):
         model = pybamm.lithium_ion.SPM({**COMPOSITE, "particle size": "distribution"})
         for phase in PHASES:
-            assert f"Negative electrode {phase} extent of lithiation" in model.variables
+            name = f"electrode {phase} extent of lithiation"
+            assert f"Negative {name}" in model.variables
+            assert f"X-averaged negative {name}" in model.variables
         assert "Negative electrode extent of lithiation" not in model.variables
+        assert (
+            "X-averaged negative electrode extent of lithiation" not in model.variables
+        )
 
     @pytest.mark.parametrize("mechanics", ["swelling only", "none"])
     def test_zero_cracking_rate_is_per_phase(self, mechanics):
