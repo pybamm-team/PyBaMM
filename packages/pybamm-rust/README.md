@@ -74,7 +74,7 @@ point. States, inputs and the caller's output buffer store the same
 component for consecutive points contiguously. The evaluator checks the
 required widths, walks at most `tape.lanes()` points at once and uses
 the scalar evaluator's power rules. Scratch space for the walk stays
-bounded as the population grows.
+bounded as the number of points grows.
 
 ## Building
 

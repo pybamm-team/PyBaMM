@@ -33,12 +33,10 @@ pub struct BatchWidths {
     pub inputs: usize,
 }
 
+/// Classify every instruction, including reads in branches a walk might skip.
 pub fn batch_widths(ir: &TypedIr) -> Result<BatchWidths, BatchEvalError> {
     let mut widths = BatchWidths::default();
     for instruction in ir.instructions() {
-        if let Some(error) = refusal(instruction) {
-            return Err(error);
-        }
         match *instruction {
             Instruction::LoadStateVector { start, width, .. } => {
                 widths.states = widths.states.max(start.index() + width.index());
@@ -51,51 +49,40 @@ pub fn batch_widths(ir: &TypedIr) -> Result<BatchWidths, BatchEvalError> {
                 let table = &ir.consts().input_interpolants[interp_idx.index()];
                 widths.inputs = widths.inputs.max(table.input_extent());
             },
-            _ => {},
+            Instruction::LoadStateVectorDot { .. } => {
+                return Err(BatchEvalError::StateDotUnsupported);
+            },
+            Instruction::LoadTangentState { .. }
+            | Instruction::LoadTangentParameter { .. }
+            | Instruction::InputInterp1DLinearTangent { .. } => {
+                return Err(BatchEvalError::NonPrimalInstruction);
+            },
+            Instruction::LoadScalar { .. }
+            | Instruction::LoadTime { .. }
+            | Instruction::LoadArray { .. }
+            | Instruction::FillZero { .. }
+            | Instruction::Binary { .. }
+            | Instruction::Unary { .. }
+            | Instruction::MaxReduce { .. }
+            | Instruction::MinReduce { .. }
+            | Instruction::ReduceArgSelect { .. }
+            | Instruction::Index { .. }
+            | Instruction::Concat { .. }
+            | Instruction::MatMul { .. }
+            | Instruction::DenseMatMul { .. }
+            | Instruction::Interp1DLinear { .. }
+            | Instruction::Interp1DLinearDeriv { .. }
+            | Instruction::ExprInterp1DLinear { .. }
+            | Instruction::ExprInterp1DLinearDeriv { .. }
+            | Instruction::Interp1DCubic { .. }
+            | Instruction::Interp1DCubicDeriv { .. }
+            | Instruction::InterpNd { .. }
+            | Instruction::InterpNdPartial { .. }
+            | Instruction::Conditional { .. }
+            | Instruction::Dispatch { .. } => {},
         }
     }
     Ok(widths)
-}
-
-/// What refuses `instruction` in [`eval_batch_instructions`], which must refuse the same set.
-///
-/// Exhaustive, so a new instruction is classified here as it is there.
-const fn refusal(instruction: &Instruction) -> Option<BatchEvalError> {
-    match instruction {
-        Instruction::LoadStateVectorDot { .. } => Some(BatchEvalError::StateDotUnsupported),
-        Instruction::LoadTangentState { .. }
-        | Instruction::LoadTangentParameter { .. }
-        | Instruction::InputInterp1DLinearTangent { .. } => {
-            Some(BatchEvalError::NonPrimalInstruction)
-        },
-        Instruction::LoadScalar { .. }
-        | Instruction::LoadTime { .. }
-        | Instruction::LoadArray { .. }
-        | Instruction::FillZero { .. }
-        | Instruction::LoadStateVector { .. }
-        | Instruction::LoadInputParameter { .. }
-        | Instruction::Binary { .. }
-        | Instruction::Unary { .. }
-        | Instruction::MaxReduce { .. }
-        | Instruction::MinReduce { .. }
-        | Instruction::ReduceArgSelect { .. }
-        | Instruction::Index { .. }
-        | Instruction::Concat { .. }
-        | Instruction::MatMul { .. }
-        | Instruction::DenseMatMul { .. }
-        | Instruction::Interp1DLinear { .. }
-        | Instruction::Interp1DLinearDeriv { .. }
-        | Instruction::InputInterp1DLinear { .. }
-        | Instruction::InputInterp1DLinearDeriv { .. }
-        | Instruction::ExprInterp1DLinear { .. }
-        | Instruction::ExprInterp1DLinearDeriv { .. }
-        | Instruction::Interp1DCubic { .. }
-        | Instruction::Interp1DCubicDeriv { .. }
-        | Instruction::InterpNd { .. }
-        | Instruction::InterpNdPartial { .. }
-        | Instruction::Conditional { .. }
-        | Instruction::Dispatch { .. } => None,
-    }
 }
 
 /// Apply a binary broadcast op over `k` lanes with a monomorphic closure.
@@ -155,6 +142,7 @@ fn lane(window: &[f64], k: usize, l: usize) -> impl Iterator<Item = f64> {
 }
 
 /// A contiguous range of lanes in every row of a lane-minor matrix.
+/// Element `e` of local lane `l` is at `e * stride + first + l`.
 #[derive(Clone, Copy, Debug)]
 struct LaneWindow<'a> {
     data: &'a [f64],
@@ -182,7 +170,7 @@ impl LaneWindow<'_> {
 enum LaneStates<'a> {
     /// The `(n_states, k)` column-major matrix: lane `l`'s states are contiguous.
     Columns(&'a [f64]),
-    /// Lane-minor: state `e` of lane `l` at `e * k + l`, the buffer's own layout.
+    /// The current window of lane-minor states.
     LaneMinor(LaneWindow<'a>),
 }
 
@@ -191,7 +179,7 @@ enum LaneStates<'a> {
 enum LaneInputs<'a> {
     /// One packed input vector for every lane.
     Shared(&'a [f64]),
-    /// Lane-minor: input `i` of lane `l` at `i * k + l`.
+    /// The current window of lane-minor inputs.
     LaneMinor(LaneWindow<'a>),
 }
 

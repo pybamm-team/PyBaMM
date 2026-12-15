@@ -73,13 +73,14 @@ impl<'a> Points<'a> {
 }
 
 /// Points that each carry their own time, state and inputs, lane-minor: element `e` of point
-/// `l` at `e * k + l`.
+/// `l` at `e * k + l`, where `k` is the total number of points.
 #[derive(Clone, Copy, Debug)]
 pub struct LanePoints<'a> {
     pub(crate) ts: &'a [f64],
     pub(crate) states: &'a [f64],
     pub(crate) n_states: usize,
     pub(crate) inputs: &'a [f64],
+    input_width: usize,
 }
 
 impl<'a> LanePoints<'a> {
@@ -114,12 +115,13 @@ impl<'a> LanePoints<'a> {
             states,
             n_states,
             inputs,
+            input_width,
         }
     }
 
     /// Points, at least one.
     #[inline]
-    pub(crate) const fn count(self) -> usize {
+    pub const fn count(self) -> usize {
         self.ts.len()
     }
 }
@@ -321,7 +323,7 @@ impl<'e> TrajectoryTape<'e> {
             "fewer states than the tape reads"
         );
         assert!(
-            points.inputs.len() / count >= widths.inputs,
+            points.input_width >= widths.inputs,
             "fewer inputs than the tape reads"
         );
         let size = self
@@ -677,8 +679,7 @@ mod tests {
         assert_eq!(bits(&got), bits(&lane_minor(&want, k)));
     }
 
-    #[test]
-    fn each_lane_uses_its_own_input_interpolant_values_and_slopes() {
+    fn input_interpolant() -> CompiledExpr {
         use crate::node::{InputInterpolantData, input_ordinates};
 
         let mut arena = Arena::new();
@@ -686,7 +687,7 @@ mod tests {
         let data = Box::new(
             InputInterpolantData::try_new(
                 vec![0.0, 1.0, 2.0],
-                input_ordinates(&[2, 0, 1], &[2, 0, 1]),
+                input_ordinates(&[0, 1, 2], &[3, 0, 1]),
             )
             .expect("valid table"),
         );
@@ -696,28 +697,57 @@ mod tests {
         });
         let slopes = arena.alloc(Node::InputInterpolant1DLinearDeriv { data, child });
         let root = arena.alloc(Node::Concat(vec![values, slopes]));
-        let expr = CompiledExpr::new(DagRef::new(&arena, root));
+        CompiledExpr::new(DagRef::new(&arena, root))
+    }
+
+    #[test]
+    fn each_lane_uses_its_own_input_interpolant_values_and_slopes() {
+        let expr = input_interpolant();
         let tape = TrajectoryTape::new(&expr).expect("primal tape");
-        let ts = [0.0; 3];
-        let states = [0.25, 1.5, 1.25, -1.0, 2.5, 1.0];
-        let inputs = [1.0, 4.0, 2.0, 5.0, 3.0, 4.0, 2.0, -1.0, 8.0];
-        let expected: Vec<_> = (0..3)
+        let k = tape.lanes() + 1;
+        let ts = vec![0.0; k];
+        let states: Vec<_> = [[0.25, 1.5], [1.25, -1.0], [2.5, 1.0]]
+            .into_iter()
+            .cycle()
+            .take(k)
+            .flatten()
+            .collect();
+        let inputs: Vec<_> = (0..k)
+            .map(|i| i as f64)
+            .flat_map(|x| [x + 1.0, 4.0 - x, f64::NAN, 2.0 * x])
+            .collect();
+        let expected: Vec<_> = (0..k)
             .flat_map(|i| {
                 per_point(
                     &expr,
                     &ts[i..=i],
                     &states[2 * i..2 * i + 2],
-                    &inputs[3 * i..3 * i + 3],
+                    &inputs[4 * i..4 * i + 4],
                 )
             })
             .collect();
-        let mut scratch = TrajectoryScratch::default();
-        let states = lane_minor(&states, 3);
-        let inputs = lane_minor(&inputs, 3);
-        let points = LanePoints::new(&ts, &states, 2, &inputs, 3);
-        let mut got = vec![f64::NAN; expr.output_len() * points.count()];
-        tape.eval_lanes(&mut scratch, points, &mut got);
-        assert_eq!(bits(&got), bits(&lane_minor(&expected, 3)));
+        let states = lane_minor(&states, k);
+        let inputs = lane_minor(&inputs, k);
+        let points = LanePoints::new(&ts, &states, 2, &inputs, 4);
+        let mut got = vec![f64::NAN; expected.len() + 1];
+        tape.eval_lanes(&mut TrajectoryScratch::default(), points, &mut got);
+        assert_eq!(
+            bits(&got[..expected.len()]),
+            bits(&lane_minor(&expected, k))
+        );
+        assert!(got[expected.len()].is_nan());
+    }
+
+    #[test]
+    #[should_panic(expected = "fewer inputs than the tape reads")]
+    fn an_input_read_only_by_an_interpolant_counts_towards_the_width() {
+        let expr = input_interpolant();
+        let points = LanePoints::new(&[0.0], &[1.5, 2.0], 2, &[1.0, 2.0, 3.0], 3);
+        TrajectoryTape::new(&expr).unwrap().eval_lanes(
+            &mut TrajectoryScratch::default(),
+            points,
+            &mut [0.0; 4],
+        );
     }
 
     /// `y0^p0` on one state and one input.
