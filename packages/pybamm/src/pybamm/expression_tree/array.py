@@ -3,13 +3,13 @@
 #
 from __future__ import annotations
 
-from typing import Any, Self, cast
+from typing import Any, Self
 
 import casadi
 import numpy as np
 import numpy.typing as npt
 from pybammsolvers import idaklu
-from scipy.sparse import csc_matrix, csr_matrix
+from scipy.sparse import csc_matrix, csr_array, csr_matrix, sparray
 
 import pybamm
 from pybamm.type_definitions import (
@@ -70,14 +70,19 @@ class Array(pybamm.Symbol):
         if isinstance(entries, list):
             entries = np.array(entries)
         if is_sparse(entries):
-            # Folding constants can give any sparse format; the rest of PyBaMM reads CSR
-            if not isinstance(entries, csr_matrix):
+            # Folding constants can give any sparse format; the rest reads CSR
+            if isinstance(entries, sparray):
+                if not isinstance(entries, csr_array):
+                    entries = csr_array(entries)
+            elif not isinstance(entries, csr_matrix):
                 entries = csr_matrix(entries)
         elif entries.ndim == 1:
             entries = entries[:, np.newaxis]
         if name is None:
             name = f"Array of shape {entries.shape!s}"
-        self._entries: npt.NDArray[np.float64] | csr_matrix = entries.astype(float)
+        self._entries: npt.NDArray[np.float64] | csr_matrix | csr_array = (
+            entries.astype(float)
+        )
         # Use known entries string to avoid re-hashing, where possible
         self._entries_string: tuple[Any, ...] = self._make_entries_string(
             entries_string
@@ -109,13 +114,13 @@ class Array(pybamm.Symbol):
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         entries = self._entries
-        if is_sparse(entries) and not isinstance(entries, csr_matrix):
+        if is_sparse(entries) and entries.format != "csr":
             # A pickle written while an array kept the sparse format it was given
-            object.__setattr__(self, "_entries", csr_matrix(entries))
+            object.__setattr__(self, "_entries", entries.tocsr())
             object.__setattr__(self, "_entries_string", self._make_entries_string(None))
 
     @property
-    def entries(self) -> npt.NDArray[np.float64] | csr_matrix:
+    def entries(self) -> npt.NDArray[np.float64] | csr_matrix | csr_array:
         return self._entries
 
     @property
@@ -166,15 +171,14 @@ class Array(pybamm.Symbol):
         # The Rust sparse node is only valid as a matmul's left operand, so a sparse
         # column goes dense; a matrix would cost rows * cols and cannot compile
         if is_sparse(entries):
-            sparse = cast(csr_matrix, entries)
-            rows, columns = sparse.shape
+            rows, columns = entries.shape
             if columns > 1:
                 raise NotImplementedError(
                     f"Rust conversion keeps a sparse matrix only as the left operand "
                     f"of a matrix product, so the {rows}x{columns} sparse matrix "
                     f"'{self.name}' cannot be lowered here. {self._RUST_FALLBACK_HINT}"
                 )
-            entries = sparse.toarray()
+            entries = entries.toarray()
         entries = np.asarray(entries, dtype=float)
         if entries.ndim == 2 and entries.shape[1] > 1:
             return graph.dense_matrix(
@@ -277,7 +281,7 @@ class Array(pybamm.Symbol):
 
         if isinstance(self.entries, np.ndarray):
             matrix: Any = self.entries.tolist()
-        elif isinstance(self.entries, csr_matrix):
+        elif isinstance(self.entries, (csr_matrix, csr_array)):
             matrix = {
                 "shape": self.entries.shape,
                 "data": self.entries.data.tolist(),

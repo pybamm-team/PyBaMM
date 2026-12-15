@@ -4,7 +4,19 @@
 import numpy as np
 import pytest
 import sympy
-from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, dia_matrix, lil_matrix
+from scipy.sparse import (
+    coo_array,
+    coo_matrix,
+    csc_array,
+    csc_matrix,
+    csr_array,
+    csr_matrix,
+    dia_array,
+    dia_matrix,
+    lil_array,
+    lil_matrix,
+    sparray,
+)
 
 import pybamm
 
@@ -28,12 +40,30 @@ class TestMatrix:
         )
 
     @pytest.mark.parametrize(
-        "sparse_format", [coo_matrix, csc_matrix, dia_matrix, lil_matrix]
+        "sparse_format",
+        [
+            coo_matrix,
+            csc_matrix,
+            dia_matrix,
+            lil_matrix,
+            coo_array,
+            csc_array,
+            dia_array,
+            lil_array,
+        ],
     )
     def test_sparse_entries_become_csr(self, sparse_format):
         mat = pybamm.Matrix(sparse_format(self.A))
-        assert isinstance(mat.entries, csr_matrix)
+        expected = csr_array if issubclass(sparse_format, sparray) else csr_matrix
+        assert isinstance(mat.entries, expected)
         np.testing.assert_array_equal(mat.entries.toarray(), self.A)
+
+    def test_one_dimensional_sparse_array(self):
+        entries = csr_array(np.array([1.0, 2.0]))
+        mat = pybamm.Matrix(entries)
+        assert isinstance(mat.entries, csr_array)
+        assert mat.shape == (2,)
+        np.testing.assert_array_equal(mat.entries.toarray(), [1.0, 2.0])
 
     def test_sparse_to_equation(self):
         mat = pybamm.Matrix(csr_matrix([[1.0, 0.0], [0.0, 2.0]]))

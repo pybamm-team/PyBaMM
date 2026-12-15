@@ -7,11 +7,17 @@ import numpy as np
 import pytest
 from scipy.sparse import (
     bsr_matrix,
+    coo_array,
     coo_matrix,
+    csc_array,
     csc_matrix,
+    csr_array,
     csr_matrix,
+    dia_array,
     dia_matrix,
+    lil_array,
     lil_matrix,
+    sparray,
 )
 
 import pybamm
@@ -54,12 +60,23 @@ class TestVector:
             pybamm.Vector(np.ones((4, 5)))
 
     @pytest.mark.parametrize(
-        "sparse_format", [coo_matrix, csc_matrix, dia_matrix, lil_matrix]
+        "sparse_format",
+        [
+            coo_matrix,
+            csc_matrix,
+            dia_matrix,
+            lil_matrix,
+            coo_array,
+            csc_array,
+            dia_array,
+            lil_array,
+        ],
     )
     def test_sparse_entries_become_csr(self, sparse_format):
         entries = [[1.0], [0.0], [2.0]]
         vect = pybamm.Vector(sparse_format(entries))
-        assert isinstance(vect.entries, csr_matrix)
+        expected = csr_array if issubclass(sparse_format, sparray) else csr_matrix
+        assert isinstance(vect.entries, expected)
         np.testing.assert_array_equal(vect.entries.toarray(), entries)
 
     def test_folded_constants_hold_csr(self):
@@ -80,5 +97,15 @@ class TestVector:
         monkeypatch.setattr(old, "_entries_string", ("stale",))
         loaded = pickle.loads(pickle.dumps(old))
         assert isinstance(loaded.entries, csr_matrix)
+        np.testing.assert_array_equal(loaded.entries.toarray(), [[1.0], [0.0], [2.0]])
+        assert loaded == vect
+
+    def test_unpickle_sparse_array_keeps_family(self, monkeypatch):
+        vect = pybamm.Vector(csr_array(np.array([[1.0], [0.0], [2.0]])))
+        old = pybamm.Vector(np.zeros(3))
+        monkeypatch.setattr(old, "_entries", coo_array(vect.entries))
+        monkeypatch.setattr(old, "_entries_string", ("stale",))
+        loaded = pickle.loads(pickle.dumps(old))
+        assert isinstance(loaded.entries, csr_array)
         np.testing.assert_array_equal(loaded.entries.toarray(), [[1.0], [0.0], [2.0]])
         assert loaded == vect

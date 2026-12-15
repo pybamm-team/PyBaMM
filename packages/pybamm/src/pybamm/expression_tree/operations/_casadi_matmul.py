@@ -6,7 +6,7 @@ from typing import Any
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_array, csr_matrix
 
 import pybamm
 from pybamm.util import is_sparse
@@ -100,7 +100,9 @@ def _csr_rows_equal(
     )
 
 
-def _csr_row_to_dense(csr: csr_matrix, i: int, n: int) -> npt.NDArray[np.float64]:
+def _csr_row_to_dense(
+    csr: csr_matrix | csr_array, i: int, n: int
+) -> npt.NDArray[np.float64]:
     """Extract a single row from CSR as a dense 1D array."""
     row = np.zeros(n)
     s, e = csr.indptr[i], csr.indptr[i + 1]
@@ -109,7 +111,7 @@ def _csr_row_to_dense(csr: csr_matrix, i: int, n: int) -> npt.NDArray[np.float64
 
 
 def _check_identical_rows_sparse(
-    csr: csr_matrix,
+    csr: csr_matrix | csr_array,
 ) -> MatMulIdenticalRows | MatMulBoundaryDiffers | None:
     """Check if interior rows are identical, operating directly on CSR data."""
     m, n = csr.shape
