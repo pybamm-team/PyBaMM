@@ -11,6 +11,7 @@ import numpy as np
 import pybamm
 
 from .util import (
+    _check_stoichiometry_limits,
     get_equilibrium_direction,
     get_initial_ocp,
     get_lithiation_delithiation,
@@ -607,8 +608,7 @@ class ElectrodeSOHSolver:
         sim = self._get_electrode_soh_sims_full(direction)
         sim.build()
         sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        sol = sim.solve([0], inputs=inputs)
-        return sol
+        return self._check_solution(sim.solve([0], inputs=inputs))
 
     def _solve_split(self, inputs, ics, direction):
         x100_sim, x0_sim = self._get_electrode_soh_sims_split(direction)
@@ -623,9 +623,16 @@ class ElectrodeSOHSolver:
             inputs["y_100"] = x100_sol["y_100"].data[0]
         x0_sim.build()
         x0_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        x0_sol = x0_sim.solve([0], inputs=inputs)
+        return self._check_solution(x0_sim.solve([0], inputs=inputs))
 
-        return x0_sol
+    @staticmethod
+    def _check_solution(sol):
+        """Return the solution if its stoichiometries are physical."""
+        # OCPs extrapolate, so an infeasible problem can have a root outside [0, 1]
+        _check_stoichiometry_limits(
+            {name: sol[name].data[0] for name in ["x_0", "x_100", "y_0", "y_100"]}
+        )
+        return sol
 
     def _get_lims(self, inputs):
         """
@@ -684,13 +691,11 @@ class ElectrodeSOHSolver:
         x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs)
 
         # Parameterize the OCP functions
+        self.V_max = self.parameter_values.evaluate(
+            self.param.ocp_soc_100, inputs=inputs
+        )
+        self.V_min = self.parameter_values.evaluate(self.param.ocp_soc_0, inputs=inputs)
         if self.OCV_function is None:
-            self.V_max = self.parameter_values.evaluate(
-                self.param.ocp_soc_100, inputs=inputs
-            )
-            self.V_min = self.parameter_values.evaluate(
-                self.param.ocp_soc_0, inputs=inputs
-            )
             if self.options["open-circuit potential"] == "MSMR":
                 # will solve for potentials at the sto limits, so no need
                 # to store a function

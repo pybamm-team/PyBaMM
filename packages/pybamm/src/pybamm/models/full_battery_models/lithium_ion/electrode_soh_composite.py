@@ -12,6 +12,7 @@ import pybamm
 
 from .electrode_soh import _ElectrodeSOH, get_esoh_default_solver
 from .util import (
+    _check_stoichiometry_limits,
     _default_initial_hysteresis_states,
     check_if_composite,
     get_equilibrium_direction,
@@ -923,6 +924,7 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             "y_100_1": y_100_1,
             "y_0_1": y_0_1,
         }
+        _check_stoichiometry_limits(result)
 
         if is_negative_composite:
             result["x_100_2"] = _solve_secondary_stoichiometry(
@@ -1122,7 +1124,10 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             )
         sol = esoh_sim.solve([0], inputs=all_inputs)
 
-        return {var: sol[var].entries[0] for var in sol.all_models[0].variables}
+        values = {var: sol[var].entries[0] for var in sol.all_models[0].variables}
+        # OCPs extrapolate, so an infeasible problem can have a root outside [0, 1]
+        _check_stoichiometry_limits(values)
+        return values
 
 
 def get_initial_stoichiometries_composite(
