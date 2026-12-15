@@ -3147,9 +3147,7 @@ def find_symbol_in_model(model: BaseModel, name: str) -> pybamm.Symbol | None:
 class EquationDict(dict[_KeyT, pybamm.Symbol]):
     name: str
 
-    def __init__(
-        self, name: str, equations: Mapping[_KeyT, _EquationValue]
-    ) -> None:
+    def __init__(self, name: str, equations: Mapping[_KeyT, _EquationValue]) -> None:
         self.name = name
         super().__init__(self.check_and_convert_equations(equations))
 

@@ -134,9 +134,7 @@ class TestBaseModel:
                 equation if value is equation else pybamm.Scalar(2)
             )
         bcs = pybamm.models.base_model.BoundaryConditionsDict(
-            MappingProxyType({
-                var: MappingProxyType({"left": (equation, "Neumann")})
-            })
+            MappingProxyType({var: MappingProxyType({"left": (equation, "Neumann")})})
         )
         assert bcs[var]["left"] == (equation, "Neumann")
         inner = MappingProxyType({"left": (equation, "Neumann")})
@@ -1961,7 +1959,8 @@ class TestBaseModel:
 
     def test_get_processed_variable_or_event_suggests_names(self):
         model = pybamm.BaseModel()
-        model.variables = {"Voltage [V]": pybamm.Scalar(1)}
+        # A legacy pickle can hold _variables as a plain dict
+        model._variables = {"Voltage [V]": pybamm.Scalar(1)}
         with pytest.raises(KeyError, match=r"Best matches are \['Voltage \[V\]'"):
             model.get_processed_variable_or_event("Voltag [V]")
 
