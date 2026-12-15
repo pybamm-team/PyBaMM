@@ -3,6 +3,7 @@
 #
 
 import math
+import pickle
 import re
 from collections import OrderedDict
 
@@ -484,6 +485,14 @@ class TestEvaluate:
         reg = pybamm.RegPower(x, 0.5, delta=0)
         result = reg._casadi_evaluate(4, 0.5, 1.0)
         assert float(result) == pytest.approx(2.0)
+
+    def test_evaluator_python_pickle_roundtrip(self):
+        a = pybamm.StateVector(slice(0, 1))
+        expr = a**2 + pybamm.Scalar(2)
+        evaluator = pybamm.EvaluatorPython(expr)
+        restored = pickle.loads(pickle.dumps(evaluator))
+        y = np.array([[3.0]])
+        np.testing.assert_allclose(restored(y=y), evaluator(y=y))
 
     def test_evaluator_python_modulo_truncates_toward_zero(self):
         expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
