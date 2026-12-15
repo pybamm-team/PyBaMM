@@ -97,13 +97,14 @@ class TensorField(pybamm.Symbol):
         ]
 
     def __getitem__(
-        self, idx: int | tuple[int, ...]
-    ) -> pybamm.Symbol | list[pybamm.Symbol]:
+        self, idx: int | slice | tuple[int, ...]
+    ) -> pybamm.Symbol | list[pybamm.Symbol] | list[list[pybamm.Symbol]]:
         """Access components by index.
 
         For rank-1: single index (e.g., tensor[0])
         For rank-2: tuple index (e.g., tensor[0, 1]) or single index for row
         """
+        components = self.components
         if self._rank == 1:
             if isinstance(idx, tuple):
                 if len(idx) != 1:
@@ -111,13 +112,9 @@ class TensorField(pybamm.Symbol):
                         f"Too many indices for rank-1 tensor: got {len(idx)}, expected 1"
                     )
                 idx = idx[0]
-            return self._children[idx]
+            return components[idx]
         else:  # rank == 2
-            n_columns = self._shape[-1]
-            rows = [
-                list(self._children[i : i + n_columns])
-                for i in range(0, len(self._children), n_columns)
-            ]
+            rows = [row for row in components if isinstance(row, list)]
             if isinstance(idx, tuple):
                 if len(idx) == 1:
                     return rows[idx[0]]
