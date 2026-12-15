@@ -78,7 +78,7 @@ impl<'a> Points<'a> {
 pub struct LanePoints<'a> {
     pub(crate) ts: &'a [f64],
     pub(crate) states: &'a [f64],
-    pub(crate) n_states: usize,
+    n_states: usize,
     pub(crate) inputs: &'a [f64],
     input_width: usize,
 }
@@ -771,15 +771,21 @@ mod tests {
         let ts = [0.0; 4];
         let states = [0.7, 1.9, 2.5, -0.0];
         let mut scratch = TrajectoryScratch::default();
-        for exponent in [3.0, 0.5, 1.5, -1.0, 2.0] {
-            let inputs = [exponent; 4];
+        for inputs in [
+            [3.0; 4],
+            [0.5; 4],
+            [1.5; 4],
+            [-1.0; 4],
+            [2.0; 4],
+            [3.0, 0.5, 1.5, -1.0],
+        ] {
             let points = LanePoints::new(&ts, &states, 1, &inputs, 1);
             let mut got = [0.0; 4];
             tape.eval_lanes(&mut scratch, points, &mut got);
-            assert_eq!(
-                bits(&got),
-                bits(&per_point(&expr, &ts, &states, &[exponent]))
-            );
+            let expected: Vec<_> = (0..ts.len())
+                .flat_map(|i| per_point(&expr, &ts[i..=i], &states[i..=i], &inputs[i..=i]))
+                .collect();
+            assert_eq!(bits(&got), bits(&expected), "exponents = {inputs:?}");
         }
     }
 

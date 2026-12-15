@@ -155,6 +155,7 @@ impl LaneWindow<'_> {
     fn copy_rows(self, row: usize, k: usize, out: &mut [f64]) {
         let start = row * self.stride;
         if self.stride == k {
+            debug_assert_eq!(self.first, 0);
             out.copy_from_slice(&self.data[start..start + out.len()]);
         } else {
             for (i, dst) in out.chunks_exact_mut(k).enumerate() {
@@ -169,7 +170,7 @@ impl LaneWindow<'_> {
 #[derive(Clone, Copy, Debug)]
 enum LaneStates<'a> {
     /// The `(n_states, k)` column-major matrix: lane `l`'s states are contiguous.
-    Columns(&'a [f64]),
+    Columns { y_cols: &'a [f64], n_states: usize },
     /// The current window of lane-minor states.
     LaneMinor(LaneWindow<'a>),
 }
@@ -190,7 +191,6 @@ struct BatchInputs<'a> {
     k: usize,
     ts: &'a [f64],
     states: LaneStates<'a>,
-    n_states: usize,
     inputs: LaneInputs<'a>,
 }
 
@@ -332,7 +332,6 @@ fn eval_batch_instructions(
         k,
         ts,
         states,
-        n_states,
         inputs,
     } = lanes;
     let mut pc = 0_usize;
@@ -371,7 +370,7 @@ fn eval_batch_instructions(
             Instruction::LoadStateVector { start, width, dst } => {
                 let base = dst.index() * k;
                 match states {
-                    LaneStates::Columns(y_cols) => {
+                    LaneStates::Columns { y_cols, n_states } => {
                         for e in 0..width.index() {
                             let o = base + e * k;
                             let row = start.index() + e;
@@ -689,8 +688,7 @@ impl CompiledExpr {
         let lanes = BatchInputs {
             k,
             ts,
-            states: LaneStates::Columns(y_cols),
-            n_states,
+            states: LaneStates::Columns { y_cols, n_states },
             inputs: LaneInputs::Shared(inputs),
         };
         self.walk_lanes(scratch, lanes)
@@ -712,7 +710,6 @@ impl CompiledExpr {
             k: range.len(),
             ts: &points.ts[range.clone()],
             states: LaneStates::LaneMinor(window(points.states)),
-            n_states: points.n_states,
             inputs: LaneInputs::LaneMinor(window(points.inputs)),
         };
         self.walk_lanes(scratch, lanes)
