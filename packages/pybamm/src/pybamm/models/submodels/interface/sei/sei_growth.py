@@ -101,15 +101,12 @@ class SEIGrowth(BaseModel):
                 f"{Domain} electrode surface potential difference [V]"
             ]
 
-        # Look for current that contributes to the -IR drop
-        # If we can't find the interfacial current density from the main reaction, j,
-        # it's ok to fall back on the total interfacial current density, j_tot
-        # This should only happen when the interface submodel is "InverseButlerVolmer"
-        # or "InverseLinear" in which case j = j_tot (uniform) anyway
+        # Composite phases must wait for their own current. Only single-phase
+        # inverse kinetics can use the electrode total for the film drop.
         j_name = (
             f"{Domain} electrode {self.phase_name}interfacial current density [A.m-2]"
         )
-        if j_name in variables:
+        if self.phase_name or j_name in variables:
             j = variables[j_name]
         elif self.reaction_loc == "interface":
             j = variables["Lithium metal total interfacial current density [A.m-2]"]

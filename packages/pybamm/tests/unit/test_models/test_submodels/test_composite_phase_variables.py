@@ -10,9 +10,17 @@ PHASES = ("primary", "secondary")
 class TestCompositePhaseVariables:
     """Each phase of a composite electrode reads and writes its own variables."""
 
-    def test_sei_growth_uses_phase_current(self):
+    @pytest.mark.parametrize("defer_secondary_kinetics", [False, True])
+    def test_sei_growth_uses_phase_current(self, defer_secondary_kinetics):
         parameter_values = pybamm.ParameterValues("Bonkile2024")
-        model = pybamm.lithium_ion.SPM({**COMPOSITE, "SEI": "reaction limited"})
+        model = pybamm.lithium_ion.SPM(
+            {**COMPOSITE, "SEI": "reaction limited"}, build=False
+        )
+        if defer_secondary_kinetics:
+            # Make the electrode total available before the secondary phase current.
+            key = "negative secondary interface"
+            model.submodels[key] = model.submodels.pop(key)
+        model.build_model()
         sol = pybamm.Simulation(model, parameter_values=parameter_values).solve(
             [0, 600]
         )
