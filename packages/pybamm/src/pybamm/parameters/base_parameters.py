@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar, overload
 
 import pybamm
 from pybamm.type_definitions import BatteryModelOptionsLike, OptionValues
@@ -25,7 +25,7 @@ class BaseParameters:
     _domain: str | None = None
     _Domain: str | None = None
     # Groups built for a set of model options keep them
-    _options: Mapping[str, Any] | None = None
+    options: ClassVar[OptionValues]
     # Particle phase groups set these; the other groups have no phase prefix
     phase_name: str = ""
     phase_prefactor: str = ""
@@ -68,6 +68,8 @@ class BaseParameters:
                 raise
 
     def __setattr__(self, name: str, value: object) -> None:
+        if name == "options":
+            value = self._prepare_options(value)
         domain = self._domain
         if domain is not None:
             print_name = f"{name}_{domain[0]}"
@@ -77,31 +79,33 @@ class BaseParameters:
             value.print_name = print_name
         super().__setattr__(name, value)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        if "_options" in state:
+            state = dict(state)
+            options = state.pop("_options")
+            state.setdefault("options", options)
+        self.__dict__.update(state)
+
     def _set_parameters(self) -> None:
         """
         Hook run at the end of ``__init__``, once every parameter is set. It does
         nothing; a subclass may override it to add parameters.
         """
 
-    @property
-    def options(self) -> OptionValues:
-        """The model options the group was built for."""
-        if self._options is None:
-            raise AttributeError(
-                f"'{type(self).__name__}' object has no attribute 'options'"
-            )
-        return self._options
-
-    @options.setter
-    def options(self, extra_options: Mapping[str, Any] | None) -> None:
-        self._set_options(extra_options)
-
     def _set_options(self, extra_options: Mapping[str, Any] | None) -> None:
         """Store ``extra_options``, turning ``None`` or a plain dict into options."""
-        if extra_options is None or type(extra_options) is dict:
-            self._options = pybamm.BatteryModelOptions(extra_options)
-        else:
-            self._options = extra_options
+        super().__setattr__("options", self._prepare_options(extra_options))
+
+    def _prepare_options(self, extra_options: object) -> OptionValues:
+        if extra_options is None or (
+            isinstance(extra_options, dict) and type(extra_options) is dict
+        ):
+            return pybamm.BatteryModelOptions(extra_options)
+        if isinstance(extra_options, OptionValues):
+            return extra_options
+        raise TypeError(
+            f"options must be a mapping, not {type(extra_options).__name__}"
+        )
 
     @property
     def domain(self) -> str:
@@ -167,19 +171,21 @@ class PhaseParameters(BaseParameters, Generic[MainT]):
 class ModelOptionsParameters(BaseParameters):
     """Base class for a group built for a set of battery model options."""
 
-    @property
-    def options(self) -> BatteryModelOptionsLike:
-        """The model options the group was built for."""
-        options = self._options
+    options: ClassVar[BatteryModelOptionsLike]
+
+    def _prepare_options(self, extra_options: object) -> BatteryModelOptionsLike:
+        if extra_options is None or (
+            isinstance(extra_options, dict) and type(extra_options) is dict
+        ):
+            options: object = pybamm.BatteryModelOptions(extra_options)
+        else:
+            options = extra_options
         if isinstance(options, BatteryModelOptionsLike):
             return options
         raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute 'options'"
+            f"'{type(self).__name__}' options must provide the battery model "
+            "options views"
         )
-
-    @options.setter
-    def options(self, extra_options: Mapping[str, Any] | None) -> None:
-        self._set_options(extra_options)
 
 
 class ConditionalParameter(Generic[T]):

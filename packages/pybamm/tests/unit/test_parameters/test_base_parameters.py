@@ -125,3 +125,12 @@ class TestBaseParameters:
 
         options = CustomOptions(pybamm.BatteryModelOptions({}))
         assert pybamm.LithiumIonParameters(options).options is options
+
+    def test_options_is_checked_when_assigned(self):
+        class InvalidOptions(dict):
+            pass
+
+        param = pybamm.LithiumIonParameters()
+        assert vars(param)["options"] is param.options
+        with pytest.raises(AttributeError, match="options"):
+            param.options = InvalidOptions()
