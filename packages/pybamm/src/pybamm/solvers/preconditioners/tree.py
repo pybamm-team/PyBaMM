@@ -265,7 +265,8 @@ def tree_from_config(config: dict[str, Any]) -> Node:
         raise pybamm.OptionError(f"Unknown preconditioner tree node type '{kind}'.")
     children = tuple(tree_from_config(child) for child in config["children"])
     if kind == "schur":
-        return Schur(*children, config["schur_complement"])
+        eliminated, complement = children
+        return Schur(eliminated, complement, config["schur_complement"])
     return composite[kind](children)
 
 
