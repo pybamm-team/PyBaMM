@@ -8,6 +8,7 @@ import platform
 import subprocess
 import sys
 from io import StringIO
+from types import MappingProxyType
 
 import casadi
 import numpy as np
@@ -121,6 +122,27 @@ class TestBaseModel:
         bad_bcs = {c0: {"left": (-2, "bad type"), "right": (4, "bad type")}}
         with pytest.raises(pybamm.ModelError, match=r"boundary condition"):
             model.boundary_conditions = bad_bcs
+
+    def test_equation_and_boundary_condition_dicts_accept_mapping(self):
+        var = pybamm.Variable("x")
+        equation = pybamm.Scalar(1)
+        for value in (equation, 2):
+            equations = pybamm.models.base_model.EquationDict(
+                "rhs", MappingProxyType({var: value})
+            )
+            assert equations[var] == (
+                equation if value is equation else pybamm.Scalar(2)
+            )
+        bcs = pybamm.models.base_model.BoundaryConditionsDict(
+            MappingProxyType({
+                var: MappingProxyType({"left": (equation, "Neumann")})
+            })
+        )
+        assert bcs[var]["left"] == (equation, "Neumann")
+        inner = MappingProxyType({"left": (equation, "Neumann")})
+        outer = {var: inner}
+        pybamm.models.base_model.BoundaryConditionsDict(outer)
+        assert outer[var] is inner
 
     def test_variables_set_get(self):
         model = pybamm.BaseModel()

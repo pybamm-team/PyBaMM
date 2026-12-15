@@ -60,7 +60,7 @@ RawBoundaryCondition: TypeAlias = (
     "tuple[pybamm.Symbol | numbers.Number, BoundaryConditionType]"
 )
 RawBoundaryConditions: TypeAlias = (
-    "MutableMapping[pybamm.Symbol, MutableMapping[str, RawBoundaryCondition]]"
+    "Mapping[pybamm.Symbol, Mapping[str, RawBoundaryCondition]]"
 )
 
 # One variable's parameter info, then all variables' (by submodel for the nested form)
@@ -3148,7 +3148,7 @@ class EquationDict(dict[_KeyT, pybamm.Symbol]):
     name: str
 
     def __init__(
-        self, name: str, equations: MutableMapping[_KeyT, _EquationValue]
+        self, name: str, equations: Mapping[_KeyT, _EquationValue]
     ) -> None:
         self.name = name
         super().__init__(self.check_and_convert_equations(equations))
@@ -3167,13 +3167,14 @@ class EquationDict(dict[_KeyT, pybamm.Symbol]):
         super().update(self.check_and_convert_equations(dict(equations)))
 
     def check_and_convert_equations(
-        self, equations: MutableMapping[_KeyT, _EquationValue]
+        self, equations: Mapping[_KeyT, _EquationValue]
     ) -> dict[_KeyT, pybamm.Symbol]:
         """
         Convert any scalar equations in dict to 'pybamm.Scalar'
         and check that domains are consistent
         """
         converted: dict[_KeyT, pybamm.Symbol] = {}
+        equations = _mutable(equations)
         # Convert any numbers to a pybamm.Scalar
         for var, eqn in equations.items():
             symbol: pybamm.Symbol = (
@@ -3226,6 +3227,7 @@ class BoundaryConditionsDict(dict[pybamm.Symbol, BoundaryConditionsOf]):
         # Convert any numbers to a pybamm.Scalar, updating the input as before
         converted: BoundaryConditions = {}
         for var, bcs in boundary_conditions.items():
+            bcs = _mutable(bcs)
             converted_bcs: BoundaryConditionsOf = {}
             for side, bc in bcs.items():
                 eqn, typ = bc
