@@ -5,7 +5,7 @@ Tests for the base_parameters.py
 import pytest
 
 import pybamm
-from pybamm.parameters.base_parameters import NullParameters
+from pybamm.parameters.base_parameters import BaseParameters, NullParameters
 from pybamm.parameters.electrical_parameters import ElectricalParameters
 from pybamm.parameters.geometric_parameters import (
     DomainGeometricParameters,
@@ -151,3 +151,37 @@ class TestBaseParameters:
                 _ = param.options
             param.options = options
             assert param.options is options
+
+    def test_domain_can_be_set_to_none(self):
+        param = BaseParameters()
+        param.domain = None
+        assert param._domain is None
+
+    def test_domain_override_sets_print_name(self):
+        class ClassDomain(BaseParameters):
+            domain = "negative"
+
+        class PropDomain(BaseParameters):
+            @property
+            def domain(self):
+                return "positive"
+
+        class_param = ClassDomain()
+        class_param.L = pybamm.Scalar(1)
+        assert class_param.L.print_name == r"L_{\mathrm{n}}"
+        prop_param = PropDomain()
+        prop_param.L = pybamm.Scalar(1)
+        assert prop_param.L.print_name == r"L_{\mathrm{p}}"
+
+    def test_null_parameters_attributes_can_be_assigned(self):
+        param = NullParameters()
+        param.epsilon_s = pybamm.Scalar(5)
+        assert param.epsilon_s.value == 5
+
+    def test_non_phase_groups_have_no_phase_prefix(self):
+        param = pybamm.LithiumIonParameters()
+        assert not hasattr(param.n, "phase_name")
+        assert not hasattr(param.n, "phase_prefactor")
+        assert not hasattr(param.geo, "phase_prefactor")
+        assert param.n.prim.phase_name == ""
+        assert param.n.prim.phase_prefactor == ""

@@ -26,9 +26,6 @@ class BaseParameters:
     _Domain: str | None = None
     # Groups built for a set of model options keep them
     options: ClassVar[OptionValues]
-    # Particle phase groups set these; the other groups have no phase prefix
-    phase_name: str = ""
-    phase_prefactor: str = ""
 
     # It only rewords the error for a missing attribute; hidden from the checker,
     # which would otherwise accept any attribute name on a parameter group
@@ -71,6 +68,11 @@ class BaseParameters:
         if name == "options":
             value = self._prepare_options(value)
         domain = self._domain
+        if domain is None:
+            try:
+                domain = self.domain
+            except AttributeError:
+                pass
         if domain is not None:
             print_name = f"{name}_{domain[0]}"
         else:
@@ -119,7 +121,7 @@ class BaseParameters:
     @domain.setter
     def domain(self, domain: str) -> None:
         self._domain = domain
-        self._Domain = domain.capitalize()
+        self._Domain = domain.capitalize() if domain is not None else None
 
     @property
     def domain_Domain(self) -> tuple[str, str]:
@@ -142,10 +144,14 @@ class PhaseParameters(BaseParameters, Generic[MainT]):
 
     phase: str
     main_param: MainT
+    phase_name: str
+    phase_prefactor: str
 
     def __init__(self, phase: str, main_param: MainT) -> None:
         self.phase = phase
         self.main_param = main_param
+        self.phase_name = ""
+        self.phase_prefactor = ""
 
     def set_phase_name(self) -> None:
         """
@@ -241,25 +247,22 @@ class NullParameters:
     capacity, lithium content and particle radius are zero.
     """
 
-    @property
-    def epsilon_s(self) -> pybamm.Scalar:
-        return pybamm.Scalar(0)
+    epsilon_s: pybamm.Scalar
+    Q_init: pybamm.Scalar
+    n_Li_init: pybamm.Scalar
+    Q_Li_init: pybamm.Scalar
+    R_typ: pybamm.Scalar
 
-    @property
-    def Q_init(self) -> pybamm.Scalar:
-        return pybamm.Scalar(0)
+    def __init__(self) -> None:
+        self.epsilon_s = pybamm.Scalar(0)
+        self.Q_init = pybamm.Scalar(0)
+        self.n_Li_init = pybamm.Scalar(0)
+        self.Q_Li_init = pybamm.Scalar(0)
+        self.R_typ = pybamm.Scalar(0)
 
-    @property
-    def n_Li_init(self) -> pybamm.Scalar:
-        return pybamm.Scalar(0)
-
-    @property
-    def Q_Li_init(self) -> pybamm.Scalar:
-        return pybamm.Scalar(0)
-
-    @property
-    def R_typ(self) -> pybamm.Scalar:
-        return pybamm.Scalar(0)
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__init__()
+        self.__dict__.update(state)
 
     def _set_parameters(self) -> None:
         pass
