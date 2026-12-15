@@ -6,6 +6,7 @@ import pytest
 
 import pybamm
 from pybamm.parameters.base_parameters import NullParameters
+from pybamm.parameters.electrical_parameters import ElectricalParameters
 from pybamm.parameters.geometric_parameters import (
     DomainGeometricParameters,
     SeparatorGeometricParameters,
@@ -20,6 +21,7 @@ from pybamm.parameters.lithium_ion_parameters import (
     ParticleLithiumIonParameters,
     SeparatorLithiumIonParameters,
 )
+from pybamm.parameters.thermal_parameters import ThermalParameters
 
 
 class TestBaseParameters:
@@ -134,3 +136,18 @@ class TestBaseParameters:
         assert vars(param)["options"] is param.options
         with pytest.raises(AttributeError, match="options"):
             param.options = InvalidOptions()
+
+    def test_groups_without_options_keep_custom_mapping(self):
+        class CustomMapping(dict):
+            pass
+
+        options = CustomMapping({"cell geometry": "pouch"})
+        for param in [
+            ElectricalParameters(),
+            ThermalParameters(),
+            pybamm.LeadAcidParameters(),
+        ]:
+            with pytest.raises(AttributeError, match="options"):
+                _ = param.options
+            param.options = options
+            assert param.options is options

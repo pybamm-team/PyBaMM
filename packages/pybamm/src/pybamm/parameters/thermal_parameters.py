@@ -6,10 +6,10 @@ from __future__ import annotations
 import pybamm
 from pybamm.type_definitions import Numeric
 
-from .base_parameters import BaseParameters, ModelOptionsParameters
+from .base_parameters import BaseParameters
 
 
-class ThermalParameters(ModelOptionsParameters):
+class ThermalParameters(BaseParameters):
     """
     Standard thermal parameters
     """

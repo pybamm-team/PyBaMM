@@ -6,10 +6,10 @@ from __future__ import annotations
 import pybamm
 from pybamm.type_definitions import Numeric
 
-from .base_parameters import ModelOptionsParameters
+from .base_parameters import BaseParameters
 
 
-class ElectricalParameters(ModelOptionsParameters):
+class ElectricalParameters(BaseParameters):
     """
     Standard electrical parameters
     """

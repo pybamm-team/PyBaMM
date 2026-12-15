@@ -11,7 +11,6 @@ from pybamm.type_definitions import Numeric
 
 from .base_parameters import (
     BaseParameters,
-    ModelOptionsParameters,
     NullParameters,
     PhaseParameters,
 )
@@ -29,7 +28,7 @@ GeoT = TypeVar(
 )
 
 
-class LeadAcidParameters(ModelOptionsParameters):
+class LeadAcidParameters(BaseParameters):
     """
     Standard Parameters for lead-acid battery models
     """
