@@ -80,10 +80,14 @@ class _ImmutableSequence(tuple[Any, ...]):
             return [*other, *self]
         return NotImplemented
 
-    def __mul__(self, count: int) -> list[Any]:  # pyrefly: ignore[bad-override]
+    # Returns a list, as multiplying Symbol.children did when it was a list
+    # pyrefly: ignore[bad-override]
+    def __mul__(self, count: int) -> list[Any]:
         return list(self) * count
 
-    __rmul__ = __mul__  # pyrefly: ignore[bad-override]
+    # Returns a list, as right-multiplying children did when it was a list
+    # pyrefly: ignore[bad-override]
+    __rmul__ = __mul__
 
     def __repr__(self) -> str:
         return repr(list(self))
