@@ -34,9 +34,22 @@ def run_report() -> dict:
     return json.loads(result.stdout)
 
 
+def contains(package: str, module: str) -> bool:
+    """Whether ``module`` counts towards ``package``'s floor.
+
+    The root package's floor covers its own modules only, so a module of a
+    subpackage without a floor is reported instead of folded into the root.
+    """
+    if module == package:
+        return True
+    if not module.startswith(f"{package}."):
+        return False
+    return "." in package or "." not in module.removeprefix(f"{package}.")
+
+
 def package_of(module: str, packages: list[str]) -> str | None:
     """Return the longest package in ``packages`` that contains ``module``."""
-    matches = [p for p in packages if module == p or module.startswith(f"{p}.")]
+    matches = [p for p in packages if contains(p, module)]
     return max(matches, key=len, default=None)
 
 

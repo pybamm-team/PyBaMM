@@ -44,6 +44,9 @@ class TestTypeCoverage:
             ("pybamm.meshes", ["pybamm", "pybamm.meshes"], "pybamm.meshes"),
             ("pybamm.meshesx", ["pybamm.meshes"], None),
             ("pybamm.util", ["pybamm.solvers"], None),
+            ("pybamm.util", ["pybamm", "pybamm.solvers"], "pybamm"),
+            # The root floor covers its own modules, not a new subpackage's
+            ("pybamm.newpkg.module", ["pybamm", "pybamm.solvers"], None),
         ],
     )
     def test_package_of_picks_the_longest_match(self, module, packages, expected):
@@ -144,6 +147,15 @@ class TestTypeCoverage:
             "total": 54.1,
         }
         assert list(written) == ["pybamm.meshes", "pybamm.solvers", "total"]
+
+    def test_new_subpackage_beside_a_root_floor_gets_its_own(self, isolated, capsys):
+        write_floors(isolated, {"pybamm": 50.0, "total": 50.0})
+        report = write_report(
+            isolated, ("pybamm.util", 5, 10), ("pybamm.newpkg.module", 1, 4)
+        )
+
+        assert type_coverage.main(["--report", str(report)]) == 1
+        assert "No floor recorded for: pybamm.newpkg" in capsys.readouterr().out
 
     def test_update_never_lowers_a_floor(self, isolated, capsys):
         write_floors(isolated, {"pybamm.meshes": 80.0, "total": 80.0})
