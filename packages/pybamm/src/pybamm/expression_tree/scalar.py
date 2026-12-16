@@ -3,6 +3,7 @@
 #
 from __future__ import annotations
 
+import math
 import numbers
 from typing import Any, Literal, Self
 
@@ -11,6 +12,7 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
+from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
 from pybamm.type_definitions import ChildValue, Numeric, RustSymbols, SympyExpression
 
 
@@ -53,6 +55,22 @@ class Scalar(pybamm.Symbol):
 
     def __str__(self) -> str:
         return str(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, numbers.Number):
+            if type(self) is not Scalar or self._domains is not _EMPTY_DOMAINS:
+                return False
+            # Python compares floats to integers without rounding the integer.
+            if isinstance(other, np.number):
+                other = other.item()
+            return float(self.value) == other
+        return super().__eq__(other)
+
+    def __hash__(self) -> int:
+        # Equal NaN symbols share an id, while Python hashes each NaN separately.
+        if type(self) is not Scalar or math.isnan(self.value):
+            return self.id
+        return hash(self.value)
 
     @property
     def value(self) -> np.float64:

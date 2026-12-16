@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -131,6 +131,7 @@ class PrimaryBroadcast(Broadcast):
     """
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "primary to nodes"
 
     def __init__(
         self,
@@ -151,7 +152,7 @@ class PrimaryBroadcast(Broadcast):
             domains,
             name=name,
             broadcast_domain=broadcast_domain,
-            broadcast_type="primary to nodes",
+            broadcast_type=self._broadcast_type,
         )
 
     def check_and_set_domains(
@@ -245,6 +246,7 @@ class PrimaryBroadcastToEdges(PrimaryBroadcast):
     """A primary broadcast onto the edges of the domain."""
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "primary to edges"
 
     def __init__(
         self,
@@ -254,7 +256,6 @@ class PrimaryBroadcastToEdges(PrimaryBroadcast):
     ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
-        self.broadcast_type = "primary to edges"
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
@@ -283,6 +284,7 @@ class SecondaryBroadcast(Broadcast):
     """
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "secondary to nodes"
 
     def __init__(
         self,
@@ -299,7 +301,7 @@ class SecondaryBroadcast(Broadcast):
             domains,
             name=name,
             broadcast_domain=broadcast_domain,
-            broadcast_type="secondary to nodes",
+            broadcast_type=self._broadcast_type,
         )
 
     def check_and_set_domains(
@@ -400,6 +402,7 @@ class SecondaryBroadcastToEdges(SecondaryBroadcast):
     """A secondary broadcast onto the edges of a domain."""
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "secondary to edges"
 
     def __init__(
         self,
@@ -409,7 +412,6 @@ class SecondaryBroadcastToEdges(SecondaryBroadcast):
     ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
-        self.broadcast_type = "secondary to edges"
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
@@ -438,6 +440,7 @@ class TertiaryBroadcast(Broadcast):
     """
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "tertiary to nodes"
 
     def __init__(
         self,
@@ -454,7 +457,7 @@ class TertiaryBroadcast(Broadcast):
             domains,
             name=name,
             broadcast_domain=broadcast_domain,
-            broadcast_type="tertiary to nodes",
+            broadcast_type=self._broadcast_type,
         )
 
     def check_and_set_domains(
@@ -540,6 +543,7 @@ class TertiaryBroadcastToEdges(TertiaryBroadcast):
     """A tertiary broadcast onto the edges of a domain."""
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "tertiary to edges"
 
     def __init__(
         self,
@@ -549,7 +553,6 @@ class TertiaryBroadcastToEdges(TertiaryBroadcast):
     ) -> None:
         name = name or "broadcast to edges"
         super().__init__(child, broadcast_domain, name)
-        self.broadcast_type = "tertiary to edges"
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
@@ -559,6 +562,7 @@ class FullBroadcast(Broadcast):
     """A class for full broadcasts."""
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "full to nodes"
 
     # broadcast_domain and broadcast_domains are reconstructed from the stored
     # full domains dict; opt them out of the coverage guard.
@@ -594,7 +598,7 @@ class FullBroadcast(Broadcast):
             domains,
             name=name,
             broadcast_domain=domain_lists["primary"],
-            broadcast_type="full to nodes",
+            broadcast_type=self._broadcast_type,
         )
 
     def check_and_set_domains(
@@ -663,6 +667,7 @@ class FullBroadcastToEdges(FullBroadcast):
     """
 
     __slots__ = ()
+    _broadcast_type: ClassVar[str] = "full to edges"
 
     def __init__(
         self,
@@ -676,7 +681,6 @@ class FullBroadcastToEdges(FullBroadcast):
         super().__init__(
             child, broadcast_domain, auxiliary_domains, broadcast_domains, name
         )
-        self.broadcast_type = "full to edges"
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         return True

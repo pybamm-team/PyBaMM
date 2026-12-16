@@ -277,6 +277,7 @@ class TestBroadcasts:
         assert broad_a.children[0].name == a.name
         assert broad_a.domain == ["negative electrode"]
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "primary to edges"
         assert not broad_a.broadcasts_to_nodes
         assert broad_a.reduce_one_dimension() == a
 
@@ -296,6 +297,7 @@ class TestBroadcasts:
             },
         )
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "secondary to edges"
         assert not broad_a.broadcasts_to_nodes
 
         # tertiary
@@ -318,6 +320,7 @@ class TestBroadcasts:
             },
         )
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "tertiary to edges"
         assert not broad_a.broadcasts_to_nodes
 
         # full
@@ -328,6 +331,7 @@ class TestBroadcasts:
         assert broad_a.domain == ["negative electrode"]
         assert broad_a.domains["secondary"] == ["current collector"]
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "full to edges"
         assert not broad_a.broadcasts_to_nodes
         assert broad_a.reduce_one_dimension() == pybamm.PrimaryBroadcastToEdges(
             a, "current collector"

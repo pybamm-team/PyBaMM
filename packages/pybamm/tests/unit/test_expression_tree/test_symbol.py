@@ -19,6 +19,10 @@ from tests.strategies.symbols import symbols
 
 
 class TestDomainSize:
+    def test_unknown_shape_type(self):
+        with pytest.raises(pybamm.ShapeError, match="tensor"):
+            pybamm.create_object_of_size(3, typ="tensor")
+
     def test_empty_domain(self):
         assert domain_size([]) == 1
         assert domain_size(()) == 1

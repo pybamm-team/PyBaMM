@@ -250,6 +250,7 @@ def create_object_of_size(
         return np.nan * np.ones((size, 1))
     elif typ == "matrix":
         return np.nan * np.ones((size, size))
+    raise pybamm.ShapeError(f"Expected 'vector' or 'matrix', got {typ!r}")
 
 
 def evaluate_for_shape_using_domain(
@@ -921,15 +922,7 @@ class Symbol:
             ) from None
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, numbers.Number):
-            value = complex(other)
-            if value.imag != 0:
-                return False
-            return self == pybamm.Scalar(value.real)
-        elif isinstance(other, self.__class__):
-            return self.id == other.id
-        else:
-            return False
+        return isinstance(other, self.__class__) and self.id == other.id
 
     __hash__ = id.fget
 
@@ -1207,11 +1200,19 @@ class Symbol:
 
     def __array_ufunc__(
         self, ufunc: np.ufunc, method: str, *inputs: object, **kwargs: object
-    ) -> Symbol:
+    ) -> Symbol | bool:
         """
         If a numpy ufunc is applied to a symbol, call the corresponding pybamm function
         instead.
         """
+        # NumPy wraps a scalar on the left of == or != in a zero-dimensional array.
+        if method == "__call__" and not kwargs and ufunc in (np.equal, np.not_equal):
+            left, right = inputs
+            other = right if left is self else left
+            if isinstance(other, np.ndarray) and other.ndim == 0:
+                other = other.item()
+            if isinstance(other, numbers.Number):
+                return self == other if ufunc is np.equal else self != other
         return getattr(pybamm, ufunc.__name__)(*inputs, **kwargs)
 
     def diff(self, variable: Symbol) -> Symbol:
