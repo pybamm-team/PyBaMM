@@ -5,17 +5,21 @@ pub mod ids;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::arena::{Arena, DagRef, NodeId, NodeMap};
+use crate::arena::{Arena, Dag, DagRef, NodeId, NodeMap};
 use crate::branch_regions::{
     RegionGroup, privatise_conditionals, region_owners, schedule_regions,
     schedule_regions_partitioned,
 };
 use crate::ir::ids::{
     ArrayIdx, Axis, BlockSpan, BlockSpanIdx, BranchOffsetIdx, BufSlot, Cols, ConcatSourceIdx,
-    CsrIdx, CubicInterpolantIdx, EntryCount, InputOffset, InstructionCount, InterpSourceIdx,
-    InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset, StateIdx, Width,
+    CsrIdx, CubicInterpolantIdx, EntryCount, ExprInterpolantIdx, InputInterpolantIdx, InputOffset,
+    InstructionCount, InterpSourceIdx, InterpolantIdx, NdInterpolantIdx, Rows, SlotOffset,
+    StateIdx, Width,
 };
-use crate::node::{CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Node};
+use crate::node::{
+    CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData, InterpolantData,
+    NdInterpolantData, Node,
+};
 use crate::params::ParamIdx;
 
 /// A contiguous window of the evaluation buffer: where one value lives.
@@ -280,6 +284,43 @@ pub enum Instruction {
         dst: BufSlot,
         len: Width,
     },
+    /// 1-D linear interpolation, each ordinate read from the packed inputs or a constant.
+    InputInterp1DLinear {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// Derivative of [`InputInterp1DLinear`](Self::InputInterp1DLinear) with respect to `src`.
+    InputInterp1DLinearDeriv {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// [`InputInterp1DLinear`](Self::InputInterp1DLinear) over its ordinates' parameter seeds.
+    InputInterp1DLinearTangent {
+        interp_idx: InputInterpolantIdx,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// 1-D linear interpolation with ordinates read from the slot at `values`, one per knot.
+    ExprInterp1DLinear {
+        interp_idx: ExprInterpolantIdx,
+        values: BufSlot,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
+    /// Derivative of [`ExprInterp1DLinear`](Self::ExprInterp1DLinear) with respect to `src`.
+    ExprInterp1DLinearDeriv {
+        interp_idx: ExprInterpolantIdx,
+        values: BufSlot,
+        src: BufSlot,
+        dst: BufSlot,
+        len: Width,
+    },
     /// 1-D cubic (pchip) interpolation.
     Interp1DCubic {
         interp_idx: CubicInterpolantIdx,
@@ -340,6 +381,8 @@ pub struct ConstPool {
     pub array_offsets: Vec<usize>,
     pub csr_data: Vec<CsrData>,
     pub interpolants: Vec<InterpolantData>,
+    pub input_interpolants: Vec<InputInterpolantData>,
+    pub expr_interpolants: Vec<ExprInterpolantData>,
     pub cubic_interpolants: Vec<CubicInterpolantData>,
     pub nd_interpolants: Vec<NdInterpolantData>,
     /// Concat source windows, one per operand.
@@ -381,6 +424,24 @@ impl ConstPool {
         idx
     }
 
+    pub(crate) fn add_input_interpolant(
+        &mut self,
+        data: &InputInterpolantData,
+    ) -> InputInterpolantIdx {
+        let idx = InputInterpolantIdx::of_next(&self.input_interpolants);
+        self.input_interpolants.push(data.clone());
+        idx
+    }
+
+    pub(crate) fn add_expr_interpolant(
+        &mut self,
+        data: &ExprInterpolantData,
+    ) -> ExprInterpolantIdx {
+        let idx = ExprInterpolantIdx::of_next(&self.expr_interpolants);
+        self.expr_interpolants.push(data.clone());
+        idx
+    }
+
     pub(crate) fn add_cubic_interpolant(
         &mut self,
         data: &CubicInterpolantData,
@@ -412,6 +473,7 @@ pub struct TypedIr {
     instructions: Vec<Instruction>,
     root_slot: Slot,
     buffer_size: usize,
+    estimated_element_count: usize,
     consts: ConstPool,
 }
 
@@ -422,13 +484,21 @@ impl TypedIr {
     ///
     /// On a graph [`validate`] refuses; check caller-built graphs with it first.
     pub fn from_dag(dag: DagRef<'_>) -> Self {
-        Self::privatise_then(dag, IRBuilder::build)
+        Self::try_from_dag(dag).expect("evaluation buffer fits the tape")
+    }
+
+    pub(crate) fn try_from_dag(dag: DagRef<'_>) -> Result<Self, GraphError> {
+        Self::privatise_then(dag, |arena, root| {
+            IRBuilder::build(arena, root, Origins::Skip).map(|(ir, _)| ir)
+        })
     }
 
     /// [`from_dag`](Self::from_dag) without branch privatisation.
     #[cfg(test)]
     pub(crate) fn from_dag_raw(dag: DagRef<'_>) -> Self {
-        IRBuilder::build(dag.arena(), dag.root())
+        IRBuilder::build(dag.arena(), dag.root(), Origins::Skip)
+            .unwrap()
+            .0
     }
 
     /// Run [`privatise_conditionals`] on `dag`, then lower the result with `build`.
@@ -493,6 +563,12 @@ impl TypedIr {
         self.buffer_size
     }
 
+    /// Scalar elements processed by the instruction stream, including all conditional branches.
+    #[inline]
+    pub const fn estimated_element_count(&self) -> usize {
+        self.estimated_element_count
+    }
+
     #[inline]
     pub const fn consts(&self) -> &ConstPool {
         &self.consts
@@ -500,13 +576,56 @@ impl TypedIr {
 
     /// Compile with a primal/tangent split, so only the tangent section reruns per colour.
     pub(crate) fn from_dag_split_eval(dag: DagRef<'_>) -> (Self, SplitEvalInfo) {
-        Self::privatise_then(dag, IRBuilder::build_split_eval)
+        Self::privatise_then(dag, |arena, root| {
+            let (ir, split, _) = IRBuilder::build_split_eval(arena, root, Origins::Skip)
+                .expect("evaluation buffer fits the tape");
+            (ir, split)
+        })
     }
 
     /// Compile with a no-reuse (SSA) slot layout, so the scratch is the reverse-AD value tape.
     pub fn from_dag_pinned(dag: DagRef<'_>) -> Self {
         Self::privatise_then(dag, IRBuilder::build_pinned)
     }
+
+    /// [`from_dag`](Self::from_dag), or with `split` the split-eval tape, with the node
+    /// behind each instruction.
+    pub(crate) fn from_dag_traced(dag: DagRef<'_>, split: bool) -> Result<TracedIr, GraphError> {
+        let privatised = privatise_conditionals(dag);
+        let lowered = privatised.as_ref().map_or(dag, Dag::as_ref);
+        let (arena, root) = (lowered.arena(), lowered.root());
+        let (ir, split, origins) = if split {
+            let (ir, info, origins) = IRBuilder::build_split_eval(arena, root, Origins::Record)?;
+            (ir, Some(info), origins)
+        } else {
+            let (ir, origins) = IRBuilder::build(arena, root, Origins::Record)?;
+            (ir, None, origins)
+        };
+        Ok(TracedIr {
+            ir,
+            split,
+            // Privatising renumbers the graph, so its ids would name the wrong nodes.
+            origins: origins.filter(|_| privatised.is_none()),
+        })
+    }
+}
+
+/// A tape and what produced each of its instructions.
+#[derive(Debug)]
+pub(crate) struct TracedIr {
+    pub(crate) ir: TypedIr,
+    /// Where the tangent section starts, for a split-eval tape.
+    pub(crate) split: Option<SplitEvalInfo>,
+    /// The node each instruction lowers (a `Dispatch`, its `Conditional`), or `None` when
+    /// conditional privatisation renumbered the graph first.
+    pub(crate) origins: Option<Vec<NodeId>>,
+}
+
+/// Whether lowering records the node behind each instruction, which only inspection reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origins {
+    Skip,
+    Record,
 }
 
 /// Builder for constructing `TypedIr` from an expression DAG.
@@ -517,11 +636,13 @@ struct IRBuilder {
     slots: Vec<Slot>,
     /// The pool entry of each `SparseMatrix` node, shared by every product that reads it.
     csr_of_matrix: NodeMap<CsrIdx>,
+    /// The node behind each instruction, in step with `instructions`, when recorded.
+    origins: Option<Vec<NodeId>>,
 }
 
 impl IRBuilder {
     /// A builder over the `(offset, len)` windows slot assignment produced.
-    fn new(slots: Vec<(usize, usize)>, n_nodes: usize) -> Self {
+    fn new(slots: Vec<(usize, usize)>, n_nodes: usize, origins: Origins) -> Self {
         let arena_len = slots.len();
         Self {
             instructions: Vec::with_capacity(n_nodes),
@@ -531,44 +652,59 @@ impl IRBuilder {
                 .map(|(offset, len)| Slot::from_usize(offset, len))
                 .collect(),
             csr_of_matrix: NodeMap::new(arena_len),
+            origins: (origins == Origins::Record).then(|| Vec::with_capacity(n_nodes)),
         }
     }
 
-    /// Lower the DAG at `root` into one tape whose slots are recycled after their last use.
-    fn build(arena: &Arena, root: NodeId) -> TypedIr {
-        Self::build_scheduled(arena, root, |sizes, order| {
+    /// Lower the DAG at `root` into one tape whose slots are recycled after their last use,
+    /// with the node behind each instruction if `origins` records them.
+    fn build(
+        arena: &Arena,
+        root: NodeId,
+        origins: Origins,
+    ) -> Result<(TypedIr, Option<Vec<NodeId>>), GraphError> {
+        Self::build_scheduled(arena, root, origins, |sizes, order| {
             assign_slots(arena, sizes, order, &[root])
         })
     }
 
     /// Like [`Self::build`] but never recycles a slot (see [`assign_slots_pinned`]).
     fn build_pinned(arena: &Arena, root: NodeId) -> TypedIr {
-        Self::build_scheduled(arena, root, assign_slots_pinned)
+        Self::build_scheduled(arena, root, Origins::Skip, assign_slots_pinned)
+            .expect("evaluation buffer fits the tape")
+            .0
     }
 
     /// Lower in one region schedule, with slots from `assign(sizes, order)`.
     fn build_scheduled(
         arena: &Arena,
         root: NodeId,
+        origins: Origins,
         assign: impl FnOnce(&[usize], &[NodeId]) -> (Vec<(usize, usize)>, usize),
-    ) -> TypedIr {
+    ) -> Result<(TypedIr, Option<Vec<NodeId>>), GraphError> {
         let base_order = arena.topological_order(root);
         let schedule = schedule_regions(arena, &base_order);
         let sizes = infer_sizes(arena, &schedule.order);
         let (slots, buffer_size) = assign(&sizes, &schedule.order);
+        check_buffer_offsets(buffer_size, arena, &schedule.order, &slots)?;
 
-        let mut builder = Self::new(slots, schedule.order.len());
+        let mut builder = Self::new(slots, schedule.order.len(), origins);
         builder.emit_scheduled(arena, &schedule.order, &schedule.groups);
         builder.assert_block_slots_private(buffer_size);
-        builder.finish(root, buffer_size)
+        Ok(builder.finish(root, buffer_size))
     }
 
     /// Lower a tangent DAG into a primal section followed by a tangent section.
     ///
     /// Nodes that read no seed form the primal section. Its slots sit below
     /// [`SplitEvalInfo::primal_buffer_size`], where the tangent section never writes, so one
-    /// primal pass serves any number of tangent sweeps.
-    fn build_split_eval(arena: &Arena, root: NodeId) -> (TypedIr, SplitEvalInfo) {
+    /// primal pass serves any number of tangent sweeps. With it comes the node behind each
+    /// instruction if `origins` records them.
+    fn build_split_eval(
+        arena: &Arena,
+        root: NodeId,
+        origins: Origins,
+    ) -> Result<(TypedIr, SplitEvalInfo, Option<Vec<NodeId>>), GraphError> {
         let eval_order = arena.topological_order(root);
         let sizes = infer_sizes(arena, &eval_order);
         let is_tangent = classify_tangent_nodes(arena, &eval_order);
@@ -609,7 +745,6 @@ impl IRBuilder {
             &tangent_last_use,
             primal_hw,
         );
-
         let mut slots = vec![(0_usize, 0_usize); sizes.len()];
         for &nid in &primal_schedule.order {
             slots[nid.index()] = primal_slots[nid.index()];
@@ -618,7 +753,8 @@ impl IRBuilder {
             slots[nid.index()] = tangent_slots[nid.index()];
         }
 
-        let mut builder = Self::new(slots, partitioned_order.len());
+        check_buffer_offsets(total_hw, arena, &partitioned_order, &slots)?;
+        let mut builder = Self::new(slots, partitioned_order.len(), origins);
         builder.emit_scheduled(arena, &primal_schedule.order, &primal_schedule.groups);
         let primal_end = builder.instructions.len();
         builder.emit_scheduled(arena, &tangent_schedule.order, &tangent_schedule.groups);
@@ -628,17 +764,26 @@ impl IRBuilder {
             primal_end,
             primal_buffer_size: primal_hw,
         };
-        (builder.finish(root, total_hw), split)
+        let (ir, origins) = builder.finish(root, total_hw);
+        Ok((ir, split, origins))
     }
 
-    /// The finished tape, whose result is `root`'s slot.
-    fn finish(self, root: NodeId, buffer_size: usize) -> TypedIr {
-        TypedIr {
+    /// The finished tape, whose result is `root`'s slot, and the node behind each instruction
+    /// if recorded.
+    fn finish(self, root: NodeId, buffer_size: usize) -> (TypedIr, Option<Vec<NodeId>>) {
+        let estimated_element_count = self
+            .instructions
+            .iter()
+            .map(|instruction| instruction_element_count(instruction, &self.consts))
+            .fold(0, usize::saturating_add);
+        let ir = TypedIr {
             root_slot: self.slot_for(root),
             instructions: self.instructions,
             buffer_size,
+            estimated_element_count,
             consts: self.consts,
-        }
+        };
+        (ir, self.origins)
     }
 
     /// The buffer window allocated for a node's value.
@@ -687,6 +832,7 @@ impl IRBuilder {
             blocks_idx.index() + group.branch_lens.len(),
             BlockSpan::new(0, 0),
         );
+        self.record_origin(group.cond);
         self.instructions.push(Instruction::Dispatch {
             selector: selector_slot,
             blocks_idx,
@@ -990,6 +1136,61 @@ impl IRBuilder {
                     len: out_len,
                 }
             },
+            Node::InputInterpolant1DLinear { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinear {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::InputInterpolant1DLinearDeriv { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinearDeriv {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::InputInterpolant1DLinearTangent { data, child } => {
+                let interp_idx = self.consts.add_input_interpolant(data);
+                Instruction::InputInterp1DLinearTangent {
+                    interp_idx,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::ExprInterpolant1DLinear {
+                data,
+                values,
+                child,
+            } => {
+                let interp_idx = self.consts.add_expr_interpolant(data);
+                Instruction::ExprInterp1DLinear {
+                    interp_idx,
+                    values: self.slot_for(*values).offset,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
+            Node::ExprInterpolant1DLinearDeriv {
+                data,
+                values,
+                child,
+            } => {
+                let interp_idx = self.consts.add_expr_interpolant(data);
+                Instruction::ExprInterp1DLinearDeriv {
+                    interp_idx,
+                    values: self.slot_for(*values).offset,
+                    src: self.slot_for(*child).offset,
+                    dst,
+                    len: out_len,
+                }
+            },
             Node::Interpolant1DCubic { data, child } => {
                 let interp_idx = self.consts.add_cubic_interpolant(data);
                 Instruction::Interp1DCubic {
@@ -1058,7 +1259,15 @@ impl IRBuilder {
             },
         };
 
+        self.record_origin(node_id);
         self.instructions.push(instr);
+    }
+
+    /// Record `node` as behind the next instruction, if recording.
+    fn record_origin(&mut self, node: NodeId) {
+        if let Some(origins) = &mut self.origins {
+            origins.push(node);
+        }
     }
 
     fn emit_binary(
@@ -1120,7 +1329,7 @@ impl IRBuilder {
         Self {
             instructions,
             consts,
-            ..Self::new(Vec::new(), 0)
+            ..Self::new(Vec::new(), 0, Origins::Skip)
         }
     }
 
@@ -1145,9 +1354,32 @@ impl IRBuilder {
         Self {
             instructions,
             consts,
-            ..Self::new(Vec::new(), 0)
+            ..Self::new(Vec::new(), 0, Origins::Skip)
         }
     }
+}
+
+/// Offsets must fit even when the end of the last slot exceeds the index range.
+fn check_buffer_offsets(
+    size: usize,
+    arena: &Arena,
+    order: &[NodeId],
+    slots: &[(usize, usize)],
+) -> Result<(), GraphError> {
+    if u32::try_from(size).is_ok() {
+        return Ok(());
+    }
+    let offset = |id: NodeId| slots[id.index()].0;
+    if order.iter().any(|&id| {
+        u32::try_from(offset(id)).is_err()
+            || matches!(arena[id], Node::Index { child, start, .. }
+            if u32::try_from(offset(child) + start).is_err())
+    }) {
+        return Err(GraphError::Invalid(
+            "evaluation buffer exceeds the tape's u32 index range".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Width of the state slice `[start, end)`; an inverted extent here is a lowering bug.
@@ -1176,6 +1408,14 @@ pub enum GraphError {
 /// A node kind only the rewrite passes build is invalid here: the reads a forged tangent
 /// load makes are not part of the extents callers check their buffers against.
 pub fn validate(arena: &Arena, roots: impl IntoIterator<Item = NodeId>) -> Result<(), GraphError> {
+    validate_widths(arena, roots).map(drop)
+}
+
+/// [`validate`], returning the width of every node the roots reach.
+pub(crate) fn validate_widths(
+    arena: &Arena,
+    roots: impl IntoIterator<Item = NodeId>,
+) -> Result<NodeWidths, GraphError> {
     let mut widths = NodeWidths::new(arena.len());
     let mut invalid = None;
     for node_id in arena.topological_order_of(roots) {
@@ -1196,24 +1436,31 @@ pub fn validate(arena: &Arena, roots: impl IntoIterator<Item = NodeId>) -> Resul
             invalid = Some(message);
         }
     }
-    invalid.map_or(Ok(()), |message| Err(GraphError::Invalid(message)))
+    invalid.map_or(Ok(widths), |message| Err(GraphError::Invalid(message)))
 }
 
 /// Refuse a node kind only the rewrite passes build.
 fn caller_buildable(node_id: NodeId, node: &Node) -> Result<(), String> {
-    let kind = match node {
-        Node::ZeroVector { .. } => "ZeroVector",
-        Node::ReduceArgSelect { .. } => "ReduceArgSelect",
-        Node::TangentStateVector { .. } => "TangentStateVector",
-        Node::TangentParameter { .. } => "TangentParameter",
-        Node::Interpolant1DLinearDeriv { .. } => "Interpolant1DLinearDeriv",
-        Node::Interpolant1DCubicDeriv { .. } => "Interpolant1DCubicDeriv",
-        Node::InterpolantNdPartial { .. } => "InterpolantNdPartial",
-        Node::MaskedMul(..) => "MaskedMul",
-        _ => return Ok(()),
-    };
+    let internal = matches!(
+        node,
+        Node::ZeroVector { .. }
+            | Node::ReduceArgSelect { .. }
+            | Node::TangentStateVector { .. }
+            | Node::TangentParameter { .. }
+            | Node::Interpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearTangent { .. }
+            | Node::ExprInterpolant1DLinearDeriv { .. }
+            | Node::Interpolant1DCubicDeriv { .. }
+            | Node::InterpolantNdPartial { .. }
+            | Node::MaskedMul(..)
+    );
+    if !internal {
+        return Ok(());
+    }
     Err(format!(
-        "node {node_id:?} is an internal {kind} node, which no caller builds"
+        "node {node_id:?} is an internal {} node, which no caller builds",
+        node.name()
     ))
 }
 
@@ -1367,6 +1614,18 @@ fn check_widths(
                     ))
                 })
         },
+        Node::ExprInterpolant1DLinear { data, values, .. }
+        | Node::ExprInterpolant1DLinearDeriv { data, values, .. } => {
+            if width(values) == data.knots.len() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Expression interpolant node {node_id:?} has {} knots but values of width {}",
+                    data.knots.len(),
+                    width(values)
+                ))
+            }
+        },
         Node::ReduceArgSelect { basis, picker, .. } => {
             if width(basis) == 0 {
                 Err(format!(
@@ -1442,6 +1701,11 @@ fn node_width(arena: &Arena, node: &Node, mut width_of: impl FnMut(NodeId) -> us
         | Node::Ceiling(a)
         | Node::Interpolant1DLinear { child: a, .. }
         | Node::Interpolant1DLinearDeriv { child: a, .. }
+        | Node::InputInterpolant1DLinear { child: a, .. }
+        | Node::InputInterpolant1DLinearDeriv { child: a, .. }
+        | Node::InputInterpolant1DLinearTangent { child: a, .. }
+        | Node::ExprInterpolant1DLinear { child: a, .. }
+        | Node::ExprInterpolant1DLinearDeriv { child: a, .. }
         | Node::Interpolant1DCubic { child: a, .. }
         | Node::Interpolant1DCubicDeriv { child: a, .. } => width_of(*a),
         Node::InterpolantNd { children, .. }
@@ -1501,7 +1765,7 @@ impl NodeWidths {
     }
 
     /// `id`'s width, which must already be measured.
-    fn measured(&self, id: NodeId) -> usize {
+    pub(crate) fn measured(&self, id: NodeId) -> usize {
         *self
             .0
             .get(id)
@@ -1555,7 +1819,7 @@ impl SrcExtent {
 }
 
 /// The exact buffer window an instruction writes, or `None` for `Dispatch`.
-fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slot> {
+pub(crate) fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slot> {
     let extent = match *instr {
         Instruction::LoadScalar { dst, .. }
         | Instruction::LoadTime { dst }
@@ -1570,6 +1834,11 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
         | Instruction::Index { dst, len, .. }
         | Instruction::Interp1DLinear { dst, len, .. }
         | Instruction::Interp1DLinearDeriv { dst, len, .. }
+        | Instruction::InputInterp1DLinear { dst, len, .. }
+        | Instruction::InputInterp1DLinearDeriv { dst, len, .. }
+        | Instruction::InputInterp1DLinearTangent { dst, len, .. }
+        | Instruction::ExprInterp1DLinear { dst, len, .. }
+        | Instruction::ExprInterp1DLinearDeriv { dst, len, .. }
         | Instruction::Interp1DCubic { dst, len, .. }
         | Instruction::Interp1DCubicDeriv { dst, len, .. }
         | Instruction::InterpNd { dst, len, .. }
@@ -1600,6 +1869,32 @@ fn instruction_dst_extent(instr: &Instruction, consts: &ConstPool) -> Option<Slo
     Some(extent)
 }
 
+/// Approximate instruction work by its output width or the size of its reduction.
+fn instruction_element_count(instruction: &Instruction, consts: &ConstPool) -> usize {
+    match *instruction {
+        Instruction::MaxReduce { src_len, .. } | Instruction::MinReduce { src_len, .. } => {
+            src_len.index()
+        },
+        Instruction::ReduceArgSelect { len, .. } => len.index(),
+        Instruction::MatMul { csr_idx, .. } => {
+            let matrix = &consts.csr_data[csr_idx.index()];
+            matrix.data.len().max(matrix.shape.rows)
+        },
+        Instruction::DenseMatMul { rows, cols, .. } => {
+            rows.index().saturating_mul(cols.index().max(1))
+        },
+        _ => instruction_dst_extent(instruction, consts).map_or(1, Slot::len_usize),
+    }
+    .max(1)
+}
+
+/// Each slot range `instr` reads, with exact widths.
+pub(crate) fn instruction_src_extents(instr: &Instruction, consts: &ConstPool) -> Vec<Slot> {
+    let mut reads = Vec::new();
+    for_each_src_extent(instr, consts, |extent| reads.push(extent.slot));
+    reads
+}
+
 /// Hand each slot range `instr` reads to `visit`, with exact widths.
 fn for_each_src_extent(instr: &Instruction, consts: &ConstPool, mut visit: impl FnMut(SrcExtent)) {
     match *instr {
@@ -1628,8 +1923,29 @@ fn for_each_src_extent(instr: &Instruction, consts: &ConstPool, mut visit: impl 
         Instruction::Unary { src, len, .. }
         | Instruction::Interp1DLinear { src, len, .. }
         | Instruction::Interp1DLinearDeriv { src, len, .. }
+        | Instruction::InputInterp1DLinear { src, len, .. }
+        | Instruction::InputInterp1DLinearDeriv { src, len, .. }
+        | Instruction::InputInterp1DLinearTangent { src, len, .. }
         | Instruction::Interp1DCubic { src, len, .. }
         | Instruction::Interp1DCubicDeriv { src, len, .. } => visit(SrcExtent::read(src, len)),
+        Instruction::ExprInterp1DLinear {
+            interp_idx,
+            values,
+            src,
+            len,
+            ..
+        }
+        | Instruction::ExprInterp1DLinearDeriv {
+            interp_idx,
+            values,
+            src,
+            len,
+            ..
+        } => {
+            let knots = consts.expr_interpolants[interp_idx.index()].knots.len();
+            visit(SrcExtent::read(values, Width::from_usize(knots)));
+            visit(SrcExtent::read(src, len));
+        },
         Instruction::MaxReduce { src, src_len, .. }
         | Instruction::MinReduce { src, src_len, .. } => visit(SrcExtent::read(src, src_len)),
         Instruction::ReduceArgSelect {
@@ -1710,7 +2026,9 @@ fn classify_tangent_nodes(arena: &Arena, eval_order: &[NodeId]) -> Vec<bool> {
     for &nid in eval_order {
         let node = &arena[nid];
         let tainted = match node {
-            Node::TangentStateVector { .. } | Node::TangentParameter { .. } => true,
+            Node::TangentStateVector { .. }
+            | Node::TangentParameter { .. }
+            | Node::InputInterpolant1DLinearTangent { .. } => true,
             _ => {
                 let mut any_child_tangent = false;
                 node.for_each_child(|c| {
@@ -1840,6 +2158,7 @@ mod tests {
     use super::*;
     use crate::eval::CompiledExpr;
     use crate::node::{ArrayData, Shape};
+    use crate::tangent::{Wrt, tangent_wrt};
 
     #[test]
     #[should_panic(expected = "outside a branch block reads buffer element")]
@@ -1866,6 +2185,34 @@ mod tests {
 
         assert_eq!(ir.output_len(), 3);
         assert_eq!(ir.instructions().len(), 3); // Scalar, StateVector, Mul
+    }
+
+    #[test]
+    fn only_a_recording_build_records_the_node_behind_each_instruction() {
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 3 });
+        let two = arena.alloc(Node::Scalar(2.0));
+        let expr = arena.alloc(Node::Mul(two, y));
+        let tangent = tangent_wrt(&mut arena, expr, Wrt::States);
+
+        let (ir, origins) = IRBuilder::build(&arena, expr, Origins::Record).unwrap();
+        let origins = origins.expect("recorded");
+        assert_eq!(origins.len(), ir.instructions().len());
+        assert_eq!(origins.last(), Some(&expr));
+        let (ir, _, origins) =
+            IRBuilder::build_split_eval(&arena, tangent, Origins::Record).unwrap();
+        assert_eq!(origins.map(|o| o.len()), Some(ir.instructions().len()));
+
+        assert_eq!(
+            IRBuilder::build(&arena, expr, Origins::Skip).unwrap().1,
+            None
+        );
+        assert_eq!(
+            IRBuilder::build_split_eval(&arena, tangent, Origins::Skip)
+                .unwrap()
+                .2,
+            None
+        );
     }
 
     #[test]
@@ -2028,6 +2375,19 @@ mod tests {
             invalid_message(&interpolant_arena, interpolant).contains("cannot broadcast: 2 and 3")
         );
 
+        let mut expr_arena = Arena::new();
+        let x = expr_arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let values = expr_arena.alloc(Node::StateVector { start: 1, end: 3 });
+        let table = expr_arena.alloc(Node::ExprInterpolant1DLinear {
+            data: Box::new(ExprInterpolantData::try_new(vec![0.0, 1.0, 2.0]).expect("valid")),
+            values,
+            child: x,
+        });
+        assert!(
+            invalid_message(&expr_arena, table).contains("3 knots but values of width 2"),
+            "an expression interpolant needs one value per knot"
+        );
+
         // Only the rewrite passes build these, so lowering's own width check is what guards them.
         let lowering_message = |arena: &Arena, root| {
             infer_sizes_checked(arena, &arena.topological_order(root))
@@ -2106,7 +2466,34 @@ mod tests {
         let cubic = CubicInterpolantData::try_new(vec![0.0, 1.0], vec![[0.0; 4]]).expect("valid");
         let nd =
             NdInterpolantData::try_new(vec![vec![0.0, 1.0]; 2], vec![0.0; 4], 2).expect("valid");
+        let ordinates = crate::node::input_ordinates(&[0, 1], &[0, 1]);
+        let input = InputInterpolantData::try_new(vec![0.0, 1.0], ordinates);
+        let input = Box::new(input.expect("valid"));
+        let expr = Box::new(ExprInterpolantData::try_new(vec![0.0, 1.0]).expect("valid"));
+        let pair = arena.alloc(Node::StateVector { start: 0, end: 2 });
         for (kind, node) in [
+            (
+                "ExprInterpolant1DLinearDeriv",
+                Node::ExprInterpolant1DLinearDeriv {
+                    data: expr,
+                    values: pair,
+                    child: x,
+                },
+            ),
+            (
+                "InputInterpolant1DLinearDeriv",
+                Node::InputInterpolant1DLinearDeriv {
+                    data: input.clone(),
+                    child: x,
+                },
+            ),
+            (
+                "InputInterpolant1DLinearTangent",
+                Node::InputInterpolant1DLinearTangent {
+                    data: input,
+                    child: x,
+                },
+            ),
             ("ZeroVector", Node::ZeroVector { len: 1 }),
             (
                 "ReduceArgSelect",
@@ -2186,7 +2573,7 @@ mod tests {
         let first = arena.alloc(Node::MatMul(matrix, y));
         let second = arena.alloc(Node::MatMul(matrix, sin_y));
         let sum = arena.alloc(Node::Add(first, second));
-        let tangent = crate::tangent::tangent_wrt_states(&mut arena, sum);
+        let tangent = tangent_wrt(&mut arena, sum, Wrt::States);
         let root = arena.alloc(Node::Concat(vec![sum, tangent]));
 
         let compiled = CompiledExpr::new(DagRef::new(&arena, root));
@@ -2392,8 +2779,8 @@ mod tests {
         for _ in 0..8 {
             x = arena.alloc(Node::Sin(x));
         }
-        let mut tangent = crate::arena::Dag::new(arena, x);
-        tangent.rewrite_in_place(crate::tangent::tangent_wrt_states);
+        let mut tangent = Dag::new(arena, x);
+        tangent.rewrite_in_place(|arena, node| tangent_wrt(arena, node, Wrt::States));
         let (ir, split) = TypedIr::from_dag_split_eval(tangent.as_ref());
         assert_eq!(ir.buffer_size() - split.primal_buffer_size, 8);
 

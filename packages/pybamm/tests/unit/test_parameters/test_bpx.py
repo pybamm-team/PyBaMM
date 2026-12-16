@@ -295,13 +295,10 @@ class TestBPX:
         # the round-tripped values load back without error
         pybamm.ParameterValues.from_json(out_file)
 
-    def test_bpx_soc_error(self):
+    def test_bpx_target_soc_is_removed(self):
         bpx_obj = copy.deepcopy(self.base)
-        with (
-            pytest.warns(DeprecationWarning, match="target_soc"),
-            pytest.raises(ValueError, match=r"Target SOC"),
-        ):
-            pybamm.ParameterValues.create_from_bpx_obj(bpx_obj, target_soc=10)
+        with pytest.raises(TypeError, match=r"target_soc"):
+            pybamm.ParameterValues.create_from_bpx_obj(bpx_obj, target_soc=0.5)
 
     def test_bpx_arrhenius(self, tmp_path):
         bpx_obj = copy.deepcopy(self.base)
@@ -513,7 +510,7 @@ class TestBPX:
         param = pybamm.ParameterValues.create_from_bpx(test_file)
 
         assert param[
-            "Negative electrode diffusivity activation energy [J.mol-1]"
+            "Negative particle diffusivity activation energy [J.mol-1]"
         ] == pytest.approx(0.0, rel=1e-12)
 
     def test_bpx_from_obj(self):
@@ -787,29 +784,6 @@ class TestBPX:
         with pytest.raises(ValueError, match="must be between 0 and 1"):
             pybamm.ParameterValues.create_from_bpx_obj(bpx_obj)
 
-    def test_bpx_target_soc_is_deprecated_but_preserves_behaviour(self):
-        from bpx import get_electrode_concentrations, parse_bpx_obj
-
-        bpx_obj = copy.deepcopy(self.base)
-        target_soc = 0.25
-        expected_neg, expected_pos = get_electrode_concentrations(
-            target_soc, parse_bpx_obj(copy.deepcopy(bpx_obj))
-        )
-
-        with pytest.warns(DeprecationWarning, match="target_soc"):
-            param = pybamm.ParameterValues.create_from_bpx_obj(
-                bpx_obj, target_soc=target_soc
-            )
-
-        assert (
-            param["Initial concentration in negative electrode [mol.m-3]"]
-            == expected_neg
-        )
-        assert (
-            param["Initial concentration in positive electrode [mol.m-3]"]
-            == expected_pos
-        )
-
     def _blended_bpx_obj(self):
         bpx_obj = copy.deepcopy(self.base)
         bpx_obj["Parameterisation"]["Positive electrode"] = (
@@ -841,14 +815,6 @@ class TestBPX:
         assert param[
             "Secondary: Initial concentration in positive electrode [mol.m-3]"
         ] != pytest.approx(full_charge["Small Particles"])
-
-    def test_bpx_blended_with_target_soc_raises(self):
-        bpx_obj = self._blended_bpx_obj()
-        with (
-            pytest.warns(DeprecationWarning, match="target_soc"),
-            pytest.raises(NotImplementedError, match="blended electrodes"),
-        ):
-            pybamm.ParameterValues.create_from_bpx_obj(bpx_obj, target_soc=0.5)
 
     # Legacy BPX v0.x backward-compatibility conversion
     def _make_v0_obj(self, v1_obj=None):

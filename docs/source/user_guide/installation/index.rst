@@ -155,7 +155,7 @@ toolchain — see :doc:`install-from-source`.
 
       conda install -c conda-forge pybamm-base
 
-   The ``pybamm`` package installs PyBaMM with all :ref:`optional dependencies <install.optional_dependencies>` except jax:
+   The ``pybamm`` package includes common :ref:`optional dependencies <install.optional_dependencies>`:
 
    .. code:: bash
 
@@ -286,8 +286,8 @@ PyBaMM has a number of optional dependencies for different functionalities.
 If the optional dependency is not installed, PyBaMM will raise an ImportError when the method requiring that dependency is called.
 
 If you are using ``pip``, optional PyBaMM dependencies can be installed or managed in a file (e.g., pyproject.toml)
-as optional extras (e.g.,``pybamm[plot,cite]``). All optional dependencies can be installed with ``pybamm[all]``,
-and specific sets of dependencies are listed in the sections below.
+as optional extras (e.g., ``pybamm[plot,cite]``). The ``pybamm[all]`` extra includes the common
+dependencies. Install ``jax``, ``model-explorer`` and ``pydiffsol`` extras separately.
 
 .. _install.plot_dependencies:
 
@@ -301,6 +301,13 @@ Dependency                                                  Minimum Version    p
 =========================================================== ================== ================== ==================================================================
 `matplotlib <https://matplotlib.org/stable/>`__             3.6.0              plot               To plot various battery models, and analyzing battery performance.
 =========================================================== ================== ================== ==================================================================
+
+Model Explorer
+^^^^^^^^^^^^^^
+
+Run ``pip install "pybamm[model-explorer]"`` to compare Rust graphs and
+instruction tapes with :func:`pybamm.rust.inspection.show_model_explorer`.
+This extra requires ``ai-edge-model-explorer`` 0.2.0 or later.
 
 .. _install.docs_dependencies:
 
@@ -416,7 +423,7 @@ Installable with ``pip install "pybamm[fem]"``
 =========================================================== ================== ================== =========================================
 Dependency                                                  Minimum Version    pip extra          Notes
 =========================================================== ================== ================== =========================================
-`scikit-fem <https://scikit-fem.readthedocs.io/>`__         12.0.2             fem                To build 2D and 3D finite-element meshes.
+`scikit-fem <https://scikit-fem.readthedocs.io/>`__         12.0.2             fem                To build 2D and 3D finite-element meshes. Not needed for 2D current collectors, which default to finite volumes.
 `meshio <https://github.com/nschloe/meshio>`__              5.3.0              fem                To read meshes from files.
 =========================================================== ================== ================== =========================================
 

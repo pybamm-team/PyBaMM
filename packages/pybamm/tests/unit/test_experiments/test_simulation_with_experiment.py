@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from tests import assert_sub_solutions_meet
 
 
 class ShortDurationCRate(pybamm.step.CRate):
@@ -131,6 +132,22 @@ class TestSimulationExperiment:
         assert np.all(np.diff(sol.t) > 0)  # monotonic time preserved
         assert len(sol.cycles) == 5  # cycles wiring preserved
         assert sol.summary_variables is not None
+
+    def test_experiment_steps_meet(self):
+        experiment = pybamm.Experiment(
+            [
+                "Discharge at 1C until 3.6 V",
+                "Rest for 10 minutes",
+                "Charge at 1C until 4.0 V",
+                "Hold at 4.0 V until C/20",
+            ]
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve()
+
+        assert len(solution.cycles) == 4
+        assert_sub_solutions_meet(solution)
 
     def test_unified_model_mode_validation_and_blockers(self):
         with pytest.raises(ValueError, match="experiment_model_mode must be one of"):
