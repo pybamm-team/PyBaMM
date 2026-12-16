@@ -975,3 +975,21 @@ class TestUnaryOperators:
         np.testing.assert_array_equal(index.evaluate(inputs={"a": 2.0}), [2.0])
         assert index.shape_for_testing == (1,)
         assert pybamm.Index(pybamm.Scalar(2), 0).to_equation() == sympy.Array([2.0])
+        assert index.to_equation() == sympy.Array([sympy.Symbol("a")])
+        np.testing.assert_array_equal(
+            pybamm.EvaluatorPython(index)(inputs={"a": 2.0}), [2.0]
+        )
+
+    def test_index_input_jacobian(self):
+        state = pybamm.StateVector(slice(0, 3))
+        scalar = pybamm.InputParameter("a")
+        vector = pybamm.InputParameter("b", expected_size=3)
+        for child, index, rows in [
+            (scalar, 0, 1),
+            (vector, slice(1, 3), 2),
+            (pybamm.Equality(state, 1), 0, 1),
+        ]:
+            jac = pybamm.Index(child, index).jac(state)
+            np.testing.assert_array_equal(jac.evaluate().toarray(), np.zeros((rows, 3)))
+        selected = pybamm.Index(state + scalar, 1).jac(state)
+        np.testing.assert_array_equal(selected.evaluate().toarray(), [[0, 1, 0]])

@@ -91,6 +91,9 @@ def _hashable(value: Any) -> Any:
         return value  # interned and pre-hashed
     if isinstance(value, np.generic):
         value = value.item()
+    # Signed zeros share a numeric dictionary key. Keep the sign on the value itself.
+    if isinstance(value, float) and value == 0:
+        return "0.0"
     if isinstance(value, int | float | complex):
         return str(value)
     if isinstance(value, dict):

@@ -154,6 +154,12 @@ class TestLatexify:
         model_spme.latexify(str(filename))
         assert filename.stat().st_size > 0
 
+    def test_latexify_pouch_cell_tab_areas(self):
+        model = pybamm.lithium_ion.SPM(
+            {"thermal": "x-lumped", "cell geometry": "pouch", "dimensionality": 1}
+        )
+        assert r"\begin{cases}" in str(model.latexify())
+
     def test_latexify_with_lithium_plating(self):
         model = pybamm.lithium_ion.SPM(options={"lithium plating": "irreversible"})
         # Should not raise KeyError

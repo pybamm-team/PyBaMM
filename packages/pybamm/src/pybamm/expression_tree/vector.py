@@ -15,7 +15,6 @@ from pybamm.type_definitions import (
     DomainType,
     SparseMatrix,
 )
-from pybamm.util import is_sparse
 
 
 class Vector(pybamm.Array):
@@ -37,8 +36,8 @@ class Vector(pybamm.Array):
         if isinstance(entries, (list, np.matrix)):
             entries = np.array(entries)
         # make sure that entries are a vector (can be a column vector)
-        if not is_sparse(entries) and entries.ndim == 1:
-            entries = entries[:, np.newaxis]
+        if entries.ndim == 1:
+            entries = entries.reshape((-1, 1))
         if entries.shape[1] != 1:
             raise ValueError(
                 f"Entries must have 1 dimension or be column vector, not have shape {entries.shape}"

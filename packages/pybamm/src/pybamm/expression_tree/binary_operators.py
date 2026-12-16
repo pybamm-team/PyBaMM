@@ -395,8 +395,8 @@ class BinaryOperator(pybamm.Symbol):
             return sympy.Symbol(self.print_name)
         else:
             child1, child2 = self._children
-            eq1 = child1.to_equation()
-            eq2 = child2.to_equation()
+            eq1 = child1._sympy_operand()
+            eq2 = child2._sympy_operand()
             return self._sympy_operator(eq1, eq2)
 
     def to_json(self) -> dict[str, Any]:
@@ -1106,6 +1106,11 @@ class Equality(BinaryOperator):
 
     def _binary_evaluate(self, left: ChildValue, right: ChildValue) -> ChildValue:
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
+        # Implicit zeros also contribute to the indicator.
+        if is_sparse(left):
+            left = left.toarray()
+        if is_sparse(right):
+            right = right.toarray()
         result = np.asarray(left == right, dtype=float)
         return result.item() if result.ndim == 0 else result
 
@@ -1138,6 +1143,15 @@ class Equality(BinaryOperator):
         import sympy
 
         return sympy.Eq(left, right)
+
+    def _sympy_operand(self) -> SympyExpression:
+        """Use the numeric indicator when equality is part of another expression."""
+        import sympy
+
+        equation = self.to_equation()
+        if self.print_name is not None:
+            return equation
+        return sympy.Piecewise((1, equation), (0, True))
 
 
 class _Heaviside(BinaryOperator):

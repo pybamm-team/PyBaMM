@@ -93,17 +93,17 @@ class Array(pybamm.Symbol):
 
     @classmethod
     def _from_json(cls, snippet: dict[str, Any]) -> Self:
-        if isinstance(snippet["entries"], dict):
-            matrix = csr_matrix(
-                (
-                    snippet["entries"]["data"],
-                    snippet["entries"]["row_indices"],
-                    snippet["entries"]["column_pointers"],
-                ),
-                shape=snippet["entries"]["shape"],
+        entries = snippet["entries"]
+        if isinstance(entries, dict):
+            # SciPy sparse matrices cannot represent a one-dimensional shape.
+            is_array = entries.get("is_array") or len(entries["shape"]) == 1
+            sparse_type = csr_array if is_array else csr_matrix
+            matrix = sparse_type(
+                (entries["data"], entries["row_indices"], entries["column_pointers"]),
+                shape=entries["shape"],
             )
         else:
-            matrix = snippet["entries"]
+            matrix = entries
 
         return cls(
             matrix,
@@ -114,9 +114,10 @@ class Array(pybamm.Symbol):
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         entries = self._entries
-        if is_sparse(entries) and entries.format != "csr":
-            # A pickle written while an array kept the sparse format it was given
-            object.__setattr__(self, "_entries", entries.tocsr())
+        if is_sparse(entries):
+            if entries.format != "csr":
+                object.__setattr__(self, "_entries", entries.tocsr())
+            # Older pickles did not distinguish the sparse families in the key.
             object.__setattr__(self, "_entries_string", self._make_entries_string(None))
 
     @property
@@ -144,13 +145,19 @@ class Array(pybamm.Symbol):
         if value is not None:
             return value
         entries = self._entries
-        # Slightly different syntax for sparse and non-sparse matrices
-        if is_sparse(entries):
-            dct = entries.__dict__
-            entries_string: list[Any] = ["shape", str(dct["_shape"])]
-            for key in ["data", "indices", "indptr"]:
-                entries_string += [key, dct[key].tobytes()]
-            return tuple(entries_string)
+        if isinstance(entries, csr_array | csr_matrix):
+            indices, indptr = entries.indices, entries.indptr
+            if isinstance(entries, csr_array):
+                # JSON restores sparse array indices as int64, even for int32 input.
+                indices = indices.astype(np.int64, copy=False)
+                indptr = indptr.astype(np.int64, copy=False)
+            return (
+                isinstance(entries, csr_array),
+                entries.shape,
+                entries.data.tobytes(),
+                indices.tobytes(),
+                indptr.tobytes(),
+            )
         return (entries.tobytes(),)
 
     def _to_casadi(
@@ -171,8 +178,8 @@ class Array(pybamm.Symbol):
         # The Rust sparse node is only valid as a matmul's left operand, so a sparse
         # column goes dense; a matrix would cost rows * cols and cannot compile
         if is_sparse(entries):
-            rows, columns = entries.shape
-            if columns > 1:
+            if entries.ndim == 2 and entries.shape[1] > 1:
+                rows, columns = entries.shape
                 raise NotImplementedError(
                     f"Rust conversion keeps a sparse matrix only as the left operand "
                     f"of a matrix product, so the {rows}x{columns} sparse matrix "
@@ -288,6 +295,8 @@ class Array(pybamm.Symbol):
                 "row_indices": self.entries.indices.tolist(),
                 "column_pointers": self.entries.indptr.tolist(),
             }
+            if isinstance(self.entries, csr_array):
+                matrix["is_array"] = True
 
         json_dict: dict[str, Any] = {
             "name": self.name,
@@ -341,6 +350,8 @@ def to_casadi_dm(entries: float | npt.NDArray[Any] | SparseMatrix) -> casadi.DM:
         The values, sparse if ``entries`` is sparse.
     """
     if is_sparse(entries):
+        if entries.ndim == 1:
+            entries = entries.reshape((-1, 1))
         compressed_rows = entries.format == "csr"
         # Converting shares the arrays of one already in the format
         compressed = csr_matrix(entries) if compressed_rows else csc_matrix(entries)

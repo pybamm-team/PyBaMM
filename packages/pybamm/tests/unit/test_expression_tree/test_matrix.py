@@ -1,6 +1,8 @@
 #
 # Tests for the Matrix class
 #
+import json
+
 import numpy as np
 import pytest
 import sympy
@@ -19,6 +21,7 @@ from scipy.sparse import (
 )
 
 import pybamm
+from pybamm.expression_tree.operations.serialise_kernel import decode, encode
 
 
 class TestMatrix:
@@ -64,6 +67,27 @@ class TestMatrix:
         assert isinstance(mat.entries, csr_array)
         assert mat.shape == (2,)
         np.testing.assert_array_equal(mat.entries.toarray(), [1.0, 2.0])
+        snippet = json.loads(json.dumps(encode(mat)))
+        assert decode(snippet) == mat
+        del snippet["entries"]["is_array"]
+        assert decode(snippet) == mat
+
+    def test_sparse_family_survives_serialisation(self):
+        entries = [[1, 2], [3, 4]]
+        array = pybamm.Matrix(csr_array(entries))
+        matrix = pybamm.Matrix(csr_matrix(entries))
+        assert array != matrix
+        exponent = pybamm.InputParameter("exponent")
+        for base, expected in [
+            (array, [[1, 4], [9, 16]]),
+            (matrix, [[7, 10], [15, 22]]),
+        ]:
+            power = pybamm.Power(base, exponent)
+            restored = decode(json.loads(json.dumps(encode(power))))
+            assert restored == power
+            for expression in (power, restored):
+                result = expression.evaluate(inputs={"exponent": 2})
+                np.testing.assert_array_equal(result.toarray(), expected)
 
     def test_sparse_to_equation(self):
         mat = pybamm.Matrix(csr_matrix([[1.0, 0.0], [0.0, 2.0]]))

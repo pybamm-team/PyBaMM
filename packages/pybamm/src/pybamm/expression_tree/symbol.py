@@ -1751,6 +1751,10 @@ class Symbol:
 
         return sympy.Symbol(str(self.name))
 
+    def _sympy_operand(self) -> SympyExpression:
+        """Return the SymPy value used in arithmetic expressions."""
+        return self.to_equation()
+
     def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a Symbol object into JSON.

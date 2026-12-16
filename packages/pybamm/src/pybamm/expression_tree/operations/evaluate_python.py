@@ -287,6 +287,12 @@ def find_symbols(
             else:
                 symbol_str = f"{children_vars[0]} * {children_vars[1]}"
 
+        elif isinstance(symbol, pybamm.Equality):
+            left, right = (
+                f"{var}.toarray()" if is_sparse(child.evaluate_for_shape()) else var
+                for var, child in zip(children_vars, symbol.children, strict=True)
+            )
+            symbol_str = f"1.0 * ({left} == {right})"
         elif isinstance(symbol, pybamm.Minimum):
             symbol_str = f"np.minimum({children_vars[0]},{children_vars[1]})"
         elif isinstance(symbol, pybamm.Maximum):
@@ -313,7 +319,10 @@ def find_symbols(
     elif isinstance(symbol, pybamm.UnaryOperator):
         # Index has a different syntax than other univariate operations
         if isinstance(symbol, pybamm.Index):
-            symbol_str = f"{children_vars[0]}[{symbol.slice.start}:{symbol.slice.stop}]"
+            child = children_vars[0]
+            if symbol.child.evaluates_to_number():
+                child = f"np.atleast_1d({child})"
+            symbol_str = f"{child}[{symbol.slice.start}:{symbol.slice.stop}]"
         else:
             symbol_str = symbol.name + "(" + children_vars[0] + ")"
 

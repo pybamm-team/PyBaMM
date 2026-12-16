@@ -110,6 +110,12 @@ class TestArray:
         assert arr.shape == (2,)
         np.testing.assert_array_equal(arr.entries.toarray(), [1.0, 2.0])
 
+    def test_one_dimensional_sparse_array_to_casadi(self, casadi_sharing):
+        entries = csr_array([1.0, 0.0, 2.0])
+        converted = pybamm.expression_tree.array.to_casadi_dm(entries)
+        np.testing.assert_array_equal(converted.full(), [[1.0], [0.0], [2.0]])
+        assert converted.nnz() == 2
+
     @pytest.mark.parametrize(
         "matrix_format, shape", [(csc_matrix, (3, 4)), (csr_matrix, (4, 3))]
     )

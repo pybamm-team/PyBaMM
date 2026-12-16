@@ -494,6 +494,16 @@ class TestEvaluate:
         y = np.array([[3.0]])
         np.testing.assert_allclose(restored(y=y), evaluator(y=y))
 
+    @pytest.mark.skipif(not pybamm.has_jax(), reason="JAX is not available")
+    def test_jax_index_and_equality(self):
+        value = pybamm.Index(pybamm.InputParameter("value"), 0)
+        state = pybamm.StateVector(slice(0, 2))
+        total = pybamm.Equality(state, 1) + pybamm.Equality(state, value)
+        result = pybamm.EvaluatorJax(total)(
+            y=np.array([1.0, 2.0]), inputs={"value": 1.0}
+        )
+        np.testing.assert_array_equal(result, [[2.0], [0.0]])
+
     def test_evaluator_python_modulo_truncates_toward_zero(self):
         expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
         evaluator = pybamm.EvaluatorPython(expr)

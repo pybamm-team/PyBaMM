@@ -284,7 +284,7 @@ class Function(pybamm.Symbol):
         else:
             eq_list = []
             for child in self._children:
-                eq = child.to_equation()
+                eq = child._sympy_operand()
                 eq_list.append(eq)
             return self._sympy_operator(*eq_list)
 

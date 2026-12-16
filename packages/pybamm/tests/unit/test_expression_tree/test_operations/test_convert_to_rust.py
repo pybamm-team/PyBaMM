@@ -5,7 +5,7 @@ import casadi
 import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
-from scipy.sparse import bsr_matrix, coo_matrix, csc_matrix, csr_matrix
+from scipy.sparse import bsr_matrix, coo_matrix, csc_matrix, csr_array, csr_matrix
 
 import pybamm
 from pybamm.rust import ExprGraph
@@ -139,6 +139,13 @@ class TestRustExprGraph:
 
 
 class TestSymbolToRust:
+    def test_one_dimensional_sparse_array_to_rust(self):
+        array = pybamm.Array(csr_array([1.0, 0.0, 2.0]))
+        graph = ExprGraph()
+        expr = array.to_rust(graph, {})
+        result = graph.eval_to_array(expr, 0.0, np.array([]), np.array([]), [])
+        np.testing.assert_array_equal(result, [1.0, 0.0, 2.0])
+
     def test_scalar_to_rust(self):
         s = pybamm.Scalar(3.14)
         g = ExprGraph()

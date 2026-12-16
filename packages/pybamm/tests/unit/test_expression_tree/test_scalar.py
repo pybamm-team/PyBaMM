@@ -42,6 +42,12 @@ class TestScalar:
         assert pybamm.Scalar(2**53) != np.int64(2**53 + 1)
         assert np.int64(2**53 + 1) != pybamm.Scalar(2**53)
 
+    def test_signed_zero_dictionary_keys(self):
+        positive, negative = pybamm.Scalar(0.0), pybamm.Scalar(-0.0)
+        assert positive.id == negative.id
+        assert len({positive, negative, 0}) == len({0, negative, positive}) == 1
+        assert np.signbit(negative.evaluate())
+
     def test_nan_dictionary_keys(self):
         number = float("nan")
         scalar = pybamm.Scalar(number)

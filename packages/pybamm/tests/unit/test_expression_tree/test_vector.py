@@ -79,6 +79,11 @@ class TestVector:
         assert isinstance(vect.entries, expected)
         np.testing.assert_array_equal(vect.entries.toarray(), entries)
 
+    def test_one_dimensional_sparse_vector(self):
+        vector = pybamm.Vector(csr_array([1.0, 0.0, 2.0]))
+        assert isinstance(vector.entries, csr_array)
+        np.testing.assert_array_equal(vector.entries.toarray(), [[1.0], [0.0], [2.0]])
+
     def test_folded_constants_hold_csr(self):
         left = pybamm.Matrix(csr_matrix(np.array([[2.0]])))
         product = pybamm.kronecker_product(left, pybamm.Vector(np.array([1.0, 3.0])))

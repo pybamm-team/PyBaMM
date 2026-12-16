@@ -8,7 +8,7 @@ import casadi
 import numpy as np
 import pytest
 import sympy
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, csr_array, csr_matrix
 
 import pybamm
 
@@ -357,6 +357,38 @@ class TestBinaryOperators:
             pybamm.StateVector(slice(0, 1)), pybamm.StateVector(slice(1, 2))
         )
         np.testing.assert_array_equal(single.evaluate(y=np.array([1.0, 1.0])), [[1.0]])
+
+    @pytest.mark.parametrize("sparse_type", [csr_array, csr_matrix])
+    def test_sparse_equality(self, sparse_type):
+        vector = pybamm.Vector(sparse_type([[0.0], [1.0]]))
+        value = pybamm.InputParameter("value")
+        equal = pybamm.Equality(vector, value)
+        for evaluate in (equal.evaluate, pybamm.EvaluatorPython(equal)):
+            np.testing.assert_array_equal(evaluate(inputs={"value": 0}), [[1.0], [0.0]])
+        other = pybamm.Vector(sparse_type([[0.0], [2.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Equality(other, vector).evaluate(), [[1.0], [0.0]]
+        )
+
+    def test_generated_equality_is_numeric(self):
+        state = pybamm.StateVector(slice(0, 2))
+        value = pybamm.InputParameter("value")
+        total = pybamm.Equality(state, 1) + pybamm.Equality(state, value)
+        result = pybamm.EvaluatorPython(total)(
+            y=np.array([1.0, 2.0]), inputs={"value": 1}
+        )
+        np.testing.assert_array_equal(result, [[2.0], [0.0]])
+
+    def test_equality_in_symbolic_arithmetic(self):
+        x = pybamm.Variable("x")
+        indicator = pybamm.Equality(x, 2)
+        expression = (x * indicator).to_equation()
+        assert float(expression.subs(x.to_equation(), 2)) == pytest.approx(2)
+        assert float(expression.subs(x.to_equation(), 3)) == pytest.approx(0)
+        indicator.print_name = "mask"
+        assert (
+            x * indicator
+        ).to_equation() == x.to_equation() * indicator.to_equation()
 
     def test_equality_to_casadi(self):
         a = pybamm.InputParameter("a")

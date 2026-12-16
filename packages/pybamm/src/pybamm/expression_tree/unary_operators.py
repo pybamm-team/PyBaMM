@@ -196,7 +196,7 @@ class UnaryOperator(pybamm.Symbol):
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
         else:
-            eq1 = self.child.to_equation()
+            eq1 = self.child._sympy_operand()
             return self._sympy_operator(eq1)
 
 
@@ -570,15 +570,7 @@ class Index(UnaryOperator):
     def _unary_jac(self, child_jac: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.UnaryOperator._unary_jac()`."""
 
-        # if child.jac returns a matrix of zeros, this subsequently gives a bug
-        # when trying to simplify the node Index(child_jac). Instead, search the
-        # tree for StateVectors and return a matrix of zeros of the correct size
-        # if none are found.
-        if not self.has_symbol_of_classes(pybamm.StateVector):
-            jac = csr_matrix((1, child_jac.shape[1]))
-            return pybamm.Matrix(jac)
-        else:
-            return Index(child_jac, self.index)
+        return Index(child_jac, self.index)
 
     def _unary_evaluate(self, child: ChildValue) -> ChildValue:
         """See :meth:`UnaryOperator._unary_evaluate()`."""
@@ -596,7 +588,7 @@ class Index(UnaryOperator):
 
     def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
-        if isinstance(child, float):
+        if isinstance(child, float) or self.child.evaluates_to_number():
             import sympy
 
             return sympy.Array([child])[self.slice]
