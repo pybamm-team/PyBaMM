@@ -1930,7 +1930,7 @@ class TestProcessedVariable:
         computed = variable.as_computed()
 
         x = np.linspace(0, 1e-4, 5)
-        np.testing.assert_array_equal(computed.entries, variable.entries)
+        np.testing.assert_array_equal(computed(), variable())
         np.testing.assert_allclose(computed(x=x), variable(x=x), rtol=1e-12)
 
     def test_processed_variable_unstructured_3d_pouch(self):
@@ -2821,6 +2821,29 @@ class TestTimesBetweenSubSolutions:
         np.testing.assert_allclose(values[[0, 2]], np.exp(-0.25), rtol=1e-4)
         assert np.isnan(u(2.0))
 
+    def test_a_solution_built_from_separate_time_arrays_has_a_gap(self):
+        first = self._solve(0, 1, 1.0, "linear")
+        later = self._solve(3, 4, 1.0, "linear")
+        solution = pybamm.Solution(
+            first.all_ts + later.all_ts,
+            first.all_ys + later.all_ys,
+            first.all_models + later.all_models,
+            first.all_inputs + later.all_inputs,
+        )
+
+        assert np.isnan(solution["u"](2.0))
+
+    def test_reducing_a_solution_preserves_gaps(self):
+        times = np.array([0.5, 2.0])
+        solution = self._solve(0, 1, 1.0, "hermite", times) + self._solve(
+            3, 4, 1.0, "hermite", times
+        )
+        reduced = pybamm.IDAKLUSolver().reduce_solution(solution)
+
+        assert np.isnan(reduced["u"](2.0))
+        with pytest.raises(pybamm.SolverError, match=r"fall in a gap"):
+            reduced["sum"]()
+
     @pytest.mark.parametrize("route", _ROUTES)
     def test_a_time_between_touching_solves_reads_between_their_stored_times(
         self, route
@@ -2833,7 +2856,7 @@ class TestTimesBetweenSubSolutions:
         t_after = solution.t[np.searchsorted(solution.t, 1.0, side="right")]
         between = (1.0 + t_after) / 2
 
-        assert solution._gaps == ()
+        np.testing.assert_array_equal(solution._gaps, ())
         assert 1.0 < between < t_after
         np.testing.assert_allclose(u(between), (u(1.0) + u(t_after)) / 2, rtol=1e-12)
         np.testing.assert_allclose(u(between), np.exp(-0.5 * between), rtol=1e-5)
@@ -2854,7 +2877,7 @@ class TestTimesBetweenSubSolutions:
         )
 
         with pytest.raises(pybamm.SolverError, match=r"fall in a gap"):
-            solution["sum"].entries
+            solution["sum"]()
 
     @pytest.mark.parametrize("route", ["hermite", "linear"])
     def test_a_discrete_sum_at_a_split_takes_the_segment_holding_it(self, route):
@@ -2880,8 +2903,11 @@ class TestTimesBetweenSubSolutions:
         # z at t = 1, t = 3 and t = 4
         np.testing.assert_allclose(solution["sum"](), [0 + 0 + 1], atol=1e-8)
 
-    @pytest.mark.parametrize("route", ["hermite", "linear"])
+    @pytest.mark.parametrize("route", _ROUTES)
     def test_a_time_before_the_start_is_rejected_in_any_order(self, route):
         solution = self._solve(1, 2, 1.0, route)
-        with pytest.raises(ValueError, match=r"greater than or equal to the initial"):
-            solution["u"](np.array([1.5, 0.5]))
+        for times in (0.5, np.array([1.5, 0.5]), np.array([0.5, 1.5])):
+            with pytest.raises(
+                ValueError, match=r"greater than or equal to the initial"
+            ):
+                solution["u"](times)

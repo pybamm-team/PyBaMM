@@ -114,7 +114,6 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         Evaluable over every segment of ``solution``.
     """
     pybamm.logger.debug(f"Post-processing {name}")
-    time_integral = None
     vars_pybamm = [
         model.get_processed_variable_or_event(name) for model in solution.all_models
     ]
@@ -122,6 +121,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     if segments is not None:
         return _build_native_variable(solution, name, vars_pybamm, segments)
     vars_casadi = [None] * len(solution.all_models)
+    integrals = [None] * len(solution.all_models)
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
     ):
@@ -139,7 +139,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         else:
             # The variable keeps its own expression; a time integral's leaf
             # evaluates its integrand
-            vars_casadi[i], time_integral = cache.casadi_leaf(
+            vars_casadi[i], integrals[i] = cache.casadi_leaf(
                 solution, name, var_pybamm, inputs, ys.shape
             )
     return pybamm.process_variable(
@@ -147,8 +147,40 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         vars_pybamm,
         CasadiObserver(vars_casadi),
         solution,
-        time_integral=time_integral,
+        time_integral=_join_integrals(integrals, solution),
     )
+
+
+def _join_integrals(integrals, solution):
+    """Keep the first segment's initial condition and every segment's sample times."""
+    if len(integrals) == 1 or not any(integrals):
+        return integrals[0]
+    combined = None
+    end = None
+    gaps = getattr(solution, "_gaps", None)
+    for integral, times in zip(integrals, solution.all_ts, strict=True):
+        if not len(times):
+            continue
+        if integral is None or (
+            combined is not None and combined.method != integral.method
+        ):
+            raise pybamm.SolverError(
+                "A joined variable must use the same kind of time integral in every segment."
+            )
+        if combined is None:
+            combined = integral
+        elif combined is not integral and combined.method == "discrete":
+            start = times[0]
+            # A join drops the later segment's repeated first point.
+            if (
+                gaps is not None
+                and start > np.nextafter(end, np.inf)
+                and (end, start) not in gaps
+            ):
+                start = end
+            combined = combined._join_grid(integral, end, start)
+        end = times[-1]
+    return combined
 
 
 def _check_vector_field(name: str, var_pybamm: pybamm.VectorField) -> None:
@@ -318,7 +350,7 @@ def _build_native_variable(
     segments: Sequence[_NativeSegment],
 ) -> BaseProcessedVariable:
     """A lazily evaluated variable whose leaves are native tapes."""
-    time_integral = None
+    integrals = [None] * len(segments)
     leaves: list[NativeLeaf | list[CompiledFunction]] = []
     for i, segment in enumerate(segments):
         var_pybamm = vars_pybamm[i]
@@ -334,11 +366,15 @@ def _build_native_variable(
         else:
             # The variable keeps its own expression; a time integral's leaf
             # evaluates its integrand
-            leaf, time_integral = segment.leaf(name, var_pybamm)
+            leaf, integrals[i] = segment.leaf(name, var_pybamm)
             leaves.append(leaf)
     observer = NativeObserver(leaves, _placeholder_states(solution))
     return pybamm.process_variable(
-        name, vars_pybamm, observer, solution, time_integral=time_integral
+        name,
+        vars_pybamm,
+        observer,
+        solution,
+        time_integral=_join_integrals(integrals, solution),
     )
 
 
@@ -511,14 +547,8 @@ class OutputAssembly:
                     message = time_integral.missing_times_message(name, solution.t)
                     read_error = (pybamm.SolverError, message)
                 else:
-                    terms = time_integral.terms(
-                        entries[indices],
-                        solution.t[indices],
-                        None if block is None else block[indices],
-                        sensitivity_names,
-                        None
-                        if time_integral.method == "continuous"
-                        else time_integral.sample_positions(solution.t),
+                    terms = time_integral._sampled_terms(
+                        entries, solution.t, indices, block, sensitivity_names
                     )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],

@@ -736,8 +736,14 @@ class Solution(SolutionBase):
         # self"; storing self here would create a refcount cycle that the
         # cyclic GC would have to reap, delaying release of large solutions.
         self._sub_solutions = []
-        # (end, start) of each gap a join left between sub-solutions
+        # Joins supply their own gaps because they may have dropped a shared time.
         self._gaps = ()
+        if _validate_time_structure and len(all_ts) > 1:
+            self._gaps = tuple(
+                (float(before[-1]), float(after[0]))
+                for before, after in pairwise(t for t in all_ts if len(t))
+                if after[0] > np.nextafter(before[-1], np.inf)
+            )
 
         # initialize empty cycles
         self._cycles = []
@@ -1573,10 +1579,8 @@ class Solution(SolutionBase):
 
         If ``other`` starts after this solution ends, and not at the float after it,
         a variable read in the gap between them gives its fill value, NaN by
-        default. An ``ExplicitTimeIntegral``
-        integrates across the gap, interpolating its integrand linearly there. If
-        either solution returned output variables only, the integral is instead
-        the sum of the integrals over each solution, so the gap adds nothing.
+        default. An ``ExplicitTimeIntegral`` skips the gap, and a
+        ``DiscreteTimeSum`` with a sample in the gap raises when read.
 
         Parameters
         ----------

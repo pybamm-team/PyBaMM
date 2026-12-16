@@ -236,6 +236,7 @@ class VariableObserver(ABC):
         return self._segment_selector(variable).between_touching(t)
 
     def _segment_selector(self, variable) -> SegmentSelector:
+        """Reuse the selector for the same time arrays and gap records."""
         # An observer can be shared across solutions, so key on their time arrays
         selector = self._selector
         if (

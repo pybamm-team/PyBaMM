@@ -2221,7 +2221,7 @@ class TestSimulationExperiment:
         assert solution.cycles[1] is None
         end, start = solution.cycles[0].t[-1], solution.cycles[2].t[0]
         # The steps within each saved cycle touch
-        assert solution._gaps == ((end, start),)
+        np.testing.assert_array_equal(solution._gaps, ((end, start),))
         voltage = solution["Voltage [V]"](np.array([end, (end + start) / 2, start]))
         assert np.isnan(voltage[1])
         assert np.isfinite(voltage[[0, 2]]).all()

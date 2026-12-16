@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import re
 
 import casadi
@@ -56,7 +58,9 @@ class TestProcessedVariableTimeIntegral:
             pytest.warns(DeprecationWarning, match=r"check_discrete_times` is"),
             pytest.raises(pybamm.SolverError, match=r"are not equal"),
         ):
-            time_integral.check_discrete_times("sum", np.array([0.0, 0.5]))
+            time_integral.check_discrete_times(
+                "sum", np.array([0.0, np.nextafter(1.0, np.inf)])
+            )
 
     def test_a_discrete_time_matches_only_an_equal_solution_time(self):
         # 1 ms apart, which a relative tolerance of 1e-9 at t = 1e6 s would merge
@@ -97,22 +101,18 @@ class TestProcessedVariableTimeIntegral:
         # Trapezoids of 2 and 6 for the value, and 1 and 3 for the sensitivity
         np.testing.assert_allclose(terms.values, [[8.0]])
         np.testing.assert_allclose(terms.sensitivities, [[[4.0]]])
-        assert terms.positions.size == 0
+        assert terms.times.size == 0
         # The initial condition is counted once
         np.testing.assert_allclose(time_integral.value_from_terms(joined, {}), [17.0])
 
     def test_a_join_counts_a_discrete_time_both_segments_hold_once(self):
         time_integral = self._discrete_sum(np.array([0.0, 1.0, 2.0]))
-        first = time_integral.terms(
-            np.array([[1.0], [2.0]]), np.array([0.0, 1.0]), positions=[0, 1]
-        )
-        later = time_integral.terms(
-            np.array([[5.0], [3.0]]), np.array([1.0, 2.0]), positions=[1, 2]
-        )
+        first = time_integral.terms(np.array([[1.0], [2.0]]), np.array([0.0, 1.0]))
+        later = time_integral.terms(np.array([[5.0], [3.0]]), np.array([1.0, 2.0]))
 
         joined = time_integral.join_terms("sum", first, later)
 
-        np.testing.assert_array_equal(joined.positions, [0, 1, 2])
+        np.testing.assert_array_equal(joined.times, [0.0, 1.0, 2.0])
         # The earlier segment's term at t = 1 is kept
         np.testing.assert_allclose(joined.values, [[1.0], [2.0], [3.0]])
         np.testing.assert_allclose(time_integral.value_from_terms(joined, {}), [6.0])
@@ -136,7 +136,7 @@ class TestProcessedVariableTimeIntegral:
         def terms(t, names):
             sensitivities = None if names is None else np.ones((1, 1, 1))
             return time_integral.terms(
-                np.ones((1, 1)), np.array([t]), sensitivities, names or (), [int(t)]
+                np.ones((1, 1)), np.array([t]), sensitivities, names or ()
             )
 
         joined = time_integral.join_terms(
@@ -152,8 +152,8 @@ class TestProcessedVariableTimeIntegral:
 
     def test_a_join_of_terms_solved_without_sensitivities_has_none_to_miss(self):
         time_integral = self._discrete_sum(np.array([0.0, 1.0]))
-        first = time_integral.terms(np.ones((1, 1)), np.array([0.0]), positions=[0])
-        later = time_integral.terms(np.ones((1, 1)), np.array([1.0]), positions=[1])
+        first = time_integral.terms(np.ones((1, 1)), np.array([0.0]))
+        later = time_integral.terms(np.ones((1, 1)), np.array([1.0]))
 
         joined = time_integral.join_terms("sum", first, later)
 
@@ -162,10 +162,10 @@ class TestProcessedVariableTimeIntegral:
 
     def test_a_join_keeps_why_a_segment_has_no_sensitivities(self):
         time_integral = self._discrete_sum(np.array([0.0, 1.0]))
-        first = time_integral.terms(np.ones((1, 1)), np.array([0.0]), positions=[0])
+        first = time_integral.terms(np.ones((1, 1)), np.array([0.0]))
         first.sensitivity_error = "the first segment's reason"
         later = time_integral.terms(
-            np.ones((1, 1)), np.array([1.0]), np.ones((1, 1, 1)), ["a"], [1]
+            np.ones((1, 1)), np.array([1.0]), np.ones((1, 1, 1)), ["a"]
         )
 
         joined = time_integral.join_terms("sum", first, later)
@@ -188,13 +188,8 @@ class TestProcessedVariableTimeIntegral:
         time_integral = self._discrete_sum(np.array(discrete_times))
 
         def terms(t):
-            t = np.array(t)
-            positions = time_integral.sample_positions(t)
-            return time_integral.terms(
-                np.ones((len(positions), 1)),
-                time_integral.sample_times(t),
-                positions=positions,
-            )
+            times = time_integral.sample_times(np.array(t))
+            return time_integral.terms(np.ones((len(times), 1)), times)
 
         joined = time_integral.join_terms("sum", terms(first_t), terms(later_t))
 

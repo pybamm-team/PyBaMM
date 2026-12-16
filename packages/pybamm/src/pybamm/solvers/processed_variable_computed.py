@@ -10,6 +10,7 @@ import numpy as np
 import pybamm
 from pybamm.solvers.base_processed_variable import BaseProcessedVariable
 from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
+from pybamm.solvers.processed_variable_time_integral import TimeIntegralTerms
 from pybamm.solvers.variable_observer import (
     SegmentSelector,
     fill_gaps,
@@ -82,9 +83,9 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         time_indep=False,
         time_integral=None,
         *,
-        name=None,
-        read_error=None,
-        time_integral_terms=None,
+        name: str | None = None,
+        read_error: tuple[type[Exception], str] | None = None,
+        time_integral_terms: TimeIntegralTerms | None = None,
     ):
         self.base_variables = base_variables
         self.base_variables_casadi = base_variables_casadi
@@ -792,8 +793,9 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def __call__(self, t=None, x=None, r=None, y=None, z=None, R=None):
         """
         Evaluate the variable at arbitrary *dimensional* t (and x, r, y, z and/or R),
-        using interpolation. A time in a gap between sub-solutions, as left by
-        ``save_at_cycles``, gives NaN.
+        using interpolation. A time before the solution starts raises
+        ``ValueError``. A time in a gap between sub-solutions or after the end
+        gives NaN.
         """
         if self.time_indep:
             # A time integral has one value for the whole solution, whatever t is
@@ -802,6 +804,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             return self._interpolate(None, x, r, y, z, R)
         in_gap = None
         if t is not None and np.ndim(t) <= 1:
+            self._check_start_time(t)
             in_gap = self._segment_selector.in_gaps(t)
         if self._unstructured_grid is not None:
             values = self._call_unstructured(t, x=x, r=r, y=y, z=z, R=R)
@@ -811,6 +814,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
     @cached_property
     def _segment_selector(self) -> SegmentSelector:
+        """Locate interpolation times within the stored segments."""
         return SegmentSelector(self.all_ts, self._gaps)
 
     def _interpolate(self, t, x, r, y, z, R):
@@ -895,8 +899,9 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         joins_time_integrals = self.time_indep or other.time_indep
         read_error = self._read_error or other._read_error
         terms, sensitivities = None, None
+        time_integral = self.time_integral
         if read_error is None and joins_time_integrals:
-            terms, read_error = self._join_time_integral_terms(other)
+            time_integral, terms, read_error = self._join_time_integral_terms(other)
 
         if read_error is not None:
             # Raise on read rather than here, so the rest of the solution still joins
@@ -913,7 +918,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             base_variables_data,
             new_sol,
             time_indep=joins_time_integrals,
-            time_integral=self.time_integral,
+            time_integral=time_integral,
             name=self._name,
             read_error=read_error,
             time_integral_terms=terms,
@@ -945,8 +950,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
     def _join_time_integral_terms(self, other):
         """
-        The terms of this variable's time integral followed by other's, and None;
-        or None and the read error if they do not join.
+        The joined integral, its terms and any error to raise on read.
         """
         self_integral, other_integral = self.time_integral, other.time_integral
         if (
@@ -954,12 +958,20 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             or other_integral is None
             or self_integral.method != other_integral.method
         ):
-            return None, (NotImplementedError, _UNJOINABLE_MESSAGE)
+            return self_integral, None, (NotImplementedError, _UNJOINABLE_MESSAGE)
         if self._terms is None or other._terms is None:
-            return None, (NotImplementedError, _NO_TERMS_MESSAGE)
-        return self_integral.join_terms(self._name, self._terms, other._terms), None
+            return self_integral, None, (NotImplementedError, _NO_TERMS_MESSAGE)
+        integral = self_integral._join_grid(
+            other_integral, self.t_pts[-1], other.t_pts[0]
+        )
+        return (
+            integral,
+            integral.join_terms(self._name, self._terms, other._terms),
+            None,
+        )
 
     def _raise_if_unreadable(self):
+        """Raise the deferred error for an unavailable variable."""
         if self._read_error is not None:
             error_type, message = self._read_error
             raise error_type(message)
