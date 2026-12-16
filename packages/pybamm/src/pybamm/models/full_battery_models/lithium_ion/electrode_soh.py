@@ -320,6 +320,9 @@ class _ElectrodeSOHMSMR(_BaseElectrodeSOH):
             )
 
 
+_UNSET = object()
+
+
 class ElectrodeSOHSolver:
     """
     Class used to check if the electrode SOH model is feasible, and solve it if it is.
@@ -329,7 +332,7 @@ class ElectrodeSOHSolver:
     parameter_values : :class:`pybamm.ParameterValues.Parameters`
         The parameters of the simulation
     direction : str, optional
-        Not used; the solving methods take their own ``direction``.
+        Deprecated and ignored; the solving methods take their own ``direction``.
     param : :class:`pybamm.LithiumIonParameters`, optional
         Specific instance of the symbolic lithium-ion parameter class. If not provided,
         the default set of symbolic lithium-ion parameters will be used.
@@ -344,11 +347,19 @@ class ElectrodeSOHSolver:
     def __init__(
         self,
         parameter_values,
-        direction=None,
+        direction=_UNSET,
         param=None,
         known_value="cyclable lithium capacity",
         options=None,
     ):
+        if direction is not _UNSET:
+            warnings.warn(
+                "The `direction` argument of `ElectrodeSOHSolver` is deprecated and "
+                "will be removed in 27.3. Pass `direction` to the solving methods "
+                "instead.",
+                DeprecationWarning,
+                stacklevel=pybamm.util.user_stacklevel(),
+            )
         self.parameter_values = parameter_values
         self.param = param or pybamm.LithiumIonParameters(options)
         if known_value not in ["cell capacity", "cyclable lithium capacity"]:

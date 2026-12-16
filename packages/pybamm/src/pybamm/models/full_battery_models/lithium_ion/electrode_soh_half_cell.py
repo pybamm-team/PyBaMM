@@ -32,11 +32,13 @@ class ElectrodeSOHHalfCell(pybamm.BaseModel):
 
     """
 
-    def __init__(self, name="ElectrodeSOH model", direction=None, options=None):
+    def __init__(
+        self, name="ElectrodeSOH model", direction=None, options=None, param=None
+    ):
         pybamm.citations.register("Mohtat2019")
         super().__init__(name)
         options = options or {"working electrode": "positive"}
-        param = pybamm.LithiumIonParameters(options)
+        param = param or pybamm.LithiumIonParameters(options)
         is_composite = check_if_composite(options, "positive")
 
         # Primary phase
@@ -146,9 +148,20 @@ def get_initial_stoichiometry_half_cell(
     x
         The initial stoichiometry that give the desired initial state of charge
     """
+    if kwargs:
+        unknown = ", ".join(repr(k) for k in kwargs)
+        warnings.warn(
+            f"Passing unknown keyword arguments ({unknown}) to "
+            "`get_initial_stoichiometry_half_cell` is deprecated and will raise "
+            "TypeError in 27.3.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+
     details = _solve_initial_stoichiometry_half_cell(
         initial_value,
         _default_initial_hysteresis_states(parameter_values, options),
+        param=param,
         options=options,
         tol=tol,
         inputs=inputs,
@@ -166,6 +179,7 @@ def _solve_initial_stoichiometry_half_cell(
     inputs=None,
     direction=None,
     esoh_sim=None,
+    param=None,
 ):
     """
     Solve for the initial stoichiometry of a half-cell, keeping the intermediate
@@ -194,13 +208,14 @@ def _solve_initial_stoichiometry_half_cell(
         The stoichiometry limits ("x_0", "x_100", ...) and the initial
         stoichiometries ("x", and "x_2" for a composite electrode).
     """
-    param = pybamm.LithiumIonParameters(options)
-    x_dict = get_min_max_stoichiometries(
+    param = param or pybamm.LithiumIonParameters(options)
+    x_dict = _get_min_max_stoichiometries_half_cell(
         parameter_values,
         inputs=inputs,
         direction=direction,
         options=options,
         esoh_sim=esoh_sim,
+        param=param,
     )
     x_0, x_100 = x_dict["x_0"], x_dict["x_100"]
     is_composite = check_if_composite(options, "positive")
@@ -373,8 +388,13 @@ def _composite_soc_equations(x, x_2, soc, limits, param, options, direction):
     }
 
 
-def get_min_max_stoichiometries(
-    parameter_values, options=None, inputs=None, direction=None, esoh_sim=None
+def _get_min_max_stoichiometries_half_cell(
+    parameter_values,
+    options=None,
+    inputs=None,
+    direction=None,
+    esoh_sim=None,
+    param=None,
 ):
     """
     Get the minimum and maximum stoichiometries from the parameter values
@@ -390,11 +410,13 @@ def get_min_max_stoichiometries(
     esoh_sim : :class:`pybamm.Simulation`, optional
         A pre-built simulation wrapping an :class:`ElectrodeSOHHalfCell` model
         to reuse across calls. If not provided, a new one is created.
+    param : :class:`pybamm.LithiumIonParameters`, optional
+        The symbolic parameter set to use for the simulation.
     """
     inputs = inputs or {}
     if options is None:
         options = {"working electrode": "positive"}
-    param = pybamm.LithiumIonParameters(options)
+    param = param or pybamm.LithiumIonParameters(options)
     is_composite = check_if_composite(options, "positive")
     if is_composite:
         Q_w = parameter_values.evaluate(param.p.prim.Q_init, inputs=inputs)
@@ -406,7 +428,7 @@ def get_min_max_stoichiometries(
     all_inputs = {**inputs, **Q_inputs}
     if esoh_sim is None:
         esoh_model = pybamm.lithium_ion.ElectrodeSOHHalfCell(
-            "ElectrodeSOH", direction=direction, options=options
+            "ElectrodeSOH", direction=direction, options=options, param=param
         )
         esoh_sim = pybamm.Simulation(esoh_model, parameter_values=parameter_values)
     esoh_sol = esoh_sim.solve([0], inputs=all_inputs)
@@ -417,3 +439,13 @@ def get_min_max_stoichiometries(
     else:
         ret_dict = {"x_0": x_0, "x_100": x_100}
     return ret_dict
+
+
+def get_min_max_stoichiometries(*args, **kwargs):
+    warnings.warn(
+        "`pybamm.lithium_ion.electrode_soh_half_cell.get_min_max_stoichiometries` "
+        "is deprecated and will be removed in 27.3.",
+        DeprecationWarning,
+        stacklevel=pybamm.util.user_stacklevel(),
+    )
+    return _get_min_max_stoichiometries_half_cell(*args, **kwargs)
