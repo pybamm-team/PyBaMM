@@ -239,15 +239,18 @@ class BinaryOperator(pybamm.Symbol):
     def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         # Possibly add brackets for clarity
-        if isinstance(self.left, pybamm.BinaryOperator) and not (
-            (self.left.name == self.name)
-            or (self.left.name == "*" and self.name == "/")
-            or (self.left.name == "+" and self.name == "-")
-            or self.name == "+"
-        ):
-            left_str = f"({self.left!s})"
-        else:
-            left_str = f"{self.left!s}"
+        left_str = f"{self.left!s}"
+        if (
+            isinstance(self.left, pybamm.BinaryOperator)
+            and not (
+                (self.left.name == self.name and self.name != "**")
+                or (self.left.name == "*" and self.name == "/")
+                or (self.left.name == "+" and self.name == "-")
+                or self.name == "+"
+            )
+        ) or (self.name == "**" and left_str.startswith("-")):
+            # ** is right-associative and binds tighter than unary minus
+            left_str = f"({left_str})"
         if isinstance(self.right, pybamm.BinaryOperator) and not (
             (self.name == "*" and self.right.name in ["*", "/"]) or self.name == "+"
         ):
