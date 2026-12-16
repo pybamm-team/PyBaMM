@@ -309,8 +309,9 @@ class TimerTime:
     def __add__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(self.value + other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value + other.value)
+        return NotImplemented
 
     def __radd__(self, other):
         return self.__add__(other)
@@ -318,18 +319,21 @@ class TimerTime:
     def __sub__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(self.value - other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value - other.value)
+        return NotImplemented
 
     def __rsub__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(other - self.value)
+        return NotImplemented
 
     def __mul__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(self.value * other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value * other.value)
+        return NotImplemented
 
     def __rmul__(self, other):
         return self.__mul__(other)
@@ -337,15 +341,21 @@ class TimerTime:
     def __truediv__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(self.value / other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value / other.value)
+        return NotImplemented
 
     def __rtruediv__(self, other):
         if isinstance(other, numbers.Number):
             return TimerTime(other / self.value)
+        return NotImplemented
 
     def __eq__(self, other):
-        return self.value == other.value
+        if isinstance(other, TimerTime):
+            return self.value == other.value
+        if isinstance(other, numbers.Number):
+            return self.value == other
+        return NotImplemented
 
 
 def load(filename):
