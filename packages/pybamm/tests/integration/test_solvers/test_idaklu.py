@@ -421,7 +421,7 @@ class TestIDAKLUEventTimeSensitivities:
                     run,
                     inputs,
                     name,
-                    lambda s: s["Discharge capacity [A.h]"].entries[-1:],
+                    lambda s: s["Discharge capacity [A.h]"](s.t[-1:]),
                 ),
                 rtol=1e-5,
             )
@@ -504,6 +504,49 @@ class TestIDAKLUEventTimeSensitivities:
                     atol=1e-4 * np.max(np.abs(finite_difference)),
                 )
 
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_voltage_hold_after_a_moving_cutoff(self, mode):
+        name = "Contact resistance [Ohm]"
+        experiment = pybamm.Experiment(
+            ["Charge at 1C until 4.0 V", "Hold at 4.0 V for 10 minutes"]
+        )
+
+        def hold(resistance, sensitivities=False):
+            params = pybamm.ParameterValues("Chen2020")
+            params.update({name: "[input]"})
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPM({"contact resistance": "true"}),
+                parameter_values=params,
+                var_pts=self.var_pts,
+                solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12),
+                experiment=experiment,
+                experiment_model_mode=mode,
+            )
+            sol = sim.solve(
+                inputs={name: resistance},
+                calculate_sensitivities=sensitivities,
+                initial_soc=0.3,
+                calc_esoh=False,
+            )
+            charge, voltage_hold = (cycle.steps[0] for cycle in sol.cycles)
+            assert "[experiment]" in charge.termination
+            return voltage_hold
+
+        delta = 1e-6
+        step = hold(0.01, [name])
+        plus, minus = hold(0.01 + delta), hold(0.01 - delta)
+        # Compare at fixed times inside the hold, away from either moving end.
+        indices = np.searchsorted(step.t, step.t[0] + np.array([60, 180, 450]))
+        times = step.t[indices]
+        for variable in ["Current [A]", "Discharge capacity [A.h]", "Voltage [V]"]:
+            difference = (plus[variable](times) - minus[variable](times)) / (2 * delta)
+            np.testing.assert_allclose(
+                step[variable].sensitivities[name][indices],
+                difference,
+                rtol=1e-3,
+                atol=1e-5,
+            )
+
     @classmethod
     def _diffusivity_run(cls, experiment, name):
         def run(inputs, sensitivities):
@@ -513,7 +556,10 @@ class TestIDAKLUEventTimeSensitivities:
                 pybamm.lithium_ion.SPM(),
                 parameter_values=parameter_values,
                 var_pts=cls.var_pts,
-                solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12),
+                # The derivative with respect to the start jumps at drive-cycle knots.
+                solver=pybamm.IDAKLUSolver(
+                    rtol=1e-10, atol=1e-12, options={"sensitivity_error_control": True}
+                ),
                 experiment=experiment,
             )
             return simulation.solve(

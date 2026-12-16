@@ -771,7 +771,7 @@ class Simulation(BaseSimulation):
             in controls_module.control_parameters(self._model)
         )
 
-        # IDAKLU accounts for moving step start times, and warns where it cannot
+        # IDAKLU accounts for moving step start times.
         if (
             solve_kwargs is not None
             and solve_kwargs.get("calculate_sensitivities")

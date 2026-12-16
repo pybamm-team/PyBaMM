@@ -42,24 +42,22 @@ class _StartTimeShift:
     end_time_fixed : bool
         Whether the step ends at a fixed time, rather than a fixed duration after
         its start.
-    shift_rows : bool
-        Whether the solver's rows still need ``-y'(t) dt_start/dp`` to become
-        sensitivities at fixed time, because the step's equations read its start
-        time and so its initial sensitivities were left unshifted.
     step_times : numpy.ndarray
         The step's own time points.
+    undefined : numpy.ndarray
+        Columns whose initial state or time derivative is undefined.
     first_segment : bool
         Whether the integration starts at the step's start time, rather than at a
-        discontinuity within the step whose time depends on an input.
+        discontinuity within the step.
     last_segment : bool
         Whether the integration ends at the step's end time, rather than at a
-        discontinuity within the step whose time depends on an input.
+        discontinuity within the step.
     """
 
     sensitivities: npt.NDArray[np.float64]
     end_time_fixed: bool
-    shift_rows: bool
     step_times: npt.NDArray[np.float64]
+    undefined: npt.NDArray[np.bool_]
     first_segment: bool = True
     last_segment: bool = True
 
@@ -1062,7 +1060,12 @@ class BaseSolver:
                 )
 
     def _set_consistent_initialization(
-        self, model: pybamm.BaseModel, time: float, inputs_list: list[dict]
+        self,
+        model: pybamm.BaseModel,
+        time: float,
+        inputs_list: list[dict],
+        *,
+        start_shift: _StartTimeShift | None = None,
     ):
         """
         Set initialized states for the model. This is skipped if the solver is an
@@ -1078,6 +1081,8 @@ class BaseSolver:
             The time at which to calculate the initial conditions
         inputs_list : list of dict
             Any input parameters to pass to the model when solving
+        start_shift : _StartTimeShift, optional
+            How the step start moves with the differentiated inputs.
         """
 
         if self._algebraic_solver or model.len_alg == 0:
@@ -1686,7 +1691,12 @@ class BaseSolver:
                     for _, sol in restarts
                 ]
             self._set_consistent_initialization(
-                model, t_eval[end_index], [inputs_list[i] for i in running]
+                model,
+                t_eval[end_index],
+                [inputs_list[i] for i in running],
+                start_shift=start_shift.for_segment(False, False)
+                if start_shift is not None
+                else None,
             )
 
         model.y0_list = old_y0_list
@@ -1963,10 +1973,8 @@ class BaseSolver:
         self,
         old_solution: pybamm.Solution | pybamm.EmptySolution,
         model: pybamm.BaseModel,
-        time: float,
         inputs: dict,
         end_time_fixed: bool,
-        segmented: bool,
         step_times: npt.NDArray[np.float64],
     ) -> _StartTimeShift | None:
         """Account for a step start time that moves with the inputs.
@@ -1979,15 +1987,10 @@ class BaseSolver:
             The solution the step continues.
         model : :class:`pybamm.BaseModel`
             The step's model, with its initial states and sensitivities set.
-        time : float
-            The start time of the step.
         inputs : dict
             The step's inputs.
         end_time_fixed : bool
             Whether the step ends at a fixed time.
-        segmented : bool
-            Whether a discontinuity whose time depends on an input splits the step
-            into more than one integration.
         step_times : numpy.ndarray
             The step's own time points, which move with its start.
 
@@ -2234,15 +2237,10 @@ class BaseSolver:
             a step that starts where an event-terminated step ended accounts for its
             start time moving with the inputs, and an event-terminated step reports
             :attr:`pybamm.Solution.t_event_sensitivities` and the total derivative of
-            its last state. **Limitations**: sensitivities are not calculated up to
-            numerical tolerances so are not guaranteed to be within the tolerances set
-            by the solver, please raise an issue if you require this functionality.
-            They do not include the movement of a discontinuity whose time depends
-            on an input.
-            With ``output_variables``, or when a discontinuity whose time depends on
-            an input splits it, a step whose equations depend on its start time
-            (e.g. a drive cycle) and that starts at a moving time only accounts for
-            the moving initial state, and a warning is raised.
+            its last state. To include sensitivities in IDAKLU's local error test,
+            set ``options={"sensitivity_error_control": True}``. This can improve
+            accuracy where the slope of a drive cycle changes. Sensitivities
+            exclude the movement of a discontinuity whose time depends on an input.
         t_interp : None, list or ndarray, optional
             The times (in seconds) at which to interpolate the solution. Defaults to None.
             Only valid for solvers that support intra-solve interpolation (`IDAKLUSolver`).
@@ -2466,18 +2464,17 @@ class BaseSolver:
             start_shift = self._prepare_start_time_shift(
                 old_solution,
                 model,
-                t_eval[0],
                 model_inputs,
                 end_time_fixed,
-                # IDAKLU only splits at discontinuities whose time depends on an input
-                segmented=len(start_indices) > 1,
                 step_times=step_times,
             )
 
         set_up_time = timer.time()
 
         # (Re-)calculate consistent initialization
-        self._set_consistent_initialization(model, t_eval[0], [model_inputs])
+        self._set_consistent_initialization(
+            model, t_eval[0], [model_inputs], start_shift=start_shift
+        )
 
         # Check consistent initialization doesn't violate events
         self._check_event_violation_on_initialisation(

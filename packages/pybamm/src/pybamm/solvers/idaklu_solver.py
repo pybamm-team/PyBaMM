@@ -151,79 +151,6 @@ def _sensitivities_at_knots(
     return reduced
 
 
-def _time_sensitivities(dt_dp: np.ndarray, sensitivity_names: list[str]) -> dict:
-    """Sensitivities of one time, keyed as in ``Solution``.
-
-    Parameters
-    ----------
-    dt_dp : numpy.ndarray
-        The time's sensitivity to each name in ``sensitivity_names``.
-    sensitivity_names : list of str
-        Differentiated parameter names, in the solver's column order.
-
-    Returns
-    -------
-    dict
-        A read-only ``(1,)`` array per name, and all of them as a ``(1, n_p)``
-        row under ``"all"``.
-    """
-    sensitivities = {
-        name: np.array([value])
-        for name, value in zip(sensitivity_names, dt_dp, strict=True)
-    }
-    sensitivities["all"] = np.array(dt_dp, dtype=np.float64).reshape(1, -1)
-    for array in sensitivities.values():
-        array.flags.writeable = False
-    return sensitivities
-
-
-# Points per CasADi call in ``_evaluate_at_points``, which bounds its memory use
-_POINTS_PER_CALL = 1024
-
-
-def _evaluate_at_points(
-    function: casadi.Function,
-    times: npt.NDArray[np.float64],
-    states: npt.NDArray[np.float64],
-    *constants,
-) -> npt.NDArray[np.float64]:
-    """Evaluate ``function(t, y, *constants)`` at each of several points.
-
-    Parameters
-    ----------
-    function : casadi.Function
-        A function of a time, a state vector and ``constants``, with one output.
-    times : numpy.ndarray
-        The times, ``(n_points,)``.
-    states : numpy.ndarray
-        The states at ``times``, ``(n_states, n_points)``.
-    *constants
-        The remaining arguments, the same at every point.
-
-    Returns
-    -------
-    numpy.ndarray
-        The output at each point, side by side: ``(n_rows, n_columns * n_points)``.
-    """
-    times = np.asarray(times, dtype=np.float64).reshape(1, -1)
-    n_points = times.shape[1]
-    if n_points == 0:
-        return np.zeros((function.size1_out(0), 0))
-    mapped = {}
-    outputs = []
-    for start in range(0, n_points, _POINTS_PER_CALL):
-        stop = min(start + _POINTS_PER_CALL, n_points)
-        if stop - start not in mapped:
-            mapped[stop - start] = function.map(stop - start)
-        output = mapped[stop - start](
-            times[:, start:stop], states[:, start:stop], *constants
-        )
-        # Much faster than numpy's conversion of a CasADi matrix; column-major
-        values = np.array(output.elements())
-        outputs.append(values.reshape(output.size2(), output.size1()).T)
-    return np.hstack(outputs)
-
-
 def _sensitivity_scales(inputs_dict: dict, sensitivity_names: list[str]) -> np.ndarray:
     """IDAS ``pbar``: the magnitude of each differentiated parameter.
 
@@ -328,10 +255,7 @@ def _time_sensitivity_functions(
     -------
     dict
         ``"state_time_derivative"``, ``y'`` at a consistent point;
-        ``"reads_start_time"``, whether the residual depends on the experiment
-        step start time at all; ``"algebraic_jacobian"``, the algebraic
-        equations' Jacobian with respect to the algebraic states (only with
-        algebraic states); and ``"events"``, the termination events'
+        ``"events"``, the termination events'
         derivatives with respect to time, the states, the differentiated inputs
         and the start time (only with events).
     """
@@ -349,17 +273,7 @@ def _time_sensitivity_functions(
         "state_time_derivative": casadi.Function(
             "state_time_derivative", arguments, [ydot]
         ),
-        # Structural, as a drive cycle can be flat where the step starts
-        "reads_start_time": start_time is not None
-        and casadi.depends_on(residual, start_time),
     }
-    if model.len_alg > 0:
-        algebraic = residual[model.len_rhs :]
-        functions["algebraic_jacobian"] = casadi.Function(
-            "algebraic_jacobian",
-            arguments,
-            [casadi.jacobian(algebraic, y_casadi)[:, model.len_rhs :]],
-        )
     if model.terminate_events_eval:
         # Along a consistent trajectory the state derivatives an event reads are
         # the model's own, so its derivatives include theirs
@@ -414,10 +328,6 @@ def _warn(message: str) -> None:
         frame, stacklevel = frame.f_back, stacklevel + 1
     warnings.warn(message, pybamm.SolverWarning, stacklevel=stacklevel)
 
-
-# Newton iterations allowed to make a step's initial algebraic states consistent
-# before shifting its sensitivities by a moving start time
-_CONSISTENT_STATE_MAX_ITERATIONS = 20
 
 # Mirrors SUNDIALS ``IDA_ROOT_RETURN`` in ``sundials/include/ida/ida.h``.
 # Returned by ``IDASolve`` (and surfaced via ``Solution.flag``) when the
@@ -913,7 +823,18 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 f"Converting {model.name} to CasADi for solving with IDAKLUSolver"
             )
             model.convert_to_format = "casadi"
-        base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
+        inputs_dict = inputs[0] if isinstance(inputs, list) else inputs or {}
+        # An internal start-time column captures both residual and output dependence.
+        names = getattr(model, "calculate_sensitivities", [])
+        start = pybamm.Simulation._START_TIME_INPUT
+        extra_start = names and start in inputs_dict and start not in names
+        if extra_start:
+            model.calculate_sensitivities = [*names, start]
+        try:
+            base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
+        finally:
+            if extra_start:
+                model.calculate_sensitivities = names
         if ics_only:
             return base_set_up_return
         if model.convert_to_format == "rust":
@@ -922,11 +843,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
             self._set_up_rust_integrator(model, compiled)
             return base_set_up_return
 
-        if isinstance(inputs, list):
-            # for setup, just use first input dict
-            inputs_dict = inputs[0]
-        else:
-            inputs_dict = inputs or {}
         # stack inputs
         if inputs_dict:
             arrays_to_stack = [np.array(x).reshape(-1, 1) for x in inputs_dict.values()]
@@ -1153,19 +1069,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
         # original for the closest_event_idx lookup in _post_process_solution.
         self._setup["rootfn_casadi"] = fns["rootfn"]
         self._setup["upsampling"] = fns["upsampling_fcn"].n_out() > 0
-        self._setup["time_sensitivity_fcns"] = (
-            _time_sensitivity_functions(
-                model,
-                t_casadi,
-                y_casadi,
-                p_casadi,
-                p_casadi_stacked,
-                sensitivity_names,
-                events_read_yp,
-            )
-            if number_of_sensitivity_parameters > 0
-            else None
-        )
 
         for key in self.output_variables:
             self._setup["var_idaklu_fcns"].append(
@@ -1316,6 +1219,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             inputs = np.array([[]] * len(inputs_list))
 
         sensitivity_names = self._setup["sensitivity_names"]
+        if self._setup["number_of_sensitivity_parameters"] > len(sensitivity_names):
+            sensitivity_names = [
+                *sensitivity_names,
+                pybamm.Simulation._START_TIME_INPUT,
+            ]
         if sensitivity_names:
             pbar = np.vstack(
                 [_sensitivity_scales(d, sensitivity_names) for d in inputs_list]
@@ -1432,6 +1340,16 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 fired = event_values <= 0
             self._raise_events_at_initial_conditions(model, fired, inputs_dict)
 
+        def project(columns):
+            """Combine the internal start derivative with the requested columns."""
+            result = columns[..., : len(sensitivity_names)]
+            if start_shift is not None and columns.shape[-1] > len(sensitivity_names):
+                result = result + columns[..., -1:] * start_shift.sensitivities
+            if start_shift is not None and start_shift.undefined.any():
+                # IDAS integrated finite placeholders for these columns.
+                result = np.where(start_shift.undefined, np.nan, result)
+            return result
+
         # Solution takes the sensitivities as one (n_t * n_y, n_p) array, time
         # outer, under "all", with each name's entry a view of its column
         if number_of_sensitivity_parameters == 0:
@@ -1441,11 +1359,8 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 # yS holds the outputs' sensitivities; the states have none
                 all_sensitivities = np.zeros((0, len(sensitivity_names)))
             else:
-                # yS is (n_p, n_t, n_y), so this transpose is a view, not a copy
-                all_sensitivities = (
-                    sol.yS[: len(sensitivity_names)]
-                    .reshape(len(sensitivity_names), -1)
-                    .T
+                all_sensitivities = project(
+                    sol.yS.reshape(number_of_sensitivity_parameters, -1).T
                 )
             yS_out = {
                 name: all_sensitivities[:, i : i + 1]
@@ -1467,16 +1382,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
             yp = sol.yp.reshape((number_of_timesteps, number_of_states)).T
         else:
             yp = None
-
-        if (
-            start_shift is not None
-            and start_shift.shift_rows
-            and number_of_sensitivity_parameters
-            and not save_outputs_only
-        ):
-            yS_out = self._shift_rows_to_fixed_time(
-                yS_out, sol.t, y_out, inputs_dict, start_shift
-            )
 
         t = sol.t
         t_eval = np.array(t_eval)
@@ -1540,16 +1445,15 @@ class IDAKLUSolver(pybamm.BaseSolver):
             # Consistent initial states, and the state sensitivities at both ends
             newsol._y0 = sol.y_init
             if number_of_sensitivity_parameters != 0:
+                first = project(np.asarray(sol.yS_init).T)
+                last = project(np.asarray(sol.yS_term).T)
                 newsol._y0_sensitivities = _state_sensitivities(
-                    sol.yS_init, sensitivity_names
+                    first.T, sensitivity_names
                 )
                 newsol._y_event_sensitivities = _state_sensitivities(
-                    sol.yS_term, sensitivity_names
+                    last.T, sensitivity_names
                 )
-                ends = (
-                    (sol.y_init, np.asarray(sol.yS_init).T),
-                    (y_event, np.asarray(sol.yS_term).T),
-                )
+                ends = ((sol.y_init, first), (y_event, last))
         elif number_of_sensitivity_parameters != 0:
             # The stored first and last states, as the sensitivity rows are
             ends = (
@@ -1571,44 +1475,17 @@ class IDAKLUSolver(pybamm.BaseSolver):
             newsol,
             np.asarray(sol.y).reshape(number_of_timesteps, -1),
             sensitivities=(
-                np.asarray(sol.yS) if number_of_sensitivity_parameters else None
+                project(np.asarray(sol.yS))
+                if number_of_sensitivity_parameters
+                else None
             ),
             sensitivity_names=sensitivity_names,
             time_sensitivities=time_sensitivities,
         )
         return newsol
 
-    def _state_time_derivatives(
-        self,
-        times: npt.NDArray[np.float64],
-        states: npt.NDArray[np.float64],
-        inputs: npt.NDArray[np.float64],
-    ) -> npt.NDArray[np.float64]:
-        """Time derivatives of the states at consistent points of the model.
-
-        Parameters
-        ----------
-        times : numpy.ndarray
-            The times, ``(n_points,)``.
-        states : numpy.ndarray
-            Consistent states at ``times``, ``(n_states, n_points)``.
-        inputs : numpy.ndarray
-            The stacked inputs.
-
-        Returns
-        -------
-        numpy.ndarray
-            ``y'``, ``(n_states, n_points)``.
-        """
-        return _evaluate_at_points(
-            self._setup["time_sensitivity_fcns"]["state_time_derivative"],
-            times,
-            states,
-            inputs,
-        )
-
     def _ensure_time_sensitivity_functions(self, model, inputs):
-        """Build derivatives for a native solve only when a time can move."""
+        """Build the time derivatives on first use for this solver setup."""
         if "time_sensitivity_fcns" not in self._setup:
             parameters = {
                 name: casadi.MX.sym(name, np.size(value))
@@ -1644,193 +1521,26 @@ class IDAKLUSolver(pybamm.BaseSolver):
         numpy.ndarray
             ``y'``, with one entry per state.
         """
-        states = np.asarray(y, dtype=np.float64).reshape(-1, 1)
-        return self._state_time_derivatives(np.array([time]), states, inputs)[:, 0]
-
-    def _consistent_algebraic_states(
-        self,
-        model: pybamm.BaseModel,
-        time: float,
-        y: np.ndarray,
-        inputs: np.ndarray,
-    ) -> np.ndarray:
-        """States whose algebraic part satisfies the model's algebraic equations.
-
-        Parameters
-        ----------
-        model : :class:`pybamm.BaseModel`
-            The model, set up by this solver.
-        time : float
-            The time.
-        y : numpy.ndarray
-            States, whose algebraic part is the initial guess.
-        inputs : numpy.ndarray
-            The stacked inputs.
-
-        Returns
-        -------
-        numpy.ndarray
-            ``y`` with its algebraic part found by Newton's method.
-        """
-        from scipy.sparse.linalg import spsolve
-
-        n_rhs = model.len_rhs
-        y = np.array(y, dtype=np.float64)
-        if model.len_alg == 0:
-            return y
-        if model.rhs_algebraic_eval is None:
-            raise pybamm.SolverError("Consistent states require a processed residual.")
-        jacobian_eval = self._setup["time_sensitivity_fcns"]["algebraic_jacobian"]
-        atol = self._check_atol_type(getattr(model, "atol", self.atol), model)[n_rhs:]
-        previous_error = np.inf
-        for _ in range(_CONSISTENT_STATE_MAX_ITERATIONS):
-            residual = np.asarray(model.rhs_algebraic_eval(time, y, inputs)).reshape(
-                -1
-            )[n_rhs:]
-            jacobian = jacobian_eval(time, y, inputs).sparse()
-            step = np.atleast_1d(spsolve(jacobian.tocsc(), residual))
-            y[n_rhs:] -= step
-            error = np.max(np.abs(step) / (atol + self.rtol * np.abs(y[n_rhs:])))
-            # Stop well within tolerance, or within it once roundoff stalls Newton
-            if error <= 1e-3 or previous_error <= error <= 1:
-                return y
-            previous_error = error
-        _warn(
-            "Could not find consistent algebraic states at the start of the step "
-            "to shift its sensitivities by the moving start time; the "
-            "sensitivities may be inaccurate."
-        )
-        return y
+        derivative = self._setup["time_sensitivity_fcns"]["state_time_derivative"]
+        return np.asarray(derivative(time, y, inputs)).reshape(-1)
 
     def _prepare_start_time_shift(
-        self,
-        old_solution,
-        model,
-        time,
-        inputs_dict,
-        end_time_fixed,
-        segmented,
-        step_times,
+        self, old_solution, model, inputs_dict, end_time_fixed, step_times
     ):
-        """Account for a step start time that moves with the differentiated inputs.
-
-        A step that starts where an event-terminated step ended starts at a time
-        that depends on the inputs. Sensitivities at fixed time then start from
-        ``dy0/dp - y'(t_start) dt_start/dp``, so the initial sensitivities in
-        ``model.y0S_list`` are shifted by that. When the step's equations read
-        its start time, they are left unshifted and the rows are shifted after
-        the solve instead, unless the step returns output variables or is split
-        at a discontinuity whose time depends on an input.
-
-        Parameters
-        ----------
-        old_solution : :class:`pybamm.Solution` or :class:`pybamm.EmptySolution`
-            The solution the step continues.
-        model : :class:`pybamm.BaseModel`
-            The step's model, with ``y0_list`` and ``y0S_list`` set.
-        time : float
-            The start time of the step.
-        inputs_dict : dict
-            The step's inputs.
-        end_time_fixed : bool
-            Whether the step ends at a fixed time.
-        segmented : bool
-            Whether a discontinuity whose time depends on an input splits the step
-            into more than one integration.
-        step_times : numpy.ndarray
-            The step's own time points, which move with its start.
-
-        Returns
-        -------
-        :class:`_StartTimeShift` or None
-            None if the start time does not move.
-        """
+        """The step start's derivative in the new model's parameter order."""
         if isinstance(old_solution, pybamm.EmptySolution):
             return None
-        # As the restart's state sensitivities, which a join may keep more of
-        moving_start = old_solution.last_state._t_end_sensitivities
-        names = model.calculate_sensitivities
-        if moving_start is None or not names or getattr(self, "_setup", None) is None:
-            return None
+        moving_start = old_solution._t_end_sensitivities or {}
         dt_start = np.array(
-            [float(np.squeeze(moving_start.get(name, 0.0))) for name in names]
+            [moving_start.get(name, 0.0) for name in model.calculate_sensitivities]
         )
-        if not np.any(dt_start):
+        undefined = np.isnan(dt_start) | np.array(
+            [np.isnan(column).any() for column in model.y0S_list[0]]
+        )
+        if not np.any(dt_start) and not undefined.any():
             return None
-        functions = self._ensure_time_sensitivity_functions(model, inputs_dict)
-        if functions is None:
-            return None
-
-        reads_start_time = functions["reads_start_time"]
-        # A restart mid-step would need the unshifted rows the shift replaces
-        shift_rows = reads_start_time and not self.output_variables and not segmented
-        if reads_start_time and not shift_rows:
-            if self.output_variables:
-                reason = "with output_variables"
-                remedy = " Drop output_variables for exact sensitivities."
-            else:
-                reason = (
-                    "as a discontinuity whose time depends on an input splits the step,"
-                )
-                remedy = ""
-            _warn(
-                "This step's equations depend on its start time, which moves with "
-                f"the inputs; {reason} its sensitivities only account for the "
-                f"moving initial state, not the shifted time dependence.{remedy}"
-            )
-        if not shift_rows:
-            inputs = flatten_inputs(inputs_dict)
-            y0 = np.asarray(
-                model.y0_list[0].full()
-                if isinstance(model.y0_list[0], casadi.DM)
-                else model.y0_list[0],
-                dtype=np.float64,
-            ).reshape(-1)
-            y0 = self._consistent_algebraic_states(model, time, y0, inputs)
-            ydot = self._state_time_derivative(time, y0, inputs)
-            initial_sensitivities = model.y0S_list[0]
-            if isinstance(initial_sensitivities, casadi.DM):
-                initial_sensitivities = (initial_sensitivities,)
-            model.y0S_list[0] = tuple(
-                np.asarray(
-                    column.full() if isinstance(column, casadi.DM) else column,
-                    dtype=np.float64,
-                ).reshape(-1)
-                - ydot * dt
-                for column, dt in zip(initial_sensitivities, dt_start, strict=True)
-            )
-        return _StartTimeShift(dt_start, end_time_fixed, shift_rows, step_times)
-
-    def _shift_rows_to_fixed_time(self, yS_out, t, y_out, inputs_dict, start_shift):
-        """State sensitivity rows at fixed time from rows at fixed time since start.
-
-        Parameters
-        ----------
-        yS_out : dict
-            Time-major state sensitivity rows, per name and under ``"all"``.
-        t : numpy.ndarray
-            The solution times.
-        y_out : numpy.ndarray
-            States, one row per time.
-        inputs_dict : dict
-            The inputs.
-        start_shift : :class:`_StartTimeShift`
-            How the start time moves.
-
-        Returns
-        -------
-        dict
-            ``yS_out`` less ``y'(t) dt_start/dp``.
-        """
-        # The model's own y' rather than the stored one, which is only as accurate
-        # as the integrator's low-order interpolant early in a solve
-        ydot = self._state_time_derivatives(t, y_out.T, flatten_inputs(inputs_dict))
-        shift = ydot.T.reshape(-1, 1) * start_shift.sensitivities[np.newaxis, :]
-        names = self._setup["sensitivity_names"]
-        shifted = {"all": yS_out["all"] - shift}
-        for i, name in enumerate(names):
-            shifted[name] = shifted["all"][:, i : i + 1]
-        return shifted
+        self._ensure_time_sensitivity_functions(model, inputs_dict)
+        return _StartTimeShift(dt_start, end_time_fixed, step_times, undefined)
 
     def _set_time_sensitivities(
         self,
@@ -1905,9 +1615,6 @@ class IDAKLUSolver(pybamm.BaseSolver):
                     inputs,
                     solution.closest_event_idx,
                 )
-            solution._t_event_sensitivities = _time_sensitivities(dt_end, names)
-            # Where undefined, the rest treats the event time as fixed
-            dt_end = np.where(np.isfinite(dt_end), dt_end, 0.0)
         elif solution.termination == "final time" and not (
             start_shift is None
             or start_shift.end_time_fixed
@@ -1922,13 +1629,12 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 ydot_end = self._state_time_derivative(t_end, y_end, inputs)
             total = end_sensitivities + np.outer(ydot_end, dt_end)
             solution._y_event_sensitivities = _state_sensitivities(total.T, names)
-            solution._t_end_sensitivities = dict(zip(names, dt_end, strict=True))
         if np.any(dt_first):
             ydot_start = self._state_time_derivative(t_start, y_start, inputs)
             total = start_sensitivities + np.outer(ydot_start, dt_first)
             solution._y0_sensitivities = _state_sensitivities(total.T, names)
 
-        if not (np.any(dt_start) or np.any(dt_end)):
+        if solution.termination != "event" and not (np.any(dt_start) or np.any(dt_end)):
             return None
         # The step's start time is also its "start time" input
         bounds = np.vstack([dt_first, dt_end, dt_start])
@@ -1977,16 +1683,16 @@ class IDAKLUSolver(pybamm.BaseSolver):
         )
         dg_dy = dg_dy[event_index]
         rate = float(dg_dy @ ydot + dg_dt[event_index, 0])
-        scale = float(np.abs(dg_dy) @ np.abs(ydot) + abs(dg_dt[event_index, 0]))
-        if not np.isfinite(rate) or abs(rate) <= np.sqrt(np.finfo(float).eps) * scale:
+        if not np.isfinite(rate) or rate == 0:
             _warn(
                 "The terminating event is tangent to the trajectory, so the "
-                "sensitivity of its time is undefined and set to NaN. The last "
-                "state, and a step after it, treat the event time as fixed."
+                "sensitivity of its time is undefined. The corresponding endpoint "
+                "and subsequent state sensitivities are NaN."
             )
             return np.full(state_sensitivities.shape[1], np.nan)
         explicit = dg_dp[event_index] + dg_dstart[event_index, 0] * start_sensitivities
-        dt_event = -(dg_dy @ state_sensitivities + explicit) / rate
+        with np.errstate(over="ignore", invalid="ignore"):
+            dt_event = -(dg_dy @ state_sensitivities + explicit) / rate
         if not np.all(np.isfinite(dt_event)):
             undefined = [
                 name
@@ -1997,12 +1703,15 @@ class IDAKLUSolver(pybamm.BaseSolver):
             ]
             _warn(
                 f"The sensitivity of the terminating event's time to {undefined} is "
-                "not finite. The last state, and a step after it, treat the event "
-                "time as fixed for these inputs."
+                "not finite. The corresponding endpoint and subsequent state "
+                "sensitivities are NaN."
             )
+            dt_event[~np.isfinite(dt_event)] = np.nan
         return dt_event
 
-    def _set_consistent_initialization(self, model, time, inputs_list):
+    def _set_consistent_initialization(
+        self, model, time, inputs_list, *, start_shift=None
+    ):
         """
         Initialize y0 and ydot0 for the solver. In addition to calculating
         y0 from BaseSolver, we also calculate ydot0 for semi-explicit DAEs
@@ -2015,10 +1724,24 @@ class IDAKLUSolver(pybamm.BaseSolver):
             The time at which to calculate the initial conditions.
         inputs_list : list of dict
             Any input parameters to pass to the model when solving.
+        start_shift : _StartTimeShift, optional
+            How the step start moves with the differentiated inputs.
         """
 
         # set model.y0_list
-        super()._set_consistent_initialization(model, time, inputs_list)
+        if (
+            start_shift is not None
+            and start_shift.first_segment
+            and model.len_alg
+            and self.root_method is None
+        ):
+            # The derivative at a moving restart needs consistent algebraic states.
+            root = self._nonlinear_root_solver()
+            root.on_failure = "error"
+            states = root._integrate(model, np.array([time]), inputs_list)
+            model.y0_list = [state.all_ys[0] for state in states]
+        else:
+            super()._set_consistent_initialization(model, time, inputs_list)
 
         def handle_y0(y0):
             if isinstance(y0, casadi.DM):
@@ -2045,6 +1768,21 @@ class IDAKLUSolver(pybamm.BaseSolver):
             for y0, ydot0, y0S, inputs_dict in zip(
                 y0_list, ydot0_list, y0S_list, inputs_list, strict=True
             ):
+                if start_shift is not None:
+                    # Only differential seeds are prescribed. IDA solves for the
+                    # algebraic sensitivities at the new step's consistent state.
+                    y0S = tuple(
+                        np.zeros_like(ydot0)
+                        if undefined
+                        else np.asarray(column).reshape(-1)
+                        - ydot0 * (dt if start_shift.first_segment else 0)
+                        for column, dt, undefined in zip(
+                            y0S,
+                            start_shift.sensitivities,
+                            start_shift.undefined,
+                            strict=True,
+                        )
+                    )
                 y0f, ydot0f = self._sensitivity_consistent_initialization(
                     y0, ydot0, y0S, time, inputs_dict
                 )
@@ -2126,6 +1864,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
             y0S = (x.full() for x in y0S)
         y0S = [x.flatten() for x in y0S]
 
+        if len(y0S) < self._setup["number_of_sensitivity_parameters"]:
+            # Restarts already include the previous segment's start dependence.
+            y0S.append(np.zeros_like(y0))
         y0full = np.concatenate([y0, *y0S])
 
         ydot0S = [np.zeros_like(y0S_i) for y0S_i in y0S]
@@ -2299,10 +2040,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         new_sol._y0 = solution._y0
         new_sol._y0_sensitivities = solution._y0_sensitivities
         new_sol._y_event_sensitivities = solution._y_event_sensitivities
-        new_sol._t_event_sensitivities = solution.t_event_sensitivities
-        new_sol._t_end_sensitivities = solution._from_end_segment(
-            "_t_end_sensitivities"
-        )
+        new_sol._is_time_point = solution._is_time_point
         new_sol._all_time_sensitivities = solution._all_time_sensitivities
 
         new_sol.solve_time = solution.solve_time

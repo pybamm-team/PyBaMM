@@ -100,7 +100,9 @@ class ProcessedVariable(BaseProcessedVariable):
         # How each segment's first and last time move with the inputs, and, for a
         # first or last state, how its time moves
         self.all_time_sensitivities = solution._segment_time_sensitivities()
-        self.point_time_sensitivities = solution._point_time_sensitivities
+        self.point_time_sensitivities = (
+            solution._t_end_sensitivities if solution._is_time_point else None
+        )
 
         # Store time
         self.t_pts = solution.t

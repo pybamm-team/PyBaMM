@@ -1959,7 +1959,7 @@ class TestSimulationExperiment:
         # The rest lasts 5 minutes, so it ends as late as it starts
         name = next(iter(inputs))
         np.testing.assert_allclose(
-            rest._from_end_segment("_t_end_sensitivities")[name],
+            rest.last_state["Time [s]"].sensitivities[name],
             dt_event[name][0],
             rtol=1e-12,
         )
@@ -1986,7 +1986,9 @@ class TestSimulationExperiment:
         )
         discharge, rest_step, charge = (cycle.steps[0] for cycle in sol.cycles)
         assert discharge.t_event_sensitivities is not None
-        assert rest_step._from_end_segment("_t_end_sensitivities") is None
+        np.testing.assert_allclose(
+            rest_step.last_state["Time [s]"].sensitivities["all"], 0
+        )
         assert charge._all_time_sensitivities is None
 
     @pytest.mark.parametrize(
@@ -2002,27 +2004,31 @@ class TestSimulationExperiment:
             )
         assert ("termination condition based on an event" in caplog.text) is warns
 
-    def test_start_time_steps_with_output_variables_warn_once(self, caplog):
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_output_current_tracks_the_moving_drive_cycle(self, mode):
         time = np.arange(0, 61, 10.0)
+        current = 1 + 0.01 * time
         simulation, inputs = self._diffusivity_simulation(
             [
                 "Discharge at 1C until 3.6 V",
-                pybamm.step.current(np.column_stack([time, np.ones_like(time)])),
+                pybamm.step.current(np.column_stack([time, current])),
             ],
-            solver=pybamm.IDAKLUSolver(output_variables=["Voltage [V]"]),
+            solver=pybamm.IDAKLUSolver(output_variables=["Current [A]"]),
+            experiment_model_mode=mode,
         )
-        with (
-            caplog.at_level(logging.WARNING, logger="pybamm.logger"),
-            pytest.warns(
-                pybamm.SolverWarning, match="depend on its start time"
-            ) as record,
-        ):
-            simulation.solve(
-                inputs=inputs, calculate_sensitivities=True, calc_esoh=False
-            )
-        # One SolverWarning, and no logged warning as well
-        assert len(record) == 1
-        assert not caplog.records
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, drive = (cycle.steps[0] for cycle in sol.cycles)
+        name = next(iter(inputs))
+        assert drive.sensitivity_names == [name]
+        assert drive.t.size > 2
+        expected = -0.01 * discharge.t_event_sensitivities[name].item()
+        np.testing.assert_allclose(
+            drive["Current [A]"].sensitivities[name][1:-1],
+            expected,
+            rtol=1e-6,
+        )
 
     def test_unified_ambient_temperature_scalar_value(self):
         # Unified mode reads ambient temperature as a solver input; a pybamm.Scalar
