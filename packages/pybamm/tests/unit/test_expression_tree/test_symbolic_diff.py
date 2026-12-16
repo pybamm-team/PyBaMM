@@ -72,7 +72,8 @@ class TestSymbolicDifferentiation:
         func = (a % b) * (b**2)
         assert func.diff(b).evaluate(y=np.array([2])) == 0
         assert func.diff(b).evaluate(y=np.array([5])) == 30
-        assert func.diff(b).evaluate(y=np.array([-2])) == 12
+        # fmod(3, -2) = 1 and trunc(3 / -2) = -1, so 1 * (-2) ** 2 + 1 * 2 * (-2) = 0
+        assert func.diff(b).evaluate(y=np.array([-2])) == 0
 
     def test_diff_maximum_minimum(self):
         a = pybamm.Scalar(1)

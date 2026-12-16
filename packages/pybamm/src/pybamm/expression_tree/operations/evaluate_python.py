@@ -269,6 +269,8 @@ def find_symbols(
             symbol_str = f"np.minimum({children_vars[0]},{children_vars[1]})"
         elif isinstance(symbol, pybamm.Maximum):
             symbol_str = f"np.maximum({children_vars[0]},{children_vars[1]})"
+        elif isinstance(symbol, pybamm.Modulo):
+            symbol_str = f"np.fmod({children_vars[0]},{children_vars[1]})"
 
         elif isinstance(symbol, pybamm.MatrixMultiplication):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
