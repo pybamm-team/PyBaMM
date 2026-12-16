@@ -25,6 +25,18 @@ def _load(name):
         return pickle.load(f)
 
 
+def _without_post_processors(node):
+    """Drop the FunctionParameter post_processors the pre-slot release did not save."""
+    if isinstance(node, list):
+        return [_without_post_processors(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: _without_post_processors(value) for key, value in node.items()}
+    if node.pop("has_post_processor", False):
+        node["children"] = node["children"][:-1]
+    return node
+
+
 class TestLegacyPickles:
     @pytest.fixture
     def new_properties(self):
@@ -51,7 +63,7 @@ class TestLegacyPickles:
                 assert json_dict.get(prop) == value
                 json_dict.pop(prop, None)  # remove the new property from the json dict
             # the whole tree, entries included, exactly as the pre-slot release wrote it
-            assert json.dumps(json_dict) == case["json"]
+            assert json.dumps(_without_post_processors(json_dict)) == case["json"]
 
     def test_saved_simulation_solves_identically(self):
         sim = _load("spm_simulation.pkl.gz")

@@ -69,7 +69,6 @@ class TestSPM(BaseIntegrationTestLithiumIon):
                 "Primary: Initial hysteresis state in negative electrode": 0,
                 "Secondary: Initial hysteresis state in negative electrode": 0,
             },
-            check_already_exists=False,
         )
 
         solution = pybamm.Simulation(model, parameter_values=parameter_values).solve(

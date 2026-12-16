@@ -7,6 +7,8 @@ use super::{CompiledModel, Workspace, check_len};
 /// Which states a mass matrix makes differential and which algebraic.
 ///
 /// State `i` is algebraic iff column `i` stores no non-zero, as `M y'` reads `y'_i` only there.
+/// diffsol's init partition tests the diagonal instead, which disagrees only on a zero diagonal
+/// beside an off-diagonal non-zero.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StateKinds {
     algebraic: Vec<bool>,
@@ -44,9 +46,6 @@ impl StateKinds {
     }
 
     /// Write IDA's `id` vector: `1.0` differential, `0.0` algebraic.
-    ///
-    /// # Panics
-    /// If `output` holds fewer values than there are states.
     pub fn write_ida_id(&self, output: &mut [f64]) {
         check_len("output", output.len(), self.algebraic.len());
         for (out, &is_algebraic) in output.iter_mut().zip(&self.algebraic) {
@@ -103,10 +102,6 @@ pub fn classify_mass_matrix(mass: &CsrData) -> MassKind {
 
 impl CompiledModel {
     /// Compute DAE residual r = M*y' - f(t, y).
-    ///
-    /// # Panics
-    /// If `y`, `yp` or `r` holds fewer than `n_states` values, or `inputs` fewer than the
-    /// packed input width.
     pub fn eval_residual(
         &self,
         ws: &mut Workspace,
@@ -122,8 +117,7 @@ impl CompiledModel {
         let f = self
             .primal_expr
             .eval(&mut ws.primal_scratch, t, y, &[], inputs);
-        let n = self.n_states;
-        let (rows, yp) = (r[..n].iter_mut().zip(&f[..n]), &yp[..n]);
+        let rows = r.iter_mut().zip(f);
         match &self.mass_kind {
             MassKind::Identity => {
                 for ((r_i, &f_i), &yp_i) in rows.zip(yp) {
@@ -144,14 +138,47 @@ impl CompiledModel {
         }
     }
 
-    /// Compute mass matrix action: M @ x (no beta term).
-    pub(crate) fn mass_action(&self, x: &[f64], mv: &mut [f64]) {
-        let n = self.n_states;
+    /// Compute `y = M @ x + beta * y` in place.
+    ///
+    /// When `beta == 0`, `y` is overwritten without being read, as in BLAS.
+    #[cfg(feature = "diffsol")]
+    pub(crate) fn mass_gemv(&self, x: &[f64], beta: f64, y: &mut [f64]) {
+        check_len("x", x.len(), self.n_states);
+        check_len("y", y.len(), self.n_states);
+        if beta == 0.0 {
+            self.mass_action(x, y);
+            return;
+        }
         match &self.mass_kind {
-            MassKind::Identity => mv[..n].copy_from_slice(&x[..n]),
+            MassKind::Identity => {
+                for (y_i, &x_i) in y.iter_mut().zip(x) {
+                    *y_i = beta * *y_i + x_i;
+                }
+            },
             MassKind::DiagonalSelector => {
                 let mask = self.state_kinds.algebraic_mask();
-                for ((mv_i, &x_i), &algebraic) in mv[..n].iter_mut().zip(&x[..n]).zip(mask) {
+                for ((y_i, &x_i), &algebraic) in y.iter_mut().zip(x).zip(mask) {
+                    let mx = if algebraic { 0.0 } else { x_i };
+                    *y_i = beta * *y_i + mx;
+                }
+            },
+            MassKind::General => {
+                for (row, y_i) in y.iter_mut().enumerate() {
+                    *y_i = beta * *y_i + self.mass_matrix.row_dot(row, x);
+                }
+            },
+        }
+    }
+
+    /// Compute mass matrix action: M @ x (no beta term).
+    pub(crate) fn mass_action(&self, x: &[f64], mv: &mut [f64]) {
+        check_len("x", x.len(), self.n_states);
+        check_len("mv", mv.len(), self.n_states);
+        match &self.mass_kind {
+            MassKind::Identity => mv.copy_from_slice(x),
+            MassKind::DiagonalSelector => {
+                let mask = self.state_kinds.algebraic_mask();
+                for ((mv_i, &x_i), &algebraic) in mv.iter_mut().zip(x).zip(mask) {
                     *mv_i = if algebraic { 0.0 } else { x_i };
                 }
             },
@@ -174,7 +201,8 @@ impl CompiledModel {
 mod tests {
     use super::super::test_fixtures::{
         assemble_dense, assemble_dense_no_mass, assert_matrices_match, compile, dense_row_model,
-        doubling_model, finite_difference_jacobian, identity_mass_matrix, less_cj_on_the_diagonal,
+        differential_then_algebraic_mass, doubling_model, finite_difference_jacobian,
+        identity_mass_matrix, less_cj_on_the_diagonal,
     };
     use super::*;
     use crate::arena::Arena;
@@ -280,12 +308,7 @@ mod tests {
 
     #[test]
     fn mass_kind_diagonal_selector() {
-        let mass = CsrData {
-            indptr: vec![0, 1, 1],
-            indices: vec![0],
-            data: vec![1.0],
-            shape: Shape::matrix(2, 2),
-        };
+        let mass = differential_then_algebraic_mass();
         assert!(matches!(
             classify_mass_matrix(&mass),
             MassKind::DiagonalSelector
@@ -320,6 +343,28 @@ mod tests {
             data,
             shape: Shape::matrix(2, 2),
         })
+    }
+
+    #[test]
+    #[cfg(feature = "diffsol")]
+    fn mass_gemv_is_m_x_plus_beta_y_on_every_mass_kind() {
+        let x = [3.0, -2.0];
+        for mass in masses_of_every_kind() {
+            let mut arena = Arena::new();
+            let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+            let model = compile(&arena, y, mass, 2, 0);
+
+            let mut mx = [0.0; 2];
+            model.mass_action(&x, &mut mx);
+            let mut out = [10.0, 20.0];
+            model.mass_gemv(&x, 0.5, &mut out);
+            assert_eq!(out, [0.5 * 10.0 + mx[0], 0.5 * 20.0 + mx[1]]);
+
+            // beta == 0 must not read y, so a NaN there cannot leak through.
+            let mut out = [f64::NAN; 2];
+            model.mass_gemv(&x, 0.0, &mut out);
+            assert_eq!(out, mx);
+        }
     }
 
     #[test]

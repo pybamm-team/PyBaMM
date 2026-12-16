@@ -201,7 +201,7 @@ model = zoo.load("DualContinuum")(
     {"working electrode": "positive"},
     {"model type": "DC1t", "transient closure modes": fit.n_modes},
 )
-parameter_values.update(fit.parameter_values("Positive"), check_already_exists=False)
+parameter_values.update(fit.parameter_values("Positive"))
 ```
 
 The time constants are spaced logarithmically (a constant ratio between

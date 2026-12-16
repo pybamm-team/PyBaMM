@@ -64,7 +64,7 @@ class InputParameter(pybamm.Symbol):
         new_children=None,
         perform_simplifications=True,
     ) -> pybamm.InputParameter:
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         new_input_parameter = InputParameter(
             self.name, self._domains["primary"], expected_size=self._expected_size
         )

@@ -273,7 +273,8 @@ class Citations:
             for key in tuple(self._unknown_citations):
                 if key not in self._all_citations:
                     warnings.warn(
-                        message=f'\nCitation with key "{key}" is invalid. Please try again\n',
+                        message=f'Citation key "{key}" is neither a known key nor '
+                        "valid BibTeX, so it was not registered.",
                         category=UserWarning,
                         stacklevel=2,
                     )

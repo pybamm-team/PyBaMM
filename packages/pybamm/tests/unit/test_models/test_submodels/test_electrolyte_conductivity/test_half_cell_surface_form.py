@@ -26,7 +26,6 @@ class TestHalfCellSurfaceForm:
         chen2020 = pybamm.ParameterValues("Chen2020")
         parameter_values.update(
             {k: chen2020[k] for k in chen2020 if k not in parameter_values},
-            check_already_exists=False,
         )
         model = pybamm.lithium_ion.DFN(
             {

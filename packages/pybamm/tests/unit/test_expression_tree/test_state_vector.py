@@ -51,9 +51,12 @@ class TestStateVector:
         )
         assert sv.name == "y[0:10,20:30,...,60:70]"
 
-    def test_evaluation_array_argument_deprecated(self):
-        with pytest.warns(DeprecationWarning, match=r"evaluation_array"):
-            sv = pybamm.StateVector(slice(0, 3), evaluation_array=[True, False, True])
+    @pytest.mark.parametrize("cls", [pybamm.StateVector, pybamm.StateVectorDot])
+    def test_evaluation_array_argument_deprecated(self, cls):
+        with pytest.warns(DeprecationWarning, match=r"evaluation_array") as caught:
+            sv = cls(slice(0, 3), evaluation_array=[True, False, True])
+        # Attributed to the caller, so the default filters show it
+        assert caught[0].filename == __file__
         # The slices define the entries read
         assert sv.evaluation_array == [True, True, True]
 
