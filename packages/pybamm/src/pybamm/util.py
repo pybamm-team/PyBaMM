@@ -342,6 +342,7 @@ class TimerTime:
     def __rsub__(self, other: Numeric) -> TimerTime:
         if _is_number(other):
             return TimerTime(other - self.value)
+        return NotImplemented
 
     def __mul__(self, other: Numeric | TimerTime) -> TimerTime:
         if _is_number(other):
@@ -361,6 +362,7 @@ class TimerTime:
     def __rtruediv__(self, other: Numeric) -> TimerTime:
         if _is_number(other):
             return TimerTime(other / self.value)
+        return NotImplemented
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, TimerTime):
