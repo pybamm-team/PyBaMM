@@ -76,6 +76,9 @@ required widths, walks at most `tape.lanes()` points at once and uses
 the scalar evaluator's power rules. Scratch space for the walk stays
 bounded as the number of points grows.
 
+Only primal evaluation accepts independent inputs. Hermite interpolation,
+Jacobian-vector products and sensitivities still use shared inputs.
+
 ## Building
 
 Build through the workspace, not `cargo` or `maturin` directly:

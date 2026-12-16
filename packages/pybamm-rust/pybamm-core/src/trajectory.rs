@@ -324,7 +324,7 @@ impl<'e> TrajectoryTape<'e> {
         );
         assert!(
             points.input_width >= widths.inputs,
-            "fewer inputs than the tape reads"
+            "fewer inputs than the tape reads, including branches no point takes"
         );
         let size = self
             .expr
