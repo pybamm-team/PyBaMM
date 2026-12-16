@@ -412,9 +412,17 @@ fn compute_node_deps(
         | Node::Floor(_)
         | Node::Ceiling(_)
         | Node::Interpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearTangent { .. }
+        | Node::ExprInterpolant1DLinearDeriv { .. }
         | Node::Interpolant1DCubicDeriv { .. }
         | Node::InterpolantNdPartial { .. }
         | Node::ReduceArgSelect { .. } => ElementDeps::empty(width),
+        // Any ordinate may be read, so each element depends on all of them.
+        Node::ExprInterpolant1DLinear { values, child, .. } => {
+            let ordinates = ElementDeps::Scalar(child_deps(deps, *values).union_all().into());
+            combine_binary_deps(child_deps(deps, *child), &ordinates)
+        },
         Node::Neg(a)
         | Node::Abs(a)
         | Node::Sqrt(a)
@@ -429,6 +437,7 @@ fn compute_node_deps(
         | Node::Arctan(a)
         | Node::Erf(a)
         | Node::Interpolant1DLinear { child: a, .. }
+        | Node::InputInterpolant1DLinear { child: a, .. }
         | Node::Interpolant1DCubic { child: a, .. } => child_deps(deps, *a).clone(),
         Node::MaxReduce(a) | Node::MinReduce(a) => {
             ElementDeps::Scalar(child_deps(deps, *a).union_all().into())
@@ -557,20 +566,29 @@ pub fn detect_sparsity_per_output(
     n_outputs: usize,
     n_states: usize,
 ) -> CsrPattern {
-    let (arena, root) = (dag.arena(), dag.root());
-    let extent = ReadExtents::scan(arena, root).y;
+    let extent = ReadExtents::scan(dag.arena(), dag.root()).y;
     assert!(
         extent <= n_states,
         "the root reads {extent} states, past n_states = {n_states}"
     );
-    let order = arena.topological_order(root);
-    let widths = infer_sizes(arena, &order);
+    let pattern = sparsity_pattern(dag, n_states);
     assert_eq!(
-        widths[root.index()],
+        pattern.nrows(),
         n_outputs,
         "the root is {} wide, not {n_outputs}",
-        widths[root.index()]
+        pattern.nrows()
     );
+    pattern
+}
+
+/// The sparsity pattern of `dag`, one row per element of its root, over `n_states` columns.
+///
+/// `dag` must read no state at or past `n_states`. Panics, as lowering would, if it breaks a
+/// width rule.
+pub fn sparsity_pattern(dag: DagRef<'_>, n_states: usize) -> CsrPattern {
+    let (arena, root) = (dag.arena(), dag.root());
+    let order = arena.topological_order(root);
+    let widths = infer_sizes(arena, &order);
     let output_deps = arena.fold_frontier(&order, |id, deps| {
         let width = widths[id.index()];
         let node_deps = compute_node_deps(arena, id, width, deps);
@@ -591,7 +609,7 @@ pub fn detect_sparsity_per_output(
             |rows| (rows.indptr, rows.indices),
         ),
     };
-    CsrPattern::new_unchecked(n_outputs, n_states, indptr, indices)
+    CsrPattern::new_unchecked(widths[root.index()], n_states, indptr, indices)
 }
 
 #[cfg(test)]

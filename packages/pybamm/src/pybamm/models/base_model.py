@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import numbers
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable
 from enum import StrEnum
@@ -16,6 +15,7 @@ import numpy as np
 import scipy
 
 import pybamm
+from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
@@ -149,7 +149,7 @@ class BaseModel:
     jacp_rhs_algebraic_eval: Callable[..., Any] | None
     terminate_events_eval: list[Callable[..., Any]]
     interpolant_extrapolation_events_eval: list[Callable[..., Any]]
-    discontinuity_events_eval: list[Callable[..., Any]]
+    discontinuity_events_eval: list[tuple[_Heaviside | None, Callable[..., Any]]]
     discontinuity_periods_eval: list[tuple[pybamm.Symbol, Callable[..., Any]]]
     t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]]
     casadi_rhs: casadi.Function
@@ -237,8 +237,12 @@ class BaseModel:
     @classmethod
     def generic_deserialise(cls, instance, properties):
         # Initialise model with stored variables that have already been discretised
-        instance.convert_to_format = properties.get(
+        convert_to_format = properties.get(
             "convert_to_format", instance.convert_to_format
+        )
+        # Files saved with the removed None format meant "python"
+        instance.convert_to_format = (
+            "python" if convert_to_format is None else convert_to_format
         )
         instance._concatenated_rhs = properties["concatenated_rhs"]
         instance._concatenated_algebraic = properties["concatenated_algebraic"]
@@ -273,6 +277,15 @@ class BaseModel:
         # Model has already been discretised and parameterised
         instance.is_discretised = True
         instance.is_parameterised = True
+        # Processing outputs erases the distinction between explicit and optional inputs.
+        if optional := properties.get("optional_input_parameters"):
+            instance.fixed_input_parameters = set(optional)
+            optional_names = {parameter.name for parameter in optional}
+            instance._required_input_parameters = [
+                parameter
+                for parameter in instance.input_parameters
+                if parameter.name not in optional_names
+            ]
         instance._solution_observable = ModelSolutionObservability[
             properties.get(
                 "_solution_observable", ModelSolutionObservability.DISABLED.value
@@ -300,13 +313,15 @@ class BaseModel:
         if "convert_to_format" in state:
             state = dict(state)
             state["_convert_to_format"] = state.pop("convert_to_format")
+        if "_convert_to_format" in state and state["_convert_to_format"] is None:
+            state = {**state, "_convert_to_format": "python"}
         # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
         self._rust_lowering = None
         self.__dict__.update(state)
 
     @property
-    def convert_to_format(self) -> str | None:
+    def convert_to_format(self) -> str:
         """
         The format the solver converts the RHS, algebraic equations, Jacobian and
         events to. Options are:
@@ -316,22 +331,13 @@ class BaseModel:
             - "jax": convert to JAX expression tree.
             - "rust": convert to a compiled Rust expression graph.
 
-        Default is "casadi". ``None`` is deprecated: it evaluates as "python" and
-        raises a ``DeprecationWarning`` when set.
+        Default is "casadi".
         """
         return self._convert_to_format
 
     @convert_to_format.setter
-    def convert_to_format(self, value: str | None) -> None:
-        if value is None:
-            warnings.warn(
-                "convert_to_format=None is deprecated and will be removed in a "
-                "future release. It evaluates as 'python'; set "
-                "convert_to_format='python' or leave the default instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        elif value not in self._VALID_CONVERT_TO_FORMATS:
+    def convert_to_format(self, value: str) -> None:
+        if value not in self._VALID_CONVERT_TO_FORMATS:
             valid = ", ".join(repr(v) for v in self._VALID_CONVERT_TO_FORMATS)
             raise pybamm.OptionError(
                 f"convert_to_format must be one of {valid}, got {value!r}"
@@ -1286,6 +1292,17 @@ class BaseModel:
             fixed_input_parameters,
             (event.expression for event in self.events),
         )
+        if self.is_discretised and self.y_slices is None:
+            # Loaded models retain the concatenated equations and processed outputs only.
+            all_items = chain(
+                all_items,
+                (
+                    self.concatenated_rhs,
+                    self.concatenated_algebraic,
+                    self.concatenated_initial_conditions,
+                ),
+                self._variables_processed.values(),
+            )
         if include_geometry:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters
@@ -1832,7 +1849,7 @@ class BaseModel:
     def check_for_time_derivatives(self):
         # Check that no variable time derivatives exist in the rhs equations
         for key, eq in self.rhs.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         "time derivative of variable found "
@@ -1846,7 +1863,7 @@ class BaseModel:
 
         # Check that no variable time derivatives exist in the algebraic equations
         for key, eq in self.algebraic.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         f"time derivative of variable found ({node}) in algebraic"
@@ -2237,20 +2254,6 @@ class BaseModel:
         symbol = pybamm.convert_to_symbol(symbol)
         return self.symbol_processor(name=str(symbol.id), symbol=symbol)
 
-    def process_parameters_and_discretise(self, symbol, parameter_values, disc):
-        """
-        Process parameters and discretise a symbol.
-
-        This method is deprecated. Please process the model first with
-        :meth:`ParameterValues.process_model` and :meth:`Discretisation.process_model`,
-        then call :meth:`model.process_symbol(symbol)`.
-        """
-        raise NotImplementedError(
-            "process_parameters_and_discretise is deprecated.\n"
-            "Please first process the model with `ParameterValues.process_model` "
-            "and `Discretisation.process_model`, then run `model.observe(symbol)`."
-        )
-
     def save_model(self, filename=None, mesh=None, variables=None):
         """
         Write out a discretised model to a JSON file
@@ -2258,20 +2261,16 @@ class BaseModel:
         Parameters
         ----------
         filename: str, optional
-        The desired name of the JSON file. If no name is provided, one will be created
-        based on the model name, and the current datetime.
+            The desired name of the JSON file. If no name is provided, one will be
+            created based on the model name, and the current datetime.
+        mesh: :class:`pybamm.Mesh`, optional
+            The mesh the model was discretised on, needed to plot the loaded model.
+        variables: optional
+            Deprecated and ignored: processed variables are always saved.
         """
-        if variables and not mesh:
-            warnings.warn(
-                """
-                Serialisation: Variables are being saved without a mesh.
-                Plotting may not be available.
-                """,
-                pybamm.ModelWarning,
-                stacklevel=2,
-            )
-
-        Serialise().save_model(self, filename=filename, mesh=mesh, variables=variables)
+        if variables is not None:
+            pybamm.expression_tree.operations.serialise.warn_save_model_variables()
+        Serialise().save_model(self, filename=filename, mesh=mesh)
 
     def to_json(
         self, filename: str | Path | None = None, compress: bool = False
@@ -2603,11 +2602,12 @@ class BaseModel:
         # Built-in model (e.g. {"type": "SPM", "module": "lithium_ion"})
         if type_name is not None and type_name != "custom":
             mod_name = data.get("module", "lithium_ion")
-            mod = getattr(pybamm, mod_name, None)
-            if mod is None:
+            # Both names come from the config, so only look in the model modules
+            if mod_name not in _BUILTIN_MODULE_NAMES:
                 raise ValueError(f"Unknown pybamm module: {mod_name}")
+            mod = getattr(pybamm, mod_name)
             model_cls = getattr(mod, type_name, None)
-            if model_cls is None:
+            if not (isinstance(model_cls, type) and issubclass(model_cls, BaseModel)):
                 raise ValueError(f"Model '{type_name}' not found in pybamm.{mod_name}")
             # JSON has no tuples; convert (nested) lists back to tuples
             options = Serialise._convert_options(data.get("options", {}))
@@ -2627,7 +2627,7 @@ class BaseModel:
                     or UNVERSIONED_CONFIG_OPTIONS <= set(options)
                 ):
                     options = restore_saved_options(options, version, options_format)
-            model = model_cls(options=options) if options else model_cls()
+            model = model_cls(options=options) if options else model_cls()  # pyrefly: ignore[unexpected-keyword]
             BaseModel.apply_builtin_overrides(model, data)
             return model
 

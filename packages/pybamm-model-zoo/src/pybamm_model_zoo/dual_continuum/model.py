@@ -227,7 +227,6 @@ class DualContinuum(pybamm.lithium_ion.DFN):
                 )
         values.update(
             {k: v for k, v in defaults.items() if k not in values},
-            check_already_exists=False,
         )
         return values
 

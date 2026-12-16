@@ -1,23 +1,22 @@
-//! Python capsules that hand a [`ModelEvaluator`] to a C consumer, which claims it.
+//! Python capsules that hand an [`FfiEvaluator`] to a C consumer, which claims it.
 
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
-use pybamm_core::ModelEvaluator;
-use pybamm_core::ffi::{EVALUATOR_CAPSULE, EvaluatorHandle, pybamm_rust_release};
+use pybamm_core::ffi::{EVALUATOR_CAPSULE, EvaluatorHandle, FfiEvaluator, pybamm_rust_release};
 
 // A consumer runs the evaluator on its own threads, so it must stay `Send`.
 const _: () = {
     const fn assert_send<T: Send>() {}
-    assert_send::<ModelEvaluator>();
+    assert_send::<FfiEvaluator>();
 };
 
 /// Box `evaluator` into a `pybamm.rust.evaluator` capsule, which frees it unless claimed.
 #[allow(unsafe_code)]
 pub fn evaluator_capsule(
     py: Python<'_>,
-    evaluator: ModelEvaluator,
+    evaluator: FfiEvaluator,
 ) -> PyResult<Bound<'_, PyCapsule>> {
     let handle = EvaluatorHandle::into_raw(evaluator);
     // SAFETY: `handle` is live until released, and only `release_unclaimed` or the consumer

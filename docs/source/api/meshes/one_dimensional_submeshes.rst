@@ -18,3 +18,6 @@
 
 .. autoclass:: pybamm.UserSupplied1DSubMesh
     :members:
+
+.. autoclass:: pybamm.SymmetricPolynomialGalerkin1DSubMesh
+    :members:
