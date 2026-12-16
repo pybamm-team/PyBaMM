@@ -68,6 +68,9 @@ def coverage_by_package(
         if not module["n_typable"]:
             continue
         name = module["name"]
+        # Pyrefly gives initializers the package name, which can look like a root module.
+        if Path(module.get("path", "")).name in {"__init__.py", "__init__.pyi"}:
+            name += ".__init__"
         package = package_of(name, packages) or default_package(name)
         for key in (package, TOTAL):
             counts[key][0] += module["n_typed"]

@@ -23,7 +23,12 @@ def write_report(directory, *modules):
         json.dumps(
             {
                 "module_reports": [
-                    {"name": name, "n_typed": typed, "n_typable": typable}
+                    {
+                        "name": name.removesuffix(".__init__"),
+                        "path": f"{name.replace('.', '/')}.py",
+                        "n_typed": typed,
+                        "n_typable": typable,
+                    }
                     for name, typed, typable in modules
                 ]
             }
@@ -156,6 +161,27 @@ class TestTypeCoverage:
 
         assert type_coverage.main(["--report", str(report)]) == 1
         assert "No floor recorded for: pybamm.newpkg" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("siblings", "expected"),
+        [([], 0.0), ([("pybamm.newpkg.module", 5, 5)], 50.0)],
+    )
+    def test_new_package_counts_initializer_before_update(
+        self, isolated, siblings, expected
+    ):
+        write_floors(isolated, {"pybamm": 100.0})
+        report = write_report(
+            isolated,
+            ("pybamm.__init__", 5, 5),
+            ("pybamm.newpkg.__init__", 0, 5),
+            *siblings,
+        )
+        args = ["--report", str(report)]
+
+        assert type_coverage.main([*args, "--update"]) == 0
+        floors = json.loads(type_coverage.FLOORS.read_text())
+        assert floors["pybamm.newpkg"] == pytest.approx(expected)
+        assert type_coverage.main(args) == 0
 
     def test_update_never_lowers_a_floor(self, isolated, capsys):
         write_floors(isolated, {"pybamm.meshes": 80.0, "total": 80.0})
