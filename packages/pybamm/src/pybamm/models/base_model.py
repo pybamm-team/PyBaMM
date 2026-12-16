@@ -2627,7 +2627,7 @@ class BaseModel:
                     or UNVERSIONED_CONFIG_OPTIONS <= set(options)
                 ):
                     options = restore_saved_options(options, version, options_format)
-            model = model_cls(options=options) if options else model_cls()
+            model = model_cls(options=options) if options else model_cls()  # pyrefly: ignore[unexpected-keyword]
             BaseModel.apply_builtin_overrides(model, data)
             return model
 
