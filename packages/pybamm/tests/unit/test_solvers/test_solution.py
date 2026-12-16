@@ -1527,8 +1527,8 @@ class TestSolution:
         assert len(time) == 10
 
     def test_discrete_data_sum_errors(self):
-        data_times = np.array([0.0])
-        data_values = np.array([1.0])
+        data_times = np.array([0.0, 1.0])
+        data_values = np.array([1.0, 2.0])
         data = pybamm.DiscreteTimeData(data_times, data_values, "test_data")
         dts = pybamm.DiscreteTimeSum(data)
 
@@ -1555,6 +1555,41 @@ class TestSolution:
             match=r"More than one time integral node found",
         ):
             solver.solve(model, t_eval=[0, 0.1])["dts"]
+
+        data2 = pybamm.DiscreteTimeData(data_times, np.array([3.0, 4.0]), "test_data2")
+        dts2 = pybamm.DiscreteTimeSum(data2)
+        model = pybamm.BaseModel(name="test_model2")
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {c: 1}
+        model.variables["dts"] = dts * dts2
+        solver = pybamm.IDAKLUSolver()
+        with pytest.raises(
+            ValueError,
+            match=r"More than one time integral node found",
+        ):
+            solver.solve(model, t_eval=[0, 0.1])["dts"]
+
+    def test_from_pybamm_var_no_integral_shared_subtree(self, monkeypatch):
+        original_pre_order = pybamm.Symbol.pre_order
+        yielded_nodes = []
+
+        def recording_pre_order(self, unique=False):
+            for node in original_pre_order(self, unique=unique):
+                yielded_nodes.append(node)
+                yield node
+
+        c = pybamm.Variable("c")
+        shared = c * c
+        var = shared + shared
+
+        monkeypatch.setattr(pybamm.Symbol, "pre_order", recording_pre_order)
+
+        assert (
+            pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(var, nstates=1) is None
+        )
+        assert len(yielded_nodes) == 3
+        assert len({id(node) for node in yielded_nodes}) == len(yielded_nodes)
 
     _solver_classes = [
         (pybamm.CasadiSolver, False, False),
@@ -2663,6 +2698,26 @@ class TestSolutionSolverStatistics:
         statistics = pybamm.SolverStatistics(1, 2, 3, 4, 5)
         solution = self._solution(0, statistics)
         assert pickle.loads(pickle.dumps(solution)).solver_statistics == statistics
+
+    def test_statistics_pickled_before_the_diffsol_fields_load(self):
+        # Such a pickle holds a value for each of the five earlier fields only
+        earlier_fields = (
+            "number_of_steps",
+            "number_of_linear_solver_setups",
+            "number_of_nonlinear_solver_iterations",
+            "number_of_nonlinear_solver_fails",
+            "number_of_error_test_failures",
+        )
+        statistics = pybamm.SolverStatistics(1, 2, 3, 4, 5)
+        state = [getattr(statistics, name) for name in earlier_fields]
+
+        class EarlierPickle:
+            def __reduce__(self):
+                return object.__new__, (pybamm.SolverStatistics,), state
+
+        loaded = pickle.loads(pickle.dumps(EarlierPickle()))
+        assert loaded == statistics
+        assert loaded + statistics == pybamm.SolverStatistics(2, 4, 6, 8, 10)
 
     def test_solution_pickled_before_slots_loads(self, caplog):
         solution = self._solution(0, pybamm.SolverStatistics(1, 2, 3, 4, 5))

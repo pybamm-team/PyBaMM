@@ -49,7 +49,7 @@ class DiscreteTimeData(pybamm.Interpolant):
         )
 
     def create_copy(self, new_children=None, perform_simplifications=True):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         return pybamm.DiscreteTimeData(self.x[0], self.y, self.name)
 
 

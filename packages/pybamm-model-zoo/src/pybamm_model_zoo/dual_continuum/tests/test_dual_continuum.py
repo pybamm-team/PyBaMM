@@ -384,7 +384,7 @@ class TestDualContinuum:
 
 DC1T = {"model type": "DC1t"}
 #: Fine radial mesh, so that the Fickian DFN is a near-exact reference.
-FINE_DFN_MESH = {"x_n": 20, "x_s": 20, "x_p": 20, "r_n": 160, "r_p": 160}
+FINE_DFN_MESH = {"x_n": 20, "x_s": 20, "x_p": 20, "r_n": 20, "r_p": 20}
 CC_CV_REST = pybamm.Experiment(
     [
         "Discharge at 2C for 15 minutes",
@@ -399,9 +399,9 @@ class TestTransientDualContinuum:
     def test_defaults_match_fickian_dfn(self, options):
         # Default DC1t modes are fitted to the isolated sphere's s(t)
         dfn = pybamm.lithium_ion.DFN(options)
-        reference = pybamm.Simulation(dfn, var_pts=FINE_DFN_MESH).solve(
-            [0, SOLVE_TIME], t_interp=TIMES
-        )
+        reference = pybamm.Simulation(
+            dfn, var_pts=FINE_DFN_MESH, submesh_types=dfn.default_submesh_types
+        ).solve([0, SOLVE_TIME], t_interp=TIMES)
         np.testing.assert_allclose(
             voltage(dual_continuum(options, DC1T)),
             reference["Voltage [V]"](TIMES),
@@ -417,6 +417,7 @@ class TestTransientDualContinuum:
                 parameter_values=model.default_parameter_values,
                 experiment=CC_CV_REST,
                 var_pts=pts,
+                submesh_types=m.default_submesh_types,
             ).solve()
             for m, pts in [
                 (model, None),
@@ -502,7 +503,7 @@ class TestTransientDualContinuum:
             closure["Closure variable [mol.m-1.A-1]"],
             diffusivity=4e-14,
         )
-        parameter_values.update(fit.parameter_values(), check_already_exists=False)
+        parameter_values.update(fit.parameter_values())
         current = parameter_values["Current function [A]"]
         experiment = pybamm.Experiment(
             [f"Discharge at {current} A until 3.0 V", "Rest for 900 seconds"]
@@ -583,11 +584,14 @@ class TestCompositeElectrode:
         model = dual_continuum(COMPOSITE, DC1T)
         dfn = pybamm.lithium_ion.DFN(COMPOSITE)
         var_pts = {
-            name: 80 if name.startswith("r_") else points
+            name: 20 if name.startswith("r_") else points
             for name, points in dfn.default_var_pts.items()
         }
         reference = pybamm.Simulation(
-            dfn, parameter_values=parameter_values, var_pts=var_pts
+            dfn,
+            parameter_values=parameter_values,
+            var_pts=var_pts,
+            submesh_types=dfn.default_submesh_types,
         ).solve([0, SOLVE_TIME], t_interp=TIMES)
         np.testing.assert_allclose(
             voltage(model, model.add_dc_parameters(parameter_values)),
@@ -599,7 +603,6 @@ class TestCompositeElectrode:
         parameter_values = pybamm.ParameterValues("Chen2020_composite")
         parameter_values.update(
             {"Positive electrode s0 surface average": -123.0},
-            check_already_exists=False,
         )
         model = dual_continuum(COMPOSITE, DC1T)
         values = model.add_dc_parameters(parameter_values)

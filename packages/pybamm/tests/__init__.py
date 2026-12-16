@@ -23,6 +23,7 @@ from .integration.test_models.test_full_battery_models.test_lithium_ion.base_lit
 )
 
 from .shared import (
+    assert_sub_solutions_meet,
     concatenated_states,
     DummyDiscretisationClass,
     get_mesh_for_testing,
@@ -49,6 +50,7 @@ from .shared import (
     get_cylindrical_discretisation_for_testing,
     get_base_model_with_battery_geometry,
     get_broken_input_model,
+    get_secondary_unstructured_solution_for_testing,
     get_required_distribution_deps,
     get_optional_distribution_deps,
     get_present_optional_import_deps,

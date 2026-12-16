@@ -212,7 +212,7 @@ class Function(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
         return self._function_new_copy(children, perform_simplifications)
 

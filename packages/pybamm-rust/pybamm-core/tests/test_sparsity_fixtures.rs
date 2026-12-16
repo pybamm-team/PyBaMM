@@ -3,6 +3,9 @@
 
 #![cfg(feature = "serialize")]
 
+mod common;
+
+use common::cases::simplified_roots;
 use pybamm_core::{DagSnapshot, JacobianData, TypedIr, detect_sparsity_per_output};
 use std::fs;
 use std::path::Path;
@@ -75,8 +78,8 @@ fn jacobian_counts_match_the_pinned_table() {
             _ => DFN,
         };
         let snap = DagSnapshot::from_bytes(bytes).expect("fixture decodes");
-        let n_outputs = TypedIr::from_dag(snap.dag()).output_len();
-        let jac = JacobianData::new_wrt_states(snap.dag(), n_outputs, snap.n_states);
+        let rhs = simplified_roots(snap.dag().arena(), snap.dag().root());
+        let jac = JacobianData::new_wrt_states(rhs.root(0), snap.n_states);
         assert_eq!(
             jac.constant_csr_entries().len(),
             constants,
