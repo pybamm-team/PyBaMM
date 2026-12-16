@@ -89,10 +89,17 @@ The default build omits this interface.
 Copy `template()`, then iterate over `colors()`. For each colour, set its
 `columns()` to one in a zeroed seed buffer, evaluate the tangent, copy the
 entries listed by `scatter()` and clear those columns for the next sweep.
-Each block in `dense()` provides a reverse tape. Call `eval_forward` once
-per block, then `assemble_row` once per local row and scatter the gradient.
-Use `mass_slots(model)` to subtract the mass term in merged CSC order.
+
+Start with a zeroed gradient buffer. For each block in `dense()`, call
+`block.tape.eval_forward` once, then `assemble_row` once per local row and
+scatter its gradient. After the last row, call
+`block.tape.clear_state_reads(grad)` before reusing the buffer for another
+block. Use `mass_slots(model)` to subtract the mass term in merged CSC order.
 The tests in `pybamm-core/src/unstable/tests.rs` show both steps.
+
+Dense blocks expose CPU evaluation only. The reverse tape's instructions
+and the tables for multidimensional interpolants are private, so external
+code generators need a fallback for these operations.
 
 ## Building
 

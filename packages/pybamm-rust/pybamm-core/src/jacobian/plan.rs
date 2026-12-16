@@ -13,7 +13,8 @@ pub struct AssemblyPlan<'a> {
 }
 
 impl<'a> AssemblyPlan<'a> {
-    /// The tangent tape for the colour sweeps, with dense rows masked off.
+    /// The tangent tape for colour sweeps. Rows with no swept entries may be
+    /// masked off, including dense rows and rows with only constant entries.
     pub fn tape(self) -> &'a SplitCompiledExpr {
         self.jac.assembly_tape()
     }

@@ -28,10 +28,10 @@ fn check_assembly(model: &CompiledModel, state: &[f64], dense_rows: &[usize]) {
     }
 
     let mut rows = Vec::new();
+    let mut grad = vec![0.0; state.len()];
     for block in plan.dense() {
         let mut values = vec![0.0; block.tape.scratch_len()];
         let mut bar = vec![0.0; values.len()];
-        let mut grad = vec![0.0; state.len()];
         block.tape.eval_forward(&mut values, 0.0, state, &[], &[]);
         for (local, scatter) in block.scatter.iter().enumerate() {
             rows.push(block.rows[local]);
@@ -42,6 +42,7 @@ fn check_assembly(model: &CompiledModel, state: &[f64], dense_rows: &[usize]) {
                 assembled[slot] = grad[column];
             }
         }
+        block.tape.clear_state_reads(&mut grad);
     }
     assert_eq!(rows, dense_rows);
 
@@ -126,6 +127,28 @@ fn dense_rows_share_a_forward_pass_and_scatter_separate_gradients() {
     assert_eq!(plan.dense().next().expect("one block").rows, &[0, 1]);
     let state: Vec<_> = (0..n).map(|i| i as f64 + 0.25).collect();
     check_assembly(&model, &state, &[0, 1]);
+}
+
+#[test]
+fn dense_blocks_can_reuse_a_gradient_when_their_state_reads_differ() {
+    let n = 24;
+    let mut arena = Arena::new();
+    let y = arena.alloc(Node::StateVector { start: 0, end: n });
+    let tail = arena.alloc(Node::StateVector { start: 1, end: n });
+    let maximum = arena.alloc(Node::MaxReduce(y));
+    let tail_maximum = arena.alloc(Node::MaxReduce(tail));
+    let diagonal = arena.alloc(Node::StateVector { start: 5, end: n });
+    // The first tape writes grad[0], which the second tape never touches.
+    let mut rows = vec![maximum; 4];
+    rows.extend([tail_maximum, diagonal]);
+    let rhs = arena.alloc(Node::Concat(rows));
+    let model = compile(&arena, rhs, identity_mass_matrix(n), n, 0);
+    assert_eq!(jacobian_plan(&model).dense().len(), 2);
+
+    let mut state = vec![0.0; n];
+    state[0] = 2.0;
+    state[1] = 1.0;
+    check_assembly(&model, &state, &[0, 1, 2, 3, 4]);
 }
 
 #[test]
