@@ -1887,7 +1887,9 @@ class BaseSolver:
                 "multi-step solves."
             )
         # Only the final segment's sensitivities describe the final state
-        available = old_solution.sub_solutions[-1].sensitivity_names
+        available = old_solution._y_event_sensitivities
+        if available is None:
+            available = old_solution.sensitivity_names
         missing = [name for name in sensitivity_names if name not in available]
         if missing:
             raise pybamm.SolverError(

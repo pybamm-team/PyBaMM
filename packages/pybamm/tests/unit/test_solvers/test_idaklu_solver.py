@@ -3509,21 +3509,51 @@ class TestIDAKLUSolver:
             atol=1e-10,
         )
 
-    def test_reduce_solution_of_a_join_of_different_parameters_has_none(
-        self, decay_model
+    @pytest.mark.parametrize("first_has_sensitivities", [True, False])
+    def test_reduce_solution_preserves_mismatch_and_endpoints(
+        self, decay_model, first_has_sensitivities
     ):
         solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
-        joined = solver.solve(
-            decay_model, [0, 5], inputs={"a": 0.3}, calculate_sensitivities=True
-        ) + solver.solve(decay_model, [5, 10], inputs={"a": 0.3})
+        inputs = {"a": 0.3}
+        first, later = (
+            solver.solve(
+                decay_model, times, inputs=inputs, calculate_sensitivities=enabled
+            )
+            for times, enabled in [
+                ([0, 5], first_has_sensitivities),
+                ([5, 10], not first_has_sensitivities),
+            ]
+        )
+        joined = first + later
 
         reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
 
-        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
-            _ = joined.sensitivities
-        # It does not keep the segments, so it has none to name
-        assert reduced.sensitivities == {}
+        for sol in (
+            reduced,
+            reduced.copy(),
+            reduced + solver.solve(decay_model, [10, 11], inputs=inputs),
+        ):
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol.sensitivities
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol["u"].sensitivities
+        assert reduced.first_state.sensitivity_names == first.sensitivity_names
+        assert reduced.last_state.sensitivity_names == later.sensitivity_names
         np.testing.assert_allclose(reduced["u"](7.5), joined["u"](7.5), rtol=1e-4)
+        if not first_has_sensitivities:
+            restarted = solver.step(
+                reduced,
+                decay_model,
+                1.0,
+                inputs=inputs,
+                calculate_sensitivities=True,
+                save=False,
+            )
+            np.testing.assert_allclose(
+                restarted.last_state.sensitivities["a"],
+                -6 * np.exp(-0.3 * 6),
+                rtol=1e-5,
+            )
 
     def test_reduce_solution_keeps_an_empty_segment(self, decay_model):
         solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)

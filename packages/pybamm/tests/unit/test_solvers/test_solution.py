@@ -3454,6 +3454,31 @@ class TestJoinedSensitivities:
 
     @pytest.mark.parametrize("join", ["add", "from_sub_solutions"])
     @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    def test_adjacent_times_keep_every_row(self, join, output_variables):
+        first = self._solve(0, True, output_variables)
+        later = self._solve(np.nextafter(1.0, np.inf), True, output_variables)
+        joined = _join(join, [first, later])
+
+        np.testing.assert_array_equal(joined.t, np.concatenate((first.t, later.t)))
+        for name in self._INPUTS:
+            np.testing.assert_array_equal(
+                joined["y"].sensitivities[name],
+                np.concatenate(
+                    (first["y"].sensitivities[name], later["y"].sensitivities[name])
+                ),
+            )
+
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    def test_point_solutions_keep_their_own_rows(self, output_variables):
+        solution = self._solve(0, True, output_variables)
+        for point in (solution.first_state, solution.last_state):
+            for snapshot in (point.first_state, point.last_state):
+                np.testing.assert_array_equal(
+                    snapshot.sensitivities["all"], point.sensitivities["all"]
+                )
+
+    @pytest.mark.parametrize("join", ["add", "from_sub_solutions"])
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
     def test_a_join_with_some_parameters_in_common_has_no_sensitivities(
         self, join, output_variables
     ):
