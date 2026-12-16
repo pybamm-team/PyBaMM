@@ -53,8 +53,14 @@ The [example extension](pybamm-python/examples/lowering_example.rs) uses the
 crate's default name `_core`. Its [Python test](../pybamm/tests/unit/test_solvers/check_native_extension.py)
 passes the extension's graph class to the experimental `RustModelLowering`.
 The graph builds the model and `compiled_model()` shares it within the extension.
-Bump `ExprGraph.LOWERING_API_VERSION` for incompatible changes to graph construction
-or lowering semantics. Extensions with a different version must be rebuilt.
+Import `bindings::pybamm_core` to use the same core types as the bindings.
+Each separately linked extension has its own Rayon pool cache. Size the pools
+for the total number of solves that can run concurrently.
+
+Bump `ExprGraph.LOWERING_API_VERSION` when Python lowering starts using a new
+graph method, even if all existing methods still work. Also bump it for
+incompatible changes to graph construction, method signatures or semantics.
+Extensions with a different version must be rebuilt.
 
 Classes from separate extensions have distinct identities even when both display
 as `pybamm.rust.ExprGraph`. Mixing their objects or pickling an extension's model

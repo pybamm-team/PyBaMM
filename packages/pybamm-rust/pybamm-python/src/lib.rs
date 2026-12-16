@@ -32,13 +32,16 @@ mod solver;
 pub mod bindings {
     pub use crate::arrays::{IndexVector, RealMatrix, RealVector};
     pub use crate::compiled_function::CompiledFunction;
+    pub use crate::dag_view::DagView;
     pub use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
     pub use crate::expr::{Expr, ExprGraph};
+    pub use crate::jacobian::CompiledJacobian;
     pub use crate::model::CompiledModel;
     #[cfg(feature = "parallel")]
     pub use crate::rayon_pool::pool_for;
     #[cfg(feature = "parallel")]
     pub use crate::signal_watch::{Polling, SignalWatch};
+    pub use pybamm_core;
 }
 
 /// The `pybamm.rust._core` extension module.

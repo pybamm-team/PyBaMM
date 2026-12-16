@@ -27,6 +27,10 @@ class TestExtension:
         assert type(compiled) is extension.CompiledModel
         assert not isinstance(compiled, pybamm.rust.CompiledModel)
         assert compiled.graph is local.graph
+        assert extension.n_states(compiled) == model.len_rhs_and_alg
+        assert type(compiled.jacobian) is extension.CompiledJacobian
+        root = local.lower(model.concatenated_rhs)
+        assert type(local.graph.view([root])) is extension.DagView
         assert compiled.outputs[0].output_len == 1
         initial = local.function(model.concatenated_initial_conditions, "ic")
         assert type(initial) is extension.CompiledFunction
@@ -37,6 +41,11 @@ class TestExtension:
         )
         assert RustModelLowering.of(model, []) is shared
         assert shared.compiled is original
+
+    def test_extension_rejects_an_expression_from_the_builtin_module(self):
+        expression = pybamm.rust.ExprGraph().scalar(1.0)
+        with pytest.raises(TypeError, match="Expr"):
+            extension.ExprGraph().compile_model(expression, [1.0], [0, 1], [0])
 
     @pytest.mark.parametrize("bindings", [pybamm.rust, extension])
     def test_invalid_table_becomes_a_model_error(self, bindings):

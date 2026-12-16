@@ -359,7 +359,8 @@ pub fn check_lengths<'a>(
 
 #[pymethods]
 impl ExprGraph {
-    /// Bump on incompatible changes to graph construction or model lowering.
+    /// Bump when Python lowering needs a new graph method or when construction,
+    /// signatures or semantics change incompatibly.
     #[classattr]
     const LOWERING_API_VERSION: u32 = 1;
 

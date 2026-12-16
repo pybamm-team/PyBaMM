@@ -1,4 +1,4 @@
-//! Process-wide rayon pools, keyed by thread count and shared by all solvers.
+//! Rayon pools keyed by thread count and shared by solvers in the same native module.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
