@@ -467,8 +467,8 @@ class _ChainRule:
         The remaining inputs; only their sizes are used.
     """
 
-    #: Most times per evaluation, a power of two; building a map costs time
-    #: linear in its size, far more than evaluating it
+    #: Larger maps cost more to build. For DFN voltage, 64 points kept the first
+    #: evaluation fast with similar cached timings to 256 and 1024 points.
     block_size = 64
 
     def __init__(
