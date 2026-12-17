@@ -3,6 +3,8 @@
 #
 import pybamm
 
+from .initial_state import _cached_esoh_solver
+
 
 class BaseModel(pybamm.BaseBatteryModel):
     """
@@ -39,6 +41,83 @@ class BaseModel(pybamm.BaseBatteryModel):
         # param is options-derived, so rebuild it whenever options are
         # (re)assigned: at construction and on deserialisation.
         self.param = pybamm.LithiumIonParameters(self.options)
+
+    def set_initial_state(
+        self,
+        initial_value,
+        parameter_values,
+        direction=None,
+        inputs=None,
+        inplace=True,
+        differentiable: bool | list[str] = False,
+        cache=None,
+    ):
+        """
+        Set the parameters representing the initial state from an initial SOC or
+        voltage, see :func:`pybamm.lithium_ion.set_initial_state`.
+
+        Parameters
+        ----------
+        initial_value : float or str
+            Initial SOC, or voltage as a string ending in "V".
+        parameter_values : :class:`pybamm.ParameterValues`
+            The parameter values.
+        direction : str, optional
+            The OCV branch to use. Can be "charge" or "discharge".
+        inputs : dict, optional
+            Input parameters.
+        inplace : bool, optional
+            If True, update ``parameter_values`` in place. Otherwise, return a new
+            set of parameter values. Default is True.
+        differentiable : bool or list of str, optional
+            The inputs, or True for all of them, that the initial state is
+            expressed in so that it carries its derivatives. Default is False.
+        cache : dict, optional
+            Keeps the electrode SOH solver between calls. Pass the same dict only
+            while the parameter values are unchanged.
+
+        Returns
+        -------
+        :class:`pybamm.ParameterValues`
+            The parameter values with the initial state set.
+        """
+        esoh_solver = None
+        if cache is not None:
+            esoh_solver = _cached_esoh_solver(
+                cache,
+                initial_value,
+                parameter_values,
+                self.param,
+                self.options,
+                direction,
+            )
+        return pybamm.lithium_ion.set_initial_state(
+            initial_value,
+            parameter_values,
+            direction=direction,
+            param=self.param,
+            inplace=inplace,
+            options=self.options,
+            inputs=inputs,
+            esoh_solver=esoh_solver,
+            differentiable=differentiable,
+        )
+
+    def get_initial_state_input_names(
+        self, initial_value, parameter_values, direction=None
+    ):
+        """
+        Names of the input parameters that the initial state set by
+        :meth:`set_initial_state` depends on, see
+        :func:`pybamm.lithium_ion.get_initial_state_input_names`.
+        """
+        return pybamm.lithium_ion.get_initial_state_input_names(
+            initial_value,
+            parameter_values,
+            self.param,
+            self.options,
+            direction=direction,
+        )
 
     def set_submodels(self, build):
         self.set_external_circuit_submodel()

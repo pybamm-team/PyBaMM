@@ -1417,18 +1417,22 @@ class TestSimulation:
 
         # A state written by a call with a direction is reset by a call without one,
         # including on a copy
-        param.set_initial_state(0.5, direction="charge", options=options)
+        pybamm.lithium_ion.set_initial_state(
+            0.5, param, direction="charge", options=options
+        )
         assert param[name] == -1
         param_copy = param.copy()
-        param_copy.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param_copy, options=options)
         assert param_copy[name] == 0
-        param.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param, options=options)
         assert param[name] == 0
 
         # A state the user sets after a call with a direction is kept
-        param.set_initial_state(0.5, direction="charge", options=options)
+        pybamm.lithium_ion.set_initial_state(
+            0.5, param, direction="charge", options=options
+        )
         param.update({name: -1})
-        param.set_initial_state("3.9 V", options=options)
+        pybamm.lithium_ion.set_initial_state("3.9 V", param, options=options)
         assert param[name] == -1
 
     def test_cache_esoh_fallback_path(self):
@@ -1550,6 +1554,53 @@ class TestSimulation:
             )["Initial SoC"]
             solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
             np.testing.assert_allclose(solution["SoC"](0), expected)
+
+    @pytest.mark.parametrize(
+        ("limit", "valid", "invalid"),
+        [
+            ("Lower voltage cut-off [V]", 2.5, 3.7),
+            ("Upper voltage cut-off [V]", 4.2, 3.5),
+        ],
+    )
+    def test_initial_soc_equivalent_circuit_changed_voltage_limit(
+        self, limit, valid, invalid
+    ):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        parameter_values[limit] = "[input]"
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        sim.set_initial_state("3.6 V", inputs={limit: valid})
+
+        with pytest.raises(ValueError, match="outside the voltage limits"):
+            sim.set_initial_state("3.6 V", inputs={limit: invalid})
+
+        with pytest.raises(pybamm.SolverError, match="different initial states"):
+            sim.set_initial_state("3.6 V", inputs=[{limit: valid}, {limit: invalid}])
+
+    @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
+    def test_initial_soc_unsupported_model(self, experiment):
+        sim = pybamm.Simulation(pybamm.lead_acid.LOQS(), experiment=experiment)
+        t_eval = None if experiment else [0, 60]
+        with pytest.raises(
+            NotImplementedError,
+            match=r"'LOQS model' does not implement `set_initial_state`",
+        ):
+            sim.solve(t_eval, initial_soc=0.5)
+
+    def test_initial_soc_model_without_set_initial_state(self):
+        model = pybamm.BaseModel("custom")
+        model.param = pybamm.LithiumIonParameters()
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {
+            c: pybamm.Parameter("Initial concentration in negative electrode [mol.m-3]")
+        }
+        model.variables = {"c": c}
+        sim = pybamm.Simulation(
+            model, parameter_values=pybamm.ParameterValues("Chen2020")
+        )
+        with pytest.raises(NotImplementedError, match=r"'custom' does not implement"):
+            sim.solve([0, 1], initial_soc=0.4)
 
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
@@ -2028,14 +2079,6 @@ class TestSimulationInitialSocSensitivities:
             rtol=1e-5,
             atol=1e-6 * np.max(np.abs(finite_difference)),
         )
-
-    def test_unknown_dependencies_are_not_rejected(self):
-        # Lead-acid initial states have no known dependence on the inputs
-        sim = pybamm.Simulation(pybamm.lead_acid.LOQS())
-        names = sim._get_initial_state_input_names(0.6, None)
-        assert names is None
-        inputs = {"Current function [A]": 1.0}
-        assert sim._initial_state_sensitivity_inputs(names, inputs, True) == ()
 
     def test_set_initial_state_input_sets_must_share_state(self):
         sim = _initial_soc_simulation([EPS_P, D_N])

@@ -12,7 +12,7 @@ pytestmark = pytest.mark.time_bench
 def half_charged_parameters():
     # Keeps the balanced cycles clear of the voltage limits
     parameter_values = pybamm.ParameterValues("Chen2020")
-    parameter_values.set_initial_state(0.5)
+    pybamm.lithium_ion.set_initial_state(0.5, parameter_values)
     return parameter_values
 
 
