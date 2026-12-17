@@ -20,9 +20,9 @@ class IPCKernelManager(jupyter_client.AsyncKernelManager):
 
     @default("ip")
     def _default_ip(self) -> str:
-        # Sockets are files named "<ip>-<n>"; an absolute per-kernel stem keeps
-        # kernels apart and resolves the same from the kernel's working directory
-        return os.path.join(tempfile.gettempdir(), f"kernel-{uuid.uuid4().hex}")
+        # Sockets are files "<ip>-<n>"; an absolute per-kernel stem resolves the same
+        # from the kernel's directory, and is short to fit macOS's 104-byte socket paths
+        return os.path.join(tempfile.gettempdir(), f"kernel-{uuid.uuid4().hex[:8]}")
 
 
 def pytest_configure() -> None:
