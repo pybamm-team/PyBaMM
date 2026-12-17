@@ -55,6 +55,30 @@ def _casadi_symbols():
 class TestObserve:
     pytestmark = pytest.mark.unit
 
+    @pytest.mark.parametrize(
+        "query",
+        [[2.0], [2.25], [2.0, 2.25]],
+        ids=["at knot", "extrapolation", "both"],
+    )
+    def test_single_knot_holds_state_at_query_time(self, query):
+        # Equal times on either side of the view make an out-of-bounds
+        # interval have zero width, regardless of the allocator.
+        ts = np.full(3, 2.0)[1:2]
+        ys = np.arange(3 * NY, dtype=np.float64).reshape(NY, 3)[:, 1:2]
+        yps = np.ones((NY, 3))[:, 1:2]
+        inputs = np.array([1.0, 0.5])
+        times = np.array(query)
+        t, y, p = _casadi_symbols()
+        functions = _make_dense_and_sparse_pair("f", [t, y, p], 2 * y[3] + t + p[1])
+        vectors = _make_vecs(ts, ys, yps, inputs)
+
+        expected = 2 * ys[3, 0] + times + inputs[1]
+        for function in functions:
+            values = idaklu.observe_hermite_interp(
+                times, *vectors, [function], [1, len(times)]
+            )
+            np.testing.assert_array_equal(values[0], expected)
+
     def test_hermite_accuracy_against_analytic_function(self, test_data):
         t_knots = np.linspace(0, 2 * np.pi, N_INTERP, dtype=np.float64)
         ys = np.zeros((NY, len(t_knots)), dtype=np.float64, order="F")
