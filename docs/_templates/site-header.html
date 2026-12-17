@@ -1,0 +1,33 @@
+{#- The pybamm.org navigation bar, from site_navigation.json. #}
+{%- set site = pybamm_site %}
+{%- set nav_docs = site.navbar | selectattr("doc", "defined") | map(attribute="doc") | list %}
+{%- set current_doc = pagename if pagename in nav_docs else root_doc %}
+<nav class="site-nav d-print-none" aria-label="pybamm.org">
+  <div class="site-width">
+    <a class="brand" href="{{ site.home }}">
+      <img width="29" height="34" src="{{ pathto('_static/pybamm_icon.svg', 1) }}" alt="">
+      PyBaMM
+    </a>
+    <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="site-links" hidden>Menu</button>
+    <div id="site-links">
+      {%- for item in site.navbar %}
+        {%- if item.sublinks %}
+          <details name="navigation">
+            <summary>{{ item.title }}</summary>
+            <div class="sub-links">
+              {%- for link in item.sublinks %}
+                <a href="{{ pathto(link.doc) if link.doc else link.url }}">{{ link.title }}</a>
+              {%- endfor %}
+            </div>
+          </details>
+        {%- elif item.doc %}
+          <a href="{{ pathto(item.doc) }}"{% if item.doc == current_doc %} aria-current="{{ 'page' if item.doc == pagename else 'true' }}"{% endif %}>{{ item.title }}</a>
+        {%- else %}
+          <a href="{{ item.url }}">{{ item.title }}</a>
+        {%- endif %}
+      {%- endfor %}
+    </div>
+  </div>
+</nav>
+{#- Runs before the first paint, so the mobile menu never shows expanded. #}
+<script src="{{ pathto('_static/site-navigation.js', 1) }}"></script>

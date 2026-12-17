@@ -145,6 +145,15 @@ def run_doctests(session):
         "--doctest-plus",
         "packages/pybamm/src",
     )
+    # The docs' own code: a docs-only change runs this session, not the unit tests
+    session.run(
+        "python",
+        "-m",
+        "pytest",
+        "packages/pybamm/tests/unit/test_docs_conf.py",
+        "packages/pybamm/tests/unit/test_examples_gallery.py",
+        "packages/pybamm/tests/unit/test_check_docsearch_index.py",
+    )
 
 
 @nox.session(name="unit", default=True)
