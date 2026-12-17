@@ -155,6 +155,8 @@ suppress_warnings = ["epub.unknown_project_files"]
 html_theme = "pydata_sphinx_theme"
 
 html_static_path = ["_static"]
+# Read the Docs serves the default version's llms.txt at the root of docs.pybamm.org
+html_extra_path = ["_extra"]
 
 # Ask PyBaMM: the Ionworks chat loads only when a reader opens it, as on pybamm.org
 html_js_files = [("ask.js", {"defer": "defer"}), ("search.js", {"defer": "defer"})]

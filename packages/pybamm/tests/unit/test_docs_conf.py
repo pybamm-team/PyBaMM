@@ -1,11 +1,14 @@
 import importlib.metadata
+import re
 import runpy
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 DOCS_DIRECTORY = Path(__file__).parents[4] / "docs"
+LLMS_TXT = DOCS_DIRECTORY / "_extra" / "llms.txt"
 
 
 def run_docs_config(monkeypatch, **environment):
@@ -155,3 +158,32 @@ class TestDocsConfig:
         monkeypatch.delenv("READTHEDOCS", raising=False)
 
         assert run_docs_config(monkeypatch)["html_baseurl"] == ""
+
+    def test_llms_txt_is_copied_to_the_root_of_the_build(self, monkeypatch):
+        extra_paths = run_docs_config(monkeypatch)["html_extra_path"]
+
+        assert LLMS_TXT.is_file()
+        assert LLMS_TXT.parent in {DOCS_DIRECTORY / path for path in extra_paths}
+
+    def test_llms_txt_links_pages_and_gallery_sections_of_these_docs(self, monkeypatch):
+        stable_docs_url = re.escape(run_docs_config(monkeypatch)["stable_docs_url"])
+        links = re.findall(
+            rf"\({stable_docs_url}([^)#]+)\.html(?:#([^)]+))?\)", LLMS_TXT.read_text()
+        )
+        gallery = tomllib.loads(
+            (DOCS_DIRECTORY / "source" / "examples" / "gallery.toml").read_text()
+        )
+        sections = {section["id"] for section in gallery["section"]}
+
+        assert links
+        assert [
+            page
+            for page, _ in links
+            if not any(
+                (DOCS_DIRECTORY / f"{page}{suffix}").is_file()
+                for suffix in (".rst", ".md", ".ipynb")
+            )
+        ] == []
+        assert [
+            anchor for _, anchor in links if anchor and anchor not in sections
+        ] == []
