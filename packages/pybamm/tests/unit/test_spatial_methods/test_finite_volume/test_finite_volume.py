@@ -639,9 +639,10 @@ class TestFiniteVolume:
             var_disc.evaluate(y=y) * mesh["negative electrode"].edges[-1],
             np.sum(delta_fn_int_disc.evaluate(y=y)),
         )
+
     @pytest.mark.parametrize(
         "submesh_class", [pybamm.Uniform1DSubMesh, pybamm.Chebyshev1DSubMesh]
-        )
+    )
     @pytest.mark.parametrize("npts", [20, 40])
     @pytest.mark.parametrize("side", ["left", "right"])
     def test_delta_function_integral_nonuniform(self, submesh_class, npts, side):
@@ -664,7 +665,7 @@ class TestFiniteVolume:
         # integral = sum(value_i * cell_width_i)
         integral = np.sum(vec * mesh[domain].d_edges)
         np.testing.assert_allclose(integral, value * length)
-        
+
     def test_delta_function_symbolic(self):
         mesh = get_mesh_for_testing_symbolic()
         spatial_methods = {"domain": pybamm.FiniteVolume()}
