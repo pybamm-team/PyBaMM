@@ -602,6 +602,7 @@ class Solution(SolutionBase):
         "_all_models",
         "_all_sensitivities",
         "_all_t_evals",
+        "_all_time_sensitivities",
         "_all_ts",
         "_all_yps",
         "_all_ys",
@@ -610,6 +611,7 @@ class Solution(SolutionBase):
         "_first_state",
         "_gaps",
         "_initial_start_time",
+        "_is_time_point",
         "_last_state",
         "_observable",
         "_options",
@@ -724,6 +726,8 @@ class Solution(SolutionBase):
         # Such a solve's state sensitivities at its first and last time points
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
+        self._all_time_sensitivities = None
+        self._is_time_point = False
 
         super().__init__()
         self.integration_time = None
@@ -788,6 +792,8 @@ class Solution(SolutionBase):
         self._sensitivity_mismatch = None
         # Unknown: its gaps are inferred from its times
         self._gaps = None
+        self._all_time_sensitivities = None
+        self._is_time_point = False
         if isinstance(state, dict):
             state = {
                 f"_{name}" if name in ("first_state", "last_state") else name: value
@@ -1106,6 +1112,70 @@ class Solution(SolutionBase):
         return self._y_event
 
     @property
+    def t_event_sensitivities(self) -> dict | None:
+        """Sensitivities of the event time to the inputs.
+
+        ``dt_event/dp = -(g_y S + g_p + g_s ds/dp) / (g_y y' + g_t)`` at the event
+        ``g(t, y, p, s) = 0`` that ended the solve, with state sensitivities ``S``,
+        state time derivatives ``y'`` and step start time ``s``. A join takes its
+        last segment's, for every input that segment was solved for, as
+        :attr:`last_state` does. An entry is NaN where undefined, as at a tangent
+        event.
+
+        Returns
+        -------
+        dict or None
+            A read-only ``(1,)`` array per input and a ``(1, n_p)`` row under
+            ``"all"``, or None without an event or sensitivities.
+        """
+        if not self.termination or not self.termination.startswith("event"):
+            return None
+        end = self._t_end_sensitivities
+        if end is None:
+            return None
+        row = np.array(list(end.values()), dtype=float).reshape(1, -1)
+        row.flags.writeable = False
+        return {**{name: row[:, i] for i, name in enumerate(end)}, "all": row}
+
+    @property
+    def _t_end_sensitivities(self) -> dict | None:
+        """End time derivatives in the last segment's parameter order."""
+        if self._all_time_sensitivities is None:
+            return None
+        last = self._segment_time_sensitivities()[-1]
+        if last is None:
+            return None
+        return {name: bounds[1] for name, bounds in last.items()}
+
+    def _segment_time_sensitivities(self) -> list[dict | None]:
+        """How the first and last time of each segment move with the inputs.
+
+        Returns
+        -------
+        list
+            One entry per segment of ``all_ts``: a dict of ``[dt_first/dp,
+            dt_last/dp, dt_start/dp]`` per input, where ``t_start`` is the start
+            time of the step the segment belongs to, or None if no time moves.
+        """
+        segments = self._all_time_sensitivities
+        if segments is None:
+            return [None] * len(self.all_ts)
+        if len(segments) != len(self.all_ts):
+            raise pybamm.SolverError(
+                f"{len(segments)} segment time sensitivities for {len(self.all_ts)} segments"
+            )
+        return segments
+
+    @staticmethod
+    def _join_time_sensitivities(solutions) -> list[dict | None] | None:
+        """Concatenate the per-segment time sensitivities of ``solutions``."""
+        if all(s._all_time_sensitivities is None for s in solutions):
+            return None
+        return [
+            segment for s in solutions for segment in s._segment_time_sensitivities()
+        ]
+
+    @property
     def termination(self):
         """Reason for termination"""
         return self._termination
@@ -1157,7 +1227,9 @@ class Solution(SolutionBase):
         """
         A Solution object that only contains the first state. This is faster to evaluate
         than the full solution when only the first state is needed (e.g. to initialize
-        a model with the solution)
+        a model with the solution). When the first time moves with the inputs (a
+        step that starts at an event), its sensitivities are total derivatives
+        along that moving time.
         """
         if self._first_state is None:
             self._first_state = self._build_first_state()
@@ -1204,6 +1276,12 @@ class Solution(SolutionBase):
         )
         # stacked/casadi stay lazy; built from all_inputs[:1] on first access
         new_sol._sub_solutions = self.sub_solutions[:1]
+        new_sol._is_time_point = True
+        first_segment = self._segment_time_sensitivities()[0]
+        if first_segment is not None:
+            new_sol._all_time_sensitivities = [
+                {name: bounds[[0, 0, 2]] for name, bounds in first_segment.items()}
+            ]
 
         new_sol.solve_time = 0
         new_sol.integration_time = 0
@@ -1217,7 +1295,11 @@ class Solution(SolutionBase):
         """
         A Solution object that only contains the final state. This is faster to evaluate
         than the full solution when only the final state is needed (e.g. to initialize
-        a model with the solution)
+        a model with the solution). When the final time moves with the inputs (an
+        event, see :attr:`t_event_sensitivities`), its sensitivities are total
+        derivatives along that moving time, unlike the rows of the full solution,
+        which are partial derivatives at fixed time. For an input whose event-time
+        sensitivity is undefined, they are partial derivatives too.
         """
         if self._last_state is None:
             self._last_state = self._build_last_state()
@@ -1253,6 +1335,12 @@ class Solution(SolutionBase):
         )
         # stacked/casadi stay lazy; built from all_inputs[-1:] on first access
         new_sol._sub_solutions = self.sub_solutions[-1:]
+        new_sol._is_time_point = True
+        last_segment = self._segment_time_sensitivities()[-1]
+        if last_segment is not None:
+            new_sol._all_time_sensitivities = [
+                {name: bounds[[1, 1, 2]] for name, bounds in last_segment.items()}
+            ]
         new_sol.solve_time = 0
         new_sol.integration_time = 0
         new_sol.solver_statistics = _NO_SOLVER_STATISTICS
@@ -1774,6 +1862,7 @@ class Solution(SolutionBase):
         new_sol.closest_event_idx = other.closest_event_idx
         new_sol._y0 = self._y0
         new_sol._set_join_endpoints(self, other, mismatch)
+        new_sol._all_time_sensitivities = self._join_time_sensitivities([self, other])
         new_sol._all_inputs_stacked = self.all_inputs_stacked + other.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi + other.all_inputs_casadi
 
@@ -1890,6 +1979,7 @@ class Solution(SolutionBase):
         # last kept segment, not sols[-1]: __add__'s short-circuit keeps these from
         # self, and a trailing last_state duplicate has no event sensitivities.
         new_sol.closest_event_idx = segments[-1].closest_event_idx
+        new_sol._all_time_sensitivities = cls._join_time_sensitivities(segments)
         new_sol._y0 = segments[0]._y0
         new_sol._set_join_endpoints(segments[0], segments[-1], mismatch)
         # leave stacked/casadi unset; built lazily from all_inputs (casadi is costly)
@@ -1946,6 +2036,8 @@ class Solution(SolutionBase):
         new_sol._y0 = self._y0
         new_sol._y0_sensitivities = self._y0_sensitivities
         new_sol._y_event_sensitivities = self._y_event_sensitivities
+        new_sol._all_time_sensitivities = self._all_time_sensitivities
+        new_sol._is_time_point = self._is_time_point
 
         new_sol.solve_time = self.solve_time
         new_sol.integration_time = self.integration_time

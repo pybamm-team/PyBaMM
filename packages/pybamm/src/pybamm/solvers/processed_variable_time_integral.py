@@ -429,7 +429,15 @@ class ProcessedVariableTimeIntegral:
         return cache[key]
 
     def _sampled_terms(
-        self, entries, t_pts, indices, sensitivities, names, breaks=None
+        self,
+        entries,
+        t_pts,
+        indices,
+        sensitivities,
+        names,
+        breaks=None,
+        *,
+        boundary_sensitivities=None,
     ):
         """Sample values and their time-major sensitivity rows at the same times."""
         return self.terms(
@@ -438,6 +446,7 @@ class ProcessedVariableTimeIntegral:
             None if sensitivities is None else sensitivities[indices],
             names if sensitivities is not None else (),
             breaks=breaks,
+            boundary_sensitivities=boundary_sensitivities,
         )
 
     def terms(
@@ -448,6 +457,7 @@ class ProcessedVariableTimeIntegral:
         sensitivity_names: Sequence[str] = (),
         *,
         breaks: npt.NDArray[np.intp] | None = None,
+        boundary_sensitivities: npt.ArrayLike | None = None,
     ) -> TimeIntegralTerms:
         """
         The terms the integral or sum adds up, from its integrand at sample times.
@@ -465,11 +475,20 @@ class ProcessedVariableTimeIntegral:
             The inputs the sensitivities are with respect to, in column order.
         breaks : numpy.ndarray, optional
             Indices where a new continuous integration interval starts after a gap.
+        boundary_sensitivities : numpy.ndarray, optional
+            A continuous integral's sensitivity to its moving first and last
+            times, ``(n_entries, n_p)``, added to its term's.
 
         Returns
         -------
         :class:`TimeIntegralTerms`
             One term per discrete sample or uninterrupted integration interval.
+
+        Raises
+        ------
+        :class:`pybamm.ShapeError`
+            If ``boundary_sensitivities`` has a different size to the term's
+            sensitivities.
         """
         n_times = len(t_pts)
         values = self._time_major(entries, n_times)
@@ -496,9 +515,22 @@ class ProcessedVariableTimeIntegral:
                 ]
             )
 
+        if sensitivities is not None:
+            sensitivities = integrate(sensitivities)
+            if boundary_sensitivities is not None:
+                if np.size(boundary_sensitivities) != sensitivities[-1].size:
+                    raise pybamm.ShapeError(
+                        "A time integral's boundary sensitivities have shape "
+                        f"{np.shape(boundary_sensitivities)}, not "
+                        f"{sensitivities[-1].shape}."
+                    )
+                # The boundary correction already includes every segment.
+                sensitivities[-1] += np.reshape(
+                    boundary_sensitivities, sensitivities[-1].shape
+                )
         return TimeIntegralTerms(
             integrate(values),
-            None if sensitivities is None else integrate(sensitivities),
+            sensitivities,
             tuple(sensitivity_names),
         )
 
