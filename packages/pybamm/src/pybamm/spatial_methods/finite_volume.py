@@ -733,7 +733,7 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         # Create submatrix to compute delta function as a flux
         if hasattr(submesh, "length"):
-            d_edges = pybamm.Vector(submesh.d_edges) * submesh.length
+            d_edges = self._get_d_edges_symbolic_mesh(symbol.domain)
         else:
             d_edges = pybamm.Vector(submesh.d_edges)
         if symbol.side == "left":
