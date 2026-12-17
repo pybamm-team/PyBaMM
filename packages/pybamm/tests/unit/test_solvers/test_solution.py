@@ -3,12 +3,14 @@
 #
 import bz2
 import copyreg
+import functools
 import gc
 import gzip
 import io
 import json
 import logging
 import lzma
+import operator
 import os
 import pickle
 import subprocess
@@ -1707,17 +1709,31 @@ class TestSolution:
                 assert isinstance(sol["data_comparison"].sensitivities["a"], np.ndarray)
                 assert sol["data_comparison"].sensitivities["a"].shape == (1,)
 
-                # should raise error if t_interp is not equal to data_times
-                with pytest.raises(
-                    pybamm.SolverError,
-                    match=r"solution times and discrete times of the time integral are not equal",
-                ):
-                    solver.solve(
+                # Without t_interp only a full-state value reaches the data times
+                if use_output_var:
+                    with pytest.raises(
+                        pybamm.SolverError, match=r"are not solution times"
+                    ):
+                        solver.solve(
+                            model,
+                            t_eval=t_eval,
+                            inputs={"a": a, "b": b},
+                            calculate_sensitivities=True,
+                        )
+                else:
+                    sol = solver.solve(
                         model,
                         t_eval=t_eval,
                         inputs={"a": a, "b": b},
                         calculate_sensitivities=True,
-                    )["data_comparison"].sensitivities["a"]
+                    )
+                    np.testing.assert_allclose(
+                        sol["data_comparison"](), expected, rtol=1e-3, atol=1e-2
+                    )
+                    with pytest.raises(
+                        pybamm.SolverError, match=r"are not solution times"
+                    ):
+                        sol["data_comparison"].sensitivities
 
     @pytest.mark.parametrize(
         "solver_class,use_post_sum,use_output_var", _solver_classes
@@ -1837,12 +1853,10 @@ class TestSolution:
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_post_sum", [False, True])
     @pytest.mark.parametrize(
-        ("t_later", "integral", "integral_sensitivity"),
-        [([1, 3], 6.0, 3.0), ([2, 4], 8.0, 4.0)],
-        ids=["shared-boundary", "gap"],
+        "t_later", [[1, 3], [2, 4]], ids=["shared-boundary", "gap"]
     )
     def test_explicit_time_integral_sensitivity_over_joined_solutions(
-        self, t_later, integral, integral_sensitivity, use_post_sum, convert_to_format
+        self, t_later, use_post_sum, convert_to_format
     ):
         model = pybamm.BaseModel()
         model.convert_to_format = convert_to_format
@@ -1862,12 +1876,39 @@ class TestSolution:
 
         joined = (first + later)["integral"]
 
-        # A full-state join also integrates the gap; an output_variables join does not
-        value, sensitivity = 1 + integral, integral_sensitivity
+        # One second plus two seconds of a * y = 2, with initial condition 1.
+        value, sensitivity = 7.0, 3.0
         if use_post_sum:
             value, sensitivity = value**2, 2 * value * sensitivity
-        np.testing.assert_allclose(joined.entries, [value], rtol=1e-6)
-        np.testing.assert_allclose(joined.sensitivities["a"], [sensitivity], rtol=1e-6)
+        for variable in (joined, joined.as_computed()):
+            np.testing.assert_allclose(variable(), [value], rtol=1e-6)
+            np.testing.assert_allclose(
+                variable.sensitivities["a"], [sensitivity], rtol=1e-6
+            )
+
+    @pytest.mark.parametrize("outputs", [False, True])
+    def test_integral_uses_each_segments_own_boundary_value(self, outputs):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: 0 * y}
+        model.initial_conditions = {y: pybamm.InputParameter("y0")}
+        model.variables = {"Integral": pybamm.ExplicitTimeIntegral(y**2, 0)}
+        solver = pybamm.IDAKLUSolver(output_variables=["Integral"] if outputs else None)
+        first, later = (
+            solver.solve(
+                model,
+                times,
+                t_interp=np.asarray(times),
+                inputs={"y0": y0},
+                calculate_sensitivities=True,
+            )
+            for times, y0 in (([0, 1], 1.0), ([1, 2], 3.0))
+        )
+        variable = (first + later)["Integral"]
+
+        # Each segment contributes one second of its own constant integrand.
+        np.testing.assert_allclose(variable(), [1.0 + 9.0])
+        np.testing.assert_allclose(variable.sensitivities["y0"], [2.0 + 6.0])
 
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_output_var", [False, True])
@@ -1911,6 +1952,578 @@ class TestSolution:
         np.testing.assert_allclose(sensitivities["all"], [[expected]], rtol=1e-6)
         np.testing.assert_allclose(
             sensitivities[sensitivity_name], [expected], rtol=1e-6
+        )
+
+    @staticmethod
+    def _discrete_sum_model(data_times):
+        """dy/dt = -k y from y0 until y = y_min, and the sum of y^2 at data_times."""
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("k") * y}
+        model.initial_conditions = {y: pybamm.InputParameter("y0")}
+        model.events = [pybamm.Event("y = y_min", y - pybamm.InputParameter("y_min"))]
+        data = pybamm.DiscreteTimeData(data_times, np.zeros_like(data_times), "data")
+        model.variables = {"y": y, "sum": pybamm.DiscreteTimeSum((y - data) ** 2)}
+        return model
+
+    def _solve_discrete_sum(self, use_output_var, t_interp, y_min=0.0):
+        data_times = np.linspace(0, 5, 11)
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=["sum"] if use_output_var else None,
+        )
+        return data_times, solver.solve(
+            self._discrete_sum_model(data_times),
+            [0, 5],
+            inputs={"k": 0.3, "y0": 2.0, "y_min": y_min},
+            t_interp=t_interp,
+            calculate_sensitivities=["k", "y0"],
+        )
+
+    @staticmethod
+    def _assert_discrete_sum(variable, data_times):
+        y_squared = 4.0 * np.exp(-0.6 * data_times)
+        expected = np.sum(y_squared)
+        np.testing.assert_allclose(variable(), [expected], rtol=1e-7)
+        sensitivities = variable.sensitivities
+        np.testing.assert_allclose(
+            sensitivities["k"], [np.sum(-2 * data_times * y_squared)], rtol=1e-6
+        )
+        np.testing.assert_allclose(sensitivities["y0"], [expected], rtol=1e-6)
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_discrete_time_sum_reads_only_its_own_times(self, use_output_var, caplog):
+        # The solution holds five times as many points as the data
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            data_times, sol = self._solve_discrete_sum(
+                use_output_var, np.linspace(0, 5, 51)
+            )
+            self._assert_discrete_sum(sol["sum"], data_times)
+
+        assert "after the solution ends" not in caplog.text
+
+    def test_discrete_time_sum_value_interpolates_full_state(self):
+        data_times, sol = self._solve_discrete_sum(False, None)
+        variable = sol["sum"]
+
+        # Hermite data reaches the data times for the value, not its sensitivities
+        expected = np.sum(4.0 * np.exp(-0.6 * data_times))
+        np.testing.assert_allclose(variable(), [expected], rtol=1e-6)
+        with pytest.raises(pybamm.SolverError, match=r"9 of its discrete times"):
+            variable.sensitivities
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_discrete_time_sum_missing_its_times(self, use_output_var):
+        # Without Hermite data, nothing reaches the data times the solution misses
+        t_interp = np.linspace(0, 5, 6)
+        if use_output_var:
+            with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+                self._solve_discrete_sum(use_output_var, t_interp)
+        else:
+            _, sol = self._solve_discrete_sum(use_output_var, t_interp)
+            with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+                sol["sum"]()
+
+    def test_discrete_time_sum_missing_its_times_raises_before_initialising(self):
+        model = self._discrete_sum_model(np.linspace(0, 5, 11))
+        solver = pybamm.IDAKLUSolver(output_variables=["sum"])
+        # y0 = 2 starts below y_min = 3, so initialising the solve would fail
+        inputs = {"k": 0.3, "y0": 2.0, "y_min": 3.0}
+        with pytest.raises(pybamm.SolverError, match=r"non-positive at initial"):
+            solver.solve(model, [0, 5], t_interp=np.linspace(0, 5, 11), inputs=inputs)
+
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            solver.solve(model, [0, 5], t_interp=np.linspace(0, 5, 6), inputs=inputs)
+
+    def test_discrete_time_sum_missing_its_times_raises_on_read_after_a_step(self):
+        # A step keeps the solve's other outputs; only the sum has no value
+        model = self._discrete_sum_model(np.linspace(0, 5, 11))
+        solver = pybamm.IDAKLUSolver(output_variables=["y", "sum"])
+        step = solver.step(
+            None,
+            model,
+            5,
+            t_interp=np.linspace(0, 5, 6),
+            inputs={"k": 0.3, "y0": 2.0, "y_min": 0.0},
+            calculate_sensitivities=["k"],
+        )
+
+        t = np.linspace(0, 5, 6)
+        np.testing.assert_allclose(step["y"](t), 2 * np.exp(-0.3 * t), rtol=1e-3)
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            step["sum"]()
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            step["sum"].sensitivities
+
+    def test_experiment_keeps_its_outputs_beside_a_discrete_sum(self):
+        # Each step starts at its own time, so its outputs miss the data times
+        model = pybamm.lithium_ion.SPM()
+        voltage = model.variables["Voltage [V]"]
+        data = pybamm.DiscreteTimeData(
+            np.array([100.0, 2000.0]), np.array([3.8, 3.7]), "data"
+        )
+        model.variables["sum"] = pybamm.DiscreteTimeSum((voltage - data) ** 2)
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C for 20 minutes", "Rest for 20 minutes"]
+        )
+        # output_variables needs a solver of its own
+        solver = pybamm.IDAKLUSolver(output_variables=["Voltage [V]", "sum"])
+        simulation = pybamm.Simulation(model, experiment=experiment, solver=solver)
+        solution = simulation.solve()
+
+        assert solution.t[-1] == pytest.approx(2400)
+        assert np.isfinite(solution["Voltage [V]"](np.array([600.0, 1800.0]))).all()
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            solution.cycles[0].steps[0]["sum"]()
+        # Joined over the steps, the sum keeps the reason it has no value
+        with pytest.raises(pybamm.SolverError, match=r"are not solution times"):
+            solution["sum"]()
+
+    def test_experiment_discrete_sum_at_step_boundaries_joins(self):
+        # Every step outputs at its ends, so data there is read in both paths
+        def solve(output_variables):
+            model = pybamm.lithium_ion.SPM()
+            voltage = model.variables["Voltage [V]"]
+            data_times = np.array([0.0, 600.0, 1200.0, 1800.0])
+            data = pybamm.DiscreteTimeData(data_times, np.full(4, 3.7), "data")
+            model.variables["sum"] = pybamm.DiscreteTimeSum((voltage - data) ** 2)
+            experiment = pybamm.Experiment(
+                [
+                    "Discharge at 1C for 10 minutes",
+                    "Rest for 10 minutes",
+                    "Discharge at 1C for 10 minutes",
+                ]
+            )
+            solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+            return pybamm.Simulation(
+                model, experiment=experiment, solver=solver
+            ).solve()
+
+        full = solve(None)
+        computed = solve(["Voltage [V]", "sum"])
+
+        # A data time on a step boundary counts once, at the earlier step's end
+        expected = sum(
+            (step["Voltage [V]"](step.t[index]) - 3.7) ** 2
+            for step, index in [
+                (full.cycles[0].steps[0], 0),
+                (full.cycles[0].steps[0], -1),
+                (full.cycles[1].steps[0], -1),
+                (full.cycles[2].steps[0], -1),
+            ]
+        )
+        np.testing.assert_allclose(full["sum"](), [expected], rtol=1e-10)
+        np.testing.assert_allclose(computed["sum"](), [expected], rtol=1e-6)
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_discrete_time_sum_over_event_terminated_solution(
+        self, use_output_var, caplog
+    ):
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            data_times, sol = self._solve_discrete_sum(
+                use_output_var, np.linspace(0, 5, 11), y_min=1.0
+            )
+            # Both paths warn when the value is read, not when the solve ends
+            assert "after the solution ends" not in caplog.text
+            # y reaches 1 at t = ln(2) / 0.3, so only the data times before count
+            self._assert_discrete_sum(
+                sol["sum"], data_times[data_times < np.log(2) / 0.3]
+            )
+
+        assert sol.termination == "event: y = y_min"
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if "after the solution ends" in record.getMessage()
+        ]
+        assert len(messages) == 1
+        assert '"sum": 6 of its 11 discrete times are after' in messages[0]
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_discrete_time_sum_ending_before_its_times_warns_on_read(
+        self, use_output_var, caplog
+    ):
+        # The solve reaches its final time, before the last data times
+        model = self._discrete_sum_model(np.linspace(0, 5, 11))
+        solver = pybamm.IDAKLUSolver(
+            output_variables=["sum"] if use_output_var else None
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sol = solver.solve(
+                model,
+                [0, 3],
+                inputs={"k": 0.3, "y0": 2.0, "y_min": 0.0},
+                t_interp=np.linspace(0, 3, 7),
+            )
+            assert "after the solution ends" not in caplog.text
+            sol["sum"]()
+            sol["sum"]()
+
+        assert sol.termination == "final time"
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if "after the solution ends" in record.getMessage()
+        ]
+        expected = (
+            'Discrete-time-sum variable "sum": 4 of its 11 discrete times are after '
+            "the solution ends at t = 3, so the sum leaves them out."
+        )
+        assert messages == [expected]
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_experiment_ending_before_discrete_times_warns_on_read(
+        self, use_output_var, caplog
+    ):
+        # The experiment stops at its 3.8 V termination, at about 740 s
+        model = pybamm.lithium_ion.SPM()
+        data_times = np.array([0.0, 600.0, 1200.0, 7200.0])
+        data = pybamm.DiscreteTimeData(data_times, np.full(4, 3.7), "data")
+        voltage = model.variables["Voltage [V]"]
+        model.variables["sum"] = pybamm.DiscreteTimeSum((voltage - data) ** 2)
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C until 3.7V (1 minute period)"], termination="3.8V"
+        )
+        solver = pybamm.IDAKLUSolver(
+            # The termination reads the battery voltage
+            output_variables=["Battery voltage [V]", "sum"] if use_output_var else None
+        )
+        simulation = pybamm.Simulation(model, experiment=experiment, solver=solver)
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            solution = simulation.solve()
+            assert "after the solution ends" not in caplog.text
+            solution["sum"]()
+
+        assert solution.termination == "experiment voltage limit reached"
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if "after the solution ends" in record.getMessage()
+        ]
+        assert len(messages) == 1
+        assert '"sum": 2 of its 4 discrete times are after' in messages[0]
+
+    def test_discrete_time_sum_joined_after_an_event_does_not_warn(self, caplog):
+        # The full-state solve stops at an event; the later solve covers the rest
+        data_times = np.linspace(0, 5, 11)
+        first = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+            self._discrete_sum_model(data_times),
+            [0, 5],
+            inputs={"k": 0.3, "y0": 2.0, "y_min": 1.5},
+            t_interp=data_times,
+        )
+        t_restart = first.t[-1]
+        later_times = data_times[data_times > t_restart]
+        later = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=["sum"]
+        ).solve(
+            self._discrete_sum_model(data_times),
+            [t_restart, 5],
+            inputs={"k": 0.3, "y0": 2.0, "y_min": 0.0},
+            t_interp=np.concatenate([[t_restart], later_times]),
+        )
+        assert first.termination == "event: y = y_min"
+
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            joined = (first + later)["sum"]
+            joined()
+
+        assert "after the solution ends" not in caplog.text
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    @pytest.mark.parametrize(
+        "t_switch", [2.7, 2.5, 2.0], ids=["between", "on-data-time", "on-power-of-2"]
+    )
+    def test_discrete_time_sum_over_a_split_solve(
+        self, t_switch, use_output_var, caplog
+    ):
+        # The rate and the summand double at t_switch, which splits the solve
+        data_times = np.linspace(0, 5, 11)
+        model = self._discrete_sum_model(data_times)
+        y = model.variables["y"]
+        switch = pybamm.t > pybamm.InputParameter("t_switch")
+        model.rhs = {y: -pybamm.InputParameter("k") * y * (1 + switch)}
+        data = pybamm.DiscreteTimeData(data_times, np.zeros_like(data_times), "data")
+        model.variables["sum"] = pybamm.DiscreteTimeSum((1 + switch) * (y - data) ** 2)
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=["sum"] if use_output_var else None,
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sol = solver.solve(
+                model,
+                [0, 5],
+                inputs={"k": 0.3, "y0": 2.0, "y_min": 0.0, "t_switch": t_switch},
+                t_interp=data_times,
+                calculate_sensitivities=["k", "y0"],
+            )
+            variable = sol["sum"]
+            value = variable()
+
+        # A data time on the switch is in both segments; it counts once, at the
+        # value before the switch, as `t > t_switch` gives there
+        exponent = np.where(
+            data_times <= t_switch, data_times, 2 * data_times - t_switch
+        )
+        terms = np.where(data_times <= t_switch, 1, 2) * 4.0 * np.exp(-0.6 * exponent)
+        assert len(sol.sub_solutions) == 2
+        assert "after the solution ends" not in caplog.text
+        np.testing.assert_allclose(value, [np.sum(terms)], rtol=1e-7)
+        np.testing.assert_allclose(
+            variable.sensitivities["k"], [np.sum(-2 * exponent * terms)], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            variable.sensitivities["y0"], [np.sum(terms)], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_explicit_time_integral_initial_condition_depends_on_input(
+        self, use_output_var
+    ):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        charge = pybamm.Variable("charge")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * y, charge: k * y}
+        model.initial_conditions = {y: 1, charge: pybamm.InputParameter("charge0")}
+        model.variables = {"charge": charge}
+        # charge leaves rhs and is read as a time integral from its initial condition
+        disc = pybamm.Discretisation(remove_independent_variables_from_rhs=True)
+        disc.process_model(model)
+        assert len(model.rhs) == 1
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=["charge"] if use_output_var else None,
+        )
+        times = np.linspace(0, 2, 101)
+
+        sol = solver.solve(
+            model,
+            [0, 2],
+            inputs={"k": 1.3, "charge0": 0.5},
+            t_interp=times,
+            calculate_sensitivities=True,
+        )
+
+        # The trapezoid rule of k exp(-k t) over the solution times
+        decay = np.exp(-1.3 * times)
+        expected = 0.5 + scipy.integrate.trapezoid(1.3 * decay, times)
+        expected_dk = scipy.integrate.trapezoid((1 - 1.3 * times) * decay, times)
+        variable = sol["charge"]
+        np.testing.assert_allclose(variable(), [expected], rtol=1e-7)
+        np.testing.assert_allclose(
+            variable.sensitivities["k"], [expected_dk], rtol=1e-6
+        )
+        np.testing.assert_allclose(variable.sensitivities["charge0"], [1.0])
+
+    @staticmethod
+    def _decay_model_1d():
+        """
+        dy/dt = -k (1 + x) y from y = 1 on x in [0, 1] and dw/dt = -k w from w = 1,
+        with time integrals of y and w.
+        """
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x", "line")
+        y = pybamm.Variable("y", domain="line")
+        # A second state, so the model has more states than the integral has entries
+        w = pybamm.Variable("w")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * (1 + x) * y, w: -k * w}
+        model.initial_conditions = {y: 1, w: 1}
+        q0 = pybamm.InputParameter("q0")
+        integral = pybamm.ExplicitTimeIntegral(y, q0)
+        model.variables = {
+            "integral": integral,
+            "twice integral": 2 * integral,
+            "integral over x": pybamm.Integral(integral, x),
+            "broadcast integral of w": pybamm.PrimaryBroadcast(
+                pybamm.ExplicitTimeIntegral(w, q0), "line"
+            ),
+        }
+        geometry = {"line": {x: {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, {"line": pybamm.Uniform1DSubMesh}, {"x": 6})
+        disc = pybamm.Discretisation(mesh, {"line": pybamm.FiniteVolume()})
+        disc.process_model(model)
+        return model, mesh["line"].nodes
+
+    def _solve_decay_model_1d(self, output_variables):
+        """Solve the spatial decay model with sensitivities to the rate and initial integral."""
+        model, nodes = self._decay_model_1d()
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=output_variables,
+        )
+        times = np.linspace(0, 2, 101)
+
+        sol = solver.solve(
+            model,
+            [0, 2],
+            inputs={"k": 0.7, "q0": 0.4},
+            t_interp=times,
+            calculate_sensitivities=True,
+        )
+        return sol, nodes, times
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_explicit_time_integral_of_1d_variable(self, use_output_var):
+        names = ["integral", "twice integral"] if use_output_var else None
+        sol, nodes, times = self._solve_decay_model_1d(names)
+
+        # One value per node: the trapezoid rule over the solution times
+        rate = 1 + nodes[:, np.newaxis]
+        assert type(sol["integral"]) is (
+            pybamm.ProcessedVariableComputed
+            if use_output_var
+            else pybamm.solvers.processed_variable.ProcessedVariable1D
+        )
+        decay = np.exp(-0.7 * rate * times)
+        expected = 0.4 + scipy.integrate.trapezoid(decay, times, axis=1)
+        expected_dk = scipy.integrate.trapezoid(-rate * times * decay, times, axis=1)
+        integral = sol["integral"]
+        np.testing.assert_allclose(integral(), expected[:, np.newaxis], rtol=1e-7)
+        np.testing.assert_allclose(
+            integral(x=nodes[2:4]), expected[2:4, np.newaxis], rtol=1e-7
+        )
+        np.testing.assert_allclose(integral.sensitivities["k"], expected_dk, rtol=1e-6)
+        np.testing.assert_allclose(integral.sensitivities["q0"], np.ones_like(nodes))
+        twice = sol["twice integral"]
+        np.testing.assert_allclose(twice(), 2 * integral(), rtol=1e-12)
+        np.testing.assert_allclose(twice.sensitivities["k"], 2 * expected_dk, rtol=1e-6)
+        np.testing.assert_allclose(twice.sensitivities["q0"], 2 * np.ones_like(nodes))
+
+        reloaded = pickle.loads(pickle.dumps(sol))["integral"]  # nosec B301
+        np.testing.assert_array_equal(reloaded(), integral())
+        np.testing.assert_allclose(
+            reloaded.sensitivities["k"], integral.sensitivities["k"], rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_explicit_time_integral_expression_changes_its_shape(self, use_output_var):
+        names = ["integral over x", "broadcast integral of w"]
+        sol, nodes, times = self._solve_decay_model_1d(
+            names if use_output_var else None
+        )
+
+        # The uniform mesh's integral over x is the mean over its nodes
+        rate = 1 + nodes[:, np.newaxis]
+        decay = np.exp(-0.7 * rate * times)
+        reduced = sol["integral over x"]
+        np.testing.assert_allclose(
+            reduced(),
+            [0.4 + np.mean(scipy.integrate.trapezoid(decay, times, axis=1))],
+            rtol=1e-7,
+        )
+        expected_dk = scipy.integrate.trapezoid(-rate * times * decay, times, axis=1)
+        np.testing.assert_allclose(
+            reduced.sensitivities["k"], [np.mean(expected_dk)], rtol=1e-6
+        )
+        np.testing.assert_allclose(reduced.sensitivities["q0"], [1.0])
+        # A 0D integral broadcast in x is the same at every node
+        w_decay = np.exp(-0.7 * times)
+        w_integral = 0.4 + scipy.integrate.trapezoid(w_decay, times)
+        broadcast = sol["broadcast integral of w"]
+        np.testing.assert_allclose(
+            broadcast(), np.full((len(nodes), 1), w_integral), rtol=1e-7
+        )
+        np.testing.assert_allclose(
+            broadcast(x=nodes[2:4]), np.full((2, 1), w_integral), rtol=1e-7
+        )
+        np.testing.assert_allclose(
+            broadcast.sensitivities["k"],
+            np.full(len(nodes), scipy.integrate.trapezoid(-times * w_decay, times)),
+            rtol=1e-6,
+        )
+        np.testing.assert_allclose(broadcast.sensitivities["q0"], np.ones(len(nodes)))
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_discrete_time_sum_of_1d_variable(self, use_output_var):
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x", "line")
+        y = pybamm.Variable("y", domain="line")
+        model.rhs = {y: -pybamm.InputParameter("k") * (1 + x) * y}
+        model.initial_conditions = {y: 1}
+        data_times = np.linspace(0, 5, 11)
+        data = pybamm.DiscreteTimeData(data_times, np.zeros_like(data_times), "data")
+        model.variables = {"sum": pybamm.DiscreteTimeSum((y - data) ** 2)}
+        mesh = pybamm.Mesh(
+            {"line": {x: {"min": 0, "max": 1}}},
+            {"line": pybamm.Uniform1DSubMesh},
+            {"x": 4},
+        )
+        pybamm.Discretisation(mesh, {"line": pybamm.FiniteVolume()}).process_model(
+            model
+        )
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=["sum"] if use_output_var else None,
+        )
+
+        sol = solver.solve(
+            model,
+            [0, 5],
+            inputs={"k": 0.3},
+            t_interp=np.linspace(0, 5, 51),
+            calculate_sensitivities=True,
+        )
+
+        # One sum per node, of y^2 = exp(-2 k (1 + x) t) at the data times only
+        rate = 1 + mesh["line"].nodes[:, np.newaxis]
+        y_squared = np.exp(-0.6 * rate * data_times)
+        variable = sol["sum"]
+        np.testing.assert_allclose(
+            variable(), np.sum(y_squared, axis=1, keepdims=True), rtol=1e-7
+        )
+        np.testing.assert_allclose(
+            variable.sensitivities["k"],
+            np.sum(-2 * rate * data_times * y_squared, axis=1),
+            rtol=1e-6,
+        )
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_explicit_time_integral_of_2d_variable_raises(self, use_output_var):
+        model = pybamm.lithium_ion.SPM()
+        name = "Time-integrated particle concentration [mol.m-3.s]"
+        model.variables[name] = pybamm.ExplicitTimeIntegral(
+            model.variables["Negative particle concentration [mol.m-3]"],
+            pybamm.Scalar(0),
+        )
+        # output_variables makes the solver compile the variable at set-up
+        solver = pybamm.IDAKLUSolver(
+            output_variables=[name] if use_output_var else None
+        )
+        sim = pybamm.Simulation(model, solver=solver)
+
+        with pytest.raises(NotImplementedError, match=r"one spatial dimension"):
+            sim.solve([0, 60])[name]
+
+    @pytest.mark.parametrize("use_output_var", [False, True])
+    def test_explicit_time_integral_of_2d_variable_reduced(self, use_output_var):
+        model = pybamm.lithium_ion.SPM()
+        concentration = model.variables["Negative particle concentration [mol.m-3]"]
+        zero = pybamm.Scalar(0)
+        model.variables["reduced after"] = pybamm.x_average(
+            pybamm.ExplicitTimeIntegral(concentration, zero)
+        )
+        model.variables["reduced before"] = pybamm.ExplicitTimeIntegral(
+            pybamm.x_average(concentration), zero
+        )
+        names = ["reduced after", "reduced before"]
+        solver = pybamm.IDAKLUSolver(output_variables=names if use_output_var else None)
+
+        solution = pybamm.Simulation(model, solver=solver).solve(
+            [0, 600], t_interp=np.linspace(0, 600, 31)
+        )
+
+        # x-averaging commutes with the trapezoid rule in time
+        np.testing.assert_allclose(
+            solution["reduced after"](),
+            solution["reduced before"](),
+            rtol=1e-10,
         )
 
     def test_observe(self):
@@ -2214,9 +2827,6 @@ class TestSolution:
 
     def test_from_sub_solutions_matches_repeated_add(self):
         # from_sub_solutions must equal a left-fold of __add__.
-        import functools
-        import operator
-
         sols = []
         for i in range(4):
             t = np.linspace(i, i + 1, 10)
@@ -2233,6 +2843,49 @@ class TestSolution:
         assert [len(s) for s in batch.all_ts] == [len(s) for s in folded.all_ts]
         assert len(batch.sub_solutions) == len(folded.sub_solutions)
         assert batch.all_inputs == folded.all_inputs
+
+    @staticmethod
+    def _solution(t0, t1):
+        t = np.linspace(t0, t1, 5)
+        return pybamm.Solution(t, np.tile(t, (2, 1)), pybamm.BaseModel(), {})
+
+    @pytest.mark.parametrize(
+        ("start", "gaps"),
+        [(1.0, ()), (np.nextafter(1.0, np.inf), ()), (3.0, ((1.0, 3.0),))],
+        ids=["repeated", "float after", "gap"],
+    )
+    def test_a_join_records_a_gap_unless_the_solutions_touch(self, start, gaps):
+        first, later = self._solution(0, 1), self._solution(start, 4)
+
+        np.testing.assert_array_equal((first + later)._gaps, gaps)
+        np.testing.assert_array_equal(
+            pybamm.Solution.from_sub_solutions([first, later])._gaps, gaps
+        )
+
+    def test_joins_keep_every_gap(self):
+        solutions = [self._solution(*span) for span in ((0, 1), (2, 3), (3, 4), (5, 6))]
+        gaps = ((1.0, 2.0), (4.0, 5.0))
+
+        folded = functools.reduce(operator.add, solutions)
+
+        np.testing.assert_array_equal(folded._gaps, gaps)
+        np.testing.assert_array_equal(
+            pybamm.Solution.from_sub_solutions(solutions)._gaps, gaps
+        )
+        np.testing.assert_array_equal(folded.copy()._gaps, gaps)
+        np.testing.assert_array_equal(pickle.loads(pickle.dumps(folded))._gaps, gaps)
+
+    def test_a_solution_pickled_before_joins_recorded_gaps_has_none_known(self):
+        first = self._solution(0, 1)
+        constructor, arguments, (instance_state, slot_state) = first.__reduce_ex__(
+            pickle.HIGHEST_PROTOCOL
+        )[:3]
+        del slot_state["_gaps"]
+        loaded = constructor(*arguments)
+        loaded.__setstate__((instance_state, slot_state))
+
+        assert loaded._gaps is None
+        assert (loaded + self._solution(3, 4))._gaps is None
 
     def test_from_sub_solutions_filters_empty_and_none(self):
         t = np.linspace(0, 1, 5)

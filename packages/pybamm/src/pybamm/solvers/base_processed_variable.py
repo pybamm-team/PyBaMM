@@ -29,6 +29,13 @@ class BaseProcessedVariable(abc.ABC):
         """
         return self.as_computed()._concat(other.as_computed(), new_sol)
 
+    def _check_start_time(self, t):
+        """Reject interpolation before the solution starts, in any query order."""
+        if np.any(np.asarray(t) < self.t_pts[0]):
+            raise ValueError(
+                "The interpolation points must be greater than or equal to the initial solution time"
+            )
+
     def _mesh_at_inputs(self, mesh):
         """``mesh`` in physical coordinates for this solution's inputs."""
         at_inputs = getattr(mesh, "at_inputs", None)

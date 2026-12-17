@@ -13,7 +13,7 @@ import os
 import pickle
 import warnings
 from dataclasses import astuple, dataclass, fields
-from itertools import chain
+from itertools import chain, pairwise
 
 import casadi
 import numpy as np
@@ -607,6 +607,7 @@ class Solution(SolutionBase):
         "_all_ys_and_sens",
         "_cycles",
         "_first_state",
+        "_gaps",
         "_initial_start_time",
         "_last_state",
         "_observable",
@@ -735,6 +736,14 @@ class Solution(SolutionBase):
         # self"; storing self here would create a refcount cycle that the
         # cyclic GC would have to reap, delaying release of large solutions.
         self._sub_solutions = []
+        # Joins supply their own gaps because they may have dropped a shared time.
+        self._gaps = ()
+        if _validate_time_structure and len(all_ts) > 1:
+            self._gaps = tuple(
+                (float(before[-1]), float(after[0]))
+                for before, after in pairwise(t for t in all_ts if len(t))
+                if after[0] > np.nextafter(before[-1], np.inf)
+            )
 
         # initialize empty cycles
         self._cycles = []
@@ -773,6 +782,8 @@ class Solution(SolutionBase):
         self._y0 = None
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
+        # Unknown: its gaps are inferred from its times
+        self._gaps = None
         if isinstance(state, dict):
             state = {
                 f"_{name}" if name in ("first_state", "last_state") else name: value
@@ -1230,12 +1241,6 @@ class Solution(SolutionBase):
         )
         if time_integral is not None:
             var_pybamm = time_integral.sum_node.child
-            if time_integral.post_sum_node is not None:
-                time_integral.post_sum = self.process_casadi_var(
-                    time_integral.post_sum_node,
-                    inputs,
-                    ys_shape,
-                )
         var_casadi = self.process_casadi_var(
             var_pybamm,
             inputs,
@@ -1555,13 +1560,27 @@ class Solution(SolutionBase):
             rows_repeated = len(first) // len(s.all_ts[0]) if repeated else 0
             acc.setdefault(key, []).extend([first[rows_repeated:], *rest])
 
+    @staticmethod
+    def _join_gaps(gaps, end, later):
+        """
+        The gaps ``gaps`` of a solution ending at ``end``, then any between it and
+        ``later``, then ``later``'s; None if either's are unknown.
+        """
+        if gaps is None or later._gaps is None:
+            return None
+        start = later.all_ts[0][0]
+        # They touch if later repeats the end or starts at the float after it
+        if start <= np.nextafter(end, np.inf):
+            return gaps + later._gaps
+        return (*gaps, (float(end), float(start)), *later._gaps)
+
     def __add__(self, other):
         """Join ``other`` onto the end of this solution, e.g. when stepping.
 
-        If ``other`` starts after this solution ends, an ``ExplicitTimeIntegral``
-        integrates across the gap, interpolating its integrand linearly there. If
-        either solution returned output variables only, the integral is instead
-        the sum of the integrals over each solution, so the gap adds nothing.
+        If ``other`` starts after this solution ends, and not at the float after it,
+        a variable read in the gap between them gives its fill value, NaN by
+        default. An ``ExplicitTimeIntegral`` skips the gap, and a
+        ``DiscreteTimeSum`` with a sample in the gap raises when read.
 
         Parameters
         ----------
@@ -1667,6 +1686,7 @@ class Solution(SolutionBase):
 
         # Set sub_solutions
         new_sol._sub_solutions = self.sub_solutions + other.sub_solutions
+        new_sol._gaps = self._join_gaps(self._gaps, self.all_ts[-1][-1], other)
 
         # update variables which were derived at the solver stage
         if any([self.variables_returned, other.variables_returned]):
@@ -1771,6 +1791,10 @@ class Solution(SolutionBase):
         new_sol._y0_sensitivities = segments[0]._y0_sensitivities
         # leave stacked/casadi unset; built lazily from all_inputs (casadi is costly)
         new_sol._sub_solutions = sub_sols
+        gaps = segments[0]._gaps
+        for before, later in pairwise(segments):
+            gaps = cls._join_gaps(gaps, before.all_ts[-1][-1], later)
+        new_sol._gaps = gaps
 
         for attr in ["solve_time", "integration_time", "set_up_time"]:
             vals = [getattr(s, attr, None) for s in segments]
@@ -1813,6 +1837,7 @@ class Solution(SolutionBase):
         new_sol._all_inputs_stacked = self.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi
         new_sol._sub_solutions = self.sub_solutions
+        new_sol._gaps = self._gaps
         new_sol.closest_event_idx = self.closest_event_idx
         new_sol._y0 = self._y0
         new_sol._y0_sensitivities = self._y0_sensitivities

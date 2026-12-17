@@ -310,17 +310,17 @@ class _Variable:
 
     def __init__(self, all_ts, all_ys, all_yps=None):
         self.all_ts = all_ts
+        self._gaps = ()
         self.all_ys = all_ys
         self.all_yps = all_yps
         self.all_inputs = [{} for _ in all_ts]
         self.t_pts = np.concatenate(all_ts)
-        self.time_integral = None
 
     @property
     def hermite_interpolation(self):
         return self.all_yps is not None
 
-    def _shape(self, t):
+    def _leaf_shape(self, t):
         return [len(t)]
 
 
@@ -548,12 +548,49 @@ class TestSegmentSelector:
             selector.select(np.array([4.0]), full_range=False), [1]
         )
 
+    def test_segments_that_meet_on_adjacent_floats_leave_no_gap(self):
+        # As a split solve's segments meet: at t and the float after it
+        after = np.nextafter(1.0, np.inf)
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([after, 2.0])])
+
+        assert selector.in_gaps(np.array([0.5, 1.0, after, 1.5])) is None
+
+    def test_a_time_in_a_gap_is_flagged(self):
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([2.0, 3.0])])
+
+        in_gap = selector.in_gaps(np.array([2.5, 1.5, 0.5, 4.0, 1.0, 2.0]))
+
+        np.testing.assert_array_equal(in_gap, [False, True, False, False] + [False] * 2)
+        assert selector.in_gaps(1.5).ndim == 0
+        assert selector.between_touching(np.array([1.5])) is None
+
+    def test_only_the_given_gaps_have_no_value(self):
+        # A join dropped the second segment's first time, 1, for repeating the first's
+        # last; the third starts after a gap
+        all_ts = [np.array([0.0, 1.0]), np.array([1.1, 2.0]), np.array([3.0, 4.0])]
+        selector = SegmentSelector(all_ts, ((2.0, 3.0),))
+        t = np.array([0.5, 1.05, 1.5, 2.5, 3.5])
+
+        np.testing.assert_array_equal(selector.in_gaps(t), [0, 0, 0, 1, 0])
+        np.testing.assert_array_equal(selector.between_touching(t), [0, 1, 0, 0, 0])
+        assert selector.between_touching(2.5) is None
+        assert selector.between_touching(1.05).ndim == 0
+
+    def test_segments_that_all_touch_have_no_gaps(self):
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([1.1, 2.0])], ())
+
+        assert selector.in_gaps(np.array([1.05, 1.5])) is None
+
 
 class TestObserverSegments:
     def test_selection_follows_the_variable_asked_about(self):
         observer = CasadiObserver([None, None])
-        early = SimpleNamespace(all_ts=[np.array([0.0, 1.0]), np.array([1.0, 2.0])])
-        late = SimpleNamespace(all_ts=[np.array([0.0, 5.0]), np.array([5.0, 9.0])])
+        early = SimpleNamespace(
+            all_ts=[np.array([0.0, 1.0]), np.array([1.0, 2.0])], _gaps=()
+        )
+        late = SimpleNamespace(
+            all_ts=[np.array([0.0, 5.0]), np.array([5.0, 9.0])], _gaps=()
+        )
         t = np.array([3.0])
 
         np.testing.assert_array_equal(observer.segments(early, t, False), [1])
