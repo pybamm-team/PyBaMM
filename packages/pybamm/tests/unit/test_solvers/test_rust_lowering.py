@@ -310,9 +310,7 @@ class TestOneGraphPerModel:
 
     def test_new_initial_conditions_leave_the_graph_alone(self):
         # They compile on a graph of their own, so a sweep cannot grow the model's
-        model = pybamm.lithium_ion.SPM()
-        model.convert_to_format = "rust"
-        sim = pybamm.Simulation(model)
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
         sim.solve([0, 60], initial_soc=0.5)
         lowering = RustModelLowering.current(sim.built_model)
         nodes = lowering.graph.n_nodes
