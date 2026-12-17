@@ -42,9 +42,25 @@ class ObserverCache:
     ``cse``) of the first solve that reads it, and later solves reuse it as is.
     """
 
+    #: Built on demand and never pickled (see __getstate__)
+    _chain_rules = None
+
     def __init__(self):
-        # Key -> (leaf, the expression it evaluates, time integral or None)
+        # Key -> (leaf, time integral or None)
         self._casadi_leaves: dict[str, tuple] = {}
+
+    def __getstate__(self):
+        """The cache's state without its chain-rule functions, rebuilt on demand."""
+        state = self.__dict__.copy()
+        state.pop("_chain_rules", None)
+        return state
+
+    @property
+    def chain_rules(self) -> dict:
+        """Sensitivity chain rules keyed by expression and input layout."""
+        if self._chain_rules is None:
+            self._chain_rules = {}
+        return self._chain_rules
 
     @classmethod
     def of(cls, model: pybamm.BaseModel) -> ObserverCache:
@@ -57,6 +73,7 @@ class ObserverCache:
         """A cache that starts with these leaves and grows independently."""
         new = type(self)()
         new._casadi_leaves = self._casadi_leaves.copy()
+        new._chain_rules = self.chain_rules.copy()
         return new
 
     def casadi_leaf(
@@ -66,9 +83,7 @@ class ObserverCache:
         var_pybamm: pybamm.Symbol,
         inputs: dict,
         ys_shape: tuple[int, ...],
-    ) -> tuple[
-        casadi.Function, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None
-    ]:
+    ) -> tuple[casadi.Function, pybamm.ProcessedVariableTimeIntegral | None]:
         """One segment's CasADi leaf for ``var_pybamm``, converted on first use.
 
         Parameters
@@ -87,12 +102,15 @@ class ObserverCache:
         Returns
         -------
         tuple
-            The CasADi function, the expression it evaluates (a time integral's
-            integrand) and the time integral, or None.
+            The CasADi function, which evaluates a time integral's integrand,
+            and the time integral, or None.
         """
         entry = self._casadi_leaves.get(key)
         if entry is None:
-            entry = solution._convert_to_casadi(var_pybamm, inputs, ys_shape)
+            casadi_fn, _, time_integral = solution._convert_to_casadi(
+                var_pybamm, inputs, ys_shape
+            )
+            entry = (casadi_fn, time_integral)
             self._casadi_leaves[key] = entry
         return entry
 
@@ -113,7 +131,6 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         Evaluable over every segment of ``solution``.
     """
     pybamm.logger.debug(f"Post-processing {name}")
-    time_integral = None
     vars_pybamm = [
         model.get_processed_variable_or_event(name) for model in solution.all_models
     ]
@@ -121,12 +138,15 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     if segments is not None:
         return _build_native_variable(solution, name, vars_pybamm, segments)
     vars_casadi = [None] * len(solution.all_models)
+    integrals = [None] * len(solution.all_models)
+    chain_rules: list[dict] = []
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
     ):
         var_pybamm = vars_pybamm[i]
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
+        chain_rules.append(cache.chain_rules)
         if isinstance(var_pybamm, pybamm.VectorField):
             _check_vector_field(name, var_pybamm)
             vars_casadi[i] = [
@@ -136,16 +156,50 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
                 for k, component in enumerate(var_pybamm.components)
             ]
         else:
-            vars_casadi[i], vars_pybamm[i], time_integral = cache.casadi_leaf(
+            # The variable keeps its own expression; a time integral's leaf
+            # evaluates its integrand
+            vars_casadi[i], integrals[i] = cache.casadi_leaf(
                 solution, name, var_pybamm, inputs, ys.shape
             )
     return pybamm.process_variable(
         name,
         vars_pybamm,
-        CasadiObserver(vars_casadi),
+        CasadiObserver(vars_casadi, chain_rules),
         solution,
-        time_integral=time_integral,
+        time_integral=_join_integrals(integrals, solution),
     )
+
+
+def _join_integrals(integrals, solution):
+    """Keep the first segment's initial condition and every segment's sample times."""
+    if len(integrals) == 1 or not any(integrals):
+        return integrals[0]
+    combined = None
+    end = None
+    gaps = getattr(solution, "_gaps", None)
+    for integral, times in zip(integrals, solution.all_ts, strict=True):
+        if not len(times):
+            continue
+        if integral is None or (
+            combined is not None and combined.method != integral.method
+        ):
+            raise pybamm.SolverError(
+                "A joined variable must use the same kind of time integral in every segment."
+            )
+        if combined is None:
+            combined = integral
+        elif combined is not integral and combined.method == "discrete":
+            start = times[0]
+            # A join drops the later segment's repeated first point.
+            if (
+                gaps is not None
+                and start > np.nextafter(end, np.inf)
+                and (end, start) not in gaps
+            ):
+                start = end
+            combined = combined._join_grid(integral, end, start)
+        end = times[-1]
+    return combined
 
 
 def _check_vector_field(name: str, var_pybamm: pybamm.VectorField) -> None:
@@ -239,10 +293,9 @@ class _NativeSegment:
 
     def leaf(
         self, name: str, var_pybamm: pybamm.Symbol
-    ) -> tuple[
-        CompiledFunction, pybamm.Symbol, pybamm.ProcessedVariableTimeIntegral | None
-    ]:
-        """The leaf of ``var_pybamm``, its integrand and time integral, or None."""
+    ) -> tuple[CompiledFunction, pybamm.ProcessedVariableTimeIntegral | None]:
+        """The leaf of ``var_pybamm``, which evaluates a time integral's integrand,
+        and the time integral, or None."""
 
         def build():
             time_integral = self.time_integral(name, var_pybamm)
@@ -250,7 +303,7 @@ class _NativeSegment:
                 var_pybamm if time_integral is None else time_integral.sum_node.child
             )
             leaf = self.lowering.function(integrand, name, n_states=self.n_states)
-            return leaf, integrand, time_integral
+            return leaf, time_integral
 
         return self.lowering.cached(("leaf", name, var_pybamm.id, self.n_states), build)
 
@@ -263,22 +316,6 @@ class _NativeSegment:
                 self.n_states,
             ),
             lambda: self.lowering.outputs_function(vars_pybamm, n_states=self.n_states),
-        )
-
-    def post_sum_leaf(
-        self, name: str, time_integral: pybamm.ProcessedVariableTimeIntegral | None
-    ) -> CompiledFunction | None:
-        """The post-sum tape a time integral's sensitivities need, or None."""
-        if time_integral is None or time_integral.post_sum_node is None:
-            return None
-        post_sum_node = time_integral.post_sum_node
-        # Its states are the integral's values
-        n_integral = time_integral.sum_node.evaluate_for_shape().shape[0]
-        return self.lowering.cached(
-            ("post sum", name, post_sum_node.id),
-            lambda: self.lowering.function(
-                post_sum_node, "post_sum", n_states=n_integral
-            ),
         )
 
 
@@ -332,7 +369,7 @@ def _build_native_variable(
     segments: Sequence[_NativeSegment],
 ) -> BaseProcessedVariable:
     """A lazily evaluated variable whose leaves are native tapes."""
-    time_integral = None
+    integrals = [None] * len(segments)
     leaves: list[NativeLeaf | list[CompiledFunction]] = []
     for i, segment in enumerate(segments):
         var_pybamm = vars_pybamm[i]
@@ -346,15 +383,17 @@ def _build_native_variable(
                 ]
             )
         else:
-            leaf, vars_pybamm[i], time_integral = segment.leaf(name, var_pybamm)
+            # The variable keeps its own expression; a time integral's leaf
+            # evaluates its integrand
+            leaf, integrals[i] = segment.leaf(name, var_pybamm)
             leaves.append(leaf)
-    observer = NativeObserver(
-        leaves,
-        _placeholder_states(solution),
-        segments[0].post_sum_leaf(name, time_integral),
-    )
+    observer = NativeObserver(leaves, _placeholder_states(solution))
     return pybamm.process_variable(
-        name, vars_pybamm, observer, solution, time_integral=time_integral
+        name,
+        vars_pybamm,
+        observer,
+        solution,
+        time_integral=_join_integrals(integrals, solution),
     )
 
 
@@ -467,6 +506,7 @@ class OutputAssembly:
         *,
         sensitivities: npt.ArrayLike | None = None,
         sensitivity_names: Sequence[str] = (),
+        time_sensitivities: npt.NDArray[np.float64] | None = None,
     ) -> None:
         """Populate ``solution``'s variables from one outputs-only payload.
 
@@ -483,12 +523,20 @@ class OutputAssembly:
             to recompute them from.
         sensitivity_names : list of str, optional
             Sensitivity-parameter names, in ``sensitivities``' column order.
+        time_sensitivities : numpy.ndarray, optional
+            How the payload's first and last times move with the parameters,
+            ``[dt_first/dp, dt_last/dp]`` of shape ``(2, n_p)``; a time integral's
+            sensitivity includes the integrand's values there times these.
 
         Raises
         ------
         :class:`pybamm.SolverError`
-            If the payload does not match this layout, or if sensitivities were
-            requested for a variable whose CasADi rows are sparse.
+            If the payload does not match this layout.
+
+        Notes
+        -----
+        A discrete-sum variable whose discrete times are not all output times is
+        attached, and raises a :class:`pybamm.SolverError` when read.
         """
         data = self._checked_rows(data)
         if sensitivities is not None:
@@ -499,36 +547,62 @@ class OutputAssembly:
         for name, rows in zip(self._names, self._rows, strict=True):
             time_integral = self._time_integrals.get(name)
             entries = np.ascontiguousarray(data[:, rows])
+            block = None if sensitivities is None else sensitivities[:, rows, :]
             sparsity = self._sparse.get(name)
             if sparsity is not None:
-                # Scatter the returned structural nonzeros to their flat indices
+                # Scatter the returned structural nonzeros, and their sensitivities'
+                # rows, to their flat indices; the rest are always zero
                 dense = np.zeros((entries.shape[0], sparsity.numel()))
                 dense[:, sparsity.find()] = entries
                 entries = dense
-            values = entries
+                if block is not None:
+                    dense = np.zeros((block.shape[0], sparsity.numel(), block.shape[2]))
+                    dense[:, sparsity.find(), :] = block
+                    block = dense
+            values, read_error, terms = [entries], None, None
             if time_integral is not None:
-                # These rows are the integrand's trajectory, not the variable's.
-                values = time_integral.postfix(
-                    entries.reshape(-1), solution.t, solution.all_inputs[0]
-                )
+                # These rows are the integrand's trajectory, not the variable's;
+                # its terms are kept, and summed when it is read
+                values = []
+                indices = time_integral.sample_indices(solution.t)
+                if indices is None:
+                    message = time_integral.missing_times_message(name, solution.t)
+                    read_error = (pybamm.SolverError, message)
+                else:
+                    boundary = None
+                    if (
+                        time_integral.method == "continuous"
+                        and block is not None
+                        and time_sensitivities is not None
+                    ):
+                        boundary = np.outer(entries[-1], time_sensitivities[1]) - (
+                            np.outer(entries[0], time_sensitivities[0])
+                        )
+                    terms = time_integral._sampled_terms(
+                        entries,
+                        solution.t,
+                        indices,
+                        block,
+                        sensitivity_names,
+                        boundary_sensitivities=boundary,
+                    )
             variable = pybamm.ProcessedVariableComputed(
                 [model.get_processed_variable_or_event(name)],
                 [self._casadi_fns.get(name)],
-                [values],
+                values,
                 solution,
                 time_integral=time_integral,
+                name=name,
+                read_error=read_error,
+                time_integral_terms=terms,
             )
-            variable._sensitivities = (
-                {}
-                if sensitivities is None
-                else self._variable_sensitivities(
-                    name,
-                    entries,
-                    sensitivities[:, rows, :],
-                    solution,
-                    sensitivity_names,
+            # A time integral's are read from its terms
+            if time_integral is None:
+                variable._sensitivities = (
+                    {}
+                    if block is None
+                    else self._variable_sensitivities(block, sensitivity_names)
                 )
-            )
             solution._variables[name] = variable
 
     def stack_parameter_blocks(
@@ -581,27 +655,9 @@ class OutputAssembly:
             )
         return array
 
-    def _variable_sensitivities(
-        self, name, entries, block, solution, sensitivity_names
-    ):
+    @staticmethod
+    def _variable_sensitivities(block, sensitivity_names):
         """One variable's ``"all"`` block plus a flat vector per parameter."""
-        sparsity = self._sparse.get(name)
-        if sparsity is not None:
-            raise pybamm.SolverError(
-                f"Sensitivity of sparse variables not supported. {name} is a sparse "
-                f"variable with number of non-zeros {sparsity.nnz()} and shape "
-                f"{sparsity.shape}"
-            )
         n_timesteps, var_len, n_params = block.shape
         all_sens = block.reshape(n_timesteps * var_len, n_params)
-        time_integral = self._time_integrals.get(name)
-        if time_integral is not None:
-            all_sens = time_integral.postfix_sensitivities(
-                name,
-                entries.reshape(-1),
-                solution.t,
-                solution.all_inputs[0],
-                sensitivity_names,
-                all_sens,
-            )
         return pack_sensitivity_dict(all_sens, sensitivity_names)
