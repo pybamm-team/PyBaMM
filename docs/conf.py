@@ -75,6 +75,7 @@ extensions = [
     "sphinx.ext.viewcode",
     "sphinx.ext.napoleon",
     "sphinx.ext.inheritance_diagram",
+    "sphinx.ext.extlinks",
     # Local and custom extensions
     "extend_parent",
     "inheritance_diagram",
@@ -186,7 +187,8 @@ html_theme_options = {
     "pygments_dark_style": "monokai",
     "article_header_end": ["notebook-launch"],
     "article_footer_items": ["last-updated"],
-    # Readers move through the docs by the navigation, not by the toctree's order
+    # Readers move through the docs by the navigation, not by the toctree's order: only
+    # the tutorials, which are read in order, link to the next (link_tutorials_in_order)
     "show_prev_next": False,
 }
 
@@ -202,7 +204,8 @@ if os.environ.get("READTHEDOCS_VERSION") == "latest":
 html_title = f"{project} {'dev' if development_build else 'v' + version} Manual"
 html_last_updated_fmt = "%Y-%m-%d"
 html_css_files = ["pybamm.css"]
-html_context = {"default_mode": "light"}
+# pybamm.org follows the reader's system theme, so the docs under its header do too
+html_context = {"default_mode": "auto"}
 html_use_modindex = True
 html_copy_source = False
 html_domain_indices = False
@@ -414,14 +417,15 @@ github_notebooks_url = (
     f"https://github.com/pybamm-team/PyBaMM/blob/{notebooks_commit}/docs"
 )
 
+colab_notebooks_url = github_notebooks_url.replace("github.com", "githubtocolab.com")
 html_context.update(
     {
         "github_notebooks_url": github_notebooks_url,
-        "colab_notebooks_url": github_notebooks_url.replace(
-            "github.com", "githubtocolab.com"
-        ),
+        "colab_notebooks_url": colab_notebooks_url,
     }
 )
+# Pages link a notebook in Colab with {colab}`text <source/examples/notebooks/name.ipynb>`
+extlinks = {"colab": (f"{colab_notebooks_url}/%s", None)}
 
 # -- sphinxext/inheritance_diagram.py options --------------------------------
 
@@ -665,8 +669,44 @@ def leave_out_of_latex(app: Sphinx) -> None:
         app.config.exclude_patterns.extend(latex_exclude_patterns)
 
 
+tutorials = "source/examples/notebooks/getting_started/tutorial-"
+
+
+def link_tutorials_in_order(
+    app: Sphinx,
+    pagename: str,
+    templatename: str,
+    context: dict[str, Any],
+    doctree: Any,
+) -> None:
+    """
+    Link a tutorial to the tutorials before and after it.
+
+    Parameters
+    ----------
+    app : sphinx.application.Sphinx
+        The Sphinx application.
+    pagename : str
+        The page being written.
+    templatename : str
+        The page's template.
+    context : dict[str, Any]
+        The page's template context, which is changed in place.
+    doctree : docutils.nodes.document or None
+        The page's document tree.
+    """
+    if not pagename.startswith(tutorials):
+        return
+    context["theme_show_prev_next"] = True
+    _, previous, following = app.env.collect_relations()[pagename]
+    for key, docname in (("prev", previous), ("next", following)):
+        if docname is None or not docname.startswith(tutorials):
+            context[key] = None
+
+
 def setup(app: Sphinx) -> None:
     """Connect this file's event handlers to the Sphinx application."""
     app.connect("builder-inited", leave_out_of_latex)
+    app.connect("html-page-context", link_tutorials_in_order)
     app.connect("source-read", rstjinja)
     app.connect("source-read", tidy_notebook)

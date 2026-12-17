@@ -40,7 +40,8 @@ Doyle-Fuller-Newman model, with parameter sets, experiments and solvers built in
 
          import pybamm
 
-         sim = pybamm.Simulation(pybamm.lithium_ion.DFN())
+         model = pybamm.lithium_ion.DFN()
+         sim = pybamm.Simulation(model)
          sim.solve([0, 3600])
          sim.plot()
 

@@ -28,13 +28,15 @@ class TestDocsConfig:
     def test_notebook_links_pin_the_built_commit(
         self, monkeypatch, environment, expected_ref
     ):
-        context = run_docs_config(monkeypatch, **environment)["html_context"]
+        config = run_docs_config(monkeypatch, **environment)
+        context = config["html_context"]
 
         expected_url = f"https://github.com/pybamm-team/PyBaMM/blob/{expected_ref}/docs"
+        expected_colab_url = expected_url.replace("github.com", "githubtocolab.com")
         assert context["github_notebooks_url"] == expected_url
-        assert context["colab_notebooks_url"] == expected_url.replace(
-            "github.com", "githubtocolab.com"
-        )
+        assert context["colab_notebooks_url"] == expected_colab_url
+        colab_link, _ = config["extlinks"]["colab"]
+        assert colab_link % "a.ipynb" == f"{expected_colab_url}/a.ipynb"
 
     def test_release_build_takes_its_version_from_the_tag(self, monkeypatch):
         config = run_docs_config(
@@ -117,6 +119,36 @@ class TestDocsConfig:
         config["leave_out_of_latex"](app)
 
         assert ("source/examples/*" in app.config.exclude_patterns) is excluded
+
+    @pytest.mark.parametrize(
+        ("pagename", "show_prev_next", "linked"),
+        [
+            ("tutorial-2", True, {"prev", "next"}),
+            ("tutorial-1", True, {"next"}),
+            ("tutorial-9", True, {"prev"}),
+            ("source/user_guide/index", None, {"prev", "next"}),
+        ],
+    )
+    def test_only_tutorials_link_to_their_neighbours(
+        self, monkeypatch, pagename, show_prev_next, linked
+    ):
+        config = run_docs_config(monkeypatch)
+        tutorial = config["tutorials"]
+        pagename = pagename.replace("tutorial-", tutorial)
+        relations = {
+            f"{tutorial}1": ["examples", "source/examples/index", f"{tutorial}2"],
+            f"{tutorial}2": ["examples", f"{tutorial}1", f"{tutorial}9"],
+            f"{tutorial}9": ["examples", f"{tutorial}2", "source/examples/models/DFN"],
+            "source/user_guide/index": [None, "index", "source/user_guide/next"],
+        }
+        app = SimpleNamespace(env=SimpleNamespace(collect_relations=lambda: relations))
+        neighbours = {"prev": {"link": "a.html"}, "next": {"link": "b.html"}}
+        context = dict(neighbours)
+
+        config["link_tutorials_in_order"](app, pagename, "page.html", context, None)
+
+        assert context.get("theme_show_prev_next") is show_prev_next
+        assert {key for key in neighbours if context[key]} == linked
 
     def test_jinja_pages_keep_version_ranges_unescaped(self, monkeypatch):
         pytest.importorskip("jinja2")

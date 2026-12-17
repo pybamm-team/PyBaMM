@@ -16,10 +16,12 @@
     after the skip link and before the theme's banners, which belong to the docs. #}
 {% block header %}
   {{ super() }}
-  {% include "site-header.html" %}
+  {%- if builder != "epub" %}
+    {% include "site-header.html" %}
+  {%- endif %}
 {% endblock header %}
 
-{#- The EPUB that Read the Docs builds from these templates keeps its own footer. #}
+{#- The EPUB that Read the Docs builds from these templates leaves out pybamm.org's header and footer. #}
 {% block footer %}
   {%- if builder == "epub" %}
     {{ super() }}

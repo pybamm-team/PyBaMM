@@ -9,7 +9,7 @@ pip install "pybamm[plot,cite]"
 PyBaMM runs on Linux, macOS and Windows with Python 3.11 to 3.15. The `plot` and `cite`
 extras add plotting and citation formatting; see [Installation](installation/index.rst) for
 uv, conda and the other extras. To try PyBaMM without installing it, open
-[Tutorial 1 in Google Colab](https://colab.research.google.com/github/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/getting_started/tutorial-1-how-to-run-a-model.ipynb).
+{colab}`Tutorial 1 in Google Colab <source/examples/notebooks/getting_started/tutorial-1-how-to-run-a-model.ipynb>`.
 
 ## Run a simulation
 
