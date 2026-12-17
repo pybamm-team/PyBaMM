@@ -292,8 +292,8 @@ html_context["pybamm_site"] = {
 
 html_context["docs_version"] = "dev" if development_build else version
 
-# Set canonical URL from the Read the Docs Domain
-html_baseurl = os.getenv("READTHEDOCS_CANONICAL_URL", "")
+# Search engines index the stable copy of each page, not one copy per release
+html_baseurl = stable_docs_url if os.getenv("READTHEDOCS") == "True" else ""
 
 # Tell Jinja2 templates the build is running on Read the Docs
 if os.getenv("READTHEDOCS") == "True":
@@ -311,7 +311,7 @@ htmlhelp_basename = "PyBaMMdoc"
 # (https://github.com/readthedocs/readthedocs.org/issues/2045); setup() applies this
 latex_exclude_patterns = ["source/examples/*"]
 # Links to the left-out pages go to these docs instead
-examples_gallery_hosted_url = html_baseurl or stable_docs_url
+examples_gallery_hosted_url = os.getenv("READTHEDOCS_CANONICAL_URL") or stable_docs_url
 
 latex_elements = {
     # The paper size ('letterpaper' or 'a4paper').
