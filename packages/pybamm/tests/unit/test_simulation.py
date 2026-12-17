@@ -1,7 +1,6 @@
+import logging
 import os
 import warnings
-
-import logging
 
 import numpy as np
 import pytest
@@ -660,7 +659,6 @@ class TestSimulation:
         np.testing.assert_allclose(
             sim_ok.solution["Current [A]"].entries[-1], 10.0, rtol=1e-6
         )
-
 
     def test_solve_with_sensitivities(self):
         model = pybamm.lithium_ion.SPM()

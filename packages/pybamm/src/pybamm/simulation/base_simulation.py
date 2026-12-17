@@ -571,7 +571,6 @@ class BaseSimulation:
         inputs = inputs or {}
         return t_eval, solver, calc_esoh, callbacks, inputs
 
-
     def _warn_unused_solve_inputs(self, supplied_inputs):
         """Warn about ``inputs`` keys that no built model will use.
 
