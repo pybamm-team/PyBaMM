@@ -571,7 +571,12 @@ def rstjinja(app: Sphinx, docname: str, source: list[str]) -> None:
     # The parameter sets join the context here, not in html_context, which is pickled with the
     # environment: their entry points cannot be unpickled in a parallel build
     context = {"parameter_sets": pybamm.parameter_sets, **pybamm_requirements()}
-    source[0] = jinja2.Template(source[0]).render(context)
+    # The pages are reStructuredText, which docutils escapes as it writes HTML: escaping
+    # here too would print version ranges such as >=1.0 as &gt;=1.0
+    environment = jinja2.Environment(
+        autoescape=jinja2.select_autoescape(default_for_string=False)
+    )
+    source[0] = environment.from_string(source[0]).render(context)
 
 
 # -- Notebook clean-up -------------------------------------------------------

@@ -115,6 +115,18 @@ class TestDocsConfig:
 
         assert ("source/examples/*" in app.config.exclude_patterns) is excluded
 
+    def test_jinja_pages_keep_version_ranges_unescaped(self, monkeypatch):
+        pytest.importorskip("jinja2")
+        rstjinja = run_docs_config(monkeypatch)["rstjinja"]
+        source = [
+            "{% for package in required_packages %}{{ package.versions }} {% endfor %}"
+        ]
+
+        rstjinja(None, "source/user_guide/installation/index", source)
+
+        assert ">=" in source[0]
+        assert "&gt;" not in source[0]
+
     def test_dependency_tables_cover_every_extra(self, monkeypatch):
         requirements = run_docs_config(monkeypatch)["pybamm_requirements"]()
 
