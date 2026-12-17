@@ -21,6 +21,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.codegen.compilation import aot_compile
+from pybamm.solvers.base_processed_variable import sensitivity_mismatch_message
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.observation import build_variable, build_variables
 
@@ -613,6 +614,7 @@ class Solution(SolutionBase):
         "_observable",
         "_options",
         "_sensitivities",
+        "_sensitivity_mismatch",
         "_sub_solutions",
         "_summary_variables",
         "_t",
@@ -736,6 +738,7 @@ class Solution(SolutionBase):
         # self"; storing self here would create a refcount cycle that the
         # cyclic GC would have to reap, delaying release of large solutions.
         self._sub_solutions = []
+        self._sensitivity_mismatch = None
         # Joins supply their own gaps because they may have dropped a shared time.
         self._gaps = ()
         if _validate_time_structure and len(all_ts) > 1:
@@ -782,6 +785,7 @@ class Solution(SolutionBase):
         self._y0 = None
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
+        self._sensitivity_mismatch = None
         # Unknown: its gaps are inferred from its times
         self._gaps = None
         if isinstance(state, dict):
@@ -926,19 +930,108 @@ class Solution(SolutionBase):
 
     @property
     def sensitivities(self):
-        """Values of the sensitivities. Returns a dict of param_name: np_array"""
+        """Values of the sensitivities. Returns a dict of param_name: np_array
+
+        The arrays are read-only; copy one to change it.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solution joins segments with sensitivities to different
+            parameters.
+        """
+        mismatch = self._sensitivity_mismatch
+        if mismatch is not None:
+            raise pybamm.SolverError(mismatch)
         if self._sensitivities is None:
             self.set_sensitivities()
         return self._sensitivities
 
+    @staticmethod
+    def _join_sensitivity_mismatch(solutions) -> str | None:
+        """Why these solutions cannot share sensitivity columns, if applicable."""
+        for solution in solutions:
+            if solution._sensitivity_mismatch is not None:
+                return solution._sensitivity_mismatch
+        names = [solution.sensitivity_names for solution in solutions]
+        if any(columns != names[0] for columns in names[1:]):
+            return sensitivity_mismatch_message(names)
+        return None
+
+    def _set_join_endpoints(self, first, last, mismatch):
+        """Keep endpoint derivatives even when the joined trajectory has none."""
+        self._sensitivity_mismatch = mismatch
+        self._y0_sensitivities = first._y0_sensitivities
+        self._y_event_sensitivities = last._y_event_sensitivities
+        if mismatch is not None:
+            if self._y0_sensitivities is None:
+                self._y0_sensitivities = first._endpoint_sensitivities(0)
+            if self._y_event_sensitivities is None:
+                self._y_event_sensitivities = last._endpoint_sensitivities(-1)
+
     def set_sensitivities(self):
+        """Stack the per-segment sensitivities into one array per parameter.
+
+        Each array is read-only. A single segment's are views of the stored
+        ones; with several, the stacked ``"all"`` array is the only copy and
+        each parameter's entry is a view of its columns.
+        """
+        self._sensitivities = {}
         if not self.has_sensitivities():
-            self._sensitivities = {}
             return
 
-        self._sensitivities = {}
-        for key, sens in self._all_sensitivities.items():
-            self._sensitivities[key] = np.vstack(sens)
+        def stack(segments):
+            if len(segments) == 1:
+                # Flag a view, not the stored array that copies of the solution share
+                stacked = np.asarray(segments[0]).view()
+            else:
+                stacked = np.vstack(segments)
+            stacked.flags.writeable = False
+            return stacked
+
+        names = self.sensitivity_names
+        all_segments = self._all_sensitivities.get("all")
+        if all_segments is None:
+            columns = None
+        else:
+            stacked = stack(all_segments)
+            self._sensitivities["all"] = stacked
+            columns = self._name_columns(names, stacked)
+        for name in names:
+            if columns is None:
+                self._sensitivities[name] = stack(self._all_sensitivities[name])
+            else:
+                self._sensitivities[name] = stacked[:, columns[name]]
+
+    def _name_columns(self, names, stacked):
+        """Each parameter's columns of ``stacked``, or None if they do not tile it.
+
+        Parameters
+        ----------
+        names : list of str
+            The parameters, in column order.
+        stacked : numpy.ndarray
+            The stacked ``"all"`` sensitivities.
+
+        Returns
+        -------
+        dict or None
+            Map of name to the slice of its columns.
+        """
+        widths = []
+        for name in names:
+            first = self._all_sensitivities[name][0]
+            if np.ndim(first) != 2:
+                return None
+            widths.append(first.shape[1])
+        if np.ndim(stacked) != 2 or sum(widths) != stacked.shape[1]:
+            return None
+        columns = {}
+        start = 0
+        for name, width in zip(names, widths, strict=True):
+            columns[name] = slice(start, start + width)
+            start += width
+        return columns
 
     def check_ys_are_not_too_large(self):
         # Only check last one so that it doesn't take too long
@@ -1035,11 +1128,18 @@ class Solution(SolutionBase):
             return
 
         # Collect unique reasons from all models
-        unique_reasons = {
-            model.solution_observable_status
-            for model in self.all_models
-            if not model.solution_observable
-        }
+        unique_reasons = set()
+        for model in self.all_models:
+            if model.solution_observable:
+                continue
+            status = model.solution_observable_status
+            if status:
+                unique_reasons.add(
+                    "the model was not processed by both `ParameterValues.process_model()` and "
+                    "`Discretisation.process_model()`, so it cannot process new symbols"
+                )
+            else:
+                unique_reasons.add(status.value)
         if unique_reasons:
             reasons_str = ", ".join(sorted(unique_reasons))
             raise ValueError(f"Solution is not observable: {reasons_str}")
@@ -1063,15 +1163,22 @@ class Solution(SolutionBase):
             self._first_state = self._build_first_state()
         return self._first_state
 
+    def _endpoint_sensitivities(self, end: int) -> dict:
+        """Sensitivities at the first (0) or last (-1) stored time."""
+        if not self._all_sensitivities:
+            return {}
+        n_states = self.all_models[end].len_rhs_and_alg
+        rows = slice(n_states) if end == 0 else slice(-n_states, None)
+        # A reduced solution must not retain a whole trajectory through a view.
+        return {
+            name: values[end][rows, :].copy()
+            for name, values in self._all_sensitivities.items()
+        }
+
     def _build_first_state(self):
-        n_states = self.all_models[0].len_rhs_and_alg
-        if self._y0_sensitivities is None:
-            sensitivities = {
-                key: value[0][:n_states, :]
-                for key, value in self._all_sensitivities.items()
-            }
-        else:
-            sensitivities = self._y0_sensitivities
+        sensitivities = self._y0_sensitivities
+        if sensitivities is None:
+            sensitivities = self._endpoint_sensitivities(0)
 
         if self.all_yps is None:
             all_yps = None
@@ -1117,14 +1224,9 @@ class Solution(SolutionBase):
         return self._last_state
 
     def _build_last_state(self):
-        n_states = self.all_models[-1].len_rhs_and_alg
-        if self._y_event_sensitivities is None:
-            sensitivities = {
-                key: value[-1][-n_states:, :]
-                for key, value in self._all_sensitivities.items()
-            }
-        else:
-            sensitivities = self._y_event_sensitivities
+        sensitivities = self._y_event_sensitivities
+        if sensitivities is None:
+            sensitivities = self._endpoint_sensitivities(-1)
 
         if self.all_yps is None:
             all_yps = None
@@ -1642,12 +1744,13 @@ class Solution(SolutionBase):
                 all_t_evals=[self._all_t_evals[-1], *all_t_evals[n:]],
             )
 
-        # sensitivities are a dict of {parameter: [sensitivities]}; start from a
-        # fresh copy of self's lists so the in-place merge never aliases them
-        all_sensitivities = {
-            key: list(value) for key, value in self._all_sensitivities.items()
-        }
-        self._merge_sensitivities(all_sensitivities, other, repeated)
+        # Fresh lists, so the merge never aliases either operand's; a join of
+        # segments solved for different parameters has none
+        all_sensitivities = {}
+        mismatch = self._join_sensitivity_mismatch([self, other])
+        if mismatch is None:
+            self._merge_sensitivities(all_sensitivities, self, False)
+            self._merge_sensitivities(all_sensitivities, other, repeated)
 
         options = self.user_options | other.user_options
 
@@ -1670,8 +1773,7 @@ class Solution(SolutionBase):
 
         new_sol.closest_event_idx = other.closest_event_idx
         new_sol._y0 = self._y0
-        new_sol._y0_sensitivities = self._y0_sensitivities
-        new_sol._y_event_sensitivities = other._y_event_sensitivities
+        new_sol._set_join_endpoints(self, other, mismatch)
         new_sol._all_inputs_stacked = self.all_inputs_stacked + other.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi + other.all_inputs_casadi
 
@@ -1755,8 +1857,10 @@ class Solution(SolutionBase):
 
         # sensitivities: fresh dict, no aliasing of any input solution's dict
         all_sensitivities = {}
-        for s, repeated in kept:
-            cls._merge_sensitivities(all_sensitivities, s, repeated)
+        mismatch = cls._join_sensitivity_mismatch(segments)
+        if mismatch is None:
+            for s, repeated in kept:
+                cls._merge_sensitivities(all_sensitivities, s, repeated)
 
         options = {}
         for s in segments:
@@ -1786,9 +1890,8 @@ class Solution(SolutionBase):
         # last kept segment, not sols[-1]: __add__'s short-circuit keeps these from
         # self, and a trailing last_state duplicate has no event sensitivities.
         new_sol.closest_event_idx = segments[-1].closest_event_idx
-        new_sol._y_event_sensitivities = segments[-1]._y_event_sensitivities
         new_sol._y0 = segments[0]._y0
-        new_sol._y0_sensitivities = segments[0]._y0_sensitivities
+        new_sol._set_join_endpoints(segments[0], segments[-1], mismatch)
         # leave stacked/casadi unset; built lazily from all_inputs (casadi is costly)
         new_sol._sub_solutions = sub_sols
         gaps = segments[0]._gaps
@@ -1837,6 +1940,7 @@ class Solution(SolutionBase):
         new_sol._all_inputs_stacked = self.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi
         new_sol._sub_solutions = self.sub_solutions
+        new_sol._sensitivity_mismatch = self._sensitivity_mismatch
         new_sol._gaps = self._gaps
         new_sol.closest_event_idx = self.closest_event_idx
         new_sol._y0 = self._y0

@@ -1690,27 +1690,92 @@ class TestIDAKLUSolver:
         assert sol.variables_returned is True
 
     def test_with_sparse_output_variables_and_sensitivities(self):
-        # Construct a model and solve for all variables, then test
-        # the 'output_variables' option for each variable in turn, confirming
-        # equivalence
-        input_parameters = {  # Sensitivities dictionary
-            "Current function [A]": 0.222,
-            "Separator porosity": 0.3,
-        }
-
-        # electrolyte flux is sparse: structural zeros at the boundary edges
-        solver = pybamm.IDAKLUSolver(
-            output_variables=["Electrolyte flux [mol.m-2.s-1]"],
-        )
-        model = pybamm.lithium_ion.DFN()
-        params = model.default_parameter_values
+        # These outputs have structural zeros, so the solver returns fewer rows
+        # than entries; their sensitivities must match a full-state solve's
+        output_variables = [
+            "Negative particle flux [mol.m-2.s-1]",
+            "Gradient of electrolyte potential [V.m-1]",
+            "Voltage [V]",
+        ]
+        params = pybamm.ParameterValues("Chen2020")
         params.update({"Current function [A]": "[input]"})
-        sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
-        with pytest.raises(
-            pybamm.SolverError,
-            match=r"Sensitivity of sparse variables not supported",
-        ):
-            sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+        solutions = []
+        for solver_output_variables in (None, output_variables):
+            solver = pybamm.IDAKLUSolver(output_variables=solver_output_variables)
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPMe(),
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=solver,
+            )
+            solutions.append(
+                sim.solve(
+                    [0, 600],
+                    inputs={"Current function [A]": 5.0},
+                    calculate_sensitivities=True,
+                    t_interp=np.linspace(0, 600, 7),
+                )
+            )
+        full, outputs_only = solutions
+
+        for name in output_variables:
+            expected = full[name].sensitivities["Current function [A]"]
+            assert np.any(expected != 0)
+            np.testing.assert_allclose(
+                outputs_only[name].sensitivities["Current function [A]"],
+                expected,
+                rtol=1e-8,
+                atol=1e-14,
+            )
+
+    def test_sparse_discrete_sum_output_variable_joins_with_sensitivities(self):
+        # The gradient has structural zeros, which a product keeps, so the solver
+        # returns fewer rows than entries; the term at t = 300 must count once
+        name = "Gradient of electrolyte potential [V.m-1]"
+        data_times = np.linspace(0, 600, 7)
+        params = pybamm.ParameterValues("Chen2020")
+        params.update({"Current function [A]": "[input]"})
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+
+        def solve(t_eval, output_variables):
+            model = pybamm.lithium_ion.SPMe()
+            data = pybamm.DiscreteTimeData(
+                data_times, np.zeros_like(data_times), "data"
+            )
+            model.variables["Sum"] = pybamm.DiscreteTimeSum(
+                model.variables[name] * (1 + data)
+            )
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=pybamm.IDAKLUSolver(output_variables=output_variables),
+            )
+            in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+            return sim.solve(
+                t_eval,
+                inputs={"Current function [A]": 5.0},
+                calculate_sensitivities=True,
+                t_interp=data_times[in_span],
+            )
+
+        full, outputs_only = (
+            (solve([0, 300], output_variables) + solve([300, 600], output_variables))[
+                "Sum"
+            ]
+            for output_variables in (None, ["Sum"])
+        )
+
+        expected = full.sensitivities["Current function [A]"]
+        assert np.any(expected != 0)
+        np.testing.assert_allclose(outputs_only.entries, full.entries, rtol=1e-6)
+        np.testing.assert_allclose(
+            outputs_only.sensitivities["Current function [A]"],
+            expected,
+            rtol=1e-5,
+            atol=1e-10,
+        )
 
     @pytest.mark.parametrize("output_variables", [["zero"], ["zero", "u"]])
     def test_output_variable_with_no_structural_nonzeros(self, output_variables):
@@ -3416,6 +3481,112 @@ class TestIDAKLUSolver:
             rtol=0,
             atol=1e-4,
         )
+
+    def test_reduce_solution_keeps_sensitivities_at_the_kept_knots(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        sol = solver.solve(
+            decay_model, [0, 5], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        reduced = solver.reduce_solution(sol, hermite_reduction_factor=4.0)
+
+        assert len(reduced.t) < len(sol.t)
+        # The kept knots are original time points, so their sensitivities are too
+        rows = np.searchsorted(sol.t, reduced.t)
+        np.testing.assert_array_equal(sol.t[rows], reduced.t)
+        for key in ["a", "all"]:
+            np.testing.assert_array_equal(
+                reduced.sensitivities[key], sol.sensitivities[key][rows]
+            )
+        assert np.shares_memory(
+            reduced._all_sensitivities["a"][0], reduced._all_sensitivities["all"][0]
+        )
+        # u = exp(-a t), so du/da = -t u
+        np.testing.assert_allclose(
+            reduced["u"].sensitivities["a"],
+            -reduced.t * np.exp(-0.3 * reduced.t),
+            rtol=1e-5,
+            atol=1e-10,
+        )
+
+    @pytest.mark.parametrize("first_has_sensitivities", [True, False])
+    def test_reduce_solution_preserves_mismatch_and_endpoints(
+        self, decay_model, first_has_sensitivities
+    ):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        inputs = {"a": 0.3}
+        first, later = (
+            solver.solve(
+                decay_model, times, inputs=inputs, calculate_sensitivities=enabled
+            )
+            for times, enabled in [
+                ([0, 5], first_has_sensitivities),
+                ([5, 10], not first_has_sensitivities),
+            ]
+        )
+        joined = first + later
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        for sol in (
+            reduced,
+            reduced.copy(),
+            reduced + solver.solve(decay_model, [10, 11], inputs=inputs),
+        ):
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol.sensitivities
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol["u"].sensitivities
+        assert reduced.first_state.sensitivity_names == first.sensitivity_names
+        assert reduced.last_state.sensitivity_names == later.sensitivity_names
+        np.testing.assert_allclose(reduced["u"](7.5), joined["u"](7.5), rtol=1e-4)
+        if not first_has_sensitivities:
+            restarted = solver.step(
+                reduced,
+                decay_model,
+                1.0,
+                inputs=inputs,
+                calculate_sensitivities=True,
+                save=False,
+            )
+            np.testing.assert_allclose(
+                restarted.last_state.sensitivities["a"],
+                -6 * np.exp(-0.3 * 6),
+                rtol=1e-5,
+            )
+
+    def test_reduce_solution_keeps_an_empty_segment(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        first, second = (
+            solver.solve(
+                decay_model,
+                [t0, t0 + 5],
+                inputs={"a": 0.3},
+                calculate_sensitivities=True,
+            )
+            for t0 in (0, 5)
+        )
+        # The last state repeats the end of the join, so its segment is emptied
+        joined = first + (first.last_state + second)
+        assert len(joined.all_ts[1]) == 0
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        assert len(reduced.all_ts[1]) == 0
+        rows = np.searchsorted(joined.t, reduced.t)
+        np.testing.assert_array_equal(joined.t[rows], reduced.t)
+        np.testing.assert_array_equal(
+            reduced.sensitivities["all"], joined.sensitivities["all"][rows]
+        )
+
+    def test_sensitivities_share_one_buffer(self, decay_model):
+        sol = pybamm.IDAKLUSolver().solve(
+            decay_model, [0, 1], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        all_sensitivities = sol._all_sensitivities["all"][0]
+        assert all_sensitivities.shape == (len(sol.t), 1)
+        assert np.shares_memory(sol._all_sensitivities["a"][0], all_sensitivities)
 
     def test_reduce_solution_vs_online(self):
         """Compare post-hoc reduce_solution with online knot reduction on a drive cycle.
