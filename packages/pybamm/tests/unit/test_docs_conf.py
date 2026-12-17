@@ -138,3 +138,20 @@ class TestDocsConfig:
         assert "numpy" in {
             package["name"] for package in requirements["required_packages"]
         }
+
+    @pytest.mark.parametrize("version", ["latest", "stable", "pybamm-v26.12.0.0"])
+    def test_read_the_docs_builds_name_the_stable_page_as_canonical(
+        self, monkeypatch, version
+    ):
+        built_url = f"https://docs.pybamm.org/en/{version}/"
+        config = run_docs_config(
+            monkeypatch, READTHEDOCS="True", READTHEDOCS_CANONICAL_URL=built_url
+        )
+
+        assert config["html_baseurl"] == "https://docs.pybamm.org/en/stable/"
+        assert config["examples_gallery_hosted_url"] == built_url
+
+    def test_local_builds_name_no_canonical_page(self, monkeypatch):
+        monkeypatch.delenv("READTHEDOCS", raising=False)
+
+        assert run_docs_config(monkeypatch)["html_baseurl"] == ""
