@@ -26,7 +26,10 @@ public:
                        vector<sunrealtype>& c,
                        vector<sunrealtype>& d,
                        const vector<casadi_int>& active_y) const {
-        // Must be called after compute_knots
+        // A single knot has no interval to fit.
+        if (t.size() == 1) {
+            return;
+        }
         const sunrealtype h_full = t(j + 1) - t(j);
         const sunrealtype inv_h = 1.0 / h_full;
         const sunrealtype inv_h2 = inv_h * inv_h;
@@ -50,7 +53,13 @@ public:
                      vector<sunrealtype>& c,
                      vector<sunrealtype>& d,
                      const vector<casadi_int>& active_y) const {
-        // Must be called after compute_knots
+        // Hold the state constant while evaluating the output at each query time.
+        if (t.size() == 1) {
+            for (const auto i : active_y) {
+                entries[i] = y(i, 0);
+            }
+            return;
+        }
         const sunrealtype h = t_interp - t(j);
         const sunrealtype h2 = h * h;
         const sunrealtype h3 = h2 * h;
@@ -174,7 +183,7 @@ public:
         const auto& fd = func_data.back();
         const auto func = *fd.func;
         const auto& active_y = fd.active_y;
-        const ssize_t j = t_data.size() - 2;
+        const ssize_t j = t_data.size() == 1 ? 0 : t_data.size() - 2;
 
         resize_arrays(y_data.shape(0), fd.func, active_y.size());
         args[1] = y_buffer.data();
