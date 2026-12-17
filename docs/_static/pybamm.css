@@ -425,28 +425,30 @@ html[data-theme="dark"] {
   }
 }
 
-/* -- Ask PyBaMM (_templates/ask-launch.html and ask-dialog.html) ----------- */
+/* -- Ask PyBaMM (_templates/site-header.html and ask-dialog.html) ---------- */
 
-.ask-launch {
+.nav-tools {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+#ask-launch {
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
-  padding: 0.45rem 0.8rem;
+  padding: 0.55rem 0.8rem;
   border: 1px solid var(--line);
   border-radius: 2px;
   color: var(--blue);
-  font-size: 0.9rem;
   font-weight: 590;
   line-height: 1.4;
-  text-decoration: none;
   white-space: nowrap;
 }
-.ask-launch:hover,
-.ask-launch:focus-visible {
+#ask-launch:hover,
+#ask-launch:focus-visible {
   background: var(--wash);
   border-color: var(--blue);
-  /* The theme's link hover colour would otherwise win over .ask-launch's */
-  color: var(--blue);
+  text-decoration: none;
 }
 #ask-panel {
   position: fixed;
@@ -518,6 +520,11 @@ html:has(#ask-panel[open]) {
 #ask-panel button:hover {
   text-decoration: underline;
 }
+@media (max-width: 1180px) {
+  .nav-tools {
+    gap: 0.5rem;
+  }
+}
 @media (max-width: 540px), (max-height: 560px) {
   #ask-panel {
     width: min(36rem, 100vw);
@@ -527,6 +534,28 @@ html:has(#ask-panel[open]) {
   }
   .ask-chat {
     padding-top: max(0.625rem, env(safe-area-inset-top));
+  }
+}
+@media (max-width: 480px) {
+  #menu-toggle:not([hidden]) {
+    padding-inline: 0.25rem 0;
+  }
+  #ask-launch {
+    padding: 0.56rem 0.5rem;
+    font-size: 0.825rem;
+  }
+}
+@media (max-width: 480px), (min-width: 1001px) and (max-width: 1070px) {
+  #ask-launch svg {
+    display: none;
+  }
+}
+@media (max-width: 345px) {
+  .site-nav .site-width {
+    gap: 0.25rem;
+  }
+  #ask-launch {
+    padding-inline: 0.3rem;
   }
 }
 

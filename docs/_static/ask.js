@@ -60,8 +60,7 @@
     else loadChat();
   }
 
-  // The docs render the launcher twice, in their header and menu, so it is found by class
-  const launcher = document.querySelector(".ask-launch");
+  const launcher = document.querySelector("#ask-launch");
   for (const link of document.links) {
     if (link.href !== launcher.href) continue;
     link.setAttribute("aria-haspopup", "dialog");

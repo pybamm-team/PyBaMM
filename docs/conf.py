@@ -170,7 +170,7 @@ html_theme_options = {
     # The pybamm.org header above this one (_templates/layout.html) carries the logo and site links
     "navbar_start": ["docs-title"],
     # The version menu comes from Read the Docs, not the theme's switcher
-    "navbar_end": ["ask-launch", "theme-switcher"],
+    "navbar_end": ["theme-switcher"],
     # DocSearch (below) replaces the theme's search, whose page this build does not write
     "disable_search": True,
     "collapse_navigation": True,
