@@ -10,6 +10,7 @@ import pytest
 import scipy
 
 import pybamm
+from pybamm.solvers import variable_observer
 from pybamm.solvers.observation import ObserverCache
 from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import (
@@ -58,6 +59,35 @@ def _decay_model(factor):
     model.variables = {"u": u, "w": factor * u}
     pybamm.Discretisation().process_model(model)
     return model
+
+
+def _input_decay_model():
+    """Discretised ``du/dt = -a u`` from ``u = 1``, with "a u" as a variable."""
+    model = pybamm.BaseModel()
+    u = pybamm.Variable("u")
+    a = pybamm.InputParameter("a")
+    model.rhs = {u: -a * u}
+    model.initial_conditions = {u: 1}
+    model.variables = {"u": u, "a u": a * u}
+    pybamm.Discretisation().process_model(model)
+    return model
+
+
+def _solve_with_sensitivities(model, t0=0, n_times=11):
+    """``model`` solved over ``[t0, t0 + 1]`` with ``a = 0.5``, for sensitivities."""
+    return pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+        model,
+        [t0, t0 + 1],
+        t_interp=np.linspace(t0, t0 + 1, n_times),
+        inputs={"a": 0.5},
+        calculate_sensitivities=True,
+    )
+
+
+def _exact_a_u_sensitivity(tau):
+    """d(a u)/da at times ``tau`` after a restart from ``u = 1``, with ``a = 0.5``."""
+    u = np.exp(-0.5 * tau)
+    return u - 0.5 * tau * u
 
 
 class TestObserverCache:
@@ -117,6 +147,18 @@ class TestObserverCache:
         solution = pybamm.IDAKLUSolver().solve(restored, [0, 1])
         np.testing.assert_allclose(solution["w"].entries, 2 * solution["u"].entries)
         assert "w" in ObserverCache.of(restored)._casadi_leaves
+
+    def test_pickling_a_model_drops_its_chain_rules(self):
+        model = _input_decay_model()
+        expected = _solve_with_sensitivities(model)["a u"].sensitivities["a"]
+        assert ObserverCache.of(model).chain_rules
+
+        restored = pickle.loads(pickle.dumps(model))  # nosec B301
+
+        assert "a u" in restored._observer_cache._casadi_leaves
+        assert "_chain_rules" not in restored._observer_cache.__dict__
+        sensitivities = _solve_with_sensitivities(restored)["a u"].sensitivities
+        np.testing.assert_allclose(sensitivities["a"], expected)
 
     def test_a_time_integral_is_converted_once_per_model(self):
         model = pybamm.BaseModel()
@@ -310,17 +352,17 @@ class _Variable:
 
     def __init__(self, all_ts, all_ys, all_yps=None):
         self.all_ts = all_ts
+        self._gaps = ()
         self.all_ys = all_ys
         self.all_yps = all_yps
         self.all_inputs = [{} for _ in all_ts]
         self.t_pts = np.concatenate(all_ts)
-        self.time_integral = None
 
     @property
     def hermite_interpolation(self):
         return self.all_yps is not None
 
-    def _shape(self, t):
+    def _leaf_shape(self, t):
         return [len(t)]
 
 
@@ -548,12 +590,49 @@ class TestSegmentSelector:
             selector.select(np.array([4.0]), full_range=False), [1]
         )
 
+    def test_segments_that_meet_on_adjacent_floats_leave_no_gap(self):
+        # As a split solve's segments meet: at t and the float after it
+        after = np.nextafter(1.0, np.inf)
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([after, 2.0])])
+
+        assert selector.in_gaps(np.array([0.5, 1.0, after, 1.5])) is None
+
+    def test_a_time_in_a_gap_is_flagged(self):
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([2.0, 3.0])])
+
+        in_gap = selector.in_gaps(np.array([2.5, 1.5, 0.5, 4.0, 1.0, 2.0]))
+
+        np.testing.assert_array_equal(in_gap, [False, True, False, False] + [False] * 2)
+        assert selector.in_gaps(1.5).ndim == 0
+        assert selector.between_touching(np.array([1.5])) is None
+
+    def test_only_the_given_gaps_have_no_value(self):
+        # A join dropped the second segment's first time, 1, for repeating the first's
+        # last; the third starts after a gap
+        all_ts = [np.array([0.0, 1.0]), np.array([1.1, 2.0]), np.array([3.0, 4.0])]
+        selector = SegmentSelector(all_ts, ((2.0, 3.0),))
+        t = np.array([0.5, 1.05, 1.5, 2.5, 3.5])
+
+        np.testing.assert_array_equal(selector.in_gaps(t), [0, 0, 0, 1, 0])
+        np.testing.assert_array_equal(selector.between_touching(t), [0, 1, 0, 0, 0])
+        assert selector.between_touching(2.5) is None
+        assert selector.between_touching(1.05).ndim == 0
+
+    def test_segments_that_all_touch_have_no_gaps(self):
+        selector = SegmentSelector([np.array([0.0, 1.0]), np.array([1.1, 2.0])], ())
+
+        assert selector.in_gaps(np.array([1.05, 1.5])) is None
+
 
 class TestObserverSegments:
     def test_selection_follows_the_variable_asked_about(self):
         observer = CasadiObserver([None, None])
-        early = SimpleNamespace(all_ts=[np.array([0.0, 1.0]), np.array([1.0, 2.0])])
-        late = SimpleNamespace(all_ts=[np.array([0.0, 5.0]), np.array([5.0, 9.0])])
+        early = SimpleNamespace(
+            all_ts=[np.array([0.0, 1.0]), np.array([1.0, 2.0])], _gaps=()
+        )
+        late = SimpleNamespace(
+            all_ts=[np.array([0.0, 5.0]), np.array([5.0, 9.0])], _gaps=()
+        )
         t = np.array([3.0])
 
         np.testing.assert_array_equal(observer.segments(early, t, False), [1])
@@ -624,11 +703,79 @@ class TestCasadiObserverCaches:
 
         restored = pickle.loads(pickle.dumps(observer))
 
-        for cache in ("_selector", "_selector_ts", "_serialised"):
+        for cache in ("_selector", "_selector_ts", "_serialised", "_chain_rules"):
             assert cache not in restored.__dict__
             assert cache in observer.__dict__
         variable._observer = restored
         np.testing.assert_allclose(variable(t), expected)
+
+
+class TestCasadiObserverSensitivities:
+    @pytest.mark.parametrize("block_size", [4, 64])
+    def test_sensitivities_over_blocks_of_times_and_segments(self, block_size):
+        model = _input_decay_model()
+        joined = _solve_with_sensitivities(model) + _solve_with_sensitivities(model, 1)
+
+        with mock.patch.object(variable_observer._ChainRule, "block_size", block_size):
+            sensitivities = joined["a u"].sensitivities["a"]
+
+        t_interp = np.linspace(0, 1, 11)
+        tau = np.concatenate([t_interp, t_interp[1:]])
+        np.testing.assert_allclose(
+            sensitivities, _exact_a_u_sensitivity(tau), rtol=1e-6, atol=1e-12
+        )
+
+    def test_segments_of_many_lengths_share_a_few_maps(self):
+        model = _input_decay_model()
+        lengths = range(2, 20)
+        joined = pybamm.Solution.from_sub_solutions(
+            [
+                _solve_with_sensitivities(model, t0, n_times)
+                for t0, n_times in enumerate(lengths)
+            ]
+        )
+
+        sensitivities = joined["a u"].sensitivities["a"]
+
+        # Each later segment drops its first time, which repeats the previous end
+        tau = np.concatenate(
+            [np.linspace(0, 1, n)[0 if i == 0 else 1 :] for i, n in enumerate(lengths)]
+        )
+        np.testing.assert_allclose(
+            sensitivities, _exact_a_u_sensitivity(tau), rtol=1e-6, atol=1e-12
+        )
+        ((_, chain_rule),) = ObserverCache.of(model).chain_rules.values()
+        assert set(chain_rule._maps) <= {1, 2, 4, 8, 16, 32, 64}
+
+    def test_later_solves_of_a_model_reuse_its_chain_rules(self):
+        model = _input_decay_model()
+
+        with mock.patch.object(
+            variable_observer, "_ChainRule", wraps=variable_observer._ChainRule
+        ) as spy:
+            first = _solve_with_sensitivities(model)["a u"].sensitivities["a"]
+            second = _solve_with_sensitivities(model)["a u"].sensitivities["a"]
+
+        assert spy.call_count == 1
+        np.testing.assert_array_equal(second, first)
+
+    def test_a_variable_of_neither_states_nor_inputs_has_zero_sensitivities(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -pybamm.InputParameter("a") * u}
+        model.initial_conditions = {u: 1}
+        model.variables = {"two": pybamm.Scalar(2)}
+        pybamm.Discretisation().process_model(model)
+
+        # Five times evaluate as a block of four and a block of one
+        solution = _solve_with_sensitivities(model, n_times=5)
+        sensitivities = solution["two"].sensitivities["a"]
+
+        np.testing.assert_array_equal(sensitivities, np.zeros(5))
+        ((_, chain_rule),) = ObserverCache.of(model).chain_rules.values()
+        assert set(chain_rule._maps) == {1, 4}
+        for mapped in chain_rule._maps.values():
+            assert mapped.sparsity_out(0).is_dense()
 
 
 class TestPackSensitivityDict:

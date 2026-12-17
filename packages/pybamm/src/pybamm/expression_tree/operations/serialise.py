@@ -127,7 +127,12 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
                 child._print_name = (
                     f"pybamm.Interpolant([{x_arrays}], {y_array}, {input_vars}, "
                     f'name="{child.name}", interpolator="{child.interpolator}", '
-                    f"extrapolate={child.extrapolate})"
+                    f"extrapolate={child.extrapolate}"
+                    + (
+                        f", _num_derivatives={child._num_derivatives})"
+                        if child._num_derivatives
+                        else ")"
+                    )
                 )
             elif isinstance(child, pybamm.FunctionParameter):
                 # Replace FunctionParameter with a constructor call
@@ -214,6 +219,16 @@ class Serialise:
             "mass_matrix": encode(model.mass_matrix),
             "_solution_observable": model._solution_observable.name,
         }
+
+        if model.fixed_input_parameters:
+            required = {p.name for p in model.required_input_parameters}
+            optional = [
+                p for p in model.fixed_input_parameters if p.name not in required
+            ]
+            if optional:
+                model_json["optional_input_parameters"] = [
+                    encode(p) for p in sorted(optional, key=lambda p: p.name)
+                ]
 
         if isinstance(model, pybamm.BaseBatteryModel):
             from pybamm.models.full_battery_models.battery_model_options import (
@@ -337,6 +352,10 @@ class Serialise:
                 model_data["concatenated_initial_conditions"]
             ),
             "events": [self._decode_model_node(e) for e in model_data["events"]],
+            "optional_input_parameters": [
+                self._decode_model_node(p)
+                for p in model_data.get("optional_input_parameters", [])
+            ],
             "mass_matrix": self._decode_model_node(model_data["mass_matrix"]),
         }
 
@@ -395,12 +414,18 @@ class Serialise:
 
     @staticmethod
     def _import_dotted_class(dotted_path: str):
-        """Import ``module.ClassName`` and return the class."""
+        """Import ``module.ClassName`` and return it if it is a model class."""
         if "." not in dotted_path:
             raise ValueError(f"Expected 'module.ClassName' but got {dotted_path!r}")
         module_name, class_name = dotted_path.rsplit(".", 1)
         module = importlib.import_module(module_name)
-        return getattr(module, class_name)
+        cls = getattr(module, class_name)
+        # The path comes from the file and the result is called, so only allow models
+        if not (isinstance(cls, type) and issubclass(cls, pybamm.BaseModel)):
+            raise pybamm.InvalidModelJSONError(
+                f"{dotted_path!r} is not a subclass of pybamm.BaseModel"
+            )
+        return cls
 
     @staticmethod
     def _resolve_base_class(base_class: str, base_class_mro: list[str]):
@@ -420,7 +445,11 @@ class Serialise:
                     continue
                 try:
                     resolved = Serialise._import_dotted_class(ancestor)
-                except (ModuleNotFoundError, AttributeError):
+                except (
+                    ModuleNotFoundError,
+                    AttributeError,
+                    pybamm.InvalidModelJSONError,
+                ):
                     # ValueError is left to propagate: MRO entries are produced
                     # by ``serialise_custom_model`` and are always well-formed.
                     continue
@@ -1912,7 +1941,7 @@ class Serialise:
         return value
 
     @staticmethod
-    def serialise_experiment(experiment) -> dict:
+    def serialise_experiment(experiment, compact: bool = False) -> dict:
         """Convert a :class:`pybamm.Experiment` to a JSON-serialisable dict.
 
         Returns ``{"cycles": [[step_config, ...], ...]}``, grouping steps
@@ -1922,6 +1951,10 @@ class Serialise:
         ----------
         experiment : :class:`pybamm.Experiment`
             The experiment to serialise.
+        compact : bool, optional
+            If True, write each run of two or more identical consecutive cycles
+            as one ``{"cycle": [step_config, ...], "repeat": n}`` entry of
+            ``"cycles"``. Default is False.
 
         Returns
         -------
@@ -2050,11 +2083,20 @@ class Serialise:
 
         steps_config = [_serialise_step(step) for step in experiment.steps]
 
-        cycles_config = []
+        cycles_config: list = []
         step_idx = 0
         for cycle_length in experiment.cycle_lengths:
-            cycles_config.append(steps_config[step_idx : step_idx + cycle_length])
+            cycle_config = steps_config[step_idx : step_idx + cycle_length]
             step_idx += cycle_length
+            if compact and cycles_config:
+                previous = cycles_config[-1]
+                if isinstance(previous, dict) and previous["cycle"] == cycle_config:
+                    previous["repeat"] += 1
+                    continue
+                if previous == cycle_config:
+                    cycles_config[-1] = {"cycle": previous, "repeat": 2}
+                    continue
+            cycles_config.append(cycle_config)
 
         config: dict = {"cycles": cycles_config}
         for field in ("period", "temperature"):
@@ -2072,7 +2114,9 @@ class Serialise:
         """Convert a config dict to a :class:`pybamm.Experiment`.
 
         Accepts ``{"cycles": [[step_config, ...], ...]}`` (new format) or
-        ``{"steps": [step_config, ...]}`` (legacy flat format).
+        ``{"steps": [step_config, ...]}`` (legacy flat format). An entry of
+        ``"cycles"`` may also be ``{"cycle": [step_config, ...], "repeat": n}``,
+        which stands for ``n`` identical consecutive cycles.
 
         Parameters
         ----------
@@ -2082,6 +2126,11 @@ class Serialise:
         Returns
         -------
         :class:`pybamm.Experiment`
+
+        Raises
+        ------
+        ValueError
+            If a repeated-cycle entry is malformed.
         """
         step_func_map = _experiment_step_factories()
         term_class_map = {
@@ -2180,9 +2229,25 @@ class Serialise:
 
         if "cycles" in data and data["cycles"] is not None:
             processed_cycles = []
-            for cycle_steps in data["cycles"]:
+            for cycle_entry in data["cycles"]:
+                cycle_steps, repeat = cycle_entry, 1
+                if isinstance(cycle_entry, dict):
+                    cycle_steps = cycle_entry.get("cycle")
+                    repeat = cycle_entry.get("repeat")
+                    if (
+                        not isinstance(cycle_steps, list)
+                        or set(cycle_entry) != {"cycle", "repeat"}
+                        or not isinstance(repeat, int)
+                        or isinstance(repeat, bool)
+                        or repeat < 1
+                    ):
+                        raise ValueError(
+                            "A repeated cycle must be {'cycle': [step_config, "
+                            f"...], 'repeat': <int >= 1>}}, got {cycle_entry!r}."
+                        )
+                # One parse per run: the Experiment copies each step it is given
                 processed_cycle = tuple(_parse_step(s) for s in cycle_steps)
-                processed_cycles.append(processed_cycle)
+                processed_cycles.extend([processed_cycle] * repeat)
             return pybamm.Experiment(processed_cycles, **experiment_kwargs)
         elif "steps" in data and data["steps"] is not None:
             processed_steps = [_parse_step(s) for s in data["steps"]]
@@ -2289,10 +2354,14 @@ class Serialise:
         if solver_type is None:
             raise ValueError("Solver config must include a 'type' key.")
         solver_class = getattr(pybamm, solver_type, None)
-        if solver_class is None:
+        # The type comes from the config and is called, so only allow solvers
+        if not (
+            isinstance(solver_class, type)
+            and issubclass(solver_class, pybamm.BaseSolver)
+        ):
             raise ValueError(
                 f"Unknown solver type '{solver_type}'. "
-                "Must be a class available on the pybamm module."
+                "Must be a solver class available on the pybamm module."
             )
 
         if solver_type == "CompositeSolver":

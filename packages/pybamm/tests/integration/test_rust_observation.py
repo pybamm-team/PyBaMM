@@ -306,7 +306,7 @@ class TestNativeInputParity:
         assert _native_segments(sol) is not None
         v = sol["Terminal voltage [V]"]
         assert len(sol.all_inputs[0]) > 0
-        with pytest.raises(ValueError, match=r"calculate_sensitivities"):
+        with pytest.raises(pybamm.SolverError, match=r"calculate_sensitivities"):
             _ = v.sensitivities
 
         sens_sol = _build(calculate_sensitivities=True)

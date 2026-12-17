@@ -450,10 +450,10 @@ class BaseSolver:
             model.concatenated_algebraic, "algebraic", vars_for_processing
         )
 
-        # combine rhs and algebraic functions
-        if len(model.rhs) == 0:
+        # Saved models keep the block lengths but can lack the equation dictionaries.
+        if model.len_rhs == 0:
             rhs_algebraic = model.concatenated_algebraic
-        elif len(model.algebraic) == 0:
+        elif model.len_alg == 0:
             rhs_algebraic = model.concatenated_rhs
         else:
             rhs_algebraic = pybamm.NumpyConcatenation(
@@ -497,7 +497,7 @@ class BaseSolver:
                 cast(casadi.Function, algebraic),
             )
             # can use DAE solver to solve model with algebraic equations only
-            if len(model.rhs) > 0:
+            if model.len_rhs > 0:
                 t_casadi = vars_for_processing["t_casadi"]
                 y_casadi = vars_for_processing["y_casadi"]
                 p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
@@ -1459,6 +1459,10 @@ class BaseSolver:
             t_interp = np.asarray(t_interp, dtype=float)
             t_interp = np.where(t_interp == t_start, t_eval[0], t_interp)
 
+        # Fail before integrating if a discrete-sum output will miss its times
+        for name, time_integral in self._time_integral_vars.items():
+            time_integral.check_output_times(name, t_eval, t_interp)
+
         # Solve for the consistent initialization
         self._set_consistent_initialization(model, t_eval[0], model_inputs_list)
 
@@ -1883,7 +1887,9 @@ class BaseSolver:
                 "multi-step solves."
             )
         # Only the final segment's sensitivities describe the final state
-        available = old_solution.sub_solutions[-1].sensitivity_names
+        available = old_solution._y_event_sensitivities
+        if available is None:
+            available = old_solution.sensitivity_names
         missing = [name for name in sensitivity_names if name not in available]
         if missing:
             raise pybamm.SolverError(

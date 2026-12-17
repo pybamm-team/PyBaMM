@@ -110,12 +110,7 @@ class SummaryVariables:
             and self.esoh_solver is not None
             and self._esoh_variables is None
         ):
-            # assume direction is None
-            esoh_model = self.esoh_solver._get_electrode_soh_sims_full(
-                direction=None
-            ).model
-            esoh_vars = list(esoh_model.variables.keys())
-            self._esoh_variables = esoh_vars
+            self._esoh_variables = self.esoh_solver.variable_names
         return self._esoh_variables
 
     def __getitem__(self, key: str) -> float | list[float] | np.ndarray:

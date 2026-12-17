@@ -1058,8 +1058,8 @@ mod tests {
     use crate::arena::{Arena, NodeId};
     use crate::jacobian::tests::banded_nonlinear;
     use crate::model::test_fixtures::{
-        compile, compile_with_sens, doubling_model, element, identity_mass_matrix, input,
-        split_algebraic_model,
+        compile, compile_with, compile_with_sens, doubling_model, element, identity_mass_matrix,
+        input, observing, split_algebraic_model,
     };
     use crate::node::Node;
     use crate::params::ParamIdx;
@@ -1412,11 +1412,15 @@ mod tests {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let root = build(&mut arena, y);
-        let mut model = compile(&arena, y, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(kind, &arena, &[root])
-            .expect("a valid observable");
-        evaluator(model)
+        let mass = identity_mass_matrix(2);
+        evaluator(compile_with(
+            &arena,
+            y,
+            mass,
+            2,
+            0,
+            observing(kind, &[root]),
+        ))
     }
 
     #[test]
@@ -1972,11 +1976,14 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let y0 = element(&mut arena, y, 0);
         let y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 2 });
-        let mut model = compile(&arena, y, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(ObservableKind::Events, &arena, &[y0, y_dot])
-            .expect("valid events");
-        let model = evaluator(model);
+        let model = evaluator(compile_with(
+            &arena,
+            y,
+            identity_mass_matrix(2),
+            2,
+            0,
+            observing(ObservableKind::Events, &[y0, y_dot]),
+        ));
         let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
         let mut flags: [c_int; 3] = [-1; 3];
         assert_eq!(

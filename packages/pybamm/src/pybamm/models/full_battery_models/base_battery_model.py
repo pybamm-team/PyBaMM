@@ -125,6 +125,9 @@ class BaseBatteryModel(pybamm.BaseModel):
         # Reduce the default points for 2D current collectors
         if self.options["dimensionality"] == 2:
             base_var_pts.update({"x_n": 10, "x_s": 10, "x_p": 10})
+        # Through-thickness cells of the 3D pouch "cell" domain
+        elif self.options["dimensionality"] == 3:
+            base_var_pts["x"] = 3
         return base_var_pts
 
     @property
@@ -159,9 +162,7 @@ class BaseBatteryModel(pybamm.BaseModel):
             base_submeshes["current collector"] = pybamm.SubMesh0D
             geom_type = self.options.get("cell geometry", "pouch")
             if geom_type == "pouch":
-                base_submeshes["cell"] = pybamm.ScikitFemGenerator3D(
-                    geom_type="pouch", h="0.1"
-                )
+                base_submeshes["cell"] = pybamm.UnstructuredMeshGenerator()
             elif geom_type == "cylindrical":
                 base_submeshes["cell"] = pybamm.ScikitFemGenerator3D(
                     geom_type="cylinder", h="0.1"
@@ -200,7 +201,11 @@ class BaseBatteryModel(pybamm.BaseModel):
             base_spatial_methods["current collector"] = (
                 pybamm.ZeroDimensionalSpatialMethod()
             )
-            base_spatial_methods["cell"] = pybamm.ScikitFiniteElement3D()
+            # FiniteVolumeUnstructured meshes boxes only, so cylinders stay on FEM
+            if self.options.get("cell geometry", "pouch") == "pouch":
+                base_spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
+            else:
+                base_spatial_methods["cell"] = pybamm.ScikitFiniteElement3D()
         return base_spatial_methods
 
     #: Option values the model needs; a supplied value must match.

@@ -382,7 +382,6 @@ class BaseSimulation:
         ):
             return pybamm.lithium_ion.ElectrodeSOHSolver(
                 pv,
-                direction=direction,
                 param=param,
                 options=options,
             )
@@ -761,10 +760,17 @@ class BaseSimulation:
             calculate_sensitivities=kwargs.get("calculate_sensitivities", False),
         )
 
-        if (
-            self.operating_mode == self.MODE_WITHOUT_EXPERIMENT
-            or "ElectrodeSOH" in self._model.name
-        ):
+        # eSOH models ignore the applied current, so a drive cycle sets no t_eval.
+        # The name check keeps custom models named "ElectrodeSOH ..." working.
+        is_esoh_model = "ElectrodeSOH" in self._model.name or isinstance(
+            self._model,
+            (
+                pybamm.lithium_ion.electrode_soh._BaseElectrodeSOH,
+                pybamm.lithium_ion.ElectrodeSOHHalfCell,
+                pybamm.lithium_ion.ElectrodeSOHComposite,
+            ),
+        )
+        if self.operating_mode == self.MODE_WITHOUT_EXPERIMENT or is_esoh_model:
             if t_eval is None:
                 raise pybamm.SolverError(
                     "'t_eval' must be provided if not using an experiment or "
@@ -883,7 +889,6 @@ class BaseSimulation:
         return pybamm.lithium_ion.ElectrodeSOHSolver(
             self._parameter_values,
             param=self._model.param,
-            direction=direction,
             options=self._model.options,
         )
 
