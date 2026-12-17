@@ -130,11 +130,12 @@ class FuzzyDict(dict):
             if search_key in key_lower:
                 key_words = key_lower.split()
 
-                for word in key_words:
-                    similarity = difflib.SequenceMatcher(None, search_key, word).ratio()
-
-                    if similarity >= min_similarity:
-                        exact_matches.append(key)
+                if any(
+                    difflib.SequenceMatcher(None, search_key, word).ratio()
+                    >= min_similarity
+                    for word in key_words
+                ):
+                    exact_matches.append(key)
 
             else:
                 partial_matches = difflib.get_close_matches(
