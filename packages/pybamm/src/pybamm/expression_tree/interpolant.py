@@ -6,7 +6,7 @@ from __future__ import annotations
 import itertools
 import math
 import numbers
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import casadi
@@ -508,7 +508,7 @@ class Interpolant(pybamm.Function):
         if self.y is None:
             child, values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear, self.x[0], values, child
+                graph, graph.interpolant_1d_linear, self.x[0], values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
@@ -555,6 +555,7 @@ class Interpolant(pybamm.Function):
             powers[:, : degree + 1] = coefficients[::-1, :, column].T
             tables.append(
                 self._rust_table(
+                    graph,
                     graph.interpolant_1d_cubic,
                     breakpoints,
                     powers.ravel(),
@@ -574,15 +575,19 @@ class Interpolant(pybamm.Function):
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients, order, children
+            graph, graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
-    def _rust_table(self, build, *args):
+    def _rust_table(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        build: Callable[..., pybamm.rust.Expr],
+        *args: Any,
+    ) -> pybamm.rust.Expr:
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
         try:
             return build(*args)
-        # Each native extension defines its own InvalidInputError subclass.
-        except ValueError as error:
+        except graph.InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"

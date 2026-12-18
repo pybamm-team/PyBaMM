@@ -58,12 +58,13 @@ Each separately linked extension has its own Rayon pool cache. Size the pools
 for the total number of solves that can run concurrently.
 
 Bump `ExprGraph.LOWERING_API_VERSION` when Python lowering starts using a new
-graph method, even if all existing methods still work. Also bump it for
+graph method or attribute, even if all existing methods still work. Also bump it for
 incompatible changes to graph construction, method signatures or semantics.
 Extensions with a different version must be rebuilt.
 
 Classes from separate extensions have distinct identities even when both display
-as `pybamm.rust.ExprGraph`. Mixing their objects or pickling an extension's model
+as `pybamm.rust.ExprGraph`. Catch `graph.InvalidInputError` for that graph's input
+errors. Mixing objects from different extensions or pickling an extension's model
 can fail. Exchange the discretised model and numerical inputs instead.
 
 ## Building

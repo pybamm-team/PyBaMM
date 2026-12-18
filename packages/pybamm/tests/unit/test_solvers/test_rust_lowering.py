@@ -65,7 +65,7 @@ class TestOutputLengths:
 
 
 class TestLocalBindings:
-    @pytest.mark.parametrize("version", [None, -1])
+    @pytest.mark.parametrize("version", [None, -1, 1])
     def test_mismatched_graph_fails_before_construction(self, version):
         attributes = {} if version is None else {"LOWERING_API_VERSION": version}
         graph_type = type("IncompatibleGraph", (), attributes)

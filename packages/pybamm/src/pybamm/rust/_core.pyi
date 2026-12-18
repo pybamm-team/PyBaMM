@@ -181,6 +181,7 @@ class ExprGraph:
     """Arena of expression nodes; the build surface for every compiled artifact."""
 
     LOWERING_API_VERSION: ClassVar[int]
+    InvalidInputError: ClassVar[type[InvalidInputError]]
 
     def __new__(cls) -> ExprGraph: ...
     @property

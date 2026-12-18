@@ -51,10 +51,34 @@ class TestExtension:
     def test_invalid_table_becomes_a_model_error(self, bindings):
         assert extension.InvalidInputError is not pybamm.rust.InvalidInputError
         graph = bindings.ExprGraph()
+        assert graph.InvalidInputError is bindings.InvalidInputError
         x = np.arange(5.0)
         table = pybamm.Interpolant(x, x**2, pybamm.t, interpolator="cubic")
         with pytest.raises(pybamm.ModelError, match=r"(?i)casadi") as caught:
             table._rust_table(
-                graph.interpolant_1d_cubic, [0.0, np.nan], np.zeros(4), graph.time()
+                graph,
+                graph.interpolant_1d_cubic,
+                [0.0, np.nan],
+                np.zeros(4),
+                graph.time(),
             )
         assert isinstance(caught.value.__cause__, bindings.InvalidInputError)
+
+    @pytest.mark.parametrize("bindings", [pybamm.rust, extension])
+    def test_unrelated_conversion_error_propagates(self, bindings):
+        class InvalidOrder:
+            def __index__(self):
+                raise ValueError("order conversion failed")
+
+        graph = bindings.ExprGraph()
+        x = np.arange(2.0)
+        table = pybamm.Interpolant(x, x, pybamm.t)
+        with pytest.raises(ValueError, match="order conversion failed"):
+            table._rust_table(
+                graph,
+                graph.interpolant_nd,
+                [x, x],
+                np.zeros(4),
+                InvalidOrder(),
+                [graph.time(), graph.time()],
+            )

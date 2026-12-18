@@ -12,7 +12,7 @@ use numpy::PyArray1;
 use pyo3::Borrowed;
 use pyo3::prelude::*;
 use pyo3::sync::RwLockExt;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyType};
 
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, CubicInterpolantData, DagRef, ExprInterpolantData,
@@ -359,10 +359,17 @@ pub fn check_lengths<'a>(
 
 #[pymethods]
 impl ExprGraph {
-    /// Bump when Python lowering needs a new graph method or when construction,
+    /// Bump when Python lowering needs a new graph member or when construction,
     /// signatures or semantics change incompatibly.
     #[classattr]
-    const LOWERING_API_VERSION: u32 = 1;
+    const LOWERING_API_VERSION: u32 = 2;
+
+    /// Each extension defines its own exception class, even when the names match.
+    #[classattr]
+    #[pyo3(name = "InvalidInputError")]
+    fn invalid_input_error(py: Python<'_>) -> Bound<'_, PyType> {
+        py.get_type::<InvalidInputError>()
+    }
 
     #[new]
     fn new() -> Self {
