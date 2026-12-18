@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import os
 import re
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 
 import casadi
 
@@ -25,6 +27,12 @@ _STALE_TMP_AGE_S = 3600
 _PER_ATTEMPT_TOKEN = re.compile(r"\.\d+\.[0-9a-f]{32}(?:\.|$)")
 
 _TMP_FILE_PREFIX = "pybamm_"
+
+# Seconds between attempts to take a bundle lock another process holds.
+_LOCK_POLL_S = 0.1
+
+# Seconds to wait for another process's build of a bundle before building it anyway.
+_LOCK_TIMEOUT_S = 600.0
 
 # ``int NAME(const casadi_real** arg, ...);`` at the top level of the
 # generated C marks an External sub-Function named ``NAME``. Decls for names
@@ -150,42 +158,7 @@ def _aot_compile(
     sofile = os.path.join(cdir, stem + ext)
 
     if not os.path.exists(sofile):
-        gen = casadi.CodeGenerator(stem, {"with_header": False})
-        for fn in fns_to_compile:
-            gen.add(fn)
-        c_source = gen.dump()
-
-        bundled = {fn.name() for fn in fns_to_compile}
-        externs = set(_EXTERN_DECL.findall(c_source)) - bundled
-        if externs:
-            raise RuntimeError(
-                f"References to External sub-Function(s) {sorted(externs)} "
-                "cannot be linked. aot_compile should only be called on "
-                "top-level Functions; keep intermediate Functions as MX/SX."
-            )
-
-        # Per-attempt temp paths so concurrent compiles of the same bundle
-        # can't clobber each other, and so an interrupted build can be
-        # detected and cleaned up later.
-        suffix = f".{os.getpid()}.{uuid.uuid4().hex}"
-        tmp_cfile = os.path.join(cdir, stem + suffix + ".c")
-        tmp_sofile = os.path.join(cdir, stem + suffix + ext + ".tmp")
-        try:
-            with open(tmp_cfile, "w") as f:
-                f.write(c_source)
-            subprocess.run(
-                [compiler, *flags, "-shared", tmp_cfile, "-o", tmp_sofile],
-                check=True,
-            )
-            os.replace(tmp_sofile, sofile)
-            if os.environ.get("PYBAMM_CASADI_AOT_KEEP_C"):
-                os.replace(tmp_cfile, os.path.join(cdir, stem + ".c"))
-        finally:
-            for p in (tmp_cfile, tmp_sofile):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+        _build_once(fns_to_compile, sofile, compiler, flags)
 
     ext_fns: list[casadi.Function] = []
     for idx, fn in zip(indices_to_compile, fns_to_compile, strict=True):
@@ -194,6 +167,224 @@ def _aot_compile(
         ext_fns.append(ext_fn)
     _CACHE[key] = ext_fns
     return result
+
+
+def _build_once(
+    fns: list[casadi.Function],
+    sofile: str,
+    compiler: str,
+    flags: tuple[str, ...],
+) -> None:
+    """Build ``sofile`` from ``fns`` unless another process builds it first.
+
+    Parameters
+    ----------
+    fns : list of casadi.Function
+        The Functions to compile into one shared library.
+    sofile : str
+        Where to install the library.
+    compiler : str
+        The C compiler to run.
+    flags : tuple of str
+        The compiler's flags.
+
+    Raises
+    ------
+    RuntimeError
+        If another process's build of ``sofile`` failed while this one waited for it.
+    """
+    stem = os.path.splitext(sofile)[0]
+    failure_record = stem + ".failed"
+    failure_before = _read_failure(failure_record)
+    with _bundle_lock(stem + ".lock"):
+        # Whoever held the lock before us may have built it meanwhile.
+        if os.path.exists(sofile):
+            return
+        failure = _read_failure(failure_record)
+        if failure is not None and failure != failure_before:
+            message = failure.partition("\n")[2]
+            raise RuntimeError(
+                f"Another process failed to build this bundle: {message}"
+            )
+        try:
+            _build(fns, sofile, compiler, flags)
+        except Exception as e:
+            # A crash records nothing, so a waiter takes over the build instead.
+            _record_failure(failure_record, e)
+            raise
+        with contextlib.suppress(OSError):
+            os.remove(failure_record)
+
+
+def _read_failure(path: str) -> str | None:
+    """Return the failed-build record at ``path``, or None if there is none."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _record_failure(path: str, error: Exception) -> None:
+    """Write a failed-build record, unique to this failure, to ``path``."""
+    try:
+        with open(path, "w") as f:
+            f.write(f"{uuid.uuid4().hex}\n{type(error).__name__}: {error}")
+    except OSError as e:
+        logger.debug(f"Failed to record a failed build in {path}: {e}")
+
+
+def _build(
+    fns: list[casadi.Function],
+    sofile: str,
+    compiler: str,
+    flags: tuple[str, ...],
+) -> None:
+    """Compile ``fns`` into one shared library and install it at ``sofile``."""
+    cdir = os.path.dirname(sofile)
+    stem, ext = os.path.splitext(os.path.basename(sofile))
+    gen = casadi.CodeGenerator(stem, {"with_header": False})
+    for fn in fns:
+        gen.add(fn)
+    c_source = gen.dump()
+
+    bundled = {fn.name() for fn in fns}
+    externs = set(_EXTERN_DECL.findall(c_source)) - bundled
+    if externs:
+        raise RuntimeError(
+            f"References to External sub-Function(s) {sorted(externs)} "
+            "cannot be linked. aot_compile should only be called on "
+            "top-level Functions; keep intermediate Functions as MX/SX."
+        )
+
+    # Per-attempt names, so builds never share temp files and a killed one is swept.
+    suffix = f".{os.getpid()}.{uuid.uuid4().hex}"
+    tmp_cfile = os.path.join(cdir, stem + suffix + ".c")
+    tmp_sofile = os.path.join(cdir, stem + suffix + ext + ".tmp")
+    try:
+        with open(tmp_cfile, "w") as f:
+            f.write(c_source)
+        subprocess.run(
+            [compiler, *flags, "-shared", tmp_cfile, "-o", tmp_sofile],
+            check=True,
+        )
+        os.replace(tmp_sofile, sofile)
+        if os.environ.get("PYBAMM_CASADI_AOT_KEEP_C"):
+            os.replace(tmp_cfile, os.path.join(cdir, stem + ".c"))
+    finally:
+        for p in (tmp_cfile, tmp_sofile):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def _bundle_lock(path: str) -> Iterator[None]:
+    """Hold an exclusive lock on a file, shared across processes, for the block.
+
+    If the file cannot be opened or locked, or another process holds it for longer
+    than ``_LOCK_TIMEOUT_S``, the block runs without the lock. A holder that dies
+    inside the block frees the lock, unless a process it forked there is still running.
+
+    Parameters
+    ----------
+    path : str
+        The lock file, created if missing.
+    """
+    with contextlib.ExitStack() as held:
+        try:
+            fd = _open_lock_file(path)
+            held.callback(os.close, fd)
+            if _wait_for_lock(fd, path):
+                held.callback(_unlock, fd)
+            else:
+                held.close()
+        except OSError as e:
+            # The lock only saves duplicate work: builds publish atomically without it.
+            logger.debug(f"Building without the lock {path}: {e}")
+            held.close()
+        yield
+
+
+def _open_lock_file(path: str) -> int:
+    """Open ``path`` for locking, creating it if missing."""
+    try:
+        # flock over NFS takes an exclusive lock only on a file open for writing.
+        return os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    except PermissionError:
+        # Another user's lock file: a local flock needs only read access.
+        return os.open(path, os.O_RDONLY)
+
+
+def _wait_for_lock(fd: int, path: str) -> bool:
+    """Take an exclusive lock on ``fd``, waiting at most ``_LOCK_TIMEOUT_S`` for it.
+
+    Parameters
+    ----------
+    fd : int
+        A descriptor of the lock file.
+    path : str
+        The lock file's path, for log messages.
+
+    Returns
+    -------
+    bool
+        Whether the lock was taken.
+    """
+    if _try_lock(fd):
+        return True
+    logger.info(f"Waiting for the process holding {path}")
+    deadline = time.monotonic() + _LOCK_TIMEOUT_S
+    while time.monotonic() < deadline:
+        time.sleep(_LOCK_POLL_S)
+        if _try_lock(fd):
+            return True
+    logger.warning(
+        f"Building without waiting further: another process has held {path} "
+        f"for {_LOCK_TIMEOUT_S:g} s"
+    )
+    return False
+
+
+def _try_lock(fd: int) -> bool:
+    """Try once to take an exclusive lock on ``fd``; return whether it was taken."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            # Held elsewhere. LK_LOCK can't tell this apart: it reports every
+            # failure as EDEADLOCK.
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    """Release the exclusive lock held on ``fd``."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            # Closing fd alone would leave the lock held by any forked copy of it.
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError as e:
+        # Closing fd still frees the lock, so a finished build stands.
+        logger.debug(f"Failed to release a bundle lock: {e}")
 
 
 def _maybe_sweep_stale(cdir: str) -> None:
