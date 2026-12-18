@@ -1008,6 +1008,8 @@ class TestInterpolantSymbolicY:
             pybamm.Interpolant(self.KNOTS, inputs, child)
         with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
             self._fitted(child).diff(child)
+        with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
+            pybamm.Interpolant(self.KNOTS, values, child, _num_derivatives=1)
 
     def test_to_casadi_differentiates_by_slope_and_value_weights(self):
         y = casadi.MX.sym("y")
