@@ -616,7 +616,9 @@ class FluxConcatenation(DomainConcatenation):
                 points in secondary dimensions"""
             )
         domains = self.domains["primary"]
-        for _ in range(second_pts):
+        for repeat in range(second_pts):
+            start = repeat * len(self.full_mesh[node.domain].edges)
+            end = start
             for dom in node.domain:
                 end += self.full_mesh[dom].npts + 1  # n_edges
                 if dom in domains[:-2]:

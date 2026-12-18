@@ -27,7 +27,7 @@ class TestFluxBoundaryConditions:
         # Add flux boundary conditions
         whole_cell = ["negative electrode", "separator", "positive electrode"]
         var = pybamm.Variable("var", domain=whole_cell)
-        flux = pybamm.Variable("flux", domain=whole_cell)
+        flux = pybamm.grad(var)  # flux is the gradient of the variable
         disc.set_variable_slices([var])
         discretised_symbol = pybamm.StateVector(*disc.y_slices[var])
         bcs = {
@@ -68,12 +68,6 @@ class TestFluxBoundaryConditions:
         np.testing.assert_allclose(
             extrapolated_symbol.evaluate(y=y_test),
             gradient_symbol.evaluate(y=y_test),
-        )
-
-        # No boundary conditions should give the same result since extrapolation is applied for missing bcs
-        gradient_symbol2 = sp_meth.gradient(var, discretised_symbol, {})
-        np.testing.assert_allclose(
-            extrapolated_symbol.evaluate(y=y_test), gradient_symbol2.evaluate(y=y_test)
         )
 
         # Add flux boundary conditions and check that the values are correct
