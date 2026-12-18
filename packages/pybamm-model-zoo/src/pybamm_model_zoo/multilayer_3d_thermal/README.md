@@ -30,10 +30,10 @@ far cheaper.
 
 ## Usage
 
-Install the zoo with the model's extra:
+Install the zoo; the model needs nothing beyond PyBaMM:
 
 ```bash
-pip install "pybamm-model-zoo[zoo-multilayer-3d-thermal]"
+pip install pybamm-model-zoo
 ```
 
 ```python

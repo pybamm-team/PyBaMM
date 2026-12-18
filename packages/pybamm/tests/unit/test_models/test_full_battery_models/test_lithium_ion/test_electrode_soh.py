@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from pybamm.models.full_battery_models.lithium_ion import electrode_soh
 
 
 # Fixture for TestElectrodeSOHMSMR, TestCalculateTheoreticalEnergy and TestGetInitialOCPMSMR class.
@@ -139,7 +140,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol1 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5.5807V"):
+        with pytest.raises(ValueError, match=r"upper bound of the voltage, 5\.5914V"):
             esoh_solver._check_esoh_feasible(sol1)
 
         # lower voltage limit
@@ -156,7 +157,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol2 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver._check_esoh_feasible(sol2)
 
         # extreme lower voltage limit
@@ -173,7 +174,7 @@ class TestElectrodeSOH:
         )
         inputs = {"Q_n": Q_n, "Q_p": Q_p, "Q_Li": Q_Li}
         sol3 = esoh_solver.solve(inputs)
-        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0.7375V"):
+        with pytest.raises(ValueError, match=r"lower bound of the voltage, -0\.8223V"):
             esoh_solver._check_esoh_feasible(sol3)
 
     def test_error(self):
@@ -214,6 +215,58 @@ class TestElectrodeSOH:
             ValueError, match=r"larger than the maximum possible capacity"
         ):
             esoh_solver.solve(inputs)
+
+    @pytest.mark.parametrize(
+        "area_scale",
+        [pytest.param(1, id="normal-cell"), pytest.param(1000, id="large-cell")],
+    )
+    def test_large_cell_least_squares_residuals(self, area_scale, monkeypatch):
+        parameters = pybamm.ParameterValues("Mohtat2020")
+        # Scale capacities without changing the voltage curves or stoichiometries.
+        parameters.update(
+            {"Electrode width [m]": parameters["Electrode width [m]"] * area_scale}
+        )
+        param = pybamm.LithiumIonParameters()
+        negative_capacity = parameters.evaluate(param.n.Q_init)
+        positive_capacity = parameters.evaluate(param.p.Q_init)
+        lithium_capacity = parameters.evaluate(param.Q_Li_particles_init)
+        tolerance = 1e-6
+        monkeypatch.setattr(
+            electrode_soh,
+            "get_esoh_default_solver",
+            lambda: pybamm.AlgebraicSolver("lsq", tol=tolerance),
+        )
+
+        result = pybamm.lithium_ion.ElectrodeSOHSolver(parameters).solve(
+            {
+                "Q_n": negative_capacity,
+                "Q_p": positive_capacity,
+                "Q_Li": lithium_capacity,
+            }
+        )
+
+        x_0, x_100 = result["x_0"], result["x_100"]
+        y_0, y_100 = result["y_0"], result["y_100"]
+        voltage_0 = parameters.evaluate(
+            param.p.prim.U(y_0, param.T_ref) - param.n.prim.U(x_0, param.T_ref)
+        )
+        voltage_100 = parameters.evaluate(
+            param.p.prim.U(y_100, param.T_ref) - param.n.prim.U(x_100, param.T_ref)
+        )
+        residuals = np.array(
+            [
+                float(np.asarray(voltage_0).item())
+                - parameters["Open-circuit voltage at 0% SOC [V]"],
+                float(np.asarray(voltage_100).item())
+                - parameters["Open-circuit voltage at 100% SOC [V]"],
+                negative_capacity * x_100
+                + positive_capacity * y_100
+                - lithium_capacity,
+                negative_capacity * (x_100 - x_0) - positive_capacity * (y_0 - y_100),
+            ]
+        )
+        assert np.isfinite(residuals).all()
+        np.testing.assert_array_less(np.abs(residuals), tolerance)
 
 
 class TestElectrodeSOHHysteresis:
@@ -694,6 +747,54 @@ class TestElectrodeSOHComposite:
         name = "Secondary: Initial hysteresis state in negative electrode"
         assert name not in parameter_values
 
+    @pytest.mark.parametrize(
+        "area_scale",
+        [pytest.param(1, id="normal-cell"), pytest.param(1000, id="large-cell")],
+    )
+    def test_large_composite_cell_capacity_residuals(self, area_scale):
+        parameters = pybamm.ParameterValues("Chen2020_composite")
+        options = pybamm.BatteryModelOptions(
+            {
+                "particle phases": ("2", "1"),
+                "open-circuit potential": (("single", "current sigmoid"), "single"),
+            }
+        )
+        initial_stoichiometries = pybamm.lithium_ion.ElectrodeSOHComposite.solve_full(
+            0.5, parameters, direction="discharge", options=options
+        )
+        parameters.update(
+            {"Electrode width [m]": parameters["Electrode width [m]"] * area_scale}
+        )
+        model = pybamm.lithium_ion.ElectrodeSOHComposite(
+            options, "discharge", initialization_method="SOC"
+        )
+        tolerance = 1e-6
+        simulation = pybamm.Simulation(
+            model,
+            parameter_values=parameters,
+            solver=pybamm.AlgebraicSolver("lsq", tol=tolerance),
+        )
+
+        # Area scaling preserves stoichiometries; reuse the physical root to
+        # isolate residual accuracy from the optimizer's basin of attraction.
+        pybamm.lithium_ion.ElectrodeSOHComposite.solve_full(
+            0.5,
+            parameters,
+            direction="discharge",
+            options=options,
+            initial_conditions=initial_stoichiometries,
+            esoh_sim=simulation,
+        )
+
+        solution = simulation.solution
+        residuals = np.asarray(
+            simulation.built_model.concatenated_algebraic.evaluate(
+                t=0, y=solution.all_ys[-1], inputs=solution.all_inputs[-1]
+            )
+        )
+        assert np.isfinite(residuals).all()
+        np.testing.assert_array_less(np.abs(residuals), tolerance)
+
 
 class TestElectrodeSOHMSMR:
     def test_known_solution(self, options):
@@ -1089,6 +1190,25 @@ class TestElectrodeSOHHalfCell:
         assert U_1 == pytest.approx(U_2 + 0.05 * h0, abs=1e-6)
 
 
+class TestESOHAcceptance:
+    def test_feasible_capacity_termination_keeps_both_cycles(self):
+        # The unmodified voltage window gives a true capacity above the stop limit.
+        parameters = pybamm.ParameterValues("Ai2020")
+        experiment = pybamm.Experiment(
+            [("Rest for 10 seconds",)] * 2, termination="2.3Ah capacity"
+        )
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), parameter_values=parameters, experiment=experiment
+        )
+
+        solution = simulation.solve()
+
+        assert len(solution.cycles) == 2
+        capacities = np.asarray(solution.summary_variables["Capacity [A.h]"])
+        assert np.isfinite(capacities).all()
+        assert (capacities > 2.3).all()
+
+
 class TestCalculateTheoreticalEnergy:
     def test_efficiency(self, options):
         model = pybamm.lithium_ion.DFN(options={"calculate discharge energy": "true"})
@@ -1266,14 +1386,15 @@ class TestGetInitialSOC:
             )
 
         with pytest.warns(UserWarning, match=r"is greater than 1"):
-            pybamm.lithium_ion.ElectrodeSOHComposite.solve_full(
+            pybamm.lithium_ion.get_initial_stoichiometries_composite(
                 1.001, parameter_values_composite, options=options_composite
             )
 
         with pytest.warns(UserWarning, match=r"is less than 0"):
-            pybamm.lithium_ion.ElectrodeSOHComposite.solve_full(
+            pybamm.lithium_ion.get_initial_stoichiometries_composite(
                 -0.001, parameter_values_composite, options=options_composite
             )
+        # Split results are starting guesses; the public initializer retries full.
         with pytest.warns(UserWarning, match=r"is greater than 1"):
             pybamm.lithium_ion.ElectrodeSOHComposite.solve_split(
                 1.001, parameter_values_composite, options=options_composite
@@ -1310,6 +1431,42 @@ class TestGetInitialSOC:
             pybamm.models.full_battery_models.lithium_ion.electrode_soh._ElectrodeSOH(
                 None, known_value="something else"
             )
+
+    @pytest.mark.parametrize(
+        "initial_soc, warning",
+        [
+            pytest.param(1.001, "is greater than 1", id="above-full"),
+            pytest.param(-0.001, "is less than 0", id="below-empty"),
+        ],
+    )
+    def test_out_of_range_composite_soc_does_not_accept_a_nonroot(
+        self, initial_soc, warning, monkeypatch
+    ):
+        parameters = pybamm.ParameterValues("Chen2020_composite")
+        options = {"particle phases": ("2", "1")}
+        full_solutions = []
+        original_solve = pybamm.Simulation.solve
+
+        def record_solve(simulation, *args, **kwargs):
+            solution = original_solve(simulation, *args, **kwargs)
+            if isinstance(simulation.model, pybamm.lithium_ion.ElectrodeSOHComposite):
+                full_solutions.append(solution)
+            return solution
+
+        # Recovery creates a new simulation, so retain the actual full retry too.
+        monkeypatch.setattr(pybamm.Simulation, "solve", record_solve)
+        with pytest.warns(UserWarning, match=warning):
+            pybamm.lithium_ion.get_initial_stoichiometries_composite(
+                initial_soc, parameters, options=options
+            )
+
+        # SOC is relative to voltage endpoints; both cases still have valid roots.
+        solution = full_solutions[-1]
+        residuals = solution.all_models[-1].concatenated_algebraic.evaluate(
+            t=0, y=solution.all_ys[-1], inputs=solution.all_inputs[-1]
+        )
+        assert np.isfinite(residuals).all()
+        np.testing.assert_array_less(np.abs(residuals), 1e-6)
 
 
 class TestGetInitialOCP:
