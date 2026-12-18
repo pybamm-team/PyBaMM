@@ -151,8 +151,19 @@ class ProcessedVariable(BaseProcessedVariable):
         """
         Interpolate the variable at the given time points and y values.
         t must be a sorted array of time points. A time in a gap between
-        sub-solutions gives ``fill_value``.
+        sub-solutions gives ``fill_value``. A NaN time gives NaN.
         """
+        # The compiled observers can read out of bounds at a NaN time, and need at
+        # least one time, so only the other times are read
+        nan_t = np.isnan(t)
+        if nan_t.any() or t.size == 0:
+            processed_entries = np.full(self._shape(t), np.nan)
+            if not nan_t.all():
+                processed_entries[..., ~nan_t] = self.observe_and_interp(
+                    t[~nan_t], fill_value
+                )
+            return processed_entries
+
         in_gap = self._observer.in_gaps(self, t)
         if in_gap is None:
             processed_entries = self._observe_postfix(self._observe_hermite(t), t)

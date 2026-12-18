@@ -2931,3 +2931,22 @@ class TestTimesBetweenSubSolutions:
                 ValueError, match=r"greater than or equal to the initial"
             ):
                 solution["u"](times)
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_nan_time_reads_nan_in_any_order(self, route):
+        solution = self._solve(0, 2, 1.0, route)
+        u = solution["u"]
+
+        assert np.isnan(u(np.nan))
+        for times in (np.array([1.0, np.nan]), np.array([np.nan, 1.0])):
+            values = u(times)
+            np.testing.assert_array_equal(np.isnan(values), np.isnan(times))
+            np.testing.assert_allclose(
+                values[~np.isnan(times)], np.exp(-0.5), rtol=1e-6
+            )
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_no_times_read_no_values(self, route):
+        solution = self._solve(0, 2, 1.0, route)
+
+        assert solution["u"](np.array([])).shape == (0,)
