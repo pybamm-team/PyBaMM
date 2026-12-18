@@ -1,0 +1,11 @@
+{#- The same chat dialog as pybamm.org; _static/ask.js loads the chat when it first opens. #}
+<dialog id="ask-panel" aria-label="Ask PyBaMM">
+  <div class="ask-chat">
+    <p role="status">Opening chat…</p>
+    <iframe title="Ask PyBaMM about battery modelling" data-questions='{{ pybamm_site.ask_questions | tojson }}' referrerpolicy="origin"></iframe>
+  </div>
+  <form method="dialog">
+    <a class="ask-standalone" href="{{ pybamm_site.ask.embed }}" target="_blank" rel="noopener">New chat in another tab <span aria-hidden="true">↗</span></a>
+    <button>Close</button>
+  </form>
+</dialog>

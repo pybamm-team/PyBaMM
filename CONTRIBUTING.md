@@ -461,7 +461,7 @@ And then visit the webpage served at `http://127.0.0.1:8000`. Each time a change
 
 Major PyBaMM features are showcased in [Jupyter notebooks](https://jupyter.org/) stored in the [docs/source/examples directory](https://github.com/pybamm-team/PyBaMM/tree/main/docs/source/examples). Which features are "major" is of course wholly subjective, so please discuss on GitHub first!
 
-All example notebooks should be listed in [docs/source/examples/index.rst](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/index.rst). Please follow the (naming and writing) style of existing notebooks where possible.
+List every example notebook in [docs/source/examples/gallery.toml](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/gallery.toml), as a `[[section.notebook]]` with its `path` and a one-line `summary`, under the section it belongs to. The docs build fails if a notebook is missing from that file or listed twice. Please follow the (naming and writing) style of existing notebooks where possible.
 
 All the notebooks are tested daily.
 

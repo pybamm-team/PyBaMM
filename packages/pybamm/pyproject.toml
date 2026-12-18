@@ -81,20 +81,18 @@ all = ["pybamm[examples,plot,cite,bpx,tqdm,vtk,fem]"]
 [dependency-groups]
 docs = [
     "sphinx>=6",
-    "sphinx_rtd_theme>=0.5",
     "pydata-sphinx-theme",
     "sphinx_design",
     "sphinx-copybutton",
     "myst-parser",
-    "sphinx-inline-tabs",
     "sphinxcontrib-bibtex",
     "sphinx-autobuild",
     "sphinx-last-updated-by-git",
     "nbsphinx",
     "ipykernel",
     "ipywidgets",
-    "sphinx-gallery",
     "sphinx-docsearch",
+    "pillow",
 ]
 # Benchmark-only dependencies, kept out of dev so the Bencher image stays small
 bench = [
