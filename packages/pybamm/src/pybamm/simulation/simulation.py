@@ -1243,6 +1243,8 @@ class Simulation(BaseSimulation):
                         + timedelta(seconds=float(current_solution.t[-1]))
                     )
                 ).total_seconds()
+                if time_stop is not None:
+                    rest_time = min(rest_time, time_stop - current_solution.t[-1])
                 if rest_time > 0:
                     inputs = self._build_experiment_step_inputs(
                         user_inputs,
@@ -1309,6 +1311,14 @@ class Simulation(BaseSimulation):
                 num_cycles + cycle_offset,
             )
             logs["elapsed time"] = timer.time()
+            if (
+                time_stop is not None
+                and isinstance(current_solution, pybamm.Solution)
+                and current_solution.t[-1] >= time_stop
+            ):
+                experiment_termination = self._TERMINATION_TIME
+                break
+
             callbacks.on_cycle_start(logs)
 
             steps = []
@@ -1410,6 +1420,8 @@ class Simulation(BaseSimulation):
                             + timedelta(seconds=float(step_solution.t[-1]))
                         )
                     ).total_seconds()
+                    if time_stop is not None:
+                        rest_time = min(rest_time, time_stop - step_solution.t[-1])
                     if rest_time > 0:
                         logs["step number"] = (step_num, cycle_length)
                         logs["step operating conditions"] = self._PADDING_REST_KEY
