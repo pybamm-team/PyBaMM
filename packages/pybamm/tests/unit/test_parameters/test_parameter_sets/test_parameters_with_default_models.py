@@ -50,6 +50,17 @@ class TestParameterValuesWithModel:
             "Ecker2015_graphite_halfcell": pybamm.lithium_ion.DFN(
                 {"working electrode": "positive"}
             ),
+            "Madabattula2026": pybamm.lithium_ion.DFN(
+                {
+                    "thermal": "lumped",
+                    "lithium plating": "irreversible",
+                    "SEI": "ec reaction limited",
+                    "SEI film resistance": "average",
+                    "SEI porosity change": "true",
+                    "loss of active material": "stress-driven",
+                    "particle mechanics": "swelling only",
+                }
+            ),
             "Mohtat2020": pybamm.lithium_ion.DFN(),
             "NCA_Kim2011": pybamm.lithium_ion.DFN(),
             "OKane2022": pybamm.lithium_ion.DFN(
