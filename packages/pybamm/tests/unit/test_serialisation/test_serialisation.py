@@ -2568,6 +2568,11 @@ class TestSubmeshTypesSerialization:
                 item, return_class_only=return_class_only
             )
 
+    def test_submesh_item_rejects_encoded_non_submesh(self):
+        item = sk.encode(pybamm.Scalar(1))
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SubMesh"):
+            Serialise.deserialise_submesh_item(item)
+
     def test_submesh_item_round_trips_meshgenerator_with_params(self):
         gen = pybamm.MeshGenerator(pybamm.Uniform1DSubMesh, {"npts": 7})
         item = Serialise.serialise_submesh_item(gen)

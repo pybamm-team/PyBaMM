@@ -1308,7 +1308,10 @@ class Serialise:
             dict(submesh_info)
         )  # legacy {class,module} -> $type form
         if node[TAG] != "type":
-            return decode(node)
+            submesh = decode(node)
+            if not isinstance(submesh, pybamm.SubMesh):
+                raise SerialisationError(f"'{node[TAG]}' is not a pybamm.SubMesh")
+            return submesh
         submesh_class = _resolve_class(node["class"])
         if not issubclass(submesh_class, pybamm.SubMesh):
             raise SerialisationError(f"'{node['class']}' is not a pybamm.SubMesh")
