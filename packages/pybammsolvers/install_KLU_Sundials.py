@@ -72,6 +72,10 @@ def build_solvers():
         KLU_LIBRARY_DIR = os.path.join(DEFAULT_INSTALL_DIR, "lib")
         cmake_args = [
             "-DENABLE_LAPACK=ON",
+            # Accelerate and OpenBLAS name LAPACK routines lower case with one
+            # underscore; stating it stops SUNDIALS needing a Fortran compiler.
+            "-DSUNDIALS_LAPACK_CASE=lower",
+            "-DSUNDIALS_LAPACK_UNDERSCORES=one",
             "-DSUNDIALS_INDEX_SIZE=32",
             "-DEXAMPLES_ENABLE_C=OFF",
             "-DEXAMPLES_ENABLE_CXX=OFF",
