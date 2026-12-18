@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Self, cast
 
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.expression_tree.printing.print_name import prettify_print_name
-from pybamm.util import import_optional_dependency
+from pybamm.util import import_optional_dependency, is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
     import casadi
@@ -298,7 +298,7 @@ def is_matrix_x(expr: Symbol, x: int):
     if is_constant(expr):
         result = expr.evaluate_ignoring_errors(t=None)
         return (
-            issparse(result)
+            is_sparse(result)
             and (
                 (x == 0 and np.prod(len(result.__dict__["data"])) == 0)
                 or (
@@ -361,7 +361,7 @@ def simplify_if_constant(symbol: pybamm.Symbol):
                 # type-narrow for Scalar
                 new_result = cast(float, result)
                 return pybamm.Scalar(new_result)
-            elif isinstance(result, np.ndarray) or issparse(result):
+            elif isinstance(result, np.ndarray) or is_sparse(result):
                 if result.ndim == 1 or result.shape[1] == 1:
                     return pybamm.Vector(result, domains=symbol._domains)
                 else:
