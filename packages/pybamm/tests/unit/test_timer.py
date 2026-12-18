@@ -60,10 +60,22 @@ class TestTimer:
         assert pybamm.TimerTime(1) != pybamm.TimerTime(2)
         assert pybamm.TimerTime(1) != 1
 
-    @pytest.mark.parametrize("operation", [operator.sub, operator.truediv])
-    def test_unsupported_left_operand(self, operation):
+    @pytest.mark.parametrize(
+        "operation", [operator.add, operator.sub, operator.mul, operator.truediv]
+    )
+    def test_unsupported_operand(self, operation):
+        duration = pybamm.TimerTime(1)
         with pytest.raises(TypeError, match="unsupported operand type"):
-            operation(object(), pybamm.TimerTime(1))
+            operation(duration, object())
+        with pytest.raises(TypeError, match="unsupported operand type"):
+            operation(object(), duration)
+
+    def test_reflected_operation_on_right_operand(self):
+        class Offset:
+            def __rsub__(self, other):
+                return other.value - 1
+
+        assert pybamm.TimerTime(3) - Offset() == pytest.approx(2)
 
     def test_timer_operations(self):
         assert (pybamm.TimerTime(1) + 2).value == 3

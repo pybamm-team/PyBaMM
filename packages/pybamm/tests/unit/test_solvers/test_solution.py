@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 import scipy
 from scipy.io import loadmat
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.solvers.solution import (
@@ -1817,6 +1818,41 @@ class TestSolution:
                     atol=1e-2,
                 )
                 assert isinstance(sol["integral"].sensitivities["a"], np.ndarray)
+
+    def test_explicit_time_integral_integer_initial_condition(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: 0 * y}
+        model.initial_conditions = {y: 1.0}
+        initial_condition = pybamm.Conditional(pybamm.Scalar(5), pybamm.Scalar(1))
+        assert type(initial_condition.evaluate()) is int
+        model.variables["integral"] = pybamm.ExplicitTimeIntegral(
+            pybamm.Scalar(2.0), initial_condition
+        )
+        sol = pybamm.IDAKLUSolver().solve(model, [0, 1], t_interp=[0.0, 1.0])
+        np.testing.assert_allclose(sol["integral"](), [2.0])
+
+    def test_explicit_time_integral_rejects_unsupported_initial_condition(self):
+        class BoolSymbol(pybamm.Scalar):
+            def _base_evaluate(self, *args, **kwargs):
+                return True
+
+        cases = [
+            (pybamm.Matrix(csr_matrix([[1.0]])), "csr_matrix"),
+            (BoolSymbol(1.0), "bool"),
+        ]
+        for initial_condition, name in cases:
+            integral = pybamm.ExplicitTimeIntegral(
+                pybamm.Scalar(1.0), initial_condition
+            )
+            processed = pybamm.ProcessedVariableTimeIntegral.from_pybamm_var(
+                integral, nstates=1
+            )
+            with pytest.raises(
+                TypeError,
+                match=rf"must be a number or array, not {name}",
+            ):
+                processed.initial_condition_value({})
 
     @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
     @pytest.mark.parametrize("use_output_var", [False, True])

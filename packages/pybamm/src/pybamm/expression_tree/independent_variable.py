@@ -3,17 +3,21 @@
 #
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Any, Self
 
 import casadi
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import AuxiliaryDomainType, DomainsType, DomainType
-
-if TYPE_CHECKING:  # pragma: no cover
-    import sympy
+from pybamm.type_definitions import (
+    AuxiliaryDomainType,
+    ChildValue,
+    DomainsType,
+    DomainType,
+    RustSymbols,
+    SympyExpression,
+)
 
 KNOWN_COORD_SYS = ["cartesian", "cylindrical polar", "spherical polar"]
 
@@ -53,18 +57,18 @@ class IndependentVariable(pybamm.Symbol):
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["name"], domains=snippet["domains"])
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
-    def _jac(self, variable) -> pybamm.Scalar:
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Scalar:
         """See :meth:`pybamm.Symbol._jac()`."""
         return pybamm.Scalar(0)
 
-    def to_equation(self) -> sympy.Symbol:
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -75,9 +79,9 @@ class IndependentVariable(pybamm.Symbol):
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
-    ):
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> Self:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(self.name, domains=self._domains)
 
@@ -93,14 +97,14 @@ class Time(IndependentVariable):
         super().__init__("time")
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls()
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
-    ):
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> Time:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return Time()
 
@@ -109,30 +113,39 @@ class Time(IndependentVariable):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol._base_evaluate()`."""
         if t is None:
             raise ValueError("t must be provided")
         return t
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Return the scalar '0' to represent the shape of the independent variable `Time`.
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
         """
         return 0
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
-        return casadi.MX(self.evaluate(t, y, y_dot, inputs))
+        if t is None:
+            raise ValueError("t must be provided")
+        return casadi.MX(t)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         return graph.time()
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -167,15 +180,15 @@ class SpatialVariable(IndependentVariable):
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        coord_sys=None,
-        direction=None,
+        coord_sys: str | None = None,
+        direction: str | None = None,
     ) -> None:
-        self.coord_sys = coord_sys
+        self.coord_sys: str | None = coord_sys
         super().__init__(
             name, domain=domain, auxiliary_domains=auxiliary_domains, domains=domains
         )
         primary_domain = self._domains["primary"]
-        self.direction = direction
+        self.direction: str | None = direction
 
         if primary_domain == []:
             raise ValueError("domain must be provided")
@@ -202,15 +215,15 @@ class SpatialVariable(IndependentVariable):
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
-    ):
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> Self:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return self.__class__(
             self.name, domains=self._domains, coord_sys=self.coord_sys
         )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -219,8 +232,11 @@ class SpatialVariable(IndependentVariable):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
-        kwargs = {"domains": snippet["domains"], "coord_sys": snippet.get("coord_sys")}
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
+        kwargs: dict[str, Any] = {
+            "domains": snippet["domains"],
+            "coord_sys": snippet.get("coord_sys"),
+        }
         if snippet.get("direction") is not None:
             kwargs["direction"] = snippet["direction"]
         return cls(snippet["name"], **kwargs)
@@ -249,7 +265,7 @@ class SpatialVariableEdge(SpatialVariable):
 
     __slots__ = ()
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool:
         return True
 
 

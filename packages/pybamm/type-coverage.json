@@ -4,7 +4,7 @@
   "pybamm.discretisations": 0.0,
   "pybamm.dispatch": 9.5,
   "pybamm.experiment": 5.0,
-  "pybamm.expression_tree": 54.1,
+  "pybamm.expression_tree": 97.4,
   "pybamm.geometry": 0.0,
   "pybamm.input": 0.0,
   "pybamm.meshes": 10.8,
@@ -17,5 +17,5 @@
   "pybamm.simulation": 5.3,
   "pybamm.solvers": 29.9,
   "pybamm.spatial_methods": 0.5,
-  "total": 25.8
+  "total": 33.4
 }

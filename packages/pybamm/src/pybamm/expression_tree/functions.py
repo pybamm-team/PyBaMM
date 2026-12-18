@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from collections.abc import Callable, Sequence
-from typing import TypeVar
+from typing import Any, Self
 
 import casadi
 import numpy as np
@@ -13,9 +14,10 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
+from pybamm.type_definitions import ChildValue, Numeric, RustSymbols, SympyExpression
 
 
-def _array_sqrt(value):
+def _array_sqrt(value: ChildValue) -> ChildValue:
     # np.sqrt cannot trace a JAX array, which the generated Python evaluator passes
     if isinstance(value, (np.ndarray, np.generic, float, int)):
         return np.sqrt(value)
@@ -44,11 +46,11 @@ class Function(pybamm.Symbol):
 
     def __init__(
         self,
-        function: Callable,
-        *children: pybamm.Symbol,
+        function: Callable[..., Any],
+        *children: pybamm.Symbol | Numeric,
         name: str | None = None,
-        differentiated_function: Callable | None = None,
-    ):
+        differentiated_function: Callable[..., Any] | None = None,
+    ) -> None:
         # Turn numbers into scalars
         symbols = [
             pybamm.Scalar(child)
@@ -64,12 +66,14 @@ class Function(pybamm.Symbol):
                 name = f"function ({function.__class__})"
         domains = self._combine_children_domains(symbols)
 
-        self.function = function
-        self.differentiated_function = differentiated_function
+        self.function: Callable[..., Any] = function
+        self.differentiated_function: Callable[..., Any] | None = (
+            differentiated_function
+        )
 
         super().__init__(name, children=symbols, domains=domains)
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         out = f"{self.name[10:-1]}("
         for child in self._children:
@@ -77,7 +81,7 @@ class Function(pybamm.Symbol):
         out = out[:-2] + ")"
         return out
 
-    def diff(self, variable: pybamm.Symbol):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.diff()`."""
         if variable == self:
             return pybamm.Scalar(1)
@@ -110,7 +114,9 @@ class Function(pybamm.Symbol):
 
             return derivative
 
-    def _function_diff(self, children: Sequence[pybamm.Symbol], idx: float):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """
         Derivative with respect to child number 'idx'.
         See :meth:`pybamm.Symbol._diff()`.
@@ -120,25 +126,26 @@ class Function(pybamm.Symbol):
             "Please implement in child class."
         )
 
-    def _function_jac(self, children_jacs):
+    def _function_jac(self, children_jacs: Sequence[pybamm.Symbol]) -> pybamm.Symbol:
         """Calculate the Jacobian of a function."""
 
         if all(child.evaluates_to_constant_number() for child in self._children):
-            jacobian = pybamm.Scalar(0)
-        else:
-            # if at least one child contains variable dependence, then
-            # calculate the required partial Jacobians and add them
-            jacobian = None
-            children = self.orphans
-            for i, child in enumerate(children):
-                if not child.evaluates_to_constant_number():
-                    jac_fun = self._function_diff(children, i) * children_jacs[i]
-                    jac_fun = jac_fun.without_domains()
-                    if jacobian is None:
-                        jacobian = jac_fun
-                    else:
-                        jacobian += jac_fun
+            return pybamm.Scalar(0)
+        # if at least one child contains variable dependence, then
+        # calculate the required partial Jacobians and add them
+        jacobian: pybamm.Symbol | None = None
+        children = self.orphans
+        for i, child in enumerate(children):
+            if not child.evaluates_to_constant_number():
+                jac_fun = self._function_diff(children, i) * children_jacs[i]
+                jac_fun = jac_fun.without_domains()
+                if jacobian is None:
+                    jacobian = jac_fun
+                else:
+                    jacobian += jac_fun
 
+        if jacobian is None:
+            return pybamm.Scalar(0)
         return jacobian
 
     def evaluate(
@@ -146,8 +153,8 @@ class Function(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         evaluated_children = [
             child.evaluate(t, y, y_dot, inputs) for child in self._children
@@ -158,11 +165,11 @@ class Function(pybamm.Symbol):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`."""
         return any(child.evaluates_on_edges(dimension) for child in self._children)
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         return all(child.is_constant() for child in self._children)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Default behaviour: has same shape as all child
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
@@ -170,20 +177,40 @@ class Function(pybamm.Symbol):
         evaluated_children = [child.evaluate_for_shape() for child in self._children]
         return self._function_evaluate(evaluated_children)
 
-    def _function_evaluate(self, evaluated_children):
+    def _function_evaluate(self, evaluated_children: list[ChildValue]) -> Any:
+        # the callable is the user's, so its result is Any (C12)
         return self.function(*evaluated_children)
 
-    def _casadi_evaluate(self, *converted_children):
-        """CasADi analog of :meth:`_function_evaluate`. Override in subclasses where the
-        CasADi function differs from the numpy one."""
+    def _casadi_evaluate(self, *converted_children: casadi.MX) -> Any:
+        """CasADi analog of :meth:`_function_evaluate`: apply the callable to CasADi
+        values, which is only defined for callables CasADi can evaluate."""
         # CasADi 3.8 stopped dispatching scipy's erf ufunc onto symbolic values.
         # A node holding that ufunc implies scipy.special is already imported.
         special = sys.modules.get("scipy.special")
         if special is not None and self.function is special.erf:
             return casadi.erf(*converted_children)
-        return self._function_evaluate(converted_children)
+        if type(self)._function_evaluate is not Function._function_evaluate:
+            warnings.warn(
+                f"{type(self).__name__} overrides _function_evaluate but not "
+                "_casadi_evaluate; converting it to CasADi through "
+                "_function_evaluate is deprecated and will be removed in 27.2. "
+                "Implement _casadi_evaluate instead.",
+                DeprecationWarning,
+                stacklevel=pybamm.util.user_stacklevel(),
+            )
+            # The deprecated numeric hook receives CasADi values on this path
+            legacy_children: Any = list(converted_children)
+            return self._function_evaluate(legacy_children)
+        return self.function(*converted_children)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = super()._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -191,7 +218,7 @@ class Function(pybamm.Symbol):
         return self._casadi_evaluate(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return self._rust_node(graph, *converted_children)
@@ -211,14 +238,14 @@ class Function(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
         return self._function_new_copy(children, perform_simplifications)
 
     def _function_new_copy(
-        self, children: list, perform_simplifications: bool = True
-    ) -> Function:
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Returns a new copy of the function, of the same class.
 
@@ -244,11 +271,11 @@ class Function(pybamm.Symbol):
             return pybamm.simplify_if_constant(new_function)
         return new_function
 
-    def _sympy_operator(self, child, /):
+    def _sympy_operator(self, child: SympyExpression, /) -> SympyExpression:
         """Apply appropriate SymPy operators."""
         return child
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -257,17 +284,17 @@ class Function(pybamm.Symbol):
         else:
             eq_list = []
             for child in self._children:
-                eq = child.to_equation()
+                eq = child._sympy_operand()
                 eq_list.append(eq)
             return self._sympy_operator(*eq_list)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         raise NotImplementedError(
             "pybamm.Function: Serialisation is only implemented for discretised models."
         )
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         raise NotImplementedError(
             "pybamm.Function: Please use a discretised model when reading in from JSON."
         )
@@ -288,11 +315,13 @@ class SpecificFunction(Function):
 
     __slots__ = ()
 
-    def __init__(self, function: Callable, child: pybamm.Symbol):
+    def __init__(
+        self, function: Callable[..., Any], child: pybamm.Symbol | Numeric
+    ) -> None:
         super().__init__(function, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """
         Reconstructs a SpecificFunction instance during deserialisation of a JSON file.
 
@@ -312,14 +341,18 @@ class SpecificFunction(Function):
 
         return instance
 
-    def _function_new_copy(self, children, perform_simplifications=True):
+    def _function_new_copy(
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_new_copy()`"""
+        # Concrete subclasses take (child), not the base's (function, child)
+        # pyrefly: ignore[bad-argument-type]
         new_function = self.__class__(*children)
         if perform_simplifications:
             return pybamm.simplify_if_constant(new_function)
         return new_function
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Apply appropriate SymPy operators."""
         import sympy
 
@@ -329,13 +362,15 @@ class SpecificFunction(Function):
 
     # Specific functions have exactly one child, unlike the variadic base
     # pyrefly: ignore[bad-override]
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.Function._casadi_evaluate()`. Subclasses must override."""
         raise NotImplementedError(
             f"{self.__class__} does not implement _casadi_evaluate."
         )
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`. Subclasses override."""
         raise NotImplementedError(
             f"Cannot convert function '{self.name}' of type "
@@ -344,7 +379,7 @@ class SpecificFunction(Function):
             "To add native support, override _rust_node in the subclass."
         )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a SpecificFunction object into JSON.
         """
@@ -362,10 +397,10 @@ class SpecificFunction(Function):
         return json_dict
 
 
-SF = TypeVar("SF", bound=SpecificFunction)
-
-
-def simplified_function(func_class: type[SF], child: pybamm.Symbol):
+def simplified_function(
+    func_class: Callable[[pybamm.Symbol | Numeric], pybamm.Symbol],
+    child: pybamm.Symbol | Numeric,
+) -> pybamm.Symbol:
     """
     Simplifications implemented before applying the function.
     Currently only implemented for one-child functions.
@@ -378,7 +413,7 @@ def simplified_function(func_class: type[SF], child: pybamm.Symbol):
         )
         return child._unary_new_copy(func_child_not_broad)
     else:
-        return pybamm.simplify_if_constant(func_class(child))  # type: ignore[call-arg, arg-type]
+        return pybamm.simplify_if_constant(func_class(child))
 
 
 class Arcsinh(SpecificFunction):
@@ -386,36 +421,40 @@ class Arcsinh(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.arcsinh, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.arcsinh
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.arcsinh(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.arcsinh(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._function_diff()`."""
         return 1 / sqrt(children[0] ** 2 + 1)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.Function._sympy_operator`"""
         import sympy
 
         return sympy.asinh(child)
 
 
-def arcsinh(child: pybamm.Symbol):
+def arcsinh(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns arcsinh function of child."""
     return simplified_function(Arcsinh, child)
 
@@ -457,11 +496,11 @@ class Arcsinh2(Function):
     ):
         if eps is None:
             eps = pybamm.settings.tolerances["reg_arcsinh2"]
-        self.eps = eps
+        self.eps: float = eps
         super().__init__(self._arcsinh2_evaluate, a, b, name="arcsinh2")
 
     @staticmethod
-    def _arcsinh2_evaluate(a, b, eps):
+    def _arcsinh2_evaluate(a: Any, b: Any, eps: float) -> Any:
         """Evaluate arcsinh2.
 
         Computes arcsinh(a/b) with regularization to avoid division by zero.
@@ -483,13 +522,15 @@ class Arcsinh2(Function):
         b_eff = sign_b * np.hypot(b, eps)
         return np.arcsinh(a / b_eff)
 
-    def _function_evaluate(self, evaluated_children):
+    def _function_evaluate(self, evaluated_children: list[ChildValue]) -> Any:
         """See :meth:`pybamm.Function._function_evaluate()`."""
         return self._arcsinh2_evaluate(
             evaluated_children[0], evaluated_children[1], self.eps
         )
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """
         Derivative with respect to child number 'idx'.
 
@@ -516,18 +557,22 @@ class Arcsinh2(Function):
         else:
             raise IndexError("Arcsinh2 only has two children (a, b)")
 
-    def _function_new_copy(self, children, perform_simplifications=True):
+    def _function_new_copy(
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_new_copy()`"""
         return Arcsinh2(*children, eps=self.eps)
 
-    def _casadi_evaluate(self, *converted_children):
+    def _casadi_evaluate(self, *converted_children: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.Function._casadi_evaluate()`."""
         a, b = converted_children
         sign_b = 2 * (b >= 0) - 1
         b_eff = sign_b * casadi.hypot(b, self.eps)
         return casadi.arcsinh(a / b_eff)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         a, b = children
         zero = graph.scalar(0.0)
@@ -540,7 +585,7 @@ class Arcsinh2(Function):
         b_eff = graph.mul(sign_b, graph.hypot(b, eps))
         return graph.arcsinh(graph.div(a, b_eff))
 
-    def _sympy_operator(self, *children):
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
         """Convert to SymPy expression."""
         import sympy
 
@@ -550,7 +595,7 @@ class Arcsinh2(Function):
         b_eff = sign_b * sympy.sqrt(b**2 + self.eps**2)
         return sympy.asinh(a / b_eff)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """Method to serialise a Arcsinh2 object into JSON."""
         return {
             "name": self.name,
@@ -559,7 +604,7 @@ class Arcsinh2(Function):
         }
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Reconstruct a Arcsinh2 instance from JSON."""
         instance = cls.__new__(cls)
         instance.eps = snippet.get("eps", pybamm.settings.tolerances["reg_arcsinh2"])
@@ -609,36 +654,40 @@ class Arctan(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.arctan, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.arctan
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.arctan(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.arctan(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return 1 / (children[0] ** 2 + 1)
 
-    def _sympy_operator(self, child):
+    def _sympy_operator(self, child: SympyExpression) -> SympyExpression:
         """Override :meth:`pybamm.Function._sympy_operator`"""
         import sympy
 
         return sympy.atan(child)
 
 
-def arctan(child: pybamm.Symbol):
+def arctan(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns hyperbolic tan function of child."""
     return simplified_function(Arctan, child)
 
@@ -648,30 +697,34 @@ class Cos(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.cos, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.cos
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.cos(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.cos(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._function_diff()`."""
         return -sin(children[0])
 
 
-def cos(child: pybamm.Symbol):
+def cos(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns cosine function of child."""
     return simplified_function(Cos, child)
 
@@ -681,30 +734,34 @@ class Cosh(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.cosh, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.cosh
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.cosh(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.cosh(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return sinh(children[0])
 
 
-def cosh(child: pybamm.Symbol):
+def cosh(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns hyperbolic cosine function of child."""
     return simplified_function(Cosh, child)
 
@@ -714,13 +771,13 @@ class Erf(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         from scipy import special
 
         super().__init__(special.erf, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         from scipy import special
 
@@ -728,25 +785,29 @@ class Erf(SpecificFunction):
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.erf(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.erf(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return 2 / np.sqrt(np.pi) * exp(-(children[0] ** 2))
 
 
-def erf(child: pybamm.Symbol):
+def erf(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns error function of child."""
     return simplified_function(Erf, child)
 
 
-def erfc(child: pybamm.Symbol):
+def erfc(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns complementary error function of child."""
     return 1 - simplified_function(Erf, child)
 
@@ -756,30 +817,34 @@ class Exp(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.exp, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.exp
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.exp(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.exp(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return exp(children[0])
 
 
-def exp(child: pybamm.Symbol):
+def exp(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns exponential function of child."""
     return simplified_function(Exp, child)
 
@@ -789,35 +854,39 @@ class Log(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.log, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.log
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.log(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.log(*children)
 
-    def _function_evaluate(self, evaluated_children):
+    def _function_evaluate(self, evaluated_children: list[ChildValue]) -> Any:
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
             return np.log(*evaluated_children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return 1 / children[0]
 
 
-def log(child, base="e"):
+def log(child: pybamm.Symbol | Numeric, base: str | int = "e") -> pybamm.Symbol:
     """Returns logarithmic function of child (any base, default 'e')."""
     log_child = simplified_function(Log, child)
     if base == "e":
@@ -826,7 +895,7 @@ def log(child, base="e"):
         return log_child / np.log(base)
 
 
-def log10(child: pybamm.Symbol):
+def log10(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns logarithmic function of child, with base 10."""
     return log(child, base=10)
 
@@ -839,7 +908,9 @@ class _ScalarReduction(SpecificFunction):
 
     __slots__ = ()
 
-    def _combine_children_domains(self, children):
+    def _combine_children_domains(
+        self, children: Sequence[pybamm.Symbol]
+    ) -> dict[str, Any]:
         """See :meth:`pybamm.Symbol._combine_children_domains()`"""
         return _EMPTY_DOMAINS
 
@@ -847,7 +918,7 @@ class _ScalarReduction(SpecificFunction):
         """See :meth:`pybamm.Symbol._evaluates_on_edges()`"""
         return False
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return np.full((1, 1), np.nan)
 
@@ -857,26 +928,28 @@ class Max(_ScalarReduction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.max, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.max
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.mmax(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.max_reduce(*children)
 
 
-def max(child: pybamm.Symbol):
+def max(child: pybamm.Symbol) -> pybamm.Symbol:
     """
     Returns max function of child. Not to be confused with :meth:`pybamm.maximum`, which
     returns the larger of two objects.
@@ -889,26 +962,28 @@ class Min(_ScalarReduction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.min, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.min
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.mmin(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.min_reduce(*children)
 
 
-def min(child: pybamm.Symbol):
+def min(child: pybamm.Symbol) -> pybamm.Symbol:
     """
     Returns min function of child. Not to be confused with :meth:`pybamm.minimum`, which
     returns the smaller of two objects.
@@ -916,7 +991,7 @@ def min(child: pybamm.Symbol):
     return pybamm.simplify_if_constant(Min(child))
 
 
-def sech(child: pybamm.Symbol):
+def sech(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns hyperbolic sec function of child."""
     return 1 / simplified_function(Cosh, child)
 
@@ -926,30 +1001,34 @@ class Sin(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.sin, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.sin
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.sin(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.sin(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return cos(children[0])
 
 
-def sin(child: pybamm.Symbol):
+def sin(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns sine function of child."""
     return simplified_function(Sin, child)
 
@@ -959,30 +1038,34 @@ class Sinh(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.sinh, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.sinh
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.sinh(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.sinh(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return cosh(children[0])
 
 
-def sinh(child: pybamm.Symbol):
+def sinh(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns hyperbolic sine function of child."""
     return simplified_function(Sinh, child)
 
@@ -992,35 +1075,39 @@ class Sqrt(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.sqrt, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.sqrt
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.sqrt(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.sqrt(*children)
 
-    def _function_evaluate(self, evaluated_children):
+    def _function_evaluate(self, evaluated_children: list[ChildValue]) -> Any:
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
             return np.sqrt(*evaluated_children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return 1 / (2 * sqrt(children[0]))
 
 
-def sqrt(child: pybamm.Symbol):
+def sqrt(child: pybamm.Symbol | Numeric) -> pybamm.Symbol:
     """Returns square root function of child."""
     return simplified_function(Sqrt, child)
 
@@ -1078,25 +1165,34 @@ class RegPower(Function):
 
         if delta is None:
             delta = pybamm.settings.tolerances["reg_power"]
-        self.delta = delta
+        self.delta: float = delta
 
         super().__init__(
             self._reg_power_evaluate, base, exponent, scale, name="reg_power"
         )
 
-    def _reg_power_evaluate(self, base, exponent, scale):
+    def _reg_power_evaluate(self, base: Any, exponent: Any, scale: Any) -> Any:
         """Evaluate reg_power using numpy."""
         return self._decomposition(
             base, exponent, scale, _array_sqrt, lambda a, b: a**b, lambda v: v
         )
 
-    def _decomposition(self, base, exponent, scale, sqrt, power, constant):
+    def _decomposition(
+        self,
+        base: Any,
+        exponent: Any,
+        scale: Any,
+        sqrt: Callable[[Any], Any],
+        power: Callable[[Any, Any], Any],
+        constant: Callable[[float], Any],
+    ) -> Any:
         """``x * (x*x + delta^2)^((a-1)/2) * scale^a`` with ``x = base / scale``.
 
         Every backend evaluates this sequence of operations, given its own ``sqrt``,
         ``power(base, exponent)`` and ``constant(float)``. A literal ``a`` of 0.5 or 2
         takes its powers as square roots, so the backends agree bitwise. With
-        ``delta == 0`` it is ``power(base, exponent)``.
+        ``delta == 0`` it is ``power(base, exponent)``. Each backend passes its own
+        callables, so the values and the result are ``Any`` (C12).
         """
         if self.delta == 0:
             return power(base, exponent)
@@ -1110,18 +1206,22 @@ class RegPower(Function):
         inner_exponent = (exponent - constant(1.0)) * constant(0.5)
         return x * power(inner, inner_exponent) * power(scale, exponent)
 
-    def _function_evaluate(self, evaluated_children):
+    def _function_evaluate(self, evaluated_children: list[ChildValue]) -> Any:
         """See :meth:`pybamm.Function._function_evaluate()`."""
         return self._reg_power_evaluate(*evaluated_children)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         base, exponent, scale = children
         return self._decomposition(
             base, exponent, scale, graph.sqrt, graph.pow, graph.scalar
         )
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """
         Derivative with respect to child number 'idx'.
 
@@ -1172,7 +1272,7 @@ class RegPower(Function):
         else:
             raise IndexError("RegPower has three children (base, exponent, scale)")
 
-    def _function_jac(self, children_jacs):
+    def _function_jac(self, children_jacs: Sequence[pybamm.Symbol]) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_jac()`."""
         if self.delta == 0:
             return super()._function_jac(children_jacs)
@@ -1224,7 +1324,9 @@ class RegPower(Function):
 
         return jacobian
 
-    def _function_new_copy(self, children, perform_simplifications=True):
+    def _function_new_copy(
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_new_copy()`"""
         base, exponent, scale = children
         new_function = RegPower(base, exponent, scale=scale, delta=self.delta)
@@ -1232,14 +1334,14 @@ class RegPower(Function):
             return pybamm.simplify_if_constant(new_function)
         return new_function
 
-    def _casadi_evaluate(self, *converted_children):
+    def _casadi_evaluate(self, *converted_children: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.Function._casadi_evaluate()`."""
         base, exponent, scale = converted_children
         return self._decomposition(
             base, exponent, scale, casadi.sqrt, casadi.power, lambda v: v
         )
 
-    def _sympy_operator(self, *children):
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
         """Convert to SymPy expression."""
         import sympy
 
@@ -1248,12 +1350,12 @@ class RegPower(Function):
         x2_d2 = x**2 + self.delta**2
         return x * sympy.Pow(x2_d2, (exponent - 1) / 2) * sympy.Pow(scale, exponent)
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         base, exponent, scale = self._children
         return f"reg_power({base!s}, {exponent!s}, scale={scale!s})"
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """Method to serialise a RegPower object into JSON."""
         return {
             "name": self.name,
@@ -1262,7 +1364,7 @@ class RegPower(Function):
         }
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Reconstruct a RegPower instance from JSON."""
         instance = cls.__new__(cls)
         instance.delta = snippet.get("delta", pybamm.settings.tolerances["reg_power"])
@@ -1310,37 +1412,41 @@ class Tanh(SpecificFunction):
 
     __slots__ = ()
 
-    def __init__(self, child):
+    def __init__(self, child: pybamm.Symbol | Numeric) -> None:
         super().__init__(np.tanh, child)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.SpecificFunction._from_json()`."""
         snippet["function"] = np.tanh
         instance = super()._from_json(snippet)
         return instance
 
-    def _casadi_evaluate(self, child):
+    def _casadi_evaluate(self, child: casadi.MX) -> casadi.MX:
         """See :meth:`pybamm.SpecificFunction._casadi_evaluate()`."""
         return casadi.tanh(child)
 
-    def _rust_node(self, graph, *children):
+    def _rust_node(
+        self, graph: pybamm.rust.ExprGraph, *children: pybamm.rust.Expr
+    ) -> pybamm.rust.Expr:
         """See :meth:`pybamm.Function._rust_node()`."""
         return graph.tanh(*children)
 
-    def _function_diff(self, children, idx):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: int
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Function._function_diff()`."""
         return sech(children[0]) ** 2
 
 
-def tanh(child: pybamm.Symbol):
+def tanh(child: pybamm.Symbol) -> pybamm.Symbol:
     """Returns hyperbolic tan function of child."""
     return simplified_function(Tanh, child)
 
 
 def normal_pdf(
     x: pybamm.Symbol, mu: pybamm.Symbol | float, sigma: pybamm.Symbol | float
-):
+) -> pybamm.Symbol:
     """
     Returns the normal probability density function at x.
 
@@ -1363,7 +1469,7 @@ def normal_pdf(
 
 def normal_cdf(
     x: pybamm.Symbol, mu: pybamm.Symbol | float, sigma: pybamm.Symbol | float
-):
+) -> pybamm.Symbol:
     """
     Returns the normal cumulative distribution function at x.
 
