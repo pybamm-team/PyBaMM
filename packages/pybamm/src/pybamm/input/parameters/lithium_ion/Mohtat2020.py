@@ -231,15 +231,7 @@ def NMC_entropic_change_PeymanMPM(sto):
 
     # Since the equation uses the OCP at each stoichiometry as input,
     # we need OCP function here
-
-    u_eq = (
-        4.3452
-        - 1.6518 * sto
-        + 1.6225 * sto**2
-        - 2.0843 * sto**3
-        + 3.5146 * sto**4
-        - 0.5623 * 10 ** (-4) * np.exp(109.451 * sto - 100.006)
-    )
+    u_eq = NMC_ocp_PeymanMPM(sto)
 
     du_dT = (-800 + 779 * u_eq - 284 * u_eq**2 + 46 * u_eq**3 - 2.8 * u_eq**4) * 10 ** (
         -3
