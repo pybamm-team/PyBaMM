@@ -11,10 +11,7 @@ Validated to catch the regression shape behind #5495 (bool->int coercion),
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
-import textwrap
 import warnings
 from datetime import datetime
 
@@ -29,7 +26,10 @@ from pybamm.expression_tree.operations.serialise import (
     convert_symbol_from_json,
     convert_symbol_to_json,
 )
-from pybamm.models.full_battery_models.base_battery_model import BatteryModelOptions
+from pybamm.models.full_battery_models.battery_model_options import (
+    _PER_ELECTRODE_OPTIONS,
+    BatteryModelOptions,
+)
 from tests.unit.test_serialisation._helpers import (
     _experiments_equal,
     _solver_init_args_equal,
@@ -222,6 +222,21 @@ class TestSolverRoundTrip:
             f"__init__-derived attribute was lost or mutated. Compare "
             f"{vars(solver)!r} against {vars(restored)!r}."
         )
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"type": "print_citations", "filename": "citations.txt"},
+            {"type": "Scalar", "value": 1},
+            {"type": "np"},
+        ],
+        ids=["function", "non-solver-class", "module"],
+    )
+    def test_rejects_type_that_is_not_a_solver(self, config, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match=r"Unknown solver type"):
+            pybamm.BaseSolver.from_config(config)
+        assert not (tmp_path / "citations.txt").exists()
 
 
 class TestExperimentRoundTrip:
@@ -438,6 +453,23 @@ class TestBuiltinModelRoundTrip:
         assert type(restored) is type(model)
         assert dict(restored.options) == dict(model.options)
 
+    @pytest.mark.parametrize(
+        ("config", "match"),
+        [
+            ({"type": "getcwd", "module": "os"}, r"Unknown pybamm module: os"),
+            (
+                {"type": "ElectrodeSOHSolver", "module": "lithium_ion"},
+                r"'ElectrodeSOHSolver' not found",
+            ),
+            ({"type": "basic_dfn"}, r"'basic_dfn' not found"),
+            ({"type": "BaseModel", "module": "citations"}, r"Unknown pybamm module"),
+        ],
+        ids=["os-module", "non-model-class", "submodule", "non-model-module"],
+    )
+    def test_rejects_config_that_is_not_a_builtin_model(self, config, match):
+        with pytest.raises(ValueError, match=match):
+            pybamm.BaseModel.from_config(config)
+
 
 class TestCustomModelRoundTrip:
     @pytest.mark.parametrize(
@@ -528,8 +560,8 @@ _STRING_OPTION_KEYS = sorted(
     key for key, values in _STRING_VALUES.items() if key != "dimensionality" and values
 )
 
-# Options accepting a 2-tuple of strings; mirrors the list in BatteryModelOptions
-# (test_tuple_capable_keys_match_validation_source guards drift).
+# Options accepting a 2-tuple of strings; mirrors ``_PER_ELECTRODE_OPTIONS`` in
+# battery_model_options.py (test_tuple_capable_keys_match_validation_source guards drift).
 _TUPLE_CAPABLE_KEYS = frozenset(
     {
         "diffusivity",
@@ -619,29 +651,13 @@ def valid_option_dicts(draw):
 
 
 def test_tuple_capable_keys_match_validation_source():
-    """``_TUPLE_CAPABLE_KEYS`` must match the tuple-capable list in
-    BatteryModelOptions -- AST-extracted so it can't silently drift.
+    """``_TUPLE_CAPABLE_KEYS`` must match ``_PER_ELECTRODE_OPTIONS``, the single
+    source of truth ``BatteryModelOptions`` validates tuple shapes against.
     """
-    tree = ast.parse(textwrap.dedent(inspect.getsource(BatteryModelOptions)))
-    candidates = [
-        {
-            elt.value
-            for elt in node.elts
-            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-        }
-        for node in ast.walk(tree)
-        if isinstance(node, ast.List)
-    ]
-    # The tuple-capable list is the one literal containing these marker keys.
-    matches = [c for c in candidates if {"particle phases", "SEI on cracks"} <= c]
-    assert len(matches) == 1, (
-        "Could not uniquely locate the tuple-capable option list in "
-        "BatteryModelOptions source; update the extraction in this test."
-    )
-    assert matches[0] == set(_TUPLE_CAPABLE_KEYS), (
+    assert set(_TUPLE_CAPABLE_KEYS) == set(_PER_ELECTRODE_OPTIONS), (
         "Tuple-capable options in pybamm have changed. Update "
         "_TUPLE_CAPABLE_KEYS so option fuzzing keeps generating tuple values "
-        f"for every such key. Source: {sorted(matches[0])}, "
+        f"for every such key. Source: {sorted(_PER_ELECTRODE_OPTIONS)}, "
         f"test constant: {sorted(_TUPLE_CAPABLE_KEYS)}."
     )
     assert _TUPLE_CAPABLE_KEYS <= set(_POSSIBLE_OPTIONS), (
@@ -817,7 +833,7 @@ class TestDiscretisedModelRoundTrip:
         loaded_solution = loaded.default_solver.solve(loaded, t_eval)
 
         assert np.allclose(
-            original_solution.y, loaded_solution.y, rtol=1e-6, atol=1e-8
+            original_solution.all_ys[0], loaded_solution.all_ys[0], rtol=1e-6, atol=1e-8
         ), (
             f"{model_cls.__name__} state trajectory diverged after a "
             "discretised round-trip"

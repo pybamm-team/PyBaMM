@@ -22,6 +22,9 @@ class BaseKinetics(BaseInterface):
         See :class:`pybamm.BaseBatteryModel`
     phase : str, optional
         Phase of the particle (default is "primary")
+    x_average : bool, optional
+        Whether the reaction sees x-averaged potentials, concentrations and
+        temperature, so that it is uniform in x. Default is False.
     """
 
     def get_fundamental_variables(self):
@@ -60,9 +63,9 @@ class BaseKinetics(BaseInterface):
                 "Lithium metal interface surface potential difference [V]"
             ]
         else:
-            delta_phi = variables[
-                f"{Domain} electrode surface potential difference [V]"
-            ]
+            delta_phi = self._local_or_x_averaged(
+                variables, f"{Domain} electrode surface potential difference [V]"
+            )
             # If delta_phi was broadcast, take only the orphan.
             if isinstance(delta_phi, pybamm.Broadcast):
                 delta_phi = delta_phi.orphans[0]
@@ -99,14 +102,16 @@ class BaseKinetics(BaseInterface):
             domain_options["particle size"] == "distribution"
             and self.options.electrode_types[domain] == "porous"
         ):
-            ocp = variables[
+            ocp = self._local_or_x_averaged(
+                variables,
                 f"{Domain} electrode {reaction_name}"
-                "open-circuit potential distribution [V]"
-            ]
+                "open-circuit potential distribution [V]",
+            )
         else:
-            ocp = variables[
-                f"{Domain} electrode {reaction_name}open-circuit potential [V]"
-            ]
+            ocp = self._local_or_x_averaged(
+                variables,
+                f"{Domain} electrode {reaction_name}open-circuit potential [V]",
+            )
         # If ocp was broadcast, and the reaction is lithium metal plating OR
         # delta_phi's secondary domain is "current collector", then take only the
         # orphan.
@@ -144,19 +149,15 @@ class BaseKinetics(BaseInterface):
             j_tot.print_name = "j_tot"
 
             eta_sei = -j_tot * L_sei * R_sei
-            if self.size_distribution and eta_r.domains["secondary"] != [
-                f"{domain} electrode"
-            ]:
+            if (self.size_distribution or self.x_average) and eta_r.domains[
+                "secondary"
+            ] != [f"{domain} electrode"]:
                 eta_sei = pybamm.x_average(eta_sei)
         else:
             eta_sei = pybamm.Scalar(0)
         eta_r += eta_sei
 
-        # Broadcast j0 to match eta_r's domain, if necessary
-        if j0.secondary_domain == ["current collector"] and eta_r.secondary_domain == [
-            f"{domain} electrode"
-        ]:
-            j0 = pybamm.SecondaryBroadcast(j0, [f"{domain} electrode"])
+        j0 = self._broadcast_to_eta_r_domain(j0, eta_r)
 
         # Get number of electrons in reaction
         ne = self._get_number_of_electrons_in_reaction()
@@ -234,6 +235,14 @@ class BaseKinetics(BaseInterface):
             )
 
         return variables
+
+    def _broadcast_to_eta_r_domain(self, symbol, eta_r):
+        """Broadcast an x-averaged symbol onto the electrode if eta_r is not."""
+        if symbol.secondary_domain == [
+            "current collector"
+        ] and eta_r.secondary_domain == [f"{self.domain} electrode"]:
+            symbol = pybamm.SecondaryBroadcast(symbol, [f"{self.domain} electrode"])
+        return symbol
 
     def set_algebraic(self, variables):
         domain, Domain = self.domain_Domain

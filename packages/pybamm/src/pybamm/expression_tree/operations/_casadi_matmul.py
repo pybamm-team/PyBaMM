@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 import casadi
 import numpy as np
-from scipy.sparse import issparse
+
+from pybamm.util import is_sparse
 
 
 def try_repeated_row_matmul(
@@ -28,7 +29,7 @@ def try_repeated_row_matmul(
     if m < 2:
         return None
 
-    if issparse(entries):
+    if is_sparse(entries):
         opt = _check_identical_rows_sparse(entries.tocsr())
     else:
         opt = _check_identical_rows_dense(np.asarray(entries))

@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pybamm-model-zoo"
-version = "0.1.1"
+version = "0.2.0"
 license = "BSD-3-Clause"
 license-files = ["LICENSE.txt"]
 description = "Community- and partner-contributed battery models for PyBaMM"
 authors = [{ name = "The PyBaMM Team", email = "pybamm@pybamm.org" }]
 maintainers = [{ name = "The PyBaMM Team", email = "pybamm@pybamm.org" }]
-requires-python = ">=3.10, <3.16"
+requires-python = ">=3.11, <3.16"
 readme = { file = "README.md", content-type = "text/markdown" }
 keywords = ["battery", "electrochemistry", "lithium-ion", "modelling", "pybamm", "simulation"]
 classifiers = [
@@ -20,7 +20,6 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -31,9 +30,8 @@ classifiers = [
 dependencies = [
     # Every model's floor: a model that needs a newer PyBaMM raises it. `cite` lets
     # `pybamm.print_citations()` credit the zoo models' authors; `plot` lets examples plot.
-    "pybamm[cite,plot]>=26.10.1",
-    "packaging>=23.0",
-    "tomli>=2.0.1; python_version < '3.11'",
+    "pybamm[cite,plot]>=26.12",
+    "packaging>=26.4",
 ]
 
 [project.urls]
@@ -43,13 +41,17 @@ Repository = "https://github.com/pybamm-team/PyBaMM/tree/main/packages/pybamm-mo
 Changelog = "https://github.com/pybamm-team/PyBaMM/blob/main/packages/pybamm-model-zoo/CHANGELOG.md"
 Issues = "https://github.com/pybamm-team/PyBaMM/issues"
 
+[project.entry-points."pybamm_parameter_sets"]
+Paten2026_DC = "pybamm_model_zoo.dual_continuum.parameter_sets:paten2026_dc1"
+Paten2026_DFN = "pybamm_model_zoo.dual_continuum.parameter_sets:paten2026_dfn"
+Paten2026_3D_NMC = "pybamm_model_zoo.dual_continuum.parameter_sets:paten2026_3d_case"
+
 # A model's dependencies belong in a per-model `zoo-<slug>` extra, never in the
 # base dependencies above: workspace members share one lockfile and one dev venv.
 [project.optional-dependencies]
 # The aggregate is deliberately not named `all`: `uv sync --extra all` applies it
 # to every member, dragging every model's heavy dependencies into the dev env.
-zoo-all = ["pybamm-model-zoo[zoo-multilayer-3d-thermal]"]
-zoo-multilayer-3d-thermal = ["pybamm[fem]"]
+zoo-all = []
 
 # The repository's .gitignore excludes data files (*.csv, *.txt, *.mat, ...) that a
 # model folder may track, and hatchling would silently drop them from both targets.

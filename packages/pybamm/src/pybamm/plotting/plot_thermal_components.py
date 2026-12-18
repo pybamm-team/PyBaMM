@@ -2,7 +2,7 @@
 # Method for plotting voltage components
 #
 
-from scipy.integrate import cumulative_trapezoid
+import numpy as np
 
 from pybamm.simulation import BaseSimulation
 from pybamm.solvers.solution import Solution
@@ -35,6 +35,8 @@ def plot_thermal_components(
         Keyword arguments, passed to ax.fill_between
 
     """
+    from scipy.integrate import cumulative_trapezoid
+
     # Check if the input is a Simulation and extract Solution
     if isinstance(input_data, BaseSimulation):
         solution = input_data.solution
@@ -56,10 +58,13 @@ def plot_thermal_components(
     volume = solution["Cell thermal volume [m3]"].entries
 
     heating_sources = [
-        "Surface total cooling",
+        "Core to surface heat flux",
         "Ohmic heating",
         "Irreversible electrochemical heating",
         "Reversible heating",
+        "Heat of mixing",
+        "Hysteresis electrochemical heating",
+        "Contact resistance heating",
     ]
     try:
         heats = {
@@ -69,6 +74,15 @@ def plot_thermal_components(
         raise NotImplementedError(
             "plot_thermal_components is only implemented for lumped models"
         ) from err
+    # Leave out sources that are switched off
+    heating_sources = [
+        name
+        for name in heating_sources
+        if name == "Core to surface heat flux" or np.any(heats[name] != 0)
+    ]
+    heats = {name: heats[name] for name in heating_sources}
+    # Heat leaving the core is a sink in the core energy balance
+    heats["Core to surface heat flux"] = -heats["Core to surface heat flux"]
 
     cumul_heats = {
         name: cumulative_trapezoid(heat, time_s, initial=0)
@@ -78,9 +92,9 @@ def plot_thermal_components(
     # Plot
     # Initialise
     total_heat = 0
-    bottom_heat = heats["Surface total cooling"]
+    bottom_heat = heats["Core to surface heat flux"]
     total_cumul_heat = 0
-    bottom_cumul_heat = cumul_heats["Surface total cooling"]
+    bottom_cumul_heat = cumul_heats["Core to surface heat flux"]
     # Plot components
     for name in heating_sources:
         top_heat = bottom_heat + abs(heats[name])

@@ -6,12 +6,19 @@ from __future__ import annotations
 from functools import cached_property
 
 import numpy as np
-import xarray as xr
-from scipy.integrate import cumulative_trapezoid
 
 import pybamm
-
-from .base_processed_variable import BaseProcessedVariable
+from pybamm.solvers.base_processed_variable import (
+    BaseProcessedVariable,
+    sensitivity_mismatch_message,
+)
+from pybamm.solvers.grid_interpolation import RectilinearGrid, UnstructuredGrid
+from pybamm.solvers.processed_variable_time_integral import TimeIntegralTerms
+from pybamm.solvers.variable_observer import (
+    SegmentSelector,
+    fill_gaps,
+    pack_sensitivity_dict,
+)
 
 
 class ProcessedVariableComputed(BaseProcessedVariable):
@@ -49,12 +56,25 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
         The time integral or sum whose value the variable holds. Setting it makes
         the variable time-independent.
+    name : str, optional
+        The variable's name, for messages.
+    read_error : tuple, optional
+        An exception class and message that reading the variable raises, for a
+        variable that has no value.
+    time_integral_terms : :class:`pybamm.solvers.processed_variable_time_integral.TimeIntegralTerms`, optional
+        The terms a time integral or discrete sum adds up, from which its value
+        and sensitivities are read. None for a variable saved by PyBaMM 26.11 or
+        earlier, which holds only its value.
     """
 
     # Defaults for a variable pickled before __init__ set these
     time_integral = None
-    _unjoinable = False
-    _xr_interp_args = None
+    _name = None
+    _read_error = None
+    _terms = None
+    _interp_args = None
+    _unstructured_grid = None
+    _gaps = None
 
     def __init__(
         self,
@@ -65,28 +85,34 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         cumtrapz_ic=None,
         time_indep=False,
         time_integral=None,
+        *,
+        name: str | None = None,
+        read_error: tuple[type[Exception], str] | None = None,
+        time_integral_terms: TimeIntegralTerms | None = None,
     ):
         self.base_variables = base_variables
         self.base_variables_casadi = base_variables_casadi
         self.base_variables_data = base_variables_data
 
         self.all_ts = solution.all_ts
+        # None for a stand-in solution that does not record its gaps
+        self._gaps = getattr(solution, "_gaps", None)
         self.all_ys = solution.all_ys
         self.all_inputs = solution.all_inputs
         self.all_inputs_stacked = solution.all_inputs_stacked
 
-        self.mesh = base_variables[0].mesh
+        self.mesh = self._mesh_at_inputs(base_variables[0].mesh)
         self.domain = base_variables[0].domain
         self.domains = base_variables[0].domains
         self.cumtrapz_ic = cumtrapz_ic
         self.time_integral = time_integral
         self.time_indep = time_indep or time_integral is not None
+        self._name = name
+        self._read_error = read_error
+        self._terms = time_integral_terms
 
-        # Sensitivity starts off uninitialized, only set when called
+        # Set by the solver or a join; there is no state to compute them from
         self._sensitivities = None
-        self.solution_sensitivities = solution.sensitivities
-        # Set by a join that has no value; reading the variable then raises
-        self._unjoinable = False
 
         # Store time
         self.t_pts = solution.t
@@ -96,16 +122,52 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.base_eval_size = self.base_variables[0].size
         self.unroll_params = {}
 
-        # initialise_* runs lazily on first read of `entries` / `_xr_data_array`.
+        # initialise_* runs lazily on the first read of the data
         self._initialised = False
-        # Built on first interpolation: it costs more than evaluating a small variable
-        self._xr_interp_args = None
-        self._xr_data_array_cache = None
+        # The (values, coords) grid that initialise_* sets for interpolation
+        self._interp_args = None
+        self._unstructured_grid = self._resolve_unstructured_grid()
         self._initialise_method, self.dimensions = self._resolve_initialise_method()
+
+    def _resolve_unstructured_grid(self):
+        """The interpolation grid of a variable on an unstructured mesh, or None."""
+        base_var = self.base_variables[0]
+        secondary = getattr(base_var, "secondary_mesh", None)
+        tertiary = getattr(base_var, "tertiary_mesh", None)
+        if isinstance(base_var, pybamm.VectorField):
+            raise NotImplementedError(
+                "Vector fields are not yet supported as output variables."
+            )
+        if isinstance(tertiary, pybamm.UnstructuredSubMesh):
+            raise NotImplementedError(
+                "Post-processing variables whose tertiary domain is on an "
+                "unstructured mesh is not yet supported."
+            )
+        if isinstance(self.mesh, pybamm.UnstructuredSubMesh):
+            grid = UnstructuredGrid(self.mesh)
+        elif isinstance(secondary, pybamm.UnstructuredSubMesh):
+            if self.domain[0].endswith("particle size"):
+                primary_name = "R"
+            elif self.domain[0].endswith("particle"):
+                primary_name = "r"
+            else:
+                primary_name = "x"
+            grid = UnstructuredGrid.with_primary(
+                secondary, primary_name, self.mesh, self.base_eval_size
+            )
+        else:
+            return None
+        if self.time_indep:
+            raise NotImplementedError(
+                "Time integrals of unstructured-mesh variables are not yet supported."
+            )
+        return grid
 
     def _resolve_initialise_method(self):
         """Return (initialise_* method, dimensions) for this variable's shape."""
         base_var = self.base_variables[0]
+        if self._unstructured_grid is not None:
+            return self.initialise_unstructured, len(self._unstructured_grid.axis_names)
         if (
             self.mesh
             and "current collector" in self.domain
@@ -128,7 +190,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         n = self.mesh.npts
         base_shape = self.base_eval_shape[0]
-        if base_shape in [n, n + 1]:
+        if base_shape in [n, self.mesh.n_edges]:
             return self.initialise_1D, 1
 
         first_dim_nodes = self.mesh.nodes
@@ -153,8 +215,15 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         # Not thread-safe: concurrent first reads may run initialise twice.
         # Instances are constructed and read on the same thread in the standard
         # solve flow, so callers parallelising reads must serialise them.
-        self._raise_if_unjoinable()
+        self._raise_if_unreadable()
         if not self._initialised:
+            if self.time_integral is not None:
+                self.time_integral.warn_times_after_end(self._name, self.t_pts[-1])
+            if self._terms is not None:
+                self.time_integral.check_no_gaps(self._name, self._terms, self.t_pts)
+                self.base_variables_data = [
+                    self.time_integral.value_from_terms(self._terms, self.all_inputs[0])
+                ]
             self._initialise_method()
             self._initialised = True
 
@@ -163,19 +232,75 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self._materialise()
         return self._entries
 
-    @property
-    def _xr_data_array(self):
+    def _interpolation_grid(self):
+        """Return the values the variable interpolates and the grid they are on."""
         self._materialise()
-        if self._xr_data_array_cache is None and self._xr_interp_args is not None:
-            data, coords = self._xr_interp_args
-            self._xr_data_array_cache = xr.DataArray(data, coords=coords)
-            self._xr_interp_args = None
-        return self._xr_data_array_cache
+        if self._interp_args is None:
+            # A variable pickled by 26.10 or earlier has no grid stored here
+            self._initialise_method()
+        values, grid = self._interp_args
+        if not isinstance(grid, RectilinearGrid):
+            # Kept, so each axis is checked only once
+            grid = RectilinearGrid(grid)
+            self._interp_args = (values, grid)
+        return values, grid
 
-    @cached_property
-    def _t_pts_increasing(self) -> bool:
-        # np.interp needs strictly increasing sample times; xarray rejects repeats
-        return bool(np.all(np.diff(self.t_pts) > 0))
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        # Rebuilt on use from the time points
+        state.pop("_segment_selector", None)
+        if state.get("_interp_args") is not None:
+            values, grid = state["_interp_args"]
+            # Saved as coordinates, so saved files do not depend on the grid's class
+            if isinstance(grid, RectilinearGrid):
+                state["_interp_args"] = (values, {**grid.coords, **grid.bases})
+        return state
+
+    def __setstate__(self, state):
+        # A variable pickled by 26.10 or earlier holds xarray caches this ignores
+        for name in ("_xr_data_array_cache", "_xr_interp_args"):
+            state.pop(name, None)
+        # 26.10 and 26.11 flag a join with no value as _unjoinable
+        if state.pop("_unjoinable", False):
+            state["_read_error"] = (NotImplementedError, _NO_TERMS_MESSAGE)
+        self.__dict__.update(state)
+        if self._terms is None and self.time_integral is not None:
+            self._terms = self._terms_from_value()
+
+    def _terms_from_value(self):
+        """
+        The terms of a time integral saved by PyBaMM 26.11 or earlier, which holds
+        only its value, or None if they cannot be recovered from it.
+
+        A bare continuous integral's value is its initial condition plus one
+        integral over its segments, so it joins as one term; a discrete sum's
+        terms, or an expression's integral, are not kept.
+        """
+        time_integral = self.time_integral
+        if (
+            self._read_error is not None
+            or time_integral.method != "continuous"
+            or time_integral.post_sum_node is not None
+        ):
+            return None
+        inputs = self.all_inputs[0]
+        value = np.concatenate(self.base_variables_data, axis=None)
+        integral = value - time_integral.initial_condition_value(inputs)
+        sensitivities, names = None, ()
+        if self._sensitivities:
+            names = tuple(name for name in self._sensitivities if name != "all")
+            sensitivities = (
+                self._sensitivities["all"]
+                - time_integral.initial_condition_sensitivities(inputs, list(names))
+            )[np.newaxis]
+        return pybamm.solvers.processed_variable_time_integral.TimeIntegralTerms(
+            integral[np.newaxis], sensitivities, names
+        )
+
+    @property
+    def _time_points(self):
+        """The times the data holds: only the final one for a time integral."""
+        return self.t_pts[-1:] if self.time_indep else self.t_pts
 
     def as_computed(self) -> ProcessedVariableComputed:
         return self
@@ -197,7 +322,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         len_space = self.base_eval_shape[0]
         return (
             self._concatenate(realdata)
-            .reshape((len(self.t_pts), len_space))
+            .reshape((len(self._time_points), len_space))
             .transpose()
         )
 
@@ -243,6 +368,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         return entries
 
     def unroll(self, realdata=None):
+        if self._unstructured_grid is not None:
+            # (n_entries, n_t), like unroll_1D
+            return (
+                self._concatenate(realdata).reshape((len(self.t_pts), -1)).transpose()
+            )
         if self.dimensions == 0:
             return self.unroll_0D(realdata=realdata)
         elif self.dimensions == 1:
@@ -254,11 +384,23 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         else:
             raise NotImplementedError(f"Unsupported data dimension: {self.dimensions}")
 
+    def initialise_unstructured(self):
+        """Initialise a variable on an unstructured mesh (possibly secondary)."""
+        entries = self.unroll()
+        grid = self._unstructured_grid
+        if grid.primary is not None:
+            # entries vary fastest along the primary mesh
+            n_primary = len(grid.primary[1])
+            entries = np.swapaxes(entries.reshape(grid.mesh.npts, n_primary, -1), 0, 1)
+        self._entries = entries
+
     def initialise_time_independent(self):
         self._entries = self.unroll_0D()
-        self._xr_interp_args = None
+        self._interp_args = None
 
     def initialise_0D(self):
+        from scipy.integrate import cumulative_trapezoid
+
         entries = self.unroll_0D()
 
         if self.cumtrapz_ic is not None:
@@ -267,30 +409,19 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             )
 
         # set up interpolation
-        self._xr_interp_args = (entries, [("t", self.t_pts)])
+        self._interp_args = (entries, {"t": self.t_pts})
 
         self._entries = entries
 
     def initialise_1D(self):
         entries = self.unroll_1D()
 
-        # Get node and edge values
+        # The values are at the nodes or, as the shape check allowed, the edges
         nodes = self.mesh.nodes
-        edges = self.mesh.edges
-        if entries.shape[0] == len(nodes):
-            space = nodes
-        elif entries.shape[0] == len(edges):
-            space = edges
+        space = nodes if entries.shape[0] == len(nodes) else self.mesh.edges
 
-        # add points outside domain for extrapolation to boundaries
-        extrap_space_left = np.array([2 * space[0] - space[1]])
-        extrap_space_right = np.array([2 * space[-1] - space[-2]])
-        space = np.concatenate([extrap_space_left, space, extrap_space_right])
-        extrap_entries_left = 2 * entries[0] - entries[1]
-        extrap_entries_right = 2 * entries[-1] - entries[-2]
-        entries_for_interp = np.vstack(
-            [extrap_entries_left, entries, extrap_entries_right]
-        )
+        pts_for_interp, entries_for_interp = self._first_axis_for_interp(space, entries)
+        self.first_dim_pts = self.mesh.plot_points
 
         # assign attributes for reference (either x_sol or r_sol)
         self._entries = entries
@@ -315,16 +446,12 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             self.x_sol = space
 
         # assign attributes for reference
-        pts_for_interp = space
         self.internal_boundaries = self.mesh.internal_boundaries
 
-        # Set first_dim_pts to edges for nicer plotting
-        self.first_dim_pts = edges
-
         # set up interpolation
-        self._xr_interp_args = (
+        self._interp_args = (
             entries_for_interp,
-            [(self.first_dimension, pts_for_interp), ("t", self.t_pts)],
+            {self.first_dimension: pts_for_interp, "t": self._time_points},
         )
 
     def initialise_2D(self):
@@ -335,10 +462,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         first_dim_edges = self.mesh.edges
         second_dim_nodes = self.base_variables[0].secondary_mesh.nodes
         second_dim_edges = self.base_variables[0].secondary_mesh.edges
-        if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes):
-            first_dim_pts = first_dim_nodes
-        elif self.base_eval_size // len(second_dim_nodes) == len(first_dim_edges):
-            first_dim_pts = first_dim_edges
+        first_dim_pts = (
+            first_dim_nodes
+            if self.base_eval_size // len(second_dim_nodes) == len(first_dim_nodes)
+            else first_dim_edges
+        )
 
         second_dim_pts = second_dim_nodes
         first_dim_size = len(first_dim_pts)
@@ -351,21 +479,8 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             axis_swaps=[(0, 2), (0, 1)],
         )
 
-        # add points outside first dimension domain for extrapolation to
-        # boundaries
-        extrap_space_first_dim_left = np.array(
-            [2 * first_dim_pts[0] - first_dim_pts[1]]
-        )
-        extrap_space_first_dim_right = np.array(
-            [2 * first_dim_pts[-1] - first_dim_pts[-2]]
-        )
-        first_dim_pts = np.concatenate(
-            [extrap_space_first_dim_left, first_dim_pts, extrap_space_first_dim_right]
-        )
-        extrap_entries_left = np.expand_dims(2 * entries[0] - entries[1], axis=0)
-        extrap_entries_right = np.expand_dims(2 * entries[-1] - entries[-2], axis=0)
-        entries_for_interp = np.concatenate(
-            [extrap_entries_left, entries, extrap_entries_right], axis=0
+        first_dim_for_interp, entries_for_interp = self._first_axis_for_interp(
+            first_dim_pts, entries
         )
 
         # add points outside second dimension domain for extrapolation to
@@ -443,15 +558,15 @@ class ProcessedVariableComputed(BaseProcessedVariable):
 
         # assign attributes for reference
         self._entries = entries
-        first_dim_pts_for_interp = first_dim_pts
+        first_dim_pts_for_interp = first_dim_for_interp
         second_dim_pts_for_interp = second_dim_pts
 
         # Set pts to edges for nicer plotting
-        self.first_dim_pts = first_dim_edges
+        self.first_dim_pts = self.mesh.plot_points
         self.second_dim_pts = second_dim_edges
 
         # set up interpolation
-        self._xr_interp_args = (
+        self._interp_args = (
             entries_for_interp,
             {
                 self.first_dimension: first_dim_pts_for_interp,
@@ -482,7 +597,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.second_dim_pts = z_sol
 
         # set up interpolation
-        self._xr_interp_args = (
+        self._interp_args = (
             entries,
             {"y": y_sol, "z": z_sol, "t": self.t_pts},
         )
@@ -627,7 +742,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.third_dim_pts = third_dim_edges
 
         # set up interpolation
-        self._xr_interp_args = (
+        self._interp_args = (
             entries_for_interp,
             {
                 self.first_dimension: first_dim_pts_for_interp,
@@ -672,7 +787,7 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         self.third_dim_pts = z_sol
 
         # set up interpolation
-        self._xr_interp_args = (
+        self._interp_args = (
             entries,
             {"x": x_sol, "y": y_sol, "z": z_sol, "t": self.t_pts},
         )
@@ -680,25 +795,53 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     def __call__(self, t=None, x=None, r=None, y=None, z=None, R=None):
         """
         Evaluate the variable at arbitrary *dimensional* t (and x, r, y, z and/or R),
-        using interpolation
+        using interpolation. A time before the solution starts raises
+        ``ValueError``. A time in a gap between sub-solutions or after the end
+        gives NaN.
         """
         if self.time_indep:
-            return self.entries
-        if (
-            self.dimensions == 0
-            and t is not None
-            and np.ndim(t) <= 1
-            and all(arg is None for arg in (x, r, y, z, R))
-            and self._t_pts_increasing
-        ):
-            # Same values as xr.interp, far cheaper; N-D t keeps the xarray route
-            values = np.interp(t, self.t_pts, self.entries, left=np.nan, right=np.nan)
-            return np.asarray(values)
-        kwargs = {"t": t, "x": x, "r": r, "y": y, "z": z, "R": R}
-        # Remove any None arguments
-        kwargs = {key: value for key, value in kwargs.items() if value is not None}
-        # Use xarray interpolation, return numpy array
-        return self._xr_data_array.interp(**kwargs).values
+            # A time integral has one value for the whole solution, whatever t is
+            if all(arg is None for arg in (x, r, y, z, R)):
+                return self.entries
+            return self._interpolate(None, x, r, y, z, R)
+        in_gap = None
+        if t is not None and np.ndim(t) <= 1:
+            self._check_start_time(t)
+            in_gap = self._segment_selector.in_gaps(t)
+        if self._unstructured_grid is not None:
+            values = self._call_unstructured(t, x=x, r=r, y=y, z=z, R=R)
+        else:
+            values = self._interpolate(t, x, r, y, z, R)
+        return fill_gaps(values, in_gap, np.nan)
+
+    @cached_property
+    def _segment_selector(self) -> SegmentSelector:
+        """Locate interpolation times within the stored segments."""
+        return SegmentSelector(self.all_ts, self._gaps)
+
+    def _interpolate(self, t, x, r, y, z, R):
+        """Interpolate the variable at the given coordinates."""
+        queries = {"t": t, "x": x, "r": r, "y": y, "z": z, "R": R}
+        queries = {key: value for key, value in queries.items() if value is not None}
+        values, grid = self._interpolation_grid()
+        return grid.interpolate(values, queries)
+
+    def _call_unstructured(self, t, **spatial):
+        """Interpolate linearly in time, then over the unstructured grid."""
+        from scipy.interpolate import interp1d
+
+        entries = self.entries
+        if t is not None:
+            entries = interp1d(
+                self.t_pts,
+                entries,
+                axis=-1,
+                bounds_error=False,
+                fill_value="extrapolate",
+            )(np.atleast_1d(t))
+        result = self._unstructured_grid.interpolate(entries, spatial)
+        # scalar t drops the time axis; array-valued t (any length) keeps it
+        return result[..., 0] if t is not None and np.ndim(t) == 0 else result
 
     @property
     def data(self):
@@ -712,12 +855,35 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         The keys are the input parameters, and the value is a matrix of size
         (n_x * n_t, n_p), where n_x is the number of states, n_t is the number of time
         points, and n_p is the size of the input parameter
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solve calculated no sensitivities or missed a discrete sum's
+            times, or the variable joins segments solved for sensitivities to
+            different parameters.
         """
-        self._raise_if_unjoinable()
-        # No sensitivities if there are no inputs
-        if len(self.all_inputs[0]) == 0:
-            return {}
+        self._raise_if_unreadable()
+        if self._sensitivity_mismatch is None:
+            if len(self.all_inputs[0]) == 0:
+                return {}
+            if self._sensitivities is None and self._terms is not None:
+                self._sensitivities = self._time_integral_sensitivities()
+        self._check_sensitivities_available(bool(self._sensitivities), self._name)
         return self._sensitivities
+
+    def _time_integral_sensitivities(self):
+        """A time integral's sensitivities from its terms, or {} if none were asked for."""
+        terms = self._terms
+        if terms.sensitivities is None and terms.sensitivity_error is None:
+            return {}
+        self.time_integral.check_no_gaps(self._name, terms, self.t_pts)
+        return pack_sensitivity_dict(
+            self.time_integral.sensitivities_from_terms(
+                self._name, terms, self.all_inputs[0]
+            ),
+            list(terms.sensitivity_names),
+        )
 
     def _concat(
         self, other: pybamm.ProcessedVariableComputed, new_sol: pybamm.Solution
@@ -725,10 +891,11 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         """
         Returns a new ProcessedVariableComputed object holding the data from this
         object followed by the data from other. A first time point of other that
-        repeats the last time point of this object is dropped, and an
-        ``ExplicitTimeIntegral`` becomes the sum of the integrals over each, so
-        a gap between them adds nothing. Any other time integral gives a
-        variable that raises ``NotImplementedError`` when read.
+        repeats the last time point of this object is dropped. A time integral or
+        discrete sum, or an expression of one, joins the terms of each, so a gap
+        between them adds nothing to an integral and a discrete time on a shared
+        boundary counts once. A variable that either side cannot read gives one
+        that raises when read.
 
         Parameters
         ----------
@@ -740,20 +907,24 @@ class ProcessedVariableComputed(BaseProcessedVariable):
         # Solution.__add__ drops other's first time point when it repeats self's last
         n_repeated = int(other.t_pts[0] == self.t_pts[-1])
         joins_time_integrals = self.time_indep or other.time_indep
-        unjoinable = (
-            self._unjoinable
-            or other._unjoinable
-            or (joins_time_integrals and not self._time_integrals_joinable(other))
-        )
+        read_error = self._read_error or other._read_error
+        terms, sensitivities = None, None
+        time_integral = self.time_integral
+        if read_error is None and joins_time_integrals:
+            time_integral, terms, read_error = self._join_time_integral_terms(other)
 
-        if unjoinable:
+        mismatch = None
+        if read_error is not None:
             # Raise on read rather than here, so the rest of the solution still joins
             base_variables_data = self.base_variables_data + other.base_variables_data
-            sensitivities = None
         elif joins_time_integrals:
-            base_variables_data, sensitivities = self._join_time_integral(other)
+            # Its value and sensitivities are read from the joined terms
+            base_variables_data = []
+            mismatch = self._sensitivity_join_mismatch(other)
         else:
-            base_variables_data, sensitivities = self._join_samples(other, n_repeated)
+            base_variables_data, (sensitivities, mismatch) = self._join_samples(
+                other, n_repeated
+            )
 
         new_var = self.__class__(
             self.base_variables + other.base_variables,
@@ -761,18 +932,22 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             base_variables_data,
             new_sol,
             time_indep=joins_time_integrals,
-            time_integral=self.time_integral,
+            time_integral=time_integral,
+            name=self._name,
+            read_error=read_error,
+            time_integral_terms=terms,
         )
-        # Not new_sol.t: from_sub_solutions passes the final solution to every join
+        # Not new_sol's: from_sub_solutions passes the final solution to every join
         new_var.t_pts = np.concatenate((self.t_pts, other.t_pts[n_repeated:]))
         new_var._sensitivities = sensitivities
-        new_var._unjoinable = unjoinable
+        new_var._sensitivity_mismatch = mismatch
         return new_var
 
     def _join_samples(self, other, n_repeated):
         """
-        Return the data and sensitivities of this variable's time points followed
-        by other's, leaving out other's first ``n_repeated`` time points.
+        Return the data of this variable's time points followed by other's,
+        leaving out other's first ``n_repeated`` time points, and the joined
+        sensitivities (see :meth:`_join_sensitivities`).
         """
         # Data and sensitivities are time-major, so the repeat is their first rows
         first_data, *later_data = other.base_variables_data
@@ -781,44 +956,95 @@ class ProcessedVariableComputed(BaseProcessedVariable):
             first_data[n_repeated:],
             *later_data,
         ]
-        other_sensitivities = other.sensitivities or {}
-        sensitivities = {}
-        for k, value in (self.sensitivities or {}).items():
-            later = other_sensitivities[k]
+
+        def join(value, later):
             rows_repeated = n_repeated * len(later) // len(other.t_pts)
-            sensitivities[k] = np.concatenate((value, later[rows_repeated:]))
-        return base_variables_data, sensitivities
+            return np.concatenate((value, later[rows_repeated:]))
 
-    def _join_time_integral(self, other):
-        """
-        Return the data and sensitivities of the time integral over this
-        variable's segments plus the one over other's.
-        """
-        other_sensitivities = other.sensitivities or {}
-        sensitivities = {
-            k: value + other_sensitivities[k]
-            for k, value in (self.sensitivities or {}).items()
-        }
-        # other's integral starts again from its initial condition
-        initial_condition = float(other.time_integral.initial_condition)
-        return [self.entries + other.entries - initial_condition], sensitivities
+        return base_variables_data, self._join_sensitivities(other, join)
 
-    def _time_integrals_joinable(self, other):
-        """Return whether this variable and other are joinable time integrals."""
-        # Every segment samples its end points, so a DiscreteTimeSum would count the
-        # boundary twice; a function of an integral cannot be split across segments
-        return all(
-            time_integral is not None
-            and time_integral.method == "continuous"
-            and time_integral.post_sum_node is None
-            for time_integral in (self.time_integral, other.time_integral)
+    def _join_sensitivities(self, other, join):
+        """Join this variable's sensitivities to other's.
+
+        Parameters
+        ----------
+        other : :class:`pybamm.ProcessedVariableComputed`
+            The variable joined after this one.
+        join : callable
+            Joins this variable's array for one parameter to other's.
+
+        Returns
+        -------
+        sensitivities : dict
+            The joined ``"all"`` matrix and per-parameter vectors.
+        mismatch : str or None
+            If their sensitivities are to different parameters, why the join has
+            none; else None.
+        """
+        mismatch = self._sensitivity_join_mismatch(other)
+        if mismatch is not None:
+            return {}, mismatch
+        theirs = other._sensitivities or {}
+        mine = self._sensitivities or {}
+        return {key: join(value, theirs[key]) for key, value in mine.items()}, None
+
+    def _sensitivity_join_mismatch(self, other):
+        """Why the joined sensitivities are unavailable, or None."""
+        for variable in (self, other):
+            if variable._sensitivity_mismatch is not None:
+                return variable._sensitivity_mismatch
+            if variable._terms is not None and variable._terms.sensitivity_error:
+                # Missing sample times can prevent reading otherwise matching columns.
+                return variable._terms.sensitivity_error
+        names = [variable._sensitivity_parameters() for variable in (self, other)]
+        if names[0] == names[1]:
+            return None
+        return sensitivity_mismatch_message(names)
+
+    def _sensitivity_parameters(self):
+        """The parameters this variable has sensitivities to, in column order."""
+        if self._terms is not None:
+            return list(self._terms.sensitivity_names)
+        return [name for name in self._sensitivities or {} if name != "all"]
+
+    def _join_time_integral_terms(self, other):
+        """
+        The joined integral, its terms and any error to raise on read.
+        """
+        self_integral, other_integral = self.time_integral, other.time_integral
+        if (
+            self_integral is None
+            or other_integral is None
+            or self_integral.method != other_integral.method
+        ):
+            return self_integral, None, (NotImplementedError, _UNJOINABLE_MESSAGE)
+        if self._terms is None or other._terms is None:
+            return self_integral, None, (NotImplementedError, _NO_TERMS_MESSAGE)
+        integral = self_integral._join_grid(
+            other_integral, self.t_pts[-1], other.t_pts[0]
+        )
+        return (
+            integral,
+            integral.join_terms(self._name, self._terms, other._terms),
+            None,
         )
 
-    def _raise_if_unjoinable(self):
-        if self._unjoinable:
-            raise NotImplementedError(
-                "This variable joins solution segments (multi-step experiments or "
-                "solution addition), which only an ExplicitTimeIntegral output "
-                "variable supports; a DiscreteTimeSum or an expression of a time "
-                "integral has no value over the joined segments."
-            )
+    def _raise_if_unreadable(self):
+        """Raise the deferred error for an unavailable variable."""
+        if self._read_error is not None:
+            error_type, message = self._read_error
+            raise error_type(message)
+
+
+_UNJOINABLE_MESSAGE = (
+    "This variable joins solution segments (multi-step experiments or solution "
+    "addition) where it is a time integral in some and not in others, so it has "
+    "no value over the joined segments."
+)
+
+_NO_TERMS_MESSAGE = (
+    "This variable joins solution segments (multi-step experiments or solution "
+    "addition), one of them saved by PyBaMM 26.11 or earlier, which keeps only "
+    "the value of a discrete sum or of an expression of a time integral, not the "
+    "terms a join adds up. Solve the segments again to join them."
+)

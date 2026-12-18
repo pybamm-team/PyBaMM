@@ -11,6 +11,7 @@ from scipy.sparse import block_diag, csr_matrix
 
 import pybamm
 from pybamm.models.base_model import ModelSolutionObservability
+from pybamm.util import _is_flux_boundary_condition
 
 
 def has_bc_of_form(symbol, side, bcs, form):
@@ -55,7 +56,7 @@ class Discretisation:
         Default is False.
     resolve_coupled_variables : bool, optional
         If True, resolve CoupledVariables in rhs, algebraic, initial_conditions,
-        and boundary_conditions before processing. Default is False.
+        boundary_conditions and events before processing. Default is True.
     """
 
     def __init__(
@@ -64,7 +65,7 @@ class Discretisation:
         spatial_methods=None,
         check_model=True,
         remove_independent_variables_from_rhs=False,
-        resolve_coupled_variables=False,
+        resolve_coupled_variables=True,
     ):
         self._mesh = mesh
         if mesh is None:
@@ -80,6 +81,37 @@ class Discretisation:
             self._spatial_methods = spatial_methods
             for domain, method in self._spatial_methods.items():
                 method.build(mesh)
+                submesh = mesh.get((domain,))
+                n_edges = getattr(submesh, "n_edges", None)
+                if (
+                    isinstance(method, pybamm.FiniteVolume)
+                    and n_edges is not None
+                    and n_edges != submesh.npts + 1
+                ):
+                    raise pybamm.DiscretisationError(
+                        f"{type(method).__name__} needs a submesh with an edge "
+                        f"between each pair of nodes, but '{domain}' has a "
+                        f"{type(submesh).__name__} with {submesh.npts} nodes and "
+                        f"{n_edges} edges. Set submesh_types for '{domain}' too, "
+                        "for example to Uniform1DSubMesh."
+                    )
+                # The 3D finite-volume and scikit-fem methods each need their own submesh
+                pairs = {
+                    pybamm.FiniteVolumeUnstructured: pybamm.ScikitFemSubMesh3D,
+                    pybamm.ScikitFiniteElement3D: pybamm.UnstructuredSubMesh,
+                }
+                for method_type, wrong_submesh in pairs.items():
+                    if isinstance(method, method_type) and isinstance(
+                        submesh, wrong_submesh
+                    ):
+                        raise pybamm.DiscretisationError(
+                            f"{type(method).__name__} cannot discretise the "
+                            f"{type(submesh).__name__} of '{domain}'. Set "
+                            f"submesh_types and spatial_methods for '{domain}' "
+                            "together: UnstructuredMeshGenerator with "
+                            "FiniteVolumeUnstructured(), or ScikitFemGenerator3D "
+                            "with ScikitFiniteElement3D()."
+                        )
                 # Check zero-dimensional methods are only applied to zero-dimensional
                 # meshes
                 if isinstance(
@@ -199,6 +231,10 @@ class Discretisation:
                         f"for variable {var.name} with domain {var.domain}"
                     )
 
+        # resolve before boundary conditions are discretised below
+        if self._resolve_coupled_variables:
+            model = self._resolve_coupled_variables_in_model(model, inplace)
+
         # Set the y split for variables
         pybamm.logger.verbose(f"Set variable slices for {model.name}")
         self.set_variable_slices(itertools.chain(model.rhs, model.algebraic))
@@ -218,13 +254,16 @@ class Discretisation:
             # create a copy of the original model
             model_disc = model.new_copy()
 
-        if self._resolve_coupled_variables:
-            self._resolve_coupled_variables_in_model(model)
-
         # Keep a record of y_slices in the model
         model_disc.y_slices = self.y_slices_explicit
         # Keep a record of the bounds in the model
         model_disc.bounds = self.bounds
+        # Discretised scale and reference of each state variable, which may vary in
+        # space and so cannot be evaluated undiscretised
+        model_disc.state_scales = {
+            var: (self.process_symbol(var.scale), self.process_symbol(var.reference))
+            for var in self.y_slices_explicit
+        }
 
         model_disc.bcs = self.bcs
 
@@ -311,31 +350,77 @@ class Discretisation:
         model_disc.is_discretised = True
         return model_disc
 
-    def _resolve_coupled_variables_in_model(self, model):
-        """Resolve CoupledVariables in rhs, algebraic, initial_conditions, and boundary_conditions."""
+    def _resolve_coupled_variables_in_model(self, model, inplace):
+        """
+        Resolve CoupledVariables in rhs, algebraic, initial_conditions,
+        boundary_conditions and events.
 
-        resolve_symbol = model._resolve_coupled_variables
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The model whose equations are resolved.
+        inplace : bool
+            If False, resolve into a copy of ``model`` and leave ``model`` unchanged.
 
-        for var, expr in model.rhs.items():
-            resolved = resolve_symbol(expr)
-            if resolved is not expr:
-                model.rhs[var] = resolved
+        Returns
+        -------
+        :class:`pybamm.BaseModel`
+            The model with resolved equations: ``model`` itself if nothing needed
+            resolving or ``inplace`` is True, otherwise a copy.
+        """
+        cache = {}
 
-        for var, expr in model.algebraic.items():
-            resolved = resolve_symbol(expr)
-            if resolved is not expr:
-                model.algebraic[var] = resolved
+        def resolve(expr):
+            return model._resolve_coupled_variables(expr, cache)
 
-        for var, expr in model.initial_conditions.items():
-            resolved = resolve_symbol(expr)
-            if resolved is not expr:
-                model.initial_conditions[var] = resolved
+        rhs = {var: resolve(expr) for var, expr in model.rhs.items()}
+        algebraic = {var: resolve(expr) for var, expr in model.algebraic.items()}
+        initial_conditions = {
+            var: resolve(expr) for var, expr in model.initial_conditions.items()
+        }
+        boundary_conditions = {
+            var: {
+                side: (resolve(expr), bc_type) for side, (expr, bc_type) in bcs.items()
+            }
+            for var, bcs in model.boundary_conditions.items()
+        }
+        events = [
+            pybamm.Event(event.name, resolve(event.expression), event.event_type)
+            for event in model.events
+        ]
 
-        for var, bcs in model.boundary_conditions.items():
-            for side, (expr, bc_type) in bcs.items():
-                resolved = resolve_symbol(expr)
-                if resolved is not expr:
-                    model.boundary_conditions[var][side] = (resolved, bc_type)
+        # the shared cache may return an equal node from another equation, so
+        # compare by equality rather than identity
+        unchanged = (
+            all(rhs[var] == expr for var, expr in model.rhs.items())
+            and all(algebraic[var] == expr for var, expr in model.algebraic.items())
+            and all(
+                initial_conditions[var] == expr
+                for var, expr in model.initial_conditions.items()
+            )
+            and all(
+                boundary_conditions[var][side][0] == expr
+                for var, bcs in model.boundary_conditions.items()
+                for side, (expr, _) in bcs.items()
+            )
+            and all(
+                new.expression == event.expression
+                for new, event in zip(events, model.events, strict=True)
+            )
+        )
+        if unchanged:
+            return model
+
+        if not inplace:
+            model = model.new_copy()
+        # assign new dicts: the inner boundary condition dicts may be shared with
+        # the model this one was copied from
+        model.rhs = rhs
+        model.algebraic = algebraic
+        model.initial_conditions = initial_conditions
+        model.boundary_conditions = boundary_conditions
+        model.events = events
+        return model
 
     def set_variable_slices(self, variables):
         """
@@ -571,6 +656,35 @@ class Discretisation:
 
         return processed_initial_conditions, processed_concatenated_initial_conditions
 
+    def _check_valid_flux_bcs(self, model):
+        """Check that all flux boundary conditions have a matching div(flux) expression in the model.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            Model to check. Must have attributes rhs, algebraic and
+            boundary_conditions (all dicts of {variable: equation})
+
+        Raises
+        ------
+        :class:`pybamm.ModelError`
+            If a flux boundary condition does not have a matching div(flux) expression in the model.
+        """
+        div_children = []
+        for equation in itertools.chain(model.rhs.values(), model.algebraic.values()):
+            for symbol in equation.pre_order(unique=True):
+                if isinstance(symbol, pybamm.Divergence):
+                    div_children.append(symbol.child)
+
+        for key, bcs in model.boundary_conditions.items():
+            for side, bc in bcs.items():
+                if _is_flux_boundary_condition(bc[1]) and bc[1][1] not in div_children:
+                    raise pybamm.ModelError(
+                        f"There is no matching flux for the flux boundary condition for"
+                        f" '{key.name}' with boundary '{side}'. The boundary condition cannot be applied."
+                        " Check the flux symbol and use div(flux, no_simplification=True)."
+                    )
+
     def process_boundary_conditions(self, model):
         """Discretise model boundary_conditions, also converting keys to ids
 
@@ -586,7 +700,7 @@ class Discretisation:
             Dictionary of processed boundary conditions
 
         """
-
+        self._check_valid_flux_bcs(model)
         processed_bcs = {}
 
         # process and set pybamm.variables first incase required
@@ -881,12 +995,12 @@ class Discretisation:
 
         processed_eqn = self.process_symbol(eqn)
         if ics and (reference := getattr(name, "reference", 0)) != 0:
-            processed_eqn = processed_eqn - reference
+            processed_eqn = processed_eqn - self.process_symbol(reference)
 
         # Calculate scale if the key has a scale
         scale = getattr(name, "scale", 1)
         if scale != 1:
-            processed_eqn = processed_eqn / scale
+            processed_eqn = processed_eqn / self.process_symbol(scale)
 
         return processed_eqn
 
@@ -943,7 +1057,11 @@ class Discretisation:
             if LEGACY_TAB_SIDES & set(self.bcs[key_id].keys()):
                 self.bcs[key_id] = self.check_tab_conditions(symbol, self.bcs[key_id])
         handler = self._handler_for(type(symbol))
-        discretised_symbol = handler(self, symbol, new_leaves[: len(symbol._children)])
+        if isinstance(symbol, pybamm.Variable | pybamm.VariableDot):
+            disc_children = new_leaves
+        else:
+            disc_children = new_leaves[: len(symbol._children)]
+        discretised_symbol = handler(self, symbol, disc_children)
         discretised_symbol.test_shape()
         # a discretised node keeps its symbol's domains, and processed variables read
         # the meshes of those domains off the result
@@ -1143,9 +1261,15 @@ class Discretisation:
             mesh = self.mesh[symbol.children[0].domain[0]]
             if isinstance(mesh, pybamm.SubMesh1D):
                 symbol = symbol._replace(side=mesh.tabs[symbol.side])
-        return self._child_spatial_method(symbol).boundary_value_or_flux(
-            symbol, disc_children[0], self.bcs
-        )
+        spatial_method = self._child_spatial_method(symbol)
+        use_bcs = spatial_method.options["extrapolation"]["use bcs"]
+        # Boundary conditions are keyed by variable, so a time derivative has none
+        if use_bcs and symbol.child.has_symbol_of_classes(pybamm.VariableDot):
+            raise NotImplementedError(
+                "Boundary values and fluxes of time derivatives are not implemented "
+                "with the 'use bcs' extrapolation option"
+            )
+        return spatial_method.boundary_value_or_flux(symbol, disc_children[0], self.bcs)
 
     def _disc_evaluate_at(self, symbol, disc_children):
         return self._child_spatial_method(symbol).evaluate_at(
@@ -1212,14 +1336,16 @@ class Discretisation:
             raise pybamm.DiscretisationError("Invalid direction")
 
     def _disc_variable_dot(self, symbol, disc_children):
-        # Add symbol's reference and multiply by the symbol's scale
-        # so that the state vector is of order 1
-        return symbol.reference + symbol.scale * pybamm.StateVectorDot(
+        scale, *_ = disc_children
+        # Multiply by the symbol's scale so that the state vector is of order 1;
+        # the constant reference drops out of the time derivative
+        return scale * pybamm.StateVectorDot(
             *self.y_slices[symbol.get_variable()],
             domains=symbol.domains,
         )
 
     def _disc_variable(self, symbol, disc_children):
+        scale, reference, *_ = disc_children
         # check_well_posedness usually catches this, but not without debug_mode
         try:
             y_slices = self.y_slices[symbol]
@@ -1231,9 +1357,7 @@ class Discretisation:
             ) from error
         # Add symbol's reference and multiply by the symbol's scale
         # so that the state vector is of order 1
-        return symbol.reference + symbol.scale * pybamm.StateVector(
-            *y_slices, domains=symbol.domains
-        )
+        return reference + scale * pybamm.StateVector(*y_slices, domains=symbol.domains)
 
     def _disc_spatial_variable(self, symbol, disc_children):
         return self._spatial_method_of(symbol).spatial_variable(symbol)
@@ -1250,10 +1374,17 @@ class Discretisation:
         self.y_slices = old_y_slices
         new_symbol = self._spatial_method_of(symbol).concatenation(new_children)
         # apply scale to the whole concatenation
-        return symbol.reference + symbol.scale * new_symbol
+        return self.process_symbol(symbol.reference) + (
+            self.process_symbol(symbol.scale) * new_symbol
+        )
 
     def _disc_concatenation(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).concatenation(list(disc_children))
+        spatial_method = self._spatial_method_of(symbol)
+        if spatial_method is None:
+            # A concatenation without a domain, as a NumpyConcatenation always is, needs no
+            # mesh: its discretised children join as they are
+            return self._disc_children_copy(symbol, disc_children)
+        return spatial_method.concatenation(list(disc_children))
 
     def _disc_input_parameter(self, symbol, disc_children):
         if symbol.domain != []:

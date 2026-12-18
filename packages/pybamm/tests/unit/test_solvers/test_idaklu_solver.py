@@ -1,29 +1,45 @@
-import dataclasses
 import io
 import itertools
 import json
 import logging
 import os
+import pickle
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
 import warnings
 from contextlib import redirect_stdout
 
+import casadi
 import numpy as np
-import pandas as pd
 import pytest
 from scipy.integrate import quad_vec
 from scipy.interpolate import CubicHermiteSpline
 from scipy.sparse import csc_matrix
 
 import pybamm
+import pybamm.solvers.idaklu_solver as idaklu_solver_module
+from pybamm.solvers.rust_lowering import RustModelLowering
+from pybamm.solvers.variable_observer import NativeObserver
 from tests import (
     get_broken_input_model,
     get_discretisation_for_testing,
     no_internet_connection,
 )
+
+
+def _rust_decay_model(with_input=True):
+    """``dvar/dt = -rate*var`` (or ``-var``), lowered to the Rust backend."""
+    model = pybamm.BaseModel()
+    var = pybamm.Variable("var")
+    rate = pybamm.InputParameter("rate") if with_input else 1
+    model.rhs = {var: -rate * var}
+    model.initial_conditions = {var: 2 if with_input else 1}
+    model.convert_to_format = "rust"
+    pybamm.Discretisation().process_model(model)
+    return model
 
 
 def _hermite_wrms(sol_base, sol_reduced, atol, rtol) -> list[tuple[int, float]]:
@@ -87,6 +103,13 @@ def _hermite_wrms(sol_base, sol_reduced, atol, rtol) -> list[tuple[int, float]]:
     return wrms_values
 
 
+@pytest.fixture(params=["casadi", "rust"])
+def model_format(request, monkeypatch):
+    """Give every model the test builds each backend's format by default."""
+    monkeypatch.setattr(pybamm.BaseModel, "_DEFAULT_CONVERT_TO_FORMAT", request.param)
+    return request.param
+
+
 @pytest.fixture
 def decay_model():
     """Discretised ``du/dt = -a u``, with ``a`` as the only input parameter."""
@@ -99,7 +122,7 @@ def decay_model():
     return model
 
 
-def _part_way_failure_model():
+def _part_way_failure_model(convert_to_format="casadi"):
     """Discretised ``du/dt = sqrt(k - t)``, with ``k`` as the only input parameter.
 
     Its residual is NaN once ``t > k``, so a solve past ``t = k > 0`` fails
@@ -111,6 +134,7 @@ def _part_way_failure_model():
     model.initial_conditions = {u: 0}
     model.variables = {"u": u}
     pybamm.Discretisation().process_model(model)
+    model.convert_to_format = convert_to_format
     return model
 
 
@@ -141,17 +165,17 @@ class TestIDAKLUSolver:
         np.testing.assert_allclose(solution.t[-1], 2.0, rtol=1e-7, atol=1e-6)
 
         # test that final value is the event value
-        np.testing.assert_allclose(solution.y[0, -1], 0.2, rtol=1e-7, atol=1e-6)
+        np.testing.assert_allclose(solution.all_ys[0][0, -1], 0.2, rtol=1e-7, atol=1e-6)
 
         # test that y[1] remains constant
         np.testing.assert_allclose(
-            solution.y[1, :], np.ones(solution.t.shape), rtol=1e-7, atol=1e-6
+            solution.all_ys[0][1, :], np.ones(solution.t.shape), rtol=1e-7, atol=1e-6
         )
 
         # test that y[0] = to true solution
         true_solution = 0.1 * solution.t
         np.testing.assert_allclose(
-            solution.y[0, :], true_solution, rtol=1e-7, atol=1e-6
+            solution.all_ys[0][0, :], true_solution, rtol=1e-7, atol=1e-6
         )
 
     def test_multiple_inputs(self):
@@ -189,37 +213,115 @@ class TestIDAKLUSolver:
                 print("checking solution", inputs, solution.all_inputs)
                 np.testing.assert_array_equal(solution.t, t_interp)
                 np.testing.assert_allclose(
-                    solution.y[0],
+                    solution.all_ys[0][0],
                     2 * np.exp(-inputs["rate"] * solution.t),
                     atol=1e-4,
                     rtol=1e-4,
                 )
 
-    def test_every_failing_input_set_is_named(self):
-        model = get_broken_input_model()
+    def test_multiple_inputs_rust_solves_in_parallel(self):
+        model = _rust_decay_model()
+
+        t_eval = [0, 1]
+        t_interp = np.linspace(t_eval[0], t_eval[-1], 10)
+        inputs_list = [{"rate": 0.01 * (i + 1)} for i in range(4)]
+
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-10, options={"num_threads": 4})
+        batched_solutions = solver.solve(
+            model, t_eval, inputs=inputs_list, t_interp=t_interp
+        )
+
+        sequential_solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-10)
+        for inputs, batched in zip(inputs_list, batched_solutions, strict=True):
+            sequential = sequential_solver.solve(
+                model, t_eval, inputs=inputs, t_interp=t_interp
+            )
+            np.testing.assert_array_equal(batched.t, sequential.t)
+            np.testing.assert_allclose(
+                batched.y[0], sequential.y[0], rtol=1e-8, atol=1e-10
+            )
+
+    @pytest.mark.parametrize(
+        ("num_threads", "num_solvers"), [(4, None), (4, 1), (4, 2), (1, 1)]
+    )
+    def test_rust_runs_one_solver_per_thread(self, num_threads, num_solvers):
+        # Equal counts give one thread per solver, avoiding OpenMP N_Vectors.
+        model = _rust_decay_model()
+
+        options = {"num_threads": num_threads}
+        if num_solvers is not None:
+            options["num_solvers"] = num_solvers
+        solver = pybamm.IDAKLUSolver(rtol=1e-5, atol=1e-5, options=options)
+        solver.solve(model, [0, 1], inputs=[{"rate": 0.01 * (i + 1)} for i in range(4)])
+
+        # The override is scoped to the rust set-up; the user's options are kept
+        assert solver._options["num_threads"] == num_threads
+        assert solver._options["num_solvers"] == (num_solvers or num_threads)
+        assert len(solver._setup["rust_evaluators"]) == num_threads
+
+    def test_rust_logs_that_compile_has_no_effect(self, caplog):
+        solver = pybamm.IDAKLUSolver(options={"compile": True})
+        with caplog.at_level(logging.WARNING, logger=pybamm.logger.name):
+            solver.solve(_rust_decay_model(), [0, 1], inputs={"rate": 0.1})
+        assert "options['compile'] has no effect" in caplog.text
+
+    def test_each_rust_solver_claims_its_own_evaluator(self):
+        solver = pybamm.IDAKLUSolver(options={"num_threads": 3})
+        solver.set_up(_rust_decay_model(with_input=False))
+        capsules = solver._setup["rust_evaluators"]
+
+        assert len(capsules) == 3
+        # A claim renames the capsule, which then leaves the evaluator to its solver
+        for capsule in capsules:
+            assert repr(capsule).startswith(
+                '<capsule object "pybamm.rust.evaluator.claimed"'
+            )
+        fresh = solver._setup["rust_model"].evaluator()
+        assert repr(fresh).startswith('<capsule object "pybamm.rust.evaluator"')
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_every_failing_input_set_is_named(self, convert_to_format):
+        model = get_broken_input_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4})
         inputs_list = [{"k": k} for k in (1.0, -1.0, 2.0, -2.0, 3.0)]
         with pytest.raises(pybamm.SolverError) as error:
             solver.solve(model, np.linspace(0, 1, 10), inputs=inputs_list)
         assert re.findall(r"input set (\d+): ", str(error.value)) == ["1", "3"]
 
-    def test_a_single_input_set_failure_is_named(self):
-        model = get_broken_input_model()
-        with pytest.raises(pybamm.SolverError, match=r"^input set 0: "):
-            pybamm.IDAKLUSolver().solve(model, [0, 1], inputs={"k": -1.0})
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    @pytest.mark.parametrize("calculate_sensitivities", [False, True])
+    def test_a_single_input_set_failure_is_named(
+        self, convert_to_format, calculate_sensitivities
+    ):
+        model = get_broken_input_model(convert_to_format)
+        # The first step's own error, not IDA_BAD_K from reading back that step
+        with pytest.raises(
+            pybamm.SolverError, match=r"^input set 0: IDASolve at t0: IDA_CONV_FAIL"
+        ):
+            pybamm.IDAKLUSolver().solve(
+                model,
+                [0, 1],
+                inputs={"k": -1.0},
+                calculate_sensitivities=calculate_sensitivities,
+            )
 
-    def test_every_input_set_failing_part_way_is_named(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_every_input_set_failing_part_way_is_named(self, convert_to_format):
+        model = _part_way_failure_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4})
         inputs_list = [{"k": k} for k in (2.0, 0.5, 2.0, 0.3)]
         with pytest.raises(pybamm.SolverError) as error:
-            solver.solve(_part_way_failure_model(), [0, 1], inputs=inputs_list)
+            solver.solve(model, [0, 1], inputs=inputs_list)
         assert re.findall(r"input set (\d+): IDA_", str(error.value)) == ["1", "3"]
 
-    def test_each_partial_solution_warning_names_its_input_set(self):
-        model = _part_way_failure_model()
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_each_partial_solution_warning_names_its_input_set(self, convert_to_format):
+        model = _part_way_failure_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4}, on_failure="warn")
         inputs_list = [{"k": k} for k in (2.0, 0.5, 2.0, 0.3)]
-        with pytest.warns(UserWarning, match="returning a partial solution") as record:
+        with pytest.warns(
+            pybamm.SolverWarning, match="returning a partial solution"
+        ) as record:
             solutions = solver.solve(model, [0, 1], inputs=inputs_list)
         pattern = r"input set (\d+): .*, returning a partial solution\.$"
         named = [re.match(pattern, str(w.message)) for w in record]
@@ -231,12 +333,16 @@ class TestIDAKLUSolver:
             "failure",
         ]
 
-    def test_a_throwing_input_set_also_names_the_part_way_failures(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_throwing_input_set_also_names_the_part_way_failures(
+        self, convert_to_format
+    ):
+        model = _part_way_failure_model(convert_to_format)
         solver = pybamm.IDAKLUSolver(options={"num_threads": 4})
         # Set 2 fails from the start, sets 1 and 4 part-way
         inputs_list = [{"k": k} for k in (2.0, 0.5, -1.0, 2.0, 0.3)]
         with pytest.raises(pybamm.SolverError) as error:
-            solver.solve(_part_way_failure_model(), [0, 1], inputs=inputs_list)
+            solver.solve(model, [0, 1], inputs=inputs_list)
         assert re.findall(r"input set (\d+): ", str(error.value)) == ["1", "2", "4"]
 
     def test_every_input_set_is_solved_by_a_smaller_team(self):
@@ -300,7 +406,7 @@ class TestIDAKLUSolver:
             t_interp,
         )
         np.testing.assert_allclose(
-            solution.y[0],
+            solution.all_ys[0][0],
             np.exp(0.1 * solution.t),
             rtol=1e-6,
             atol=1e-5,
@@ -320,7 +426,7 @@ class TestIDAKLUSolver:
         solution = solver.solve(model_disc, t_eval, t_interp=t_interp)
         np.testing.assert_array_equal(solution.t, t_interp)
         np.testing.assert_allclose(
-            solution.y[0],
+            solution.all_ys[0][0],
             np.exp(0.1 * solution.t),
             rtol=1e-6,
             atol=1e-5,
@@ -336,7 +442,7 @@ class TestIDAKLUSolver:
         solution = solver.solve(model_disc, t_eval, t_interp=t_interp)
         assert len(solution.t) < len(t_interp)
         np.testing.assert_allclose(
-            solution.y[0],
+            solution.all_ys[0][0],
             np.exp(0.1 * solution.t),
             rtol=1e-6,
             atol=1e-5,
@@ -363,22 +469,49 @@ class TestIDAKLUSolver:
         )
         t_eval = np.array([0, 5])
         solution = solver.solve(model, t_eval)
-        np.testing.assert_array_less(solution.y[0, :-1], 1.5)
-        np.testing.assert_array_less(solution.y[-1, :-1], 2.5)
+        np.testing.assert_array_less(solution.all_ys[0][0, :-1], 1.5)
+        np.testing.assert_array_less(solution.all_ys[0][-1, :-1], 2.5)
         np.testing.assert_equal(solution.t_event[0], solution.t[-1])
-        np.testing.assert_array_equal(solution.y_event[:, 0], solution.y[:, -1])
+        np.testing.assert_array_equal(solution.y_event[:, 0], solution.all_ys[0][:, -1])
         np.testing.assert_allclose(
-            solution.y[0],
+            solution.all_ys[0][0],
             np.exp(0.1 * solution.t),
             rtol=1e-6,
             atol=1e-5,
         )
         np.testing.assert_allclose(
-            solution.y[-1],
+            solution.all_ys[0][-1],
             2 * np.exp(0.1 * solution.t),
             rtol=1e-6,
             atol=1e-5,
         )
+
+    def test_an_input_free_model_takes_zero_width_inputs_rows(self):
+        # An empty input stack is 1 x 0, so each solver must copy no values from a row
+        model = pybamm.BaseModel()
+        model.convert_to_format = "casadi"
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1}
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        t_eval = np.array([0.0, 1.0])
+        solution = solver.solve(model, t_eval)
+        np.testing.assert_allclose(
+            solution["u"](t_eval), np.exp(-t_eval), rtol=1e-3, atol=1e-6
+        )
+
+        group = solver._setup["solver"]
+        with pytest.raises(
+            ValueError, match=r"wrong number of cols\. Expected 0 but got 1"
+        ):
+            group.solve(
+                t_eval,
+                np.array([]),
+                np.ones((1, 1)),
+                np.zeros((1, 1)),
+                np.ones((1, 1)),
+            )
 
     def test_input_params(self):
         # test a mix of scalar and vector input params
@@ -412,7 +545,7 @@ class TestIDAKLUSolver:
 
         # test that y[3] remains constant
         np.testing.assert_allclose(
-            sol.y[3],
+            sol.all_ys[0][3],
             np.ones(sol.t.shape),
             rtol=1e-7,
             atol=1e-6,
@@ -421,7 +554,7 @@ class TestIDAKLUSolver:
         # test that y[0] = to true solution
         true_solution = a_value * sol.t
         np.testing.assert_allclose(
-            sol.y[0],
+            sol.all_ys[0][0],
             true_solution,
             rtol=1e-7,
             atol=1e-6,
@@ -430,10 +563,256 @@ class TestIDAKLUSolver:
         # test that y[1:3] = to true solution
         true_solution = b_value * sol.t
         np.testing.assert_allclose(
-            sol.y[1:3],
+            sol.all_ys[0][1:3],
             true_solution,
             rtol=1e-7,
             atol=1e-6,
+        )
+
+    @pytest.mark.usefixtures("model_format")
+    @pytest.mark.parametrize("output_variables", [None, ["y", "2y", "y sum"]])
+    def test_sensitivities_with_vector_input_not_differentiated(self, output_variables):
+        # dy_i/dt = -a_i c y_i, y_i(0) = d, with a vector-valued input a
+        model = pybamm.BaseModel()
+        x = pybamm.SpatialVariable("x_n", ["negative electrode"])
+        y = pybamm.Variable("y", domain="negative electrode")
+        a = pybamm.InputParameter("a", domain="negative electrode")
+        c = pybamm.InputParameter("c")
+        d = pybamm.InputParameter("d")
+        model.rhs = {y: -a * c * y}
+        model.initial_conditions = {y: d}
+        model.variables = {"y": y, "2y": 2 * y, "y sum": pybamm.Integral(y, x)}
+        mesh = pybamm.Mesh(
+            {"negative electrode": {x: {"min": 0, "max": 1}}},
+            {"negative electrode": pybamm.Uniform1DSubMesh},
+            {"x_n": 3},
+        )
+        disc = pybamm.Discretisation(
+            mesh, {"negative electrode": pybamm.FiniteVolume()}
+        )
+        disc.process_model(model)
+
+        kwargs = (
+            {} if output_variables is None else {"output_variables": output_variables}
+        )
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, **kwargs)
+        a_value = np.array([[1.0], [2.0], [3.0]])
+        c_value, d_value = 0.7, 1.3
+        t = np.linspace(0, 1, 11)
+        sol = solver.solve(
+            model,
+            [0, 1],
+            inputs={"a": a_value, "c": c_value, "d": d_value},
+            calculate_sensitivities=["c", "d"],
+            t_interp=t,
+        )
+        assert sol.sensitivity_names == ["c", "d"]
+
+        nodes = mesh["negative electrode"].nodes
+        y_exact = d_value * np.exp(-a_value * c_value * t)
+        dy_dc = -a_value * t * y_exact
+        dy_dd = y_exact / d_value
+        np.testing.assert_allclose(sol["y"](t=t, x=nodes), y_exact, rtol=1e-6)
+        np.testing.assert_allclose(sol["2y"](t=t, x=nodes), 2 * y_exact, rtol=1e-6)
+
+        # Sensitivity rows run over the states at each time in turn
+        def by_state(sensitivity):
+            return sensitivity.reshape(len(t), -1).T
+
+        sens = sol["y"].sensitivities
+        np.testing.assert_allclose(by_state(sens["c"]), dy_dc, rtol=1e-5, atol=1e-9)
+        np.testing.assert_allclose(by_state(sens["d"]), dy_dd, rtol=1e-5, atol=1e-9)
+        np.testing.assert_allclose(
+            by_state(sol["2y"].sensitivities["c"]), 2 * dy_dc, rtol=1e-5, atol=1e-9
+        )
+        np.testing.assert_allclose(
+            sol["y sum"].sensitivities["c"].ravel(),
+            dy_dc.mean(axis=0),
+            rtol=1e-5,
+            atol=1e-9,
+        )
+
+    @pytest.mark.parametrize(
+        "compile_functions",
+        [
+            False,
+            pytest.param(
+                True,
+                marks=pytest.mark.skipif(
+                    not (shutil.which("gcc") or shutil.which("cc")),
+                    reason="No C compiler available for AOT compilation",
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("model_format")
+    @pytest.mark.parametrize("calculate_sensitivities", [False, True])
+    def test_output_variables_with_special_characters(
+        self, calculate_sensitivities, compile_functions, caplog, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("PYBAMM_CASADI_AOT_CACHE", str(tmp_path))
+        # These names wrangle to CasADi names that are invalid or that collide
+        names = [
+            "Entropic change [V/K]",
+            "a+b*c",
+            "a/b",
+            "a_b",
+            "x",
+            "x jac",
+        ]
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * y}
+        model.initial_conditions = {y: 1.0}
+        model.variables = {name: (i + 2) * y for i, name in enumerate(names)}
+        pybamm.Discretisation().process_model(model)
+
+        t = np.linspace(0, 1, 6)
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10,
+            atol=1e-12,
+            output_variables=names,
+            options={"compile": compile_functions},
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sol = solver.solve(
+                model,
+                [0, 1],
+                inputs={"k": 0.4},
+                calculate_sensitivities=calculate_sensitivities,
+                t_interp=t,
+            )
+        # Compiling links every function into one library, so names must differ
+        assert "Failed to compile" not in caplog.text
+        y_exact = np.exp(-0.4 * t)
+        for i, name in enumerate(names):
+            np.testing.assert_allclose(sol[name](t), (i + 2) * y_exact, rtol=1e-6)
+            if calculate_sensitivities:
+                np.testing.assert_allclose(
+                    sol[name].sensitivities["k"].ravel(),
+                    -(i + 2) * t * y_exact,
+                    rtol=1e-5,
+                    atol=1e-10,
+                )
+
+    def test_vector_input_parameter_rust(self):
+        # `check_p` must compare against total input width, not input count.
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        a = pybamm.InputParameter("a")
+        b = pybamm.InputParameter("b", expected_size=2)
+        model.rhs = {u: -a * u * (pybamm.Index(b, 0) + pybamm.Index(b, 1))}
+        model.initial_conditions = {u: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        inputs = {"a": 0.5, "b": np.array([[0.2], [0.3]])}
+        sol = solver.solve(model, np.linspace(0, 1, 10), inputs=inputs)
+        np.testing.assert_allclose(
+            sol["u"].data, np.exp(-0.5 * 0.5 * sol.t), rtol=1e-3, atol=1e-5
+        )
+
+    def test_calculate_sensitivities_rejects_vector_width_input_parameter(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        b = pybamm.InputParameter("b", expected_size=2)
+        model.rhs = {u: -(pybamm.Index(b, 0) + pybamm.Index(b, 1)) * u}
+        model.initial_conditions = {u: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        with pytest.raises(
+            pybamm.SolverError, match=r"vector-valued input\(s\) \['b'\]"
+        ):
+            solver.solve(
+                model,
+                np.linspace(0, 1, 10),
+                inputs={"b": np.array([0.2, 0.3])},
+                calculate_sensitivities=["b"],
+            )
+
+    def test_rust_set_up_refuses_sensitivities_for_a_vector_width_input(self):
+        # solve() refuses these first; a direct set_up reaches the Rust check
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        b = pybamm.InputParameter("b", expected_size=2)
+        model.rhs = {u: -(pybamm.Index(b, 0) + pybamm.Index(b, 1)) * u}
+        model.initial_conditions = {u: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        model.calculate_sensitivities = ["b"]
+        with pytest.raises(
+            pybamm.SolverError, match=r"vector-width input parameters.*'b'"
+        ):
+            pybamm.IDAKLUSolver().set_up(model, inputs={"b": np.array([0.2, 0.3])})
+
+    @pytest.mark.parametrize(
+        ("convert_to_format", "error", "message"),
+        [
+            ("casadi", pybamm.SolverError, r"inputs has wrong number of cols"),
+            (
+                "rust",
+                pybamm.SolverError,
+                r"Input 'b' has 1 value\(s\), but the model expects 2",
+            ),
+        ],
+    )
+    def test_an_inputs_row_of_another_width_is_rejected(
+        self, convert_to_format, error, message
+    ):
+        # Each solver copies its set-up input width from a row, reading past a narrower one
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        b = pybamm.InputParameter("b", expected_size=2)
+        model.rhs = {u: -(pybamm.Index(b, 0) + pybamm.Index(b, 1)) * u}
+        model.initial_conditions = {u: 1}
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        t_eval = np.array([0.0, 1.0])
+        solver.solve(model, t_eval, inputs={"b": np.array([1.0, 2.0])})
+
+        with pytest.raises(error, match=message):
+            solver.solve(model, t_eval, inputs={"b": np.array([1.0])})
+
+        # The solver group refuses it itself, whatever checks run before it
+        group = solver._setup["solver"]
+        for width in (1, 3):
+            with pytest.raises(
+                ValueError, match=rf"wrong number of cols\. Expected 2 but got {width}"
+            ):
+                group.solve(
+                    t_eval,
+                    np.array([]),
+                    np.ones((1, 1)),
+                    np.zeros((1, 1)),
+                    np.ones((1, width)),
+                )
+
+    def test_scalar_sensitivities_with_wide_input_registered_first(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        a = pybamm.InputParameter("a", expected_size=2)
+        c = pybamm.InputParameter("c")
+        model.rhs = {u: -c * (pybamm.Index(a, 0) + pybamm.Index(a, 1)) * u}
+        model.initial_conditions = {u: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-10)
+        sol = solver.solve(
+            model,
+            np.linspace(0, 1, 11),
+            inputs={"a": np.array([0.4, 0.6]), "c": 0.5},
+            calculate_sensitivities=["c"],
+        )
+        # u = exp(-c*(a0+a1)*t) with a0+a1 = 1: du/dc = -t*exp(-0.5*t)
+        analytic = -sol.t * np.exp(-0.5 * sol.t)
+        np.testing.assert_allclose(
+            np.asarray(sol["u"].sensitivities["c"]).ravel(),
+            analytic,
+            rtol=1e-5,
+            atol=1e-8,
         )
 
     def test_ida_roberts_klu_sensitivities(self):
@@ -468,7 +847,7 @@ class TestIDAKLUSolver:
 
         # test that y[1] remains constant
         np.testing.assert_allclose(
-            sol.y[1, :],
+            sol.all_ys[0][1, :],
             np.ones(sol.t.shape),
             rtol=1e-7,
             atol=1e-6,
@@ -477,7 +856,7 @@ class TestIDAKLUSolver:
         # test that y[0] = to true solution
         true_solution = a_value * sol.t
         np.testing.assert_allclose(
-            sol.y[0, :],
+            sol.all_ys[0][0, :],
             true_solution,
             rtol=1e-7,
             atol=1e-6,
@@ -498,7 +877,7 @@ class TestIDAKLUSolver:
 
         # test that y[1] remains constant
         np.testing.assert_allclose(
-            sol.y[1, :],
+            sol.all_ys[0][1, :],
             np.ones(sol.t.shape),
             rtol=1e-7,
             atol=1e-6,
@@ -507,7 +886,7 @@ class TestIDAKLUSolver:
         # test that y[0] = to true solution
         true_solution = a_value * sol.t
         np.testing.assert_allclose(
-            sol.y[0, :],
+            sol.all_ys[0][0, :],
             true_solution,
             rtol=1e-7,
             atol=1e-6,
@@ -524,7 +903,7 @@ class TestIDAKLUSolver:
         sol_neg = solver.solve(
             model, t_eval, inputs={"a": a_value - 0.5 * h}, t_interp=t_interp
         )
-        dyda_fd = (sol_plus.y - sol_neg.y) / h
+        dyda_fd = (sol_plus.all_ys[0] - sol_neg.all_ys[0]) / h
         dyda_fd = dyda_fd.transpose().reshape(-1, 1)
 
         np.testing.assert_allclose(
@@ -566,7 +945,7 @@ class TestIDAKLUSolver:
 
         # u(t0) = 0, v(t0) = 1 (corrected from v=2 by Newton IC solver)
         np.testing.assert_allclose(
-            sol.y[:, 0],
+            sol.all_ys[0][:, 0],
             [0, 1],
             rtol=1e-7,
             atol=1e-6,
@@ -608,7 +987,7 @@ class TestIDAKLUSolver:
 
         # test that y[1] remains constant
         np.testing.assert_allclose(
-            sol.y[1, :],
+            sol.all_ys[0][1, :],
             np.ones(sol.t.shape),
             rtol=1e-7,
             atol=1e-6,
@@ -617,7 +996,7 @@ class TestIDAKLUSolver:
         # test that y[0] = to true solution
         true_solution = a_value * sol.t
         np.testing.assert_allclose(
-            sol.y[0, :],
+            sol.all_ys[0][0, :],
             true_solution,
             rtol=1e-7,
             atol=1e-6,
@@ -641,8 +1020,10 @@ class TestIDAKLUSolver:
             inputs={"a": a_value - 0.5 * h, "b": b_value},
             t_interp=t_interp,
         )
-        max_index = min(sol_plus.y.shape[1], sol_neg.y.shape[1]) - 1
-        dyda_fd = (sol_plus.y[:, :max_index] - sol_neg.y[:, :max_index]) / h
+        max_index = min(sol_plus.all_ys[0].shape[1], sol_neg.all_ys[0].shape[1]) - 1
+        dyda_fd = (
+            sol_plus.all_ys[0][:, :max_index] - sol_neg.all_ys[0][:, :max_index]
+        ) / h
         dyda_fd = dyda_fd.transpose().reshape(-1, 1)
 
         np.testing.assert_allclose(
@@ -664,8 +1045,10 @@ class TestIDAKLUSolver:
             inputs={"a": a_value, "b": b_value - 0.5 * h},
             t_interp=t_interp,
         )
-        max_index = min(sol_plus.y.shape[1], sol_neg.y.shape[1]) - 1
-        dydb_fd = (sol_plus.y[:, :max_index] - sol_neg.y[:, :max_index]) / h
+        max_index = min(sol_plus.all_ys[0].shape[1], sol_neg.all_ys[0].shape[1]) - 1
+        dydb_fd = (
+            sol_plus.all_ys[0][:, :max_index] - sol_neg.all_ys[0][:, :max_index]
+        ) / h
         dydb_fd = dydb_fd.transpose().reshape(-1, 1)
 
         np.testing.assert_allclose(
@@ -726,6 +1109,17 @@ class TestIDAKLUSolver:
         with pytest.raises(pybamm.SolverError):
             solver.solve(model, t_eval)
 
+    def test_rust_klu_requires_jacobian(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1}
+        model.use_jacobian = False
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(pybamm.SolverError, match=r"KLU requires the Jacobian"):
+            pybamm.IDAKLUSolver().solve(model, np.array([0.0, 1.0]))
+
     def test_dae_solver_algebraic_model(self):
         model = pybamm.BaseModel()
         var = pybamm.Variable("var")
@@ -738,16 +1132,17 @@ class TestIDAKLUSolver:
         solver = pybamm.IDAKLUSolver()
         t_eval = [0, 1]
         solution = solver.solve(model, t_eval)
-        np.testing.assert_array_equal(solution.y, -1)
+        np.testing.assert_array_equal(solution.all_ys[0], -1)
 
         # change initial_conditions and re-solve (to test if ics_only works)
         model.concatenated_initial_conditions = pybamm.Vector(np.array([[1]]))
         solution = solver.solve(model, t_eval)
-        np.testing.assert_array_equal(solution.y, -1)
+        np.testing.assert_array_equal(solution.all_ys[0], -1)
 
-    def test_banded(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_banded(self, convert_to_format):
         model = pybamm.lithium_ion.SPM()
-        model.convert_to_format = "casadi"
+        model.convert_to_format = convert_to_format
         param = model.default_parameter_values
         param.process_model(model)
         geometry = model.default_geometry
@@ -768,7 +1163,29 @@ class TestIDAKLUSolver:
         solver_banded = pybamm.IDAKLUSolver(options=options)
         soln_banded = solver_banded.solve(model, t_eval, t_interp=t_interp)
 
-        np.testing.assert_allclose(soln.y, soln_banded.y, rtol=1e-6, atol=1e-5)
+        np.testing.assert_allclose(
+            soln.all_ys[0], soln_banded.all_ys[0], rtol=1e-6, atol=1e-5
+        )
+
+    def test_banded_rust_model_takes_its_band_from_the_jacobian(self):
+        # x2 and x3 read the states two before them: two subdiagonals, no superdiagonal,
+        # so a band read the wrong way round would leave those entries out
+        model = pybamm.BaseModel()
+        x = [pybamm.Variable(f"x{i}") for i in range(4)]
+        model.rhs = {x[0]: -x[0], x[1]: -x[1], x[2]: x[0] - x[2], x[3]: x[1] - x[3]}
+        model.initial_conditions = dict.fromkeys(x, pybamm.Scalar(1))
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+
+        options = {"jacobian": "banded", "linear_solver": "SUNLinSol_Band"}
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10, options=options)
+        t_interp = np.linspace(0, 1, 11)
+        solution = solver.solve(model, [0, 1], t_interp=t_interp)
+
+        # x0 = exp(-t), and x2' = exp(-t) - x2 from 1 gives (1 + t) exp(-t)
+        np.testing.assert_allclose(
+            solution.y[2], (1 + solution.t) * np.exp(-solution.t), rtol=1e-6
+        )
 
     @pytest.mark.parametrize(
         ("num_threads", "n_inputs"),
@@ -1002,10 +1419,80 @@ class TestIDAKLUSolver:
 
             if works:
                 soln = solver.solve(model, t_eval, t_interp=t_interp)
-                np.testing.assert_allclose(soln.y, soln_base.y, rtol=1e-5, atol=1e-4)
+                np.testing.assert_allclose(
+                    soln.all_ys[0], soln_base.all_ys[0], rtol=1e-5, atol=1e-4
+                )
             else:
                 with pytest.raises(ValueError):
                     _ = solver.solve(model, t_eval, t_interp=t_interp)
+
+    def test_rust_dense_jacobian_matches_sparse(self):
+        # The structural zero at (0, v) exercises the dense scatter path.
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        model.rhs = {u: -0.1 * u}
+        model.algebraic = {v: v - u}
+        model.initial_conditions = {u: 1, v: 1}
+        model.convert_to_format = "rust"
+        disc = pybamm.Discretisation()
+        disc.process_model(model)
+
+        t_eval = np.array([0.0, 1.0])
+        t_interp = np.linspace(0, 1, 100)
+        base = pybamm.IDAKLUSolver(atol=1e-8, rtol=1e-8).solve(
+            model, t_eval, t_interp=t_interp
+        )
+        for jacobian, linsol in [
+            ("dense", "SUNLinSol_Dense"),
+            ("none", "SUNLinSol_Dense"),
+        ]:
+            options = {
+                "jacobian": jacobian,
+                "linear_solver": linsol,
+                "preconditioner": "none",
+                "max_num_steps": 10_000,
+            }
+            solver = pybamm.IDAKLUSolver(atol=1e-8, rtol=1e-8, options=options)
+            soln = solver.solve(model, t_eval, t_interp=t_interp)
+            np.testing.assert_allclose(soln.y, base.y, rtol=1e-5, atol=1e-4)
+
+    @pytest.mark.parametrize("root_method", ["lm", "hybr"])
+    def test_rust_dae_generic_root_method(self, root_method):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        model.rhs = {u: -v}
+        model.algebraic = {v: v - 2 * u}
+        # Inconsistent, so the root method must solve for v(0) = 2
+        model.initial_conditions = {u: 1, v: 1}
+        model.variables = {"u": u, "v": v}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+
+        t_interp = np.linspace(0, 1, 11)
+        solver = pybamm.IDAKLUSolver(root_method=root_method, rtol=1e-8, atol=1e-10)
+        solution = solver.solve(model, [0, 1], t_interp=t_interp)
+
+        np.testing.assert_allclose(solution["v"](0.0), 2, rtol=1e-6)
+        np.testing.assert_allclose(
+            solution["u"](t_interp), np.exp(-2 * t_interp), rtol=1e-5
+        )
+
+    def test_rust_pure_algebraic_jacobian_diagonal(self):
+        # The empty rhs's derivative must not widen to length 1 and shift the diagonal.
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.algebraic = {var: var + 1}
+        model.initial_conditions = {var: 0}
+        model.convert_to_format = "rust"
+
+        disc = pybamm.Discretisation()
+        disc.process_model(model)
+
+        solver = pybamm.IDAKLUSolver()
+        solution = solver.solve(model, [0, 1])
+        np.testing.assert_array_equal(solution.y, -1)
 
     def test_an_unknown_option_is_rejected(self):
         # Merging a misspelt key through leaves the caller on the default.
@@ -1060,12 +1547,14 @@ class TestIDAKLUSolver:
             solver = pybamm.IDAKLUSolver(rtol=1e-6, atol=1e-6, options=options)
             soln = solver.solve(model, t_eval)
             # Hermite upsample y
-            itp = CubicHermiteSpline(soln.t, soln.y, soln.yp, axis=1)
+            itp = CubicHermiteSpline(soln.t, soln.all_ys[0], soln.all_yps[0], axis=1)
             y_upsampled = itp(t_interp)
 
             # Asserts
             assert all(v == solver.options[k] for k, v in options.items())
-            np.testing.assert_allclose(y_upsampled, soln_base.y, rtol=1e-5, atol=1e-4)
+            np.testing.assert_allclose(
+                y_upsampled, soln_base.all_ys[0], rtol=1e-5, atol=1e-4
+            )
 
         options_fail = {
             "max_order_bdf": -1,
@@ -1085,6 +1574,11 @@ class TestIDAKLUSolver:
             with pytest.raises(pybamm.SolverError):
                 solver = pybamm.IDAKLUSolver(options=options)
                 solver.solve(model, t_eval)
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_max_linesearch_backtracks_ic_must_be_positive(self, value):
+        with pytest.raises(pybamm.SolverError, match="max_linesearch_backtracks_ic"):
+            pybamm.IDAKLUSolver(options={"max_linesearch_backtracks_ic": value})
 
     @pytest.mark.parametrize("value", [-0.1, 0.0, 1.5, True, "0.1"])
     def test_klu_pivot_tolerance_must_be_in_unit_interval(self, value):
@@ -1198,27 +1692,92 @@ class TestIDAKLUSolver:
         assert sol.variables_returned is True
 
     def test_with_sparse_output_variables_and_sensitivities(self):
-        # Construct a model and solve for all variables, then test
-        # the 'output_variables' option for each variable in turn, confirming
-        # equivalence
-        input_parameters = {  # Sensitivities dictionary
-            "Current function [A]": 0.222,
-            "Separator porosity": 0.3,
-        }
-
-        # construct model
-        solver = pybamm.IDAKLUSolver(
-            output_variables=["Negative particle flux [mol.m-2.s-1]"],
-        )
-        model = pybamm.lithium_ion.DFN()
-        params = model.default_parameter_values
+        # These outputs have structural zeros, so the solver returns fewer rows
+        # than entries; their sensitivities must match a full-state solve's
+        output_variables = [
+            "Negative particle flux [mol.m-2.s-1]",
+            "Gradient of electrolyte potential [V.m-1]",
+            "Voltage [V]",
+        ]
+        params = pybamm.ParameterValues("Chen2020")
         params.update({"Current function [A]": "[input]"})
-        sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
-        with pytest.raises(
-            pybamm.SolverError,
-            match=r"Sensitivity of sparse variables not supported",
-        ):
-            sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+        solutions = []
+        for solver_output_variables in (None, output_variables):
+            solver = pybamm.IDAKLUSolver(output_variables=solver_output_variables)
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPMe(),
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=solver,
+            )
+            solutions.append(
+                sim.solve(
+                    [0, 600],
+                    inputs={"Current function [A]": 5.0},
+                    calculate_sensitivities=True,
+                    t_interp=np.linspace(0, 600, 7),
+                )
+            )
+        full, outputs_only = solutions
+
+        for name in output_variables:
+            expected = full[name].sensitivities["Current function [A]"]
+            assert np.any(expected != 0)
+            np.testing.assert_allclose(
+                outputs_only[name].sensitivities["Current function [A]"],
+                expected,
+                rtol=1e-8,
+                atol=1e-14,
+            )
+
+    def test_sparse_discrete_sum_output_variable_joins_with_sensitivities(self):
+        # The gradient has structural zeros, which a product keeps, so the solver
+        # returns fewer rows than entries; the term at t = 300 must count once
+        name = "Gradient of electrolyte potential [V.m-1]"
+        data_times = np.linspace(0, 600, 7)
+        params = pybamm.ParameterValues("Chen2020")
+        params.update({"Current function [A]": "[input]"})
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+
+        def solve(t_eval, output_variables):
+            model = pybamm.lithium_ion.SPMe()
+            data = pybamm.DiscreteTimeData(
+                data_times, np.zeros_like(data_times), "data"
+            )
+            model.variables["Sum"] = pybamm.DiscreteTimeSum(
+                model.variables[name] * (1 + data)
+            )
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=pybamm.IDAKLUSolver(output_variables=output_variables),
+            )
+            in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+            return sim.solve(
+                t_eval,
+                inputs={"Current function [A]": 5.0},
+                calculate_sensitivities=True,
+                t_interp=data_times[in_span],
+            )
+
+        full, outputs_only = (
+            (solve([0, 300], output_variables) + solve([300, 600], output_variables))[
+                "Sum"
+            ]
+            for output_variables in (None, ["Sum"])
+        )
+
+        expected = full.sensitivities["Current function [A]"]
+        assert np.any(expected != 0)
+        np.testing.assert_allclose(outputs_only.entries, full.entries, rtol=1e-6)
+        np.testing.assert_allclose(
+            outputs_only.sensitivities["Current function [A]"],
+            expected,
+            rtol=1e-5,
+            atol=1e-10,
+        )
 
     @pytest.mark.parametrize("output_variables", [["zero"], ["zero", "u"]])
     def test_output_variable_with_no_structural_nonzeros(self, output_variables):
@@ -1312,6 +1871,60 @@ class TestIDAKLUSolver:
         # du/da is the integral of v = e^-t, continued from the first step
         np.testing.assert_allclose(
             sol["u"].sensitivities["a"], 1 - np.exp(-sol.t), rtol=1e-6, atol=1e-9
+        )
+
+    def test_sparse_output_variable_sensitivities_rust_matches_casadi(self):
+        # Rust outputs are always dense, so the sparse-output guard never applies.
+        input_parameters = {
+            "Current function [A]": 0.222,
+            "Separator porosity": 0.3,
+        }
+        var_name = "Negative particle flux [mol.m-2.s-1]"
+
+        model_ref = pybamm.lithium_ion.DFN()
+        model_ref.convert_to_format = "casadi"
+        params_ref = model_ref.default_parameter_values
+        params_ref.update({"Current function [A]": "[input]"})
+        rtol, atol = 1e-8, 1e-10
+        sim_ref = pybamm.Simulation(
+            model_ref,
+            solver=pybamm.IDAKLUSolver(rtol=rtol, atol=atol),
+            parameter_values=params_ref,
+        )
+        # both solves output the same times, whatever steps they take
+        t_interp = np.linspace(0, 100, 11)
+        sol_ref = sim_ref.solve(
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
+        )
+
+        model = pybamm.lithium_ion.DFN()
+        model.convert_to_format = "rust"
+        params = model.default_parameter_values
+        params.update({"Current function [A]": "[input]"})
+        solver = pybamm.IDAKLUSolver(rtol=rtol, atol=atol, output_variables=[var_name])
+        sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
+        sol = sim.solve(
+            [0, 100],
+            t_interp=t_interp,
+            inputs=input_parameters,
+            calculate_sensitivities=True,
+        )
+
+        # two separate solves agree to within a small multiple of their tolerances
+        np.testing.assert_allclose(
+            sol[var_name].data,
+            sol_ref[var_name].data,
+            rtol=100 * rtol,
+            atol=100 * atol,
+        )
+        np.testing.assert_allclose(
+            np.asarray(sol[var_name].sensitivities["Current function [A]"]),
+            np.asarray(sol_ref[var_name].sensitivities["Current function [A]"]),
+            rtol=1e-5,
+            atol=1e-9,
         )
 
     def test_with_output_variables_and_sensitivities(self):
@@ -1521,6 +2134,457 @@ class TestIDAKLUSolver:
                 f"{picked!r}, but step.termination is {step.termination!r}"
             )
 
+    @staticmethod
+    def _state_derivative_event_model(events, convert_to_format="casadi"):
+        # y' = -y and algebraic z = y^2, so z' = -2 y^2 by the chain rule
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        model.rhs = {y: -y}
+        model.algebraic = {z: z - y**2}
+        model.initial_conditions = {y: 1, z: 1}
+        model.variables = {"y": y, "z": z}
+        model.events = [pybamm.Event(name, fn(y, z)) for name, fn in events.items()]
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    @pytest.mark.parametrize("calc_ic", [True, False])
+    @pytest.mark.parametrize(
+        ("event_fn", "t_event"),
+        [
+            # differential state: y' = -y > -0.5 until y = 0.5
+            (lambda y, z: -0.5 - y.diff(pybamm.t), np.log(2)),
+            # algebraic state: z' = -2 y^2 > -0.5 until y = 0.5
+            (lambda y, z: -0.5 - z.diff(pybamm.t), np.log(2)),
+            # observable, by the chain rule: d(y z)/dt = -3 y^3 > -3/8 until y = 0.5
+            (lambda y, z: -3 / 8 - (y * z).diff(pybamm.t), np.log(2)),
+            # z' = -2 y^2 < -1 until y^2 = 0.5, though IDA's initial yp has z' = 0
+            (lambda y, z: -1 - z.diff(pybamm.t), np.log(2) / 2),
+            # a root inside the first step, just after t0, is still reported
+            (lambda y, z: y - (1 - 1e-10), 1e-10),
+            # the same for an event reading yp, which IDA skips in its first step
+            (lambda y, z: y - (1 - 1e-10) + 1e-20 * z.diff(pybamm.t), 1e-10),
+        ],
+    )
+    # 0.2 is a breakpoint, where IDA is reinitialized
+    @pytest.mark.parametrize("t_eval", [[0, 5], np.array([0, 0.2, 5])])
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event(
+        self, convert_to_format, event_fn, t_event, t_eval, calc_ic, output_variables
+    ):
+        model = self._state_derivative_event_model(
+            {"derivative event": event_fn}, convert_to_format=convert_to_format
+        )
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-8,
+            atol=1e-8,
+            options={"calc_ic": calc_ic},
+            output_variables=output_variables,
+        )
+        solution = solver.solve(model, t_eval)
+        assert solution.termination == "event: derivative event"
+        np.testing.assert_allclose(solution.t[-1], t_event, rtol=1e-5)
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    @pytest.mark.parametrize("calc_ic", [True, False])
+    def test_state_derivative_event_violated_at_initial_conditions(
+        self, convert_to_format, calc_ic, output_variables
+    ):
+        # z' = -2 at t = 0, so z' > -1 is violated before the first step
+        model = self._state_derivative_event_model(
+            {"derivative event": lambda y, z: z.diff(pybamm.t) + 1},
+            convert_to_format=convert_to_format,
+        )
+        solver = pybamm.IDAKLUSolver(
+            options={"calc_ic": calc_ic}, output_variables=output_variables
+        )
+        with pytest.raises(
+            pybamm.SolverError, match=r"\['derivative event'\] are non-positive"
+        ):
+            solver.solve(model, [0, 5])
+
+    @pytest.mark.parametrize(
+        ("plain_event", "match"),
+        [
+            # an event not reading yp is known at t0, ahead of the failed step
+            (lambda y: y - 2, r"\['plain'\] are non-positive at initial"),
+            # with none at t0, the events reading yp are unknown: the failure stands
+            (lambda y: y - 0.5, r"IDASolve at t0"),
+        ],
+    )
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_with_failed_first_step(
+        self, convert_to_format, plain_event, match
+    ):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        model.rhs = {y: -y}
+        # the algebraic residual is NaN for t > 0, so the first step fails
+        model.algebraic = {z: z - pybamm.sqrt(-pybamm.t)}
+        model.initial_conditions = {y: 1, z: 0}
+        model.events = [
+            pybamm.Event("plain", plain_event(y)),
+            pybamm.Event("derivative", y.diff(pybamm.t) + 10),
+        ]
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(pybamm.SolverError, match=match):
+            pybamm.IDAKLUSolver().solve(model, [0, 5])
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_at_t0_precedes_root_in_first_step(
+        self, convert_to_format
+    ):
+        # z' = -2 at t0 violates z' > -1 there, ahead of y's root at 1e-10
+        model = self._state_derivative_event_model(
+            {
+                "in step": lambda y, z: y - (1 - 1e-10),
+                "derivative event": lambda y, z: z.diff(pybamm.t) + 1,
+            },
+            convert_to_format=convert_to_format,
+        )
+        with pytest.raises(
+            pybamm.SolverError, match=r"\['derivative event'\] are non-positive"
+        ):
+            pybamm.IDAKLUSolver().solve(model, [0, 5])
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_after_step_change(self, convert_to_format):
+        # q' = -I jumps when the algebraic current I steps from 0 to I_app at t0
+        model = pybamm.BaseModel()
+        q = pybamm.Variable("q")
+        current = pybamm.Variable("I")
+        model.rhs = {q: -current}
+        model.algebraic = {current: current - pybamm.InputParameter("I_app")}
+        model.initial_conditions = {q: 1, current: 0}
+        model.events = [pybamm.Event("dq/dt < -1", q.diff(pybamm.t) + 1)]
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver()
+        solution = solver.solve(model, [0, 1], inputs={"I_app": 0.5})
+        assert solution.termination == "final time"
+        with pytest.raises(pybamm.SolverError, match=r"non-positive at initial"):
+            solver.solve(model, [0, 1], inputs={"I_app": 2})
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_restart_keeps_stats(self, convert_to_format):
+        # y's root at 1e-10 is crossed in the first step, retaken after a restart
+        model = self._state_derivative_event_model(
+            {"in step": lambda y, z: y - (1 - 1e-10) + 1e-20 * z.diff(pybamm.t)},
+            convert_to_format=convert_to_format,
+        )
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 5])
+        # the discarded step counts too
+        assert solution.solver_statistics.number_of_steps == 2
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_not_named_before_first_step(
+        self, convert_to_format
+    ):
+        # 'plain' stops the solve before the first step gives yp, so 'derivative',
+        # which reads z' = 0 from the initial yp, is not named
+        model = self._state_derivative_event_model(
+            {
+                "plain": lambda y, z: y - 2,
+                "derivative": lambda y, z: -z.diff(pybamm.t) - 1,
+            },
+            convert_to_format=convert_to_format,
+        )
+        with pytest.raises(pybamm.SolverError, match=r"Events \['plain'\] are"):
+            pybamm.IDAKLUSolver().solve(model, [0, 5])
+
+    @staticmethod
+    def _current_jump_model(events, jump=1.5, strict=False, convert_to_format="casadi"):
+        # I jumps from 0.5 to 2 at the breakpoint t = 0.2, and so does -q';
+        # with strict, it jumps just after 0.2
+        model = pybamm.BaseModel()
+        q = pybamm.Variable("q")
+        current = pybamm.Variable("I")
+        model.rhs = {q: -current}
+        switch = (pybamm.t > 0.2) if strict else (pybamm.t >= 0.2)
+        model.algebraic = {current: current - (0.5 + jump * switch)}
+        model.initial_conditions = {q: 1, current: 0.5}
+        model.variables = {"I": current}
+        model.events = [
+            pybamm.Event(name, fn(q, current)) for name, fn in events.items()
+        ]
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    @pytest.mark.parametrize("with_derivative_event", [False, True])
+    def test_event_violated_after_breakpoint(
+        self, convert_to_format, with_derivative_event
+    ):
+        # IDA finds no sign change in an event already violated after a
+        # breakpoint, whether or not another event reads yp
+        events = {"I < 1.5": lambda q, current: 1.5 - current}
+        if with_derivative_event:
+            events["dq/dt > -100"] = lambda q, current: q.diff(pybamm.t) + 100
+        model = self._current_jump_model(events, convert_to_format=convert_to_format)
+        solution = pybamm.IDAKLUSolver().solve(model, np.array([0, 0.2, 1]))
+        assert solution.termination == "final time"
+
+    @pytest.mark.skipif(
+        not (shutil.which("gcc") or shutil.which("cc")),
+        reason="No C compiler available for AOT compilation",
+    )
+    def test_compiled_events_on_states_do_not_read_yp(self):
+        # CasADi cannot see inside a compiled rootfn, so which events read yp
+        # must come from the symbolic one
+        model = self._current_jump_model({"I < 1.5": lambda q, current: 1.5 - current})
+        solver = pybamm.IDAKLUSolver(options={"compile": True})
+        solution = solver.solve(model, np.array([0, 0.2, 1]))
+        assert solver._setup["events_read_yp"] == [False]
+        assert solution.termination == "final time"
+
+    @pytest.mark.skipif(
+        not (shutil.which("gcc") or shutil.which("cc")),
+        reason="No C compiler available for AOT compilation",
+    )
+    def test_compiled_state_derivative_event(self):
+        model = self._current_jump_model(
+            {
+                "I < 3": lambda q, current: 3 - current,
+                "dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1,
+            }
+        )
+        solver = pybamm.IDAKLUSolver(options={"compile": True})
+        solution = solver.solve(model, np.array([0, 0.2, 1]))
+        assert solver._setup["events_read_yp"] == [False, True]
+        assert solution.termination == "event: dq/dt > -1"
+        assert solution.t[-1] == pytest.approx(0.2)
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_event_violated_after_breakpoint_is_named(self, convert_to_format):
+        # q' + 1 = -1 at the restart is further from zero than the other event
+        model = self._current_jump_model(
+            {
+                "dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1,
+                "always positive": lambda q, current: 0.01 + 0 * q,
+            },
+            convert_to_format=convert_to_format,
+        )
+        solution = pybamm.IDAKLUSolver().solve(model, np.array([0, 0.2, 1]))
+        assert solution.termination == "event: dq/dt > -1"
+
+    @pytest.mark.parametrize(
+        ("output_variables", "options"),
+        [
+            (None, None),
+            (["I"], None),
+            (None, {"hermite_reduction_factor": 2.0}),
+            # IDA, not the Newton solver, reinitialises at the breakpoint
+            (None, {"calc_ic": False}),
+        ],
+    )
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_violated_after_breakpoint(
+        self, convert_to_format, output_variables, options
+    ):
+        # q' = -2 just after the breakpoint violates q' > -1 there
+        model = self._current_jump_model(
+            {"dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1},
+            convert_to_format=convert_to_format,
+        )
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables, options=options)
+        solution = solver.solve(model, np.array([0, 0.2, 1]))
+        assert solution.termination == "event: dq/dt > -1"
+        assert solution.t[-1] == pytest.approx(0.2)
+        # the event state is the one after the breakpoint's reinitialisation
+        np.testing.assert_allclose(solution.y_event.ravel(), [0.9, 2], rtol=1e-6)
+        # and it is the last saved point, with the state before the jump just before
+        t_event = solution.t[-1]
+        assert np.all(np.diff(solution.t) > 0)
+        np.testing.assert_allclose(solution["I"](t_event), 2, rtol=1e-6)
+        np.testing.assert_allclose(solution["I"](np.nextafter(t_event, 0)), 0.5)
+        np.testing.assert_allclose(solution.last_state["I"].entries, [2], rtol=1e-6)
+        if output_variables is None:
+            np.testing.assert_array_equal(
+                solution.all_ys[-1][:, -1], solution.y_event.ravel()
+            )
+            np.testing.assert_allclose(
+                solution.all_yps[-1][:, -1], [-2, 0], rtol=1e-6, atol=1e-8
+            )
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    @pytest.mark.parametrize("output_variables", [None, ["I"]])
+    def test_state_derivative_event_violated_after_breakpoint_sensitivities(
+        self, convert_to_format, output_variables
+    ):
+        # dI/djump is 1 once the breakpoint's reinitialisation has applied the jump
+        model = self._current_jump_model(
+            {"dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1},
+            jump=pybamm.InputParameter("jump"),
+            convert_to_format=convert_to_format,
+        )
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+        solution = solver.solve(
+            model,
+            np.array([0, 0.2, 1]),
+            inputs={"jump": 1.5},
+            calculate_sensitivities=True,
+        )
+        assert solution.termination == "event: dq/dt > -1"
+        for final in (solution, solution.last_state):
+            np.testing.assert_allclose(
+                np.ravel(final["I"].sensitivities["jump"])[-1], 1, rtol=1e-6
+            )
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_violated_when_starting_at_a_discontinuity(
+        self, convert_to_format
+    ):
+        # t > 0.2 adds a t_eval point a float after t0 = 0.2, where IDA restarts
+        # after its first step, and q' = -2 there violates q' > -1
+        model = self._current_jump_model(
+            {"dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1},
+            jump=pybamm.InputParameter("jump"),
+            strict=True,
+            convert_to_format=convert_to_format,
+        )
+        solution = pybamm.IDAKLUSolver().solve(
+            model, [0.2, 1], inputs={"jump": 1.5}, calculate_sensitivities=True
+        )
+        assert solution.termination == "event: dq/dt > -1"
+        # The event point follows t0, which keeps the state before the jump
+        np.testing.assert_array_equal(solution.t, [0.2, np.nextafter(0.2, 1)])
+        np.testing.assert_allclose(solution["I"](solution.t), [0.5, 2], rtol=1e-6)
+        np.testing.assert_allclose(solution.y_event.ravel(), [1, 2], rtol=1e-6)
+        np.testing.assert_allclose(
+            np.ravel(solution["I"].sensitivities["jump"]), [0, 1], atol=1e-6
+        )
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_event_with_inputs_threads_and_sensitivities(
+        self, convert_to_format
+    ):
+        # y' = -k y < -0.5 until y = 0.5 / k, at t = ln(2 k) / k
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * y}
+        model.initial_conditions = {y: 1}
+        model.variables = {"y": y}
+        model.events = [pybamm.Event("dy/dt > -0.5", -0.5 - y.diff(pybamm.t))]
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-8, atol=1e-8, options={"num_threads": 2, "num_solvers": 2}
+        )
+        rates = [1.0, 1.5, 2.0]
+        solutions = solver.solve(
+            model,
+            [0, 5],
+            inputs=[{"k": rate} for rate in rates],
+            calculate_sensitivities=True,
+        )
+        for solution, rate in zip(solutions, rates, strict=True):
+            assert solution.termination == "event: dy/dt > -0.5"
+            np.testing.assert_allclose(
+                solution.t[-1], np.log(2 * rate) / rate, rtol=1e-6
+            )
+            np.testing.assert_allclose(
+                solution.t_event_sensitivities["k"],
+                (1 - np.log(2 * rate)) / rate**2,
+                rtol=1e-5,
+            )
+            # dy/dk = -t exp(-k t)
+            t = solution.t
+            np.testing.assert_allclose(
+                solution["y"].sensitivities["k"].ravel(),
+                -t * np.exp(-rate * t),
+                rtol=1e-5,
+                atol=1e-8,
+            )
+
+    @pytest.mark.parametrize(
+        "model_class",
+        [pybamm.lithium_ion.SPM, pybamm.lithium_ion.SPMe, pybamm.lithium_ion.DFN],
+    )
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_voltage_derivative_event(self, convert_to_format, model_class):
+        # dV/dt by the chain rule through the observable's states, at 1C discharge
+        model = model_class()
+        model.convert_to_format = convert_to_format
+        voltage = model.variables["Voltage [V]"]
+        model.events.append(
+            pybamm.Event("dV/dt > -1e-4 V/s", -voltage.diff(pybamm.t) - 1e-4)
+        )
+        solution = pybamm.Simulation(model).solve([0, 3600])
+        assert solution.termination == "event: dV/dt > -1e-4 V/s"
+
+        t = solution.t[-1]
+        half_window = 0.05
+        assert half_window < t < 3600 - half_window
+        # tight tolerances decouple the reference from the event solve's errors;
+        # stopping either side of t avoids interpolating between solver steps
+        reference = pybamm.Simulation(
+            model_class(), solver=pybamm.IDAKLUSolver(rtol=1e-9, atol=1e-11)
+        ).solve(np.array([0, t - half_window, t + half_window, 3600]))["Voltage [V]"]
+        slope = (reference(t + half_window) - reference(t - half_window)) / (
+            2 * half_window
+        )
+        np.testing.assert_allclose(slope, -1e-4, rtol=1e-2)
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_state_derivative_termination_in_experiment(self, convert_to_format):
+        def current_settled(threshold):
+            return pybamm.step.CustomTermination(
+                f"|dI/dt| < {threshold} A/s",
+                lambda variables: (
+                    abs(variables["Current [A]"].diff(pybamm.t)) - threshold
+                ),
+            )
+
+        experiment = pybamm.Experiment(
+            [
+                "Charge at 1C until 4.1 V",
+                # already settled when the hold starts, so it is skipped
+                pybamm.step.voltage(4.1, termination=current_settled(1)),
+                pybamm.step.voltage(4.1, termination=current_settled(1e-5)),
+            ]
+        )
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = convert_to_format
+        sim = pybamm.Simulation(model, experiment=experiment)
+        solution = sim.solve()
+
+        assert len(solution.cycles) == 2
+        hold = solution.cycles[-1]
+        assert hold.termination == "event: |dI/dt| < 1e-05 A/s [experiment]"
+        t = hold.t
+        current = hold["Current [A]"](t)
+        # second order at the end point, where the last solver step can be long
+        slope = np.gradient(current, t, edge_order=2)[-1]
+        np.testing.assert_allclose(np.abs(slope), 1e-5, rtol=0.05)
+
+    @pytest.mark.parametrize(
+        ("output_variables", "options"),
+        [(["dy/dt"], None), (None, {"upsampling_tolerance": 1e-3})],
+    )
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_time_derivative_output_needs_y_dot(
+        self, convert_to_format, output_variables, options
+    ):
+        # Unlike an event, an output or the upsampling variable is given no y_dot
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        model.rhs = {y: -y}
+        model.initial_conditions = {y: 1}
+        model.variables = {"y": y, "dy/dt": y.diff(pybamm.t)}
+        model.upsampling_variable = "dy/dt"
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables, options=options)
+        with pytest.raises(pybamm.ModelError, match=r"Must provide a 'y_dot'"):
+            solver.solve(model, [0, 1])
+
     def test_pickle_roundtrip_preserves_closest_event_idx(self):
         # The pickle drops _setup; the next solve rebuilds it from the model.
         import pickle
@@ -1551,6 +2615,267 @@ class TestIDAKLUSolver:
                     "round-tripped IDAKLUSolver must still set "
                     "closest_event_idx after a root return"
                 )
+
+    def test_closest_event_idx_set_after_root_return_rust(self):
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        cycle = (
+            "Discharge at 1C until 3.0 V",
+            "Charge at 1C until 4.2 V",
+            "Hold at 4.2 V until C/50",
+        )
+        sim = pybamm.Simulation(
+            model,
+            experiment=pybamm.Experiment([cycle] * 2, period=300),
+            solver=pybamm.IDAKLUSolver(output_variables=["Voltage [V]"]),
+        )
+        sim.solve()
+
+        event_steps = [
+            step
+            for cycle_sol in sim.solution.cycles
+            for step in cycle_sol.steps
+            if step.termination.startswith("event:")
+        ]
+        assert event_steps, "expected at least one event-terminated step"
+        for step in event_steps:
+            assert step.all_models[-1].convert_to_format == "rust"
+            assert step.closest_event_idx is not None, (
+                f"event-terminated step {step.termination!r} has "
+                f"closest_event_idx=None — BaseSolver will fall back to "
+                f"per-step Python event re-evaluation"
+            )
+            terminate_events = [
+                e
+                for e in step.all_models[-1].events
+                if e.event_type == pybamm.EventType.TERMINATION
+            ]
+            picked = terminate_events[step.closest_event_idx].name
+            assert step.termination == f"event: {picked}", (
+                f"closest_event_idx={step.closest_event_idx} resolves to "
+                f"{picked!r}, but step.termination is {step.termination!r}"
+            )
+
+    @staticmethod
+    def _rust_model_with_a_vector_event():
+        model = pybamm.BaseModel()
+        v = pybamm.Variable("v", domain="negative electrode")
+        model.rhs = {v: -v}
+        model.initial_conditions = {v: pybamm.Scalar(1.0)}
+        model.variables = {"v": v}
+        model.events = [pybamm.Event("Vector event", v - 0.5)]
+        geometry = {"negative electrode": {"x_n": {"min": 0.0, "max": 1.0}}}
+        submesh_types = {"negative electrode": pybamm.Uniform1DSubMesh}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 4})
+        spatial_methods = {"negative electrode": pybamm.FiniteVolume()}
+        pybamm.Discretisation(mesh, spatial_methods).process_model(model)
+        model.convert_to_format = "rust"
+        return model
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_model_without_states_is_refused(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.variables = {"x": 2 * pybamm.t}
+        model.convert_to_format = convert_to_format
+        pybamm.Discretisation().process_model(model)
+
+        with pytest.raises(pybamm.SolverError, match=r"no states"):
+            pybamm.IDAKLUSolver().solve(model, [0, 1])
+
+    def test_vector_event_is_rejected_rust(self):
+        model = self._rust_model_with_a_vector_event()
+        with pytest.raises(pybamm.SolverError, match=r"'Vector event' has shape"):
+            pybamm.IDAKLUSolver().solve(model, [0, 1])
+
+    def test_rust_backend_rejects_a_vector_upsampling_output_past_the_lowering(
+        self, monkeypatch
+    ):
+        # IDAKLU evaluates the upsampling output into one scalar, so a vector would overrun it
+        def lower_without_the_scalar_check(lowering, name, symbol):
+            return lowering.lower(symbol)
+
+        monkeypatch.setattr(
+            RustModelLowering, "_lower_upsampling", lower_without_the_scalar_check
+        )
+        model = self._rust_model_with_a_vector_event()
+        model.events = []
+        model.upsampling_variable = "v"
+        solver = pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-3})
+        with pytest.raises(ValueError, match=r"upsampling output has 4 components"):
+            solver.solve(model, [0, 1])
+
+    @staticmethod
+    def _rust_dae_model():
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        model.rhs = {u: -v}
+        model.algebraic = {v: v - 2 * u}
+        model.initial_conditions = {u: 1, v: 2}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    def test_rust_solver_group_refuses_an_atol_of_another_length(self, monkeypatch):
+        # IDA reads one tolerance per state, at the count the evaluator gives
+        idaklu = pybamm.solvers.idaklu_solver.idaklu
+
+        class ShortAtolIdaklu:
+            def __getattr__(self, name):
+                return getattr(idaklu, name)
+
+            def create_rust_solver_group(self, **kwargs):
+                return idaklu.create_rust_solver_group(
+                    **{**kwargs, "atol": kwargs["atol"][:-1]}
+                )
+
+        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", ShortAtolIdaklu())
+        with pytest.raises(
+            ValueError, match=r"atol has length 1 but the Rust model has 2 states\."
+        ):
+            pybamm.IDAKLUSolver().solve(self._rust_dae_model(), [0, 1])
+
+    def test_rust_solver_group_refuses_evaluators_of_different_models(
+        self, monkeypatch
+    ):
+        # The group sizes every solver's results from its first evaluator
+        idaklu = pybamm.solvers.idaklu_solver.idaklu
+        other = RustModelLowering.of(_rust_decay_model(with_input=False), [])
+        other_evaluator = other.compile_model().evaluator()
+
+        class MixedIdaklu:
+            def __getattr__(self, name):
+                return getattr(idaklu, name)
+
+            def create_rust_solver_group(self, **kwargs):
+                first, *_ = kwargs["rust_evaluators"]
+                return idaklu.create_rust_solver_group(
+                    **{**kwargs, "rust_evaluators": [first, other_evaluator]}
+                )
+
+        monkeypatch.setattr(pybamm.solvers.idaklu_solver, "idaklu", MixedIdaklu())
+        solver = pybamm.IDAKLUSolver(options={"num_threads": 2})
+        with pytest.raises(ValueError, match=r"evaluator 1 differs from evaluator 0\."):
+            solver.solve(self._rust_dae_model(), [0, 1])
+
+    def test_rust_backend_refuses_a_sub_block_over_only_some_algebraic_states(
+        self, monkeypatch
+    ):
+        # IDAKLU sizes the IC sub-block from the mass matrix, and Rust writes the
+        # block's residual into it
+        def lower_only_the_last_state(lowering):
+            model = lowering.model
+            last = list(model.algebraic.values())[-1]
+            return lowering.lower(last), [model.len_rhs_and_alg - 1]
+
+        monkeypatch.setattr(
+            RustModelLowering, "_lower_algebraic_block", lower_only_the_last_state
+        )
+        model = pybamm.BaseModel()
+        u, v, w = (pybamm.Variable(name) for name in "uvw")
+        model.rhs = {u: -v}
+        model.algebraic = {v: v - 2 * u, w: w - u}
+        model.initial_conditions = {u: 1, v: 2, w: 1}
+        model.convert_to_format = "rust"
+        pybamm.Discretisation().process_model(model)
+        with pytest.raises(
+            ValueError, match=r"block covers 1 of the 2 states its mass matrix marks"
+        ):
+            pybamm.IDAKLUSolver().solve(model, [0, 1])
+
+    def test_rust_jacobian_sparsity_is_the_compiled_pattern(self):
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(self._rust_dae_model())
+        compiled = solver._setup["rust_model"]
+        colptrs, rowvals = compiled.csc_sparsity_pattern()
+
+        sparsity = solver.get_jacobian_sparsity()
+
+        assert sparsity.shape == (compiled.n_states, compiled.n_states)
+        np.testing.assert_array_equal(sparsity.indptr, colptrs)
+        np.testing.assert_array_equal(sparsity.indices, rowvals)
+
+    def test_rust_fused_events_parity_with_casadi(self):
+        # SPMe has >= 2 termination events, so Rust evaluates them via the fused tape.
+        def _solve(fmt):
+            params = pybamm.ParameterValues("Chen2020")
+            params["Lower voltage cut-off [V]"] = 3.5
+            model = pybamm.lithium_ion.SPMe()
+            model.convert_to_format = fmt
+            sim = pybamm.Simulation(
+                model, parameter_values=params, solver=pybamm.IDAKLUSolver()
+            )
+            return sim.solve(np.linspace(0, 3600, 100))
+
+        sol_rust = _solve("rust")
+        sol_casadi = _solve("casadi")
+
+        assert sol_rust.termination.startswith("event:"), (
+            f"expected an event to fire, got {sol_rust.termination!r}"
+        )
+        assert sol_rust.termination == sol_casadi.termination
+        assert sol_rust.closest_event_idx == sol_casadi.closest_event_idx
+        np.testing.assert_allclose(
+            float(sol_rust.t_event[0]), float(sol_casadi.t_event[0]), rtol=1e-4
+        )
+
+    def test_rust_events_survive_compiled_model_pickle(self):
+        import pickle
+
+        model = pybamm.lithium_ion.SPMe()
+        model.convert_to_format = "rust"
+        sim = pybamm.Simulation(model, solver=pybamm.IDAKLUSolver())
+        sol = sim.solve(np.linspace(0, 3600, 10))
+
+        rust_model = sim._solver._setup["rust_model"]
+        assert rust_model.n_events >= 2  # fusion is active
+
+        y = np.ascontiguousarray(sol.all_ys[0][:, 0], dtype=np.float64)
+        p = np.zeros(rust_model.n_inputs, dtype=np.float64)
+        t = float(sol.all_ts[0][0])
+        before = [np.asarray(fn(t, y, p)).ravel() for fn in rust_model.events]
+
+        restored = pickle.loads(pickle.dumps(rust_model))
+        assert restored.n_events == rust_model.n_events
+        after = [np.asarray(fn(t, y, p)).ravel() for fn in restored.events]
+        for a, b in zip(before, after, strict=True):
+            np.testing.assert_array_equal(a, b)
+
+    def test_rust_upsamples_at_the_times_casadi_does(self):
+        # Through the C ABI and IDAKLU, against the CasADi path
+        t_additive = {}
+        for convert_to_format in ["casadi", "rust"]:
+            model = pybamm.BaseModel()
+            x = pybamm.Variable("x")
+            model.rhs = {x: -x}
+            model.initial_conditions = {x: 20}
+            # The input reaches only the upsampling variable
+            model.variables = {"x": x, "kx": pybamm.InputParameter("k") * x}
+            model.upsampling_variable = "kx"
+            model.convert_to_format = convert_to_format
+            solver = pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-4})
+            solution = solver.solve(model, [0, 3], inputs={"k": 0.3})
+            t_additive[convert_to_format] = solution.t_additive
+        assert t_additive["rust"].size > 0
+        np.testing.assert_allclose(t_additive["rust"], t_additive["casadi"], rtol=1e-12)
+
+    def test_rust_upsampling_survives_compiled_model_pickle(self):
+        import pickle
+
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        solver = pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-3})
+        sim = pybamm.Simulation(model, solver=solver)
+        sim.solve([0, 600])
+
+        rust_model = sim._solver._setup["rust_model"]
+        assert rust_model.upsampling_len == 1
+        restored = pickle.loads(pickle.dumps(rust_model))
+        assert restored.upsampling_len == 1
+        # Past the graph, the rebuild arguments name the same roots, upsampling's included
+        np.testing.assert_equal(
+            restored.__reduce__()[1][1:], rust_model.__reduce__()[1][1:]
+        )
 
     def test_simulation_period(self):
         model = pybamm.lithium_ion.DFN()
@@ -1672,8 +2997,8 @@ class TestIDAKLUSolver:
         t_interp = np.linspace(t_eval[0], t_eval[-1], 100)
         solution = solver.solve(model, t_eval, t_interp=t_interp)
         np.testing.assert_array_equal(solution.t, t_interp)
-        np.testing.assert_allclose(solution.y[0], np.exp(0.1 * solution.t))
-        np.testing.assert_allclose(solution.y[-1], 2 * np.exp(0.1 * solution.t))
+        np.testing.assert_allclose(solution.all_ys[0][0], np.exp(0.1 * solution.t))
+        np.testing.assert_allclose(solution.all_ys[0][-1], 2 * np.exp(0.1 * solution.t))
 
     def test_multiple_initial_conditions_single_variable(self):
         model = pybamm.BaseModel()
@@ -1934,12 +3259,10 @@ class TestIDAKLUSolver:
         model = pybamm.lithium_ion.SPM()
         param = model.default_parameter_values
         data_loader = pybamm.DataLoader()
-        drive_cycle = pd.read_csv(
+        drive_cycle = np.loadtxt(
             pybamm.get_parameters_filepath(data_loader.get_data("US06.csv")),
-            comment="#",
-            skip_blank_lines=True,
-            header=None,
-        ).to_numpy()
+            delimiter=",",
+        )
         current_interpolant = pybamm.Interpolant(
             drive_cycle[:, 0], drive_cycle[:, 1], pybamm.t
         )
@@ -2028,6 +3351,17 @@ class TestIDAKLUSolver:
         with pytest.warns(pybamm.SolverWarning, match="not currently supported"):
             sim.solve([0, 1], inputs={"I": 1.0}, calculate_sensitivities=True)
 
+    def test_hermite_reduction_factor_sensitivities_warning_rust(self):
+        # Regression: _set_up_rust skipped the hermite_reduction_factor warning.
+        model_sens = pybamm.lithium_ion.SPM()
+        model_sens.convert_to_format = "rust"
+        param = model_sens.default_parameter_values
+        param["Current function [A]"] = pybamm.InputParameter("I")
+        solver = pybamm.IDAKLUSolver(options={"hermite_reduction_factor": 2.0})
+        sim = pybamm.Simulation(model_sens, parameter_values=param, solver=solver)
+        with pytest.warns(pybamm.SolverWarning, match="not currently supported"):
+            sim.solve([0, 1], inputs={"I": 1.0}, calculate_sensitivities=True)
+
     def test_reduce_solution_basic(self):
         """Test basic post-hoc reduce_solution: fewer points, finite yps, bounded error."""
         model = pybamm.lithium_ion.SPM()
@@ -2078,13 +3412,15 @@ class TestIDAKLUSolver:
         for rte, ste in zip(reduced.all_t_evals, sol.all_t_evals, strict=True):
             np.testing.assert_array_equal(rte, ste)
 
-    def test_get_jacobian_sparsity(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_get_jacobian_sparsity(self, convert_to_format):
         model = pybamm.BaseModel()
         u = pybamm.Variable("u")
         v = pybamm.Variable("v")
         model.rhs = {u: 0.1 * v}
         model.algebraic = {v: 1 - v}
         model.initial_conditions = {u: 0, v: 1}
+        model.convert_to_format = convert_to_format
 
         disc = pybamm.Discretisation()
         disc.process_model(model)
@@ -2102,13 +3438,15 @@ class TestIDAKLUSolver:
         with pytest.raises(pybamm.SolverError, match="Solver not set up"):
             solver.get_jacobian_sparsity()
 
-    def test_spy(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_spy(self, convert_to_format):
         model = pybamm.BaseModel()
         u = pybamm.Variable("u")
         v = pybamm.Variable("v")
         model.rhs = {u: 0.1 * v}
         model.algebraic = {v: 1 - v}
         model.initial_conditions = {u: 0, v: 1}
+        model.convert_to_format = convert_to_format
 
         disc = pybamm.Discretisation()
         disc.process_model(model)
@@ -2130,6 +3468,132 @@ class TestIDAKLUSolver:
         assert ax is existing_axes[1]
         assert "nnz" in ax.get_title()
         plt.close("all")
+
+    def test_reduce_solution_keeps_native_observation(self):
+        model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = "rust"
+        solver = pybamm.IDAKLUSolver(rtol=1e-6, atol=1e-8)
+        sol = pybamm.Simulation(model, solver=solver).solve([0, 3600])
+        leaf = sol["Terminal voltage [V]"]._observer.leaves[0]
+
+        reduced = solver.reduce_solution(sol, hermite_reduction_factor=2.0)
+
+        assert reduced.all_models == sol.all_models
+        assert isinstance(reduced["Terminal voltage [V]"]._observer, NativeObserver)
+        assert reduced["Terminal voltage [V]"]._observer.leaves[0] is leaf
+        t = np.linspace(0, 3600, 51)
+        np.testing.assert_allclose(
+            reduced["Terminal voltage [V]"](t),
+            sol["Terminal voltage [V]"](t),
+            rtol=0,
+            atol=1e-4,
+        )
+
+    def test_reduce_solution_keeps_sensitivities_at_the_kept_knots(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        sol = solver.solve(
+            decay_model, [0, 5], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        reduced = solver.reduce_solution(sol, hermite_reduction_factor=4.0)
+
+        assert len(reduced.t) < len(sol.t)
+        # The kept knots are original time points, so their sensitivities are too
+        rows = np.searchsorted(sol.t, reduced.t)
+        np.testing.assert_array_equal(sol.t[rows], reduced.t)
+        for key in ["a", "all"]:
+            np.testing.assert_array_equal(
+                reduced.sensitivities[key], sol.sensitivities[key][rows]
+            )
+        assert np.shares_memory(
+            reduced._all_sensitivities["a"][0], reduced._all_sensitivities["all"][0]
+        )
+        # u = exp(-a t), so du/da = -t u
+        np.testing.assert_allclose(
+            reduced["u"].sensitivities["a"],
+            -reduced.t * np.exp(-0.3 * reduced.t),
+            rtol=1e-5,
+            atol=1e-10,
+        )
+
+    @pytest.mark.parametrize("first_has_sensitivities", [True, False])
+    def test_reduce_solution_preserves_mismatch_and_endpoints(
+        self, decay_model, first_has_sensitivities
+    ):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        inputs = {"a": 0.3}
+        first, later = (
+            solver.solve(
+                decay_model, times, inputs=inputs, calculate_sensitivities=enabled
+            )
+            for times, enabled in [
+                ([0, 5], first_has_sensitivities),
+                ([5, 10], not first_has_sensitivities),
+            ]
+        )
+        joined = first + later
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        for sol in (
+            reduced,
+            reduced.copy(),
+            reduced + solver.solve(decay_model, [10, 11], inputs=inputs),
+        ):
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol.sensitivities
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol["u"].sensitivities
+        assert reduced.first_state.sensitivity_names == first.sensitivity_names
+        assert reduced.last_state.sensitivity_names == later.sensitivity_names
+        np.testing.assert_allclose(reduced["u"](7.5), joined["u"](7.5), rtol=1e-4)
+        if not first_has_sensitivities:
+            restarted = solver.step(
+                reduced,
+                decay_model,
+                1.0,
+                inputs=inputs,
+                calculate_sensitivities=True,
+                save=False,
+            )
+            np.testing.assert_allclose(
+                restarted.last_state.sensitivities["a"],
+                -6 * np.exp(-0.3 * 6),
+                rtol=1e-5,
+            )
+
+    def test_reduce_solution_keeps_an_empty_segment(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        first, second = (
+            solver.solve(
+                decay_model,
+                [t0, t0 + 5],
+                inputs={"a": 0.3},
+                calculate_sensitivities=True,
+            )
+            for t0 in (0, 5)
+        )
+        # The last state repeats the end of the join, so its segment is emptied
+        joined = first + (first.last_state + second)
+        assert len(joined.all_ts[1]) == 0
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        assert len(reduced.all_ts[1]) == 0
+        rows = np.searchsorted(joined.t, reduced.t)
+        np.testing.assert_array_equal(joined.t[rows], reduced.t)
+        np.testing.assert_array_equal(
+            reduced.sensitivities["all"], joined.sensitivities["all"][rows]
+        )
+
+    def test_sensitivities_share_one_buffer(self, decay_model):
+        sol = pybamm.IDAKLUSolver().solve(
+            decay_model, [0, 1], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        all_sensitivities = sol._all_sensitivities["all"][0]
+        assert all_sensitivities.shape == (len(sol.t), 1)
+        assert np.shares_memory(sol._all_sensitivities["a"][0], all_sensitivities)
 
     def test_reduce_solution_vs_online(self):
         """Compare post-hoc reduce_solution with online knot reduction on a drive cycle.
@@ -2246,6 +3710,477 @@ class TestIDAKLUSolver:
             loaded["2u"].entries, sol["2u"].entries, rtol=1e-12, atol=1e-12
         )
 
+    def test_idaklu_dispatch_is_flag_driven(self):
+        with pytest.raises(TypeError):
+            pybamm.IDAKLUSolver(evaluator="rust")
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        model = _toy_dae("rust")
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(model, inputs=[{"a": 0.5}])
+        assert "rust_model" in solver._setup
+        assert model.convert_to_format == "rust"
+
+    def test_idaklu_rust_output_sensitivities_set_up_ok(self):
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        model = _toy_dae("rust")
+        model.calculate_sensitivities = ["a"]
+        solver = pybamm.IDAKLUSolver(output_variables=["u"])
+        solver.set_up(model, inputs=[{"a": 0.5}])
+        assert model.convert_to_format == "rust"
+
+    def test_idaklu_rust_output_values_ok_without_sens(self):
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        model = _toy_dae("rust")
+        solver = pybamm.IDAKLUSolver(output_variables=["u"])
+        solver.set_up(model, inputs=[{"a": 0.5}])
+        assert model.convert_to_format == "rust"
+
+    def test_rhs_dot_consistent_init_rust_inputs(self):
+        # Regression: inputs must be stacked, not handed to the RustEvaluator as a dict.
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        model = _toy_dae("rust")
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(model, inputs=[{"a": 0.5}])
+        y0 = np.asarray(model.y0_list[0]).ravel()
+        ydot0 = solver._rhs_dot_consistent_initialization(y0, model, 0.0, {"a": 0.5})
+        assert ydot0.shape == y0.shape
+
+    def test_sensitivity_consistent_init_gate_fires_for_rust(self):
+        from tests.unit.test_solvers.test_process_rust import _toy_dae
+
+        model = _toy_dae("rust")
+        model.calculate_sensitivities = ["a"]
+        solver = pybamm.IDAKLUSolver()
+        solver.set_up(model, inputs=[{"a": 0.5}])
+        solver._set_consistent_initialization(model, 0.0, [{"a": 0.5}])
+        # 1 sens param: y0full should be len_rhs_and_alg * 2
+        assert model.y0full[0].shape[0] == model.len_rhs_and_alg * 2
+
+
+class TestIDAKLUNativeObservation:
+    def _solve(self, convert_to_format, calculate_sensitivities=False, t_interp=None):
+        model = pybamm.lithium_ion.SPM()
+        geometry = model.default_geometry
+        param = model.default_parameter_values
+        if calculate_sensitivities:
+            param.update({"Current function [A]": "[input]"})
+        param.process_model(model)
+        param.process_geometry(geometry)
+        mesh = pybamm.Mesh(geometry, model.default_submesh_types, model.default_var_pts)
+        disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
+        disc.process_model(model)
+        model.convert_to_format = convert_to_format
+        solver = pybamm.IDAKLUSolver()
+        t_eval = [0, 3600]
+        sol = solver.solve(
+            model,
+            t_eval,
+            t_interp=t_interp,
+            inputs={"Current function [A]": 0.68} if calculate_sensitivities else None,
+            calculate_sensitivities=calculate_sensitivities,
+        )
+        return sol, solver
+
+    def test_offgrid_values_match_casadi(self):
+        t_interp = np.linspace(0, 3600, 97)
+        cas, _ = self._solve("casadi", t_interp=t_interp)
+        rust, _ = self._solve("rust", t_interp=t_interp)
+        for name in [
+            "Terminal voltage [V]",
+            "X-averaged negative particle concentration [mol.m-3]",
+        ]:
+            np.testing.assert_allclose(
+                rust[name](t_interp), cas[name](t_interp), rtol=1e-6, atol=1e-6
+            )
+
+    def test_native_processed_variable_matches_casadi_direct(self):
+        t_interp = np.linspace(0, 3600, 41)
+        cas, _ = self._solve("casadi", calculate_sensitivities=True, t_interp=t_interp)
+        sol, _ = self._solve("rust", calculate_sensitivities=True, t_interp=t_interp)
+
+        name = "Terminal voltage [V]"
+        vars_pybamm = [m.get_processed_variable_or_event(name) for m in sol.all_models]
+        rust_fns = [
+            RustModelLowering.current(m).function(vp, name)
+            for m, vp in zip(sol.all_models, vars_pybamm, strict=True)
+        ]
+        pv = pybamm.process_variable(
+            name, vars_pybamm, NativeObserver(rust_fns), sol, time_integral=None
+        )
+
+        np.testing.assert_allclose(pv.entries, cas[name].entries, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(
+            pv(t_interp), cas[name](t_interp), rtol=1e-6, atol=1e-6
+        )
+        np.testing.assert_allclose(
+            pv.sensitivities["Current function [A]"],
+            cas[name].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_flip_compiles_no_casadi_observe(self):
+        rust, _ = self._solve("rust")
+        v = rust["Terminal voltage [V]"]
+        _ = v.entries  # force observation
+        assert isinstance(v._observer, NativeObserver)
+        assert not any(isinstance(f, casadi.Function) for f in v._observer.leaves)
+
+    def test_offgrid_values_native_backed(self):
+        rust, _ = self._solve("rust")
+        for name in [
+            "Terminal voltage [V]",
+            "X-averaged negative particle concentration [mol.m-3]",
+        ]:
+            v = rust[name]
+            _ = v.entries
+            assert isinstance(v._observer, NativeObserver)
+            assert not any(isinstance(f, casadi.Function) for f in v._observer.leaves)
+
+    def test_sensitivities_match_casadi(self):
+        cas, _ = self._solve("casadi", calculate_sensitivities=True)
+        rust, _ = self._solve("rust", calculate_sensitivities=True)
+        for name in ["Terminal voltage [V]"]:
+            assert isinstance(rust[name]._observer, NativeObserver)
+            np.testing.assert_allclose(
+                rust[name].sensitivities["Current function [A]"],
+                cas[name].sensitivities["Current function [A]"],
+                rtol=1e-5,
+                atol=1e-6,
+            )
+
+    def _solve_output_vars(
+        self, convert_to_format, output_variables, model=None, inputs=None, var_pts=None
+    ):
+        if model is None:
+            model = pybamm.lithium_ion.SPM()
+        geometry = model.default_geometry
+        param = model.default_parameter_values
+        if inputs is None:
+            inputs = {"Current function [A]": 0.68}
+        param.update({key: "[input]" for key in inputs})
+        param.process_model(model)
+        param.process_geometry(geometry)
+        mesh = pybamm.Mesh(
+            geometry, model.default_submesh_types, var_pts or model.default_var_pts
+        )
+        disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
+        disc.process_model(model)
+        model.convert_to_format = convert_to_format
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+        # The lowerings step differently, so t_interp puts both on one grid.
+        sol = solver.solve(
+            model,
+            [0, 3600],
+            inputs=inputs,
+            calculate_sensitivities=True,
+            t_interp=np.linspace(0, 3600, 100),
+        )
+        return sol, solver
+
+    def test_output_variables_sensitivities_match_casadi(self):
+        ov = ["Terminal voltage [V]"]
+        cas, _ = self._solve_output_vars("casadi", ov)
+        rust, _ = self._solve_output_vars("rust", ov)
+        np.testing.assert_allclose(
+            rust["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            cas["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_output_variables_sensitivities_match_casadi_spme(self):
+        ov = ["Terminal voltage [V]"]
+        cas, _ = self._solve_output_vars("casadi", ov, model=pybamm.lithium_ion.SPMe())
+        rust, _ = self._solve_output_vars("rust", ov, model=pybamm.lithium_ion.SPMe())
+        np.testing.assert_allclose(
+            rust["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            cas["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_output_variables_sensitivities_match_casadi_dfn(self):
+        # A coarse mesh bounds the cost of the heavier DFN solve.
+        ov = ["Terminal voltage [V]"]
+        var_pts = {"x_n": 10, "x_s": 10, "x_p": 10, "r_n": 5, "r_p": 5}
+        cas, _ = self._solve_output_vars(
+            "casadi", ov, model=pybamm.lithium_ion.DFN(), var_pts=var_pts
+        )
+        rust, _ = self._solve_output_vars(
+            "rust", ov, model=pybamm.lithium_ion.DFN(), var_pts=var_pts
+        )
+        np.testing.assert_allclose(
+            rust["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            cas["Terminal voltage [V]"].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_output_variables_multi_param_sensitivities_match_casadi(self):
+        # Params arrive reversed from the sorted yS column order, exposing mislabelling.
+        ov = ["Terminal voltage [V]"]
+        inputs = {
+            "Negative electrode active material volume fraction": 0.6,
+            "Current function [A]": 0.68,
+        }
+        cas, _ = self._solve_output_vars("casadi", ov, inputs=inputs)
+        rust, _ = self._solve_output_vars("rust", ov, inputs=inputs)
+        for name in inputs:
+            np.testing.assert_allclose(
+                rust["Terminal voltage [V]"].sensitivities[name],
+                cas["Terminal voltage [V]"].sensitivities[name],
+                rtol=1e-5,
+                atol=1e-6,
+                err_msg=f"sensitivity mismatch for param '{name}'",
+            )
+
+    def test_multi_output_multi_param_sensitivities_match_casadi(self):
+        # A transposed (output, param) write agrees on the diagonal; both must be > 1.
+        ov = ["Terminal voltage [V]", "Discharge capacity [A.h]"]
+        inputs = {
+            "Negative electrode active material volume fraction": 0.6,
+            "Current function [A]": 0.68,
+        }
+        cas, _ = self._solve_output_vars("casadi", ov, inputs=inputs)
+        rust, _ = self._solve_output_vars("rust", ov, inputs=inputs)
+        for var in ov:
+            for name in inputs:
+                np.testing.assert_allclose(
+                    rust[var].sensitivities[name],
+                    cas[var].sensitivities[name],
+                    rtol=1e-5,
+                    atol=1e-6,
+                    err_msg=f"sensitivity mismatch for '{var}', parameter '{name}'",
+                )
+
+    def test_output_variables_time_integral_sensitivities_match_casadi(self):
+        ov = ["Discharge capacity [A.h]"]
+        cas, _ = self._solve_output_vars("casadi", ov)
+        rust, _ = self._solve_output_vars("rust", ov)
+        np.testing.assert_allclose(
+            rust["Discharge capacity [A.h]"].sensitivities["Current function [A]"],
+            cas["Discharge capacity [A.h]"].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_output_variables_sensitivities_no_casadi_compiled(self):
+        ov = ["Terminal voltage [V]"]
+        rust, solver = self._solve_output_vars("rust", ov)
+        assert solver.computed_var_fcns == {}
+        assert solver.computed_dvar_dy_fcns == {}
+        assert solver.computed_dvar_dp_fcns == {}
+        assert "var_fcns" not in solver._setup
+        assert "dvar_dy_idaklu_fcns" not in solver._setup
+        assert "dvar_dp_idaklu_fcns" not in solver._setup
+        assert rust.variables_returned is True
+
+    @staticmethod
+    def _discretise_dfn(convert_to_format):
+        model = pybamm.lithium_ion.DFN()
+        geometry = model.default_geometry
+        param = model.default_parameter_values
+        param.process_model(model)
+        param.process_geometry(geometry)
+        var_pts = {"x_n": 20, "x_s": 20, "x_p": 20, "r_n": 10, "r_p": 10}
+        mesh = pybamm.Mesh(geometry, model.default_submesh_types, var_pts)
+        disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
+        disc.process_model(model)
+        model.convert_to_format = convert_to_format
+        return model
+
+    def test_spatial_1d_2d_variables_match_casadi(self):
+        t_interp = np.linspace(0, 3600, 51)
+        # Tight enough that the backends agree to within 0.07 of the comparison
+        # tolerance however their steps diverge; at rtol 1e-4 they can differ by 1.1
+        tolerances = {"rtol": 1e-9, "atol": 1e-11}
+        cas = pybamm.IDAKLUSolver(**tolerances).solve(
+            self._discretise_dfn("casadi"), [0, 3600], t_interp=t_interp
+        )
+        rust = pybamm.IDAKLUSolver(**tolerances).solve(
+            self._discretise_dfn("rust"), [0, 3600], t_interp=t_interp
+        )
+        off = t_interp[:-1] + np.diff(t_interp) / 3
+        for name in [
+            "Electrolyte concentration [mol.m-3]",  # 1D in x
+            "Negative particle concentration [mol.m-3]",  # 2D (r, x)
+        ]:
+            assert isinstance(rust[name]._observer, NativeObserver)
+            np.testing.assert_allclose(
+                rust[name](off), cas[name](off), rtol=1e-6, atol=1e-6
+            )
+
+    @staticmethod
+    def _discretise_spm(convert_to_format, as_input=False):
+        model = pybamm.lithium_ion.SPM()
+        geometry = model.default_geometry
+        param = model.default_parameter_values
+        if as_input:
+            param.update({"Current function [A]": "[input]"})
+        param.process_model(model)
+        param.process_geometry(geometry)
+        mesh = pybamm.Mesh(geometry, model.default_submesh_types, model.default_var_pts)
+        disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
+        disc.process_model(model)
+        model.convert_to_format = convert_to_format
+        return model
+
+    def test_multi_segment_experiment_matches_casadi(self):
+        def stepped(convert_to_format):
+            model = self._discretise_spm(convert_to_format)
+            solver = pybamm.IDAKLUSolver()
+            sol = None
+            for _ in range(2):
+                sol = solver.step(sol, model, dt=1800)
+            return sol
+
+        cas = stepped("casadi")
+        rust = stepped("rust")
+        assert len(rust.all_ys) == 2
+        off = np.linspace(0, rust.t[-1], 73)[1:-1] + 5.0
+        off = off[off < rust.t[-1]]
+        for name in ["Terminal voltage [V]"]:
+            assert isinstance(rust[name]._observer, NativeObserver)
+            np.testing.assert_allclose(
+                rust[name](off), cas[name](off), rtol=1e-6, atol=1e-6
+            )
+
+    def test_event_termination_matches_casadi(self):
+        cas = pybamm.IDAKLUSolver().solve(self._discretise_spm("casadi"), [0, 100000])
+        rust = pybamm.IDAKLUSolver().solve(self._discretise_spm("rust"), [0, 100000])
+        assert rust.termination.startswith("event:")
+        name = "Terminal voltage [V]"
+        assert isinstance(rust[name]._observer, NativeObserver)
+        t_end = min(rust.t[-1], cas.t[-1])
+        off = np.linspace(0, t_end, 40)[1:-1] + 1.0
+        off = off[off < t_end]
+        np.testing.assert_allclose(
+            rust[name](off), cas[name](off), rtol=1e-6, atol=1e-6
+        )
+
+    def test_hermite_off_still_native_no_casadi(self):
+        solver_kwargs = {"options": {"hermite_interpolation": False}}
+        cas = pybamm.IDAKLUSolver(**solver_kwargs).solve(
+            self._discretise_spm("casadi"), [0, 3600]
+        )
+        rust = pybamm.IDAKLUSolver(**solver_kwargs).solve(
+            self._discretise_spm("rust"), [0, 3600]
+        )
+        assert not rust.hermite_interpolation
+        v = rust["Terminal voltage [V]"]
+        assert isinstance(v._observer, NativeObserver)
+        assert not any(isinstance(f, casadi.Function) for f in v._observer.leaves)
+        np.testing.assert_allclose(
+            v.entries, cas["Terminal voltage [V]"].entries, rtol=1e-6, atol=1e-6
+        )
+
+    def test_time_integral_sensitivities_match_casadi(self):
+        inputs = {"Current function [A]": 0.68}
+        cas = pybamm.IDAKLUSolver().solve(
+            self._discretise_spm("casadi", as_input=True),
+            [0, 3600],
+            inputs=inputs,
+            calculate_sensitivities=True,
+        )
+        rust = pybamm.IDAKLUSolver().solve(
+            self._discretise_spm("rust", as_input=True),
+            [0, 3600],
+            inputs=inputs,
+            calculate_sensitivities=True,
+        )
+        name = "Discharge capacity [A.h]"
+        assert isinstance(rust[name]._observer, NativeObserver)
+        np.testing.assert_allclose(
+            rust[name].sensitivities["Current function [A]"],
+            cas[name].sensitivities["Current function [A]"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_output_variables_first_last_state_observe_natively(self):
+        def solve(output_variables):
+            model = self._discretise_spm("rust")
+            solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+            return solver.solve(model, [0, 3600])
+
+        full = solve(None)
+        outputs_only = solve(["Voltage [V]"])
+        name = "Total lithium in electrolyte [mol]"
+        assert isinstance(outputs_only.last_state[name]._observer, NativeObserver)
+        np.testing.assert_array_equal(
+            outputs_only.last_state[name].data, full.last_state[name].data
+        )
+
+    def test_output_variables_stay_aligned_across_the_batch_window(self):
+        # 200 points cross the Rust FFI's 128-point batched-evaluation window.
+        t_interp = np.linspace(0, 3600, 200)
+        names = [
+            "Voltage [V]",
+            "Negative particle surface concentration [mol.m-3]",
+        ]
+
+        def solve(output_variables):
+            model = self._discretise_spm("rust")
+            solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+            return solver.solve(model, [0, 3600], t_interp=t_interp)
+
+        full = solve(None)
+        outputs_only = solve(names)
+        for name in names:
+            np.testing.assert_allclose(
+                np.asarray(outputs_only[name](t_interp)),
+                np.asarray(full[name](t_interp)),
+                rtol=1e-7,
+                atol=1e-9,
+                err_msg=name,
+            )
+
+    def test_output_variables_genuine_time_integral_matches_casadi(self):
+        # remove_independent_variables_from_rhs makes capacity a genuine time integral.
+        def solve(convert_to_format):
+            model = pybamm.lithium_ion.SPM()
+            geometry = model.default_geometry
+            param = model.default_parameter_values
+            param.update({"Current function [A]": "[input]"})
+            param.process_model(model)
+            param.process_geometry(geometry)
+            mesh = pybamm.Mesh(
+                geometry, model.default_submesh_types, model.default_var_pts
+            )
+            disc = pybamm.Discretisation(
+                mesh,
+                model.default_spatial_methods,
+                remove_independent_variables_from_rhs=True,
+            )
+            disc.process_model(model)
+            model.convert_to_format = convert_to_format
+            solver = pybamm.IDAKLUSolver(output_variables=["Discharge capacity [A.h]"])
+            return solver.solve(
+                model,
+                [0, 3600],
+                inputs={"Current function [A]": 0.68},
+                calculate_sensitivities=True,
+            )
+
+        cas = solve("casadi")
+        rust = solve("rust")
+        name = "Discharge capacity [A.h]"
+        assert rust[name].data.shape == (1,)
+        np.testing.assert_allclose(
+            rust[name].data, cas[name].data, rtol=1e-6, atol=1e-8
+        )
+        np.testing.assert_allclose(
+            rust[name].sensitivities["Current function [A]"],
+            cas[name].sensitivities["Current function [A]"],
+            rtol=1e-6,
+            atol=1e-8,
+        )
+
 
 class TestIDAKLUSensitivityScales:
     """IDAS ``pbar``, the scale of each differentiated parameter."""
@@ -2333,13 +4268,16 @@ class TestIDAKLUSensitivityScales:
         solver.solve(model, [0, 1], **solve_kwargs)
         np.testing.assert_allclose(seen["pbar"], [[1e-14], [1e3]])
 
-    def test_each_input_set_is_solved_at_its_own_scale(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_each_input_set_is_solved_at_its_own_scale(self, convert_to_format):
         # a = s is one problem in different units, so pbar = |a| hands IDAS the
         # same scaled system; powers of two make that scaling exact.
         scales = [2.0**-47, 2.0**10]
+        model = self._rescalable_model()
+        model.convert_to_format = convert_to_format
         solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-8)
         solutions = solver.solve(
-            self._rescalable_model(),
+            model,
             [0, 3],
             inputs=[{"a": scale, "s": scale} for scale in scales],
             calculate_sensitivities=["a"],
@@ -2354,15 +4292,20 @@ class TestIDAKLUSensitivityScales:
             tiny, -solutions[0].t * np.exp(-solutions[0].t), rtol=1e-5, atol=1e-7
         )
 
-    def test_a_tight_dfn_diffusivity_gradient_matches_finite_differences(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_tight_dfn_diffusivity_gradient_matches_finite_differences(
+        self, convert_to_format
+    ):
         # D_p is 4e-15, so dy/dD_p reaches ~1e14: at the unit scale no absolute
         # tolerance can hold that column and the corrector fails to converge.
         name = "Positive particle diffusivity [m2.s-1]"
         parameter_values = pybamm.ParameterValues("Chen2020")
         nominal = parameter_values[name]
         parameter_values[name] = pybamm.InputParameter("D_p")
+        model = pybamm.lithium_ion.DFN()
+        model.convert_to_format = convert_to_format
         simulation = pybamm.Simulation(
-            pybamm.lithium_ion.DFN(),
+            model,
             parameter_values=parameter_values,
             solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-10),
         )
@@ -2467,6 +4410,790 @@ class TestIDAKLUClosedFormSensitivities:
                 )
 
 
+def _threshold_model(
+    *,
+    algebraic=False,
+    events=True,
+    reads_start_time=False,
+    absolute_rate=0,
+    elapsed_output=False,
+    flat_start=False,
+    switch=False,
+    rate_event=False,
+):
+    """Discretised ``dy/dt = -a c y``, ``y(0) = 2``, that stops when the watched
+    variable, ``y`` or the algebraic ``z = b y``, falls to ``thr``.
+
+    With ``reads_start_time`` the rate is ``a (1 + t - s)`` instead, where ``s``
+    is the experiment's "start time" input, or ``a (1 + max(t - s - 1/2, 0)^2)``,
+    flat at first, with ``flat_start``. With ``switch`` the rate gains ``a``
+    after the "t_switch" input, where IDAKLU restarts because the time depends
+    on an input. With ``rate_event`` the model also stops when the rate reaches
+    "rate_thr".
+    """
+    model = pybamm.BaseModel()
+    y = pybamm.Variable("y")
+    a = pybamm.InputParameter("a")
+    thr = pybamm.InputParameter("thr")
+    rate = a * pybamm.InputParameter("c")
+    if reads_start_time:
+        time_since_start = pybamm.t - pybamm.InputParameter("start time")
+        if flat_start:
+            time_since_start = pybamm.maximum(time_since_start - 0.5, 0) ** 2
+        rate = a * (1 + time_since_start)
+    if absolute_rate:
+        rate = rate + absolute_rate * pybamm.t
+    if switch:
+        rate = rate + a * (pybamm.t > pybamm.InputParameter("t_switch"))
+    model.rhs = {y: -rate * y}
+    model.initial_conditions = {y: 2.0}
+    model.variables = {
+        "y": y,
+        "int y": pybamm.ExplicitTimeIntegral(y, pybamm.Scalar(0.0)),
+        "Time [s]": pybamm.t,
+        "rate": rate,
+        "thr": thr,
+    }
+    if elapsed_output:
+        model.variables["elapsed"] = pybamm.t - pybamm.InputParameter("start time")
+    watched = y
+    if algebraic:
+        z = pybamm.Variable("z")
+        model.algebraic = {z: z - pybamm.InputParameter("b") * y}
+        model.initial_conditions[z] = 1.0
+        model.variables["z"] = z
+        watched = z
+    if events:
+        model.events = [pybamm.Event("threshold [experiment]", watched - thr)]
+    if rate_event:
+        model.events.append(
+            pybamm.Event(
+                "rate threshold [experiment]",
+                pybamm.InputParameter("rate_thr") - rate,
+            )
+        )
+    pybamm.Discretisation().process_model(model)
+    return model
+
+
+def _sensitivity(solution, variable, name):
+    return np.asarray(solution[variable].sensitivities[name]).ravel()
+
+
+class TestIDAKLUEventTimeSensitivities:
+    """``dt_event/dp`` and fixed-time sensitivities across moving step starts."""
+
+    a, thr, b, duration = 0.3, 0.5, 1.5, 2.0
+
+    def _solve(self, *, algebraic=False, output_variables=None, backend="casadi"):
+        model = _threshold_model(algebraic=algebraic)
+        model.convert_to_format = backend
+        inputs = {"a": self.a, "thr": self.thr, "c": 1.0}
+        if algebraic:
+            inputs["b"] = self.b
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables or []
+        )
+        names = sorted(set(inputs) - {"c"})
+        solution = solver.solve(
+            model, [0, 20], inputs=inputs, calculate_sensitivities=names
+        )
+        return solution, inputs, names
+
+    def _exact_event(self, algebraic):
+        b = self.b if algebraic else 1.0
+        t_event = np.log(2 * b / self.thr) / self.a
+        dt_event = {
+            "a": -t_event / self.a,
+            "thr": -1 / (self.a * self.thr),
+            "b": 1 / (self.a * b),
+        }
+        return b, t_event, dt_event
+
+    @pytest.mark.parametrize("algebraic", [False, True])
+    @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_event_time_and_last_state_are_total_derivatives(
+        self, algebraic, output_variables, backend
+    ):
+        solution, _, names = self._solve(
+            algebraic=algebraic, output_variables=output_variables, backend=backend
+        )
+        b, t_event, dt_event = self._exact_event(algebraic)
+        np.testing.assert_allclose(solution.t[-1], t_event, rtol=1e-8)
+
+        t_event_sensitivities = solution.t_event_sensitivities
+        for name in names:
+            np.testing.assert_allclose(
+                t_event_sensitivities[name], [dt_event[name]], rtol=1e-6
+            )
+        np.testing.assert_allclose(
+            t_event_sensitivities["all"],
+            [[dt_event[name] for name in names]],
+            rtol=1e-6,
+        )
+
+        # The final y is thr / b whatever a, so its total derivative ignores a
+        last_y = solution.last_state["y"].sensitivities
+        exact_y = {"a": 0.0, "thr": 1 / b, "b": -self.thr / b**2}
+        for name in names:
+            np.testing.assert_allclose(
+                last_y[name], [exact_y[name]], rtol=1e-6, atol=1e-8
+            )
+
+        # Rows stay partial derivatives at fixed time
+        t = solution.t
+        np.testing.assert_allclose(
+            _sensitivity(solution, "y", "a"),
+            -2 * t * np.exp(-self.a * t),
+            rtol=1e-5,
+            atol=1e-8,
+        )
+        np.testing.assert_allclose(_sensitivity(solution, "y", "thr"), 0.0, atol=1e-8)
+
+        # The integral up to the event gains f(t_e) dt_e/dp
+        integral = solution["int y"].sensitivities
+        exact_integral = {
+            "a": -(2 - self.thr / b) / self.a**2,
+            "thr": -1 / (self.a * b),
+            "b": self.thr / (self.a * b**2),
+        }
+        for name in names:
+            np.testing.assert_allclose(
+                integral[name], [exact_integral[name]], rtol=1e-4
+            )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_last_state_includes_explicit_time_dependence(self, backend):
+        solution, _, names = self._solve(backend=backend)
+        time = solution.last_state["Time [s]"].sensitivities
+        for name in names:
+            np.testing.assert_allclose(
+                time[name], solution.t_event_sensitivities[name], rtol=1e-12
+            )
+
+    def test_a_moving_time_reuses_its_chain_rule(self, monkeypatch):
+        last_state = self._solve()[0].last_state
+        expected = last_state["Time [s]"].sensitivities["all"].copy()
+        last_state._variables.clear()
+        chain_rule = pybamm.solvers.variable_observer._ChainRule
+        build = chain_rule._function
+        built = []
+
+        def counted_build(self, moving):
+            if moving not in self._functions:
+                built.append(moving)
+            return build(self, moving)
+
+        monkeypatch.setattr(chain_rule, "_function", counted_build)
+        sensitivities = last_state["Time [s]"].sensitivities["all"]
+
+        # The moving-time function and its map are kept from the first read
+        assert built == []
+        np.testing.assert_array_equal(sensitivities, expected)
+
+    def test_a_join_takes_its_last_segments_event_time_sensitivities(self):
+        later, inputs, _ = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        earlier = solver.solve(
+            _threshold_model(), [-1, 0], inputs=inputs, calculate_sensitivities=["a"]
+        )
+
+        joined = earlier + later
+
+        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+            _ = joined.sensitivities
+        np.testing.assert_array_equal(
+            joined.t_event_sensitivities["all"], later.t_event_sensitivities["all"]
+        )
+        assert later.first_state.t_event_sensitivities is None
+        assert later.first_state.copy().t_event_sensitivities is None
+
+    @pytest.mark.parametrize("algebraic", [False, True])
+    @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
+    def test_step_after_event_has_fixed_time_sensitivities(
+        self, algebraic, output_variables
+    ):
+        solution, inputs, names = self._solve(
+            algebraic=algebraic, output_variables=output_variables
+        )
+        b, _, dt_event = self._exact_event(algebraic)
+        t_event = solution.t[-1]
+        # The next step decays twice as fast, so y' jumps at the moving t_e
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables or []
+        )
+        stepped = solver.step(
+            solution,
+            _threshold_model(algebraic=algebraic, events=False),
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+        )
+        after = stepped.t > solution.t[-1]
+        t = stepped.t[after]
+        y = self.thr / b * np.exp(-2 * self.a * (t - t_event))
+        exact = {"a": -2 * t * y, "thr": -y / self.thr, "b": y / b}
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+        # The end moves with the start, and the integral spans both moving ends
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.last_state["Time [s]"].sensitivities[name],
+                dt_event[name],
+                rtol=1e-6,
+            )
+        decay = (1 - np.exp(-2 * self.a * self.duration)) / (2 * self.a)
+        np.testing.assert_allclose(
+            stepped["int y"].sensitivities["thr"],
+            [(decay - 1 / self.a) / b],
+            rtol=1e-4,
+        )
+
+    def test_step_split_at_discontinuity_after_event(self):
+        solution, inputs, names = self._solve()
+        t_event = solution.t[-1]
+        _, _, dt_event = self._exact_event(algebraic=False)
+        # The rate steps from 2a to 3a at a fixed time inside the next step
+        t_switch = t_event + self.duration / 2
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False, switch=True),
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs=dict(inputs, c=2.0, t_switch=t_switch),
+            calculate_sensitivities=names,
+        )
+        assert len(stepped.sub_solutions) == 3
+        after = stepped.t > t_event
+        t = stepped.t[after]
+        decay_before = np.exp(-2 * self.a * (np.minimum(t, t_switch) - t_event))
+        decay_after = np.exp(-3 * self.a * np.maximum(t - t_switch, 0))
+        y = self.thr * decay_before * decay_after
+        exact = {
+            "a": np.where(t > t_switch, t_switch - 3 * t, -2 * t) * y,
+            "thr": -y / self.thr,
+        }
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+        # Only the step's end moves with its start, not the switch inside it
+        t_end = stepped.t[-1]
+        y_end = y[-1]
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.last_state["Time [s]"].sensitivities[name],
+                dt_event[name],
+                rtol=1e-6,
+            )
+            np.testing.assert_allclose(
+                stepped.last_state["y"].sensitivities[name],
+                [exact[name][-1] - 3 * self.a * y_end * dt_event[name]],
+                rtol=1e-6,
+            )
+        E1 = np.exp(-2 * self.a * (t_switch - t_event))
+        E2 = np.exp(-3 * self.a * (t_end - t_switch))
+        step_integral = self.thr * (
+            (1 - E1) / (2 * self.a) + E1 * (1 - E2) / (3 * self.a)
+        )
+        np.testing.assert_allclose(
+            stepped["int y"].sensitivities["thr"],
+            [-step_integral / self.thr - y_end / (self.a * self.thr)],
+            rtol=1e-4,
+        )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    @pytest.mark.parametrize("outputs", [None, ["y", "elapsed"]])
+    @pytest.mark.parametrize("relative", [True, False])
+    def test_absolute_time_with_a_moving_start(self, backend, outputs, relative):
+        solution, inputs, names = self._solve(backend=backend)
+        start = solution.t[-1]
+        model = _threshold_model(
+            events=False,
+            reads_start_time=relative,
+            absolute_rate=0.2,
+            elapsed_output=True,
+        )
+        model.convert_to_format = backend
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            model,
+            self.duration,
+            inputs={**inputs, "start time": start},
+            calculate_sensitivities=names,
+            save=False,
+        )
+        tau = step.t - start
+        # Integral of a*(1 + relative*(t-start)) + 0.2*t over the second step.
+        exponent = tau + relative * tau**2 / 2
+        y = self.thr * np.exp(-self.a * exponent - 0.1 * (step.t**2 - start**2))
+        start_rate = self.a * (1 + relative * tau) + 0.2 * start
+        assert step.sensitivity_names == names
+        for name in names:
+            dt = solution.t_event_sensitivities[name].item()
+            direct = -exponent if name == "a" else 1 / self.thr
+            np.testing.assert_allclose(
+                _sensitivity(step, "y", name),
+                y * (direct + start_rate * dt),
+                rtol=1e-6,
+                atol=1e-8,
+            )
+            np.testing.assert_allclose(
+                _sensitivity(step, "elapsed", name), -dt, rtol=1e-8
+            )
+
+    @pytest.mark.parametrize("outputs", [None, ["y"]])
+    def test_split_step_keeps_the_start_derivative(self, outputs):
+        solution, inputs, names = self._solve(output_variables=outputs)
+        start = solution.t[-1]
+        switch = start + self.duration / 2
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False, reads_start_time=True, switch=True),
+            self.duration,
+            inputs={**inputs, "start time": start, "t_switch": switch},
+            calculate_sensitivities=names,
+            save=False,
+        )
+        tau = step.t - start
+        exponent = tau + tau**2 / 2 + np.maximum(step.t - switch, 0)
+        y = self.thr * np.exp(-self.a * exponent)
+        np.testing.assert_allclose(
+            _sensitivity(step, "y", "a"), -y * (exponent + (1 + tau) * start), rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            _sensitivity(step, "y", "thr"), -tau * y / self.thr, rtol=1e-6, atol=1e-8
+        )
+
+    def test_step_with_fixed_end_time(self):
+        solution, inputs, names = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            end_time_fixed=True,
+        )
+        last = stepped.last_state
+        for name in names:
+            np.testing.assert_allclose(
+                last["y"].sensitivities[name],
+                _sensitivity(stepped, "y", name)[-1:],
+                rtol=1e-12,
+            )
+            np.testing.assert_allclose(
+                last["Time [s]"].sensitivities[name], 0.0, atol=1e-12
+            )
+
+    # A flat start has no start-time dependence near the step's first time
+    @pytest.mark.parametrize("flat_start", [False, True])
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_step_that_reads_its_start_time(self, flat_start, backend):
+        solution, inputs, names = self._solve(backend=backend)
+        # The solver's event time, which the closed forms below are relative to
+        t_event = solution.t[-1]
+        # The sensitivity has a kink even when the trajectory is smooth.
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, options={"sensitivity_error_control": True}
+        )
+        model = _threshold_model(
+            events=False, reads_start_time=True, flat_start=flat_start
+        )
+        model.convert_to_format = backend
+        stepped = solver.step(
+            solution,
+            model,
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs={**inputs, "start time": solution.t[-1]},
+            calculate_sensitivities=names,
+        )
+        after = stepped.t > solution.t[-1]
+        tau = stepped.t[after] - t_event
+        # rate = a R(tau), with tau = t - s and y = thr exp(-a E(tau)), E' = R
+        if flat_start:
+            flat = np.maximum(tau - 0.5, 0)
+            exponent, rate, rate_slope = tau + flat**3 / 3, 1 + flat**2, 2 * flat
+        else:
+            exponent, rate, rate_slope = tau + tau**2 / 2, 1 + tau, 1.0
+        y = self.thr * np.exp(-self.a * exponent)
+        exact_y = {
+            "a": y * (-exponent - rate * t_event),
+            "thr": -(rate - 1) * y / self.thr,
+        }
+        # The rate reads t - s, and s moves with t_e
+        exact_rate = {"a": rate + rate_slope * t_event, "thr": rate_slope / self.thr}
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact_y[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "rate", name)[after],
+                exact_rate[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+    def test_event_that_reads_the_moving_start_time(self):
+        solution, inputs, names = self._solve()
+        _, _, dt_start = self._exact_event(algebraic=False)
+        rate_thr = 2 * self.a
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False, reads_start_time=True, rate_event=True),
+            self.duration,
+            inputs={**inputs, "start time": solution.t[-1], "rate_thr": rate_thr},
+            calculate_sensitivities=names,
+        )
+        assert stepped.termination == "event: rate threshold [experiment]"
+        # a (1 + t - s) reaches rate_thr at t_e = s + rate_thr / a - 1
+        exact = {"a": dt_start["a"] - rate_thr / self.a**2, "thr": dt_start["thr"]}
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.t_event_sensitivities[name], [exact[name]], rtol=1e-6
+            )
+
+    def test_time_sensitivities_survive_copy_join_and_pickle(self):
+        solution, inputs, names = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            save=False,
+        )
+        joined = solution + step
+        assert joined.t_event_sensitivities is None
+        np.testing.assert_array_equal(
+            joined.last_state["Time [s]"].sensitivities["all"],
+            step.last_state["Time [s]"].sensitivities["all"],
+        )
+
+        folded = pybamm.Solution.from_sub_solutions([solution, step])
+        np.testing.assert_allclose(
+            folded["int y"].sensitivities["all"],
+            joined["int y"].sensitivities["all"],
+            rtol=1e-12,
+        )
+
+        for copied in (
+            solution.copy(),
+            pickle.loads(pickle.dumps(solution)),
+            solution.last_state,
+            solution.last_state.last_state,
+        ):
+            np.testing.assert_array_equal(
+                copied.t_event_sensitivities["all"],
+                solution.t_event_sensitivities["all"],
+            )
+            np.testing.assert_allclose(
+                copied.last_state["y"].sensitivities["thr"], [1.0], rtol=1e-8
+            )
+
+        # The first state of a step is a total derivative along its moving start
+        first = step.first_state
+        np.testing.assert_allclose(first["y"].sensitivities["thr"], [1.0], rtol=1e-8)
+
+    def test_solution_without_event_has_no_event_time_sensitivities(self):
+        model = _threshold_model(events=False)
+        solution = pybamm.IDAKLUSolver().solve(
+            model,
+            [0, 1],
+            inputs={"a": self.a, "thr": self.thr, "c": 1.0},
+            calculate_sensitivities=["a"],
+        )
+        assert solution.t_event_sensitivities is None
+        assert solution._all_time_sensitivities is None
+
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    @pytest.mark.parametrize(
+        ("event_fn", "exact"),
+        [
+            # y' = -k y > -0.5 until y = 0.5 / k, at t_e = ln(2 k) / k
+            (
+                lambda y, z: -0.5 - y.diff(pybamm.t),
+                lambda k: ((1 - np.log(2 * k)) / k**2, -0.5 / k**2),
+            ),
+            # z' = -2 k y^2 > -0.5 until y = 0.5 / sqrt(k), at t_e = ln(2 sqrt(k)) / k
+            (
+                lambda y, z: -0.5 - z.diff(pybamm.t),
+                lambda k: (
+                    (0.5 - np.log(2 * np.sqrt(k))) / k**2,
+                    -0.25 / k**1.5,
+                ),
+            ),
+        ],
+    )
+    def test_event_on_state_derivatives(self, event_fn, exact, output_variables):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * y}
+        model.algebraic = {z: z - y**2}
+        model.initial_conditions = {y: 1, z: 1}
+        model.variables = {"y": y}
+        model.events = [pybamm.Event("derivative event", event_fn(y, z))]
+        pybamm.Discretisation().process_model(model)
+        rate = 1.5
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
+        )
+        solution = solver.solve(
+            model, [0, 5], inputs={"k": rate}, calculate_sensitivities=True
+        )
+
+        dt_event, dy_event = exact(rate)
+        assert solution.termination == "event: derivative event"
+        np.testing.assert_allclose(
+            solution.t_event_sensitivities["k"], [dt_event], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            solution.last_state["y"].sensitivities["k"], [dy_event], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_event_with_explicit_time_in_the_algebraic_equation(self, backend):
+        model = pybamm.BaseModel()
+        model.convert_to_format = backend
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -0.3 * y * z}
+        model.algebraic = {z: z - 1.5 * y - k * pybamm.t**2}
+        model.initial_conditions = {y: 2, z: 3}
+        model.variables = {"y": y, "z": z}
+        model.events = [pybamm.Event("cutoff", y * z - 0.5)]
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+
+        def at_event(value):
+            sol = solver.solve(model, [0, 30], inputs={"k": value})
+            assert sol.termination == "event: cutoff"
+            return np.array([sol.t[-1], sol["y"](sol.t[-1]), sol["z"](sol.t[-1])])
+
+        delta = 1e-5
+        expected = (at_event(0.01 + delta) - at_event(0.01 - delta)) / (2 * delta)
+        sol = solver.solve(
+            model, [0, 30], inputs={"k": 0.01}, calculate_sensitivities=True
+        )
+        np.testing.assert_allclose(
+            sol.t_event_sensitivities["k"], expected[0], rtol=1e-4
+        )
+        for name, derivative in zip(["y", "z"], expected[1:], strict=True):
+            np.testing.assert_allclose(
+                sol.last_state[name].sensitivities["k"], derivative, rtol=1e-4
+            )
+
+    def test_event_time_sensitivities_are_read_only(self):
+        solution, _, _ = self._solve()
+        with pytest.raises(ValueError, match="read-only"):
+            solution.t_event_sensitivities["all"][0, 0] = 0.0
+
+    def test_nearly_tangent_event_preserves_a_large_finite_derivative(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        p = pybamm.InputParameter("p")
+        slope = 2.0**-30
+        model.rhs = {y: pybamm.Scalar(1)}
+        model.initial_conditions = {y: 0}
+        # y = t, so the root is p / slope despite cancellation in its derivative.
+        model.events = [
+            pybamm.Event("threshold", (y - pybamm.t) + p - slope * pybamm.t)
+        ]
+        solution = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+            model, [0, 2], inputs={"p": slope}, calculate_sensitivities=True
+        )
+        np.testing.assert_allclose(solution.t_event_sensitivities["p"], [1 / slope])
+        np.testing.assert_allclose(
+            solution.last_state.sensitivities["p"], [[1 / slope]]
+        )
+
+    @pytest.mark.parametrize("outputs", [None, ["y", "int y"]])
+    def test_a_tangent_event_marks_the_last_state_and_next_step_undefined(
+        self, monkeypatch, outputs
+    ):
+        # An event flat along the trajectory, as at a tangent, has no time derivative
+        build = idaklu_solver_module._time_sensitivity_functions
+
+        def flat_events(*args):
+            functions = build(*args)
+            events = functions.get("events")
+            if events is not None:
+                functions["events"] = lambda *values: [
+                    np.zeros(np.shape(value)) for value in events(*values)
+                ]
+            return functions
+
+        monkeypatch.setattr(
+            idaklu_solver_module, "_time_sensitivity_functions", flat_events
+        )
+        with pytest.warns(pybamm.SolverWarning, match="tangent to the trajectory"):
+            solution, inputs, names = self._solve(output_variables=outputs)
+        assert np.isnan(solution.t_event_sensitivities["all"]).all()
+        assert np.isnan(solution.last_state.sensitivities["all"]).all()
+        assert np.isnan(solution["int y"].sensitivities["all"]).all()
+        assert np.isfinite(solution["y"].sensitivities["all"]).all()
+
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            save=False,
+        )
+        assert np.isnan(step["y"].sensitivities["all"]).all()
+        assert np.isnan(step.last_state.sensitivities["all"]).all()
+        assert np.isfinite(step["y"](step.t)).all()
+
+    def test_an_undefined_input_leaves_the_others_moving(self, monkeypatch):
+        reference, _, names = self._solve()
+        # The event's derivative with respect to the first input is unbounded
+        build = idaklu_solver_module._time_sensitivity_functions
+
+        def unbounded_first_input(*args):
+            functions = build(*args)
+            events = functions["events"]
+
+            def derivatives(*values):
+                dg_dt, dg_dy, dg_dp, dg_dstart = (
+                    np.array(value) for value in events(*values)
+                )
+                dg_dp[:, 0] = np.inf
+                return dg_dt, dg_dy, dg_dp, dg_dstart
+
+            functions["events"] = derivatives
+            return functions
+
+        monkeypatch.setattr(
+            idaklu_solver_module, "_time_sensitivity_functions", unbounded_first_input
+        )
+        with pytest.warns(pybamm.SolverWarning, match=rf"to \['{names[0]}'\]"):
+            solution, _, _ = self._solve()
+
+        assert not np.isfinite(solution.t_event_sensitivities[names[0]]).any()
+        np.testing.assert_allclose(
+            solution.t_event_sensitivities[names[1]],
+            reference.t_event_sensitivities[names[1]],
+            rtol=1e-12,
+        )
+        np.testing.assert_allclose(
+            solution.last_state["y"].sensitivities[names[1]],
+            reference.last_state["y"].sensitivities[names[1]],
+            rtol=1e-12,
+        )
+        assert np.isnan(solution.last_state.sensitivities[names[0]]).all()
+        assert np.isfinite(solution.last_state.sensitivities[names[1]]).all()
+        monkeypatch.setattr(idaklu_solver_module, "_time_sensitivity_functions", build)
+        step = pybamm.IDAKLUSolver().step(
+            solution,
+            _threshold_model(events=False, switch=True),
+            self.duration,
+            inputs={
+                "a": self.a,
+                "c": 2.0,
+                "thr": self.thr,
+                "t_switch": solution.t[-1] + 1,
+            },
+            calculate_sensitivities=names,
+            save=False,
+        )
+        assert np.isnan(step["y"].sensitivities[names[0]]).all()
+        assert np.isfinite(step["y"].sensitivities[names[1]]).all()
+
+    def test_stop_at_a_step_time_moves_with_the_step_start(self):
+        # The first solve ends at t = 0.5 / k, and the step after it stops one
+        # second later, at its own time where dI/dt jumps from 0 to 5
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        current = pybamm.Variable("I")
+        k = pybamm.InputParameter("k")
+        stage = pybamm.InputParameter("stage")
+        cycle = pybamm.Interpolant(
+            np.array([0.0, 1.0, 2.0]),
+            np.array([0.0, 0.0, 5.0]),
+            pybamm.t - pybamm.InputParameter(pybamm.Simulation._START_TIME_INPUT),
+        )
+        model.rhs = {y: -k}
+        model.algebraic = {current: current - cycle}
+        model.initial_conditions = {y: 1, current: 0}
+        model.variables = {"y": y, "I": current}
+        model.events = [
+            pybamm.Event("y > 0.5 [experiment]", y - 0.5 + 10 * stage),
+            pybamm.Event("dI/dt < 1", 1 - current.diff(pybamm.t) + 10 * (1 - stage)),
+        ]
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        rate = 2.0
+        inputs = {"k": rate, "stage": 0, pybamm.Simulation._START_TIME_INPUT: 0.0}
+        first = solver.solve(
+            model, [0, 5], inputs=inputs, calculate_sensitivities=["k"]
+        )
+
+        inputs.update(stage=1, **{pybamm.Simulation._START_TIME_INPUT: first.t[-1]})
+        step = solver.step(
+            first,
+            model,
+            2.0,
+            t_eval=np.array([0.0, 1.0, 2.0]),
+            inputs=inputs,
+            calculate_sensitivities=["k"],
+            save=False,
+        )
+
+        assert step.termination == "event: dI/dt < 1"
+        assert step.t[-1] == pytest.approx(0.5 / rate + 1)
+        np.testing.assert_allclose(
+            step.t_event_sensitivities["k"], [-0.5 / rate**2], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize("output_variables", [None, ["I"]])
+    def test_event_violated_at_a_breakpoint_ends_at_its_fixed_time(
+        self, output_variables
+    ):
+        # q' + 1 < 0 once I jumps at the breakpoint t = 0.2, so the solve stops there
+        model = TestIDAKLUSolver._current_jump_model(
+            {"dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1},
+            jump=pybamm.InputParameter("jump"),
+        )
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+        solution = solver.solve(
+            model,
+            np.array([0, 0.2, 1]),
+            inputs={"jump": 1.5},
+            calculate_sensitivities=True,
+        )
+        assert solution.t[-1] == pytest.approx(0.2)
+        np.testing.assert_array_equal(solution.t_event_sensitivities["jump"], [0.0])
+        np.testing.assert_allclose(
+            solution.last_state["I"].sensitivities["jump"], [1.0], rtol=1e-6
+        )
+
+
 class TestIDAKLUAtol:
     def _two_state_model(self, atol=None):
         model = pybamm.BaseModel()
@@ -2496,6 +5223,16 @@ class TestIDAKLUAtol:
         model = self._two_state_model(np.full(3, 1e-6))
         with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
             self._steps(model, 1e-6)
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_a_wrong_width_atol_is_refused_before_the_model_converts(
+        self, convert_to_format
+    ):
+        model = self._two_state_model()
+        model.convert_to_format = convert_to_format
+        with pytest.raises(pybamm.SolverError, match=r"shape \(3,\) but \(2,\)"):
+            pybamm.IDAKLUSolver(atol=np.full(3, 1e-6)).set_up(model)
+        assert getattr(model, "rhs_eval", None) is None
 
     @pytest.mark.parametrize(
         "atol",
@@ -2547,7 +5284,9 @@ class TestIDAKLUAtol:
         expected = pybamm.IDAKLUSolver(atol=np.array([1e-3, 1e-9])).solve(model, t_eval)
         solution = pybamm.IDAKLUSolver(atol=sequence([1e-3, 1e-9])).solve(model, t_eval)
         assert solution.solver_statistics == expected.solver_statistics
-        np.testing.assert_allclose(solution.y, expected.y, rtol=1e-12, atol=0)
+        np.testing.assert_allclose(
+            solution.all_ys[0], expected.all_ys[0], rtol=1e-12, atol=0
+        )
 
     def test_per_state_atol_survives_a_config_round_trip(self):
         model = self._two_state_model()
@@ -2601,7 +5340,11 @@ class TestIDAKLUSolverStatistics:
                 "Number of error test failures"
             ),
         )
-        assert all(count > 0 for count in dataclasses.astuple(stats))
+        # Only the fields IDAS reports; the diffsol-only ones stay at zero
+        assert all(
+            getattr(stats, name) > 0
+            for name in pybamm.solvers.idaklu_solver._IDAS_STATISTICS
+        )
         assert stats.number_of_nonlinear_solver_iterations >= stats.number_of_steps
 
     def test_statistics_accumulate_across_a_breakpoint(self, decay_model):
@@ -2733,3 +5476,884 @@ class TestIDAKLUSolverStatistics:
         stats = solution.solver_statistics
         assert stats.number_of_steps > 0
         assert stats.number_of_nonlinear_solver_iterations >= stats.number_of_steps
+
+
+@pytest.mark.usefixtures("model_format")
+class TestUpsampling:
+    @staticmethod
+    def _solve(options=None, **solver_kwargs):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values["Current function [A]"] = 10
+        solver = pybamm.IDAKLUSolver(options=options, **solver_kwargs)
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), parameter_values=parameter_values, solver=solver
+        )
+        return sim.solve([0, 3600])
+
+    def test_t_additive(self):
+        baseline = self._solve()
+        assert baseline.t_additive is None
+
+        options = {"upsampling_tolerance": 1e-4}
+        upsampled = self._solve(options)
+        # The added times leave the stored states untouched
+        stored = np.concatenate(upsampled.all_ts)
+        np.testing.assert_array_equal(stored, baseline.t)
+        assert upsampled.all_ys[0].shape == baseline.all_ys[0].shape
+        t_additive = upsampled.t_additive
+        assert t_additive.size > 0
+        assert np.all(np.diff(t_additive) > 0)
+        assert not np.any(np.isin(t_additive, stored))
+        # t and the variables' entries cover both
+        expected = np.union1d(stored, t_additive)
+        np.testing.assert_array_equal(upsampled.t, expected)
+        assert upsampled["Voltage [V]"].entries.shape == expected.shape
+
+        # Reducing a finished solution keeps its added times and the knots it
+        # removes, so `t` is unchanged
+        solver = pybamm.IDAKLUSolver()
+        post_reduced = solver.reduce_solution(upsampled)
+        post_stored = np.concatenate(post_reduced.all_ts)
+        assert post_stored.size < stored.size
+        np.testing.assert_array_equal(
+            post_reduced.t_additive,
+            np.union1d(t_additive, np.setdiff1d(stored, post_stored)),
+        )
+        np.testing.assert_array_equal(post_reduced.t, upsampled.t)
+        assert solver.reduce_solution(baseline).t_additive is None
+
+        # Reduction upsamples its own spline: every midpoint is within tolerance
+        reduced = self._solve(options | {"hermite_reduction_factor": 2.0})
+        reduced_stored = np.concatenate(reduced.all_ts)
+        assert reduced_stored.size < stored.size
+        assert not np.any(np.isin(reduced.t_additive, reduced_stored))
+        voltage = reduced["Voltage [V]"]
+        t_mid = 0.5 * (reduced.t[:-1] + reduced.t[1:])
+        linear = 0.5 * (voltage.entries[:-1] + voltage.entries[1:])
+        assert np.max(np.abs(linear - voltage(t_mid))) <= 1.0001e-4
+
+        # Without Hermite data the added times are saved into the solution
+        no_hermite = self._solve(options | {"hermite_interpolation": False})
+        outputs_only = self._solve(options, output_variables=["Voltage [V]"])
+        for solution in [no_hermite, outputs_only]:
+            assert solution.t_additive is None
+            np.testing.assert_array_equal(solution.t, expected)
+        # The Hermite interpolant matches IDA's own one to within tolerance
+        np.testing.assert_allclose(
+            outputs_only["Voltage [V]"].entries,
+            upsampled["Voltage [V]"].entries,
+            rtol=1e-5,
+        )
+
+    def test_each_thread_upsamples_its_own_input_set(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values["Current function [A]"] = "[input]"
+        inputs = [{"Current function [A]": current} for current in (5.0, 10.0)]
+
+        def solve(inputs, num_threads):
+            solver = pybamm.IDAKLUSolver(
+                options={"upsampling_tolerance": 1e-4, "num_threads": num_threads}
+            )
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                parameter_values=parameter_values,
+                solver=solver,
+            )
+            return sim.solve([0, 3600], inputs=inputs)
+
+        together = solve(inputs, num_threads=2)
+        alone = [solve(one, num_threads=1) for one in inputs]
+        # The two currents place different points, so swapped evaluators would show
+        assert not np.array_equal(alone[0].t_additive, alone[1].t_additive)
+        for parallel, serial in zip(together, alone, strict=True):
+            np.testing.assert_array_equal(parallel.t_additive, serial.t_additive)
+
+    def test_resolves_voltage_linear_interpolant(self):
+        reference = self._solve(rtol=1e-10, atol=1e-12)
+        errors = []
+        for tolerance in [None, 1e-3, 1e-4]:
+            solution = self._solve({"upsampling_tolerance": tolerance})
+            t = solution.t
+            if solution.t_additive is not None:
+                t = np.union1d(t, solution.t_additive)
+            voltage = solution["Voltage [V]"](t)
+            t_mid = 0.5 * (t[:-1] + t[1:])
+            linear = 0.5 * (voltage[:-1] + voltage[1:])
+            errors.append(np.max(np.abs(linear - reference["Voltage [V]"](t_mid))))
+        assert errors[0] > 1e-2
+        assert errors[1] < 1.5e-3
+        assert errors[2] < 1.5e-4
+
+    def test_scale(self, model_format):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x", scale=10)
+        model.rhs = {x: -x}
+        model.initial_conditions = {x: 20}
+        model.variables = {"x": x, "2x": 2 * x}
+        # A variable without a scale is used as is
+        for name, expected in [("x", 2.0), ("2x", 40.0)]:
+            model.upsampling_variable = name
+            solver = pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-3})
+            solver.solve(model, [0, 1])
+            y0 = model.concatenated_initial_conditions.evaluate()
+            # The function the backend compiled, not the symbol it was given
+            if model_format == "rust":
+                upsampling = solver._setup["rust_model"].upsampling
+                value = upsampling(0.0, y0.ravel(), np.zeros(0))
+            else:
+                value = solver._upsampling_fcn(model, {})(0, y0, [])
+            np.testing.assert_allclose(np.asarray(value).item(), expected)
+
+    def test_sensitivities(self):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values["Current function [A]"] = "[input]"
+        inputs = {"Current function [A]": 5}
+        options = {"upsampling_tolerance": 1e-4}
+
+        def solve(options, t_interp=None, output_variables=None, **solver_kwargs):
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                parameter_values=parameter_values,
+                solver=pybamm.IDAKLUSolver(
+                    options=options, output_variables=output_variables, **solver_kwargs
+                ),
+            )
+            return sim.solve(
+                [0, 3600],
+                inputs=inputs,
+                calculate_sensitivities=True,
+                t_interp=t_interp,
+            )
+
+        # With sensitivities the added points are saved into the solution, carrying
+        # the integrator's own interpolated sensitivities
+        baseline = solve({})
+        upsampled = solve(options)
+        assert upsampled.t_additive is None
+        assert upsampled.t.size > baseline.t.size
+        # The added points store their own derivatives, so Hermite interpolation
+        # between them is as accurate as without upsampling
+        exact = solve({}, rtol=1e-10, atol=1e-12)["Voltage [V]"]
+        t_mid = 0.5 * (upsampled.t[:-1] + upsampled.t[1:])
+        errors = [
+            np.max(np.abs(solution["Voltage [V]"](t_mid) - exact(t_mid)))
+            for solution in [baseline, upsampled]
+        ]
+        assert errors[1] < 1.1 * errors[0]
+
+        reference = solve({}, t_interp=upsampled.t)
+        outputs_only = solve(options, output_variables=["Voltage [V]"])
+        np.testing.assert_array_equal(outputs_only.t, upsampled.t)
+        for solution in [upsampled, outputs_only]:
+            np.testing.assert_allclose(
+                solution["Voltage [V]"].sensitivities["Current function [A]"],
+                reference["Voltage [V]"].sensitivities["Current function [A]"],
+                rtol=1e-10,
+                atol=1e-12,
+            )
+
+    def test_option_errors(self):
+        for tolerance in [0.0, -1e-3]:
+            with pytest.raises(pybamm.SolverError, match=r"must be None or > 0"):
+                pybamm.IDAKLUSolver(options={"upsampling_tolerance": tolerance})
+        model = pybamm.lithium_ion.SPM()
+        model.upsampling_variable = "Negative particle concentration [mol.m-3]"
+        solver = pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-3})
+        sim = pybamm.Simulation(model, solver=solver)
+        with pytest.raises(pybamm.SolverError, match="needs a scalar variable"):
+            sim.solve([0, 600])
+
+    def test_skips_algebraic_and_missing_variables(self, caplog):
+        experiment = pybamm.Experiment(
+            ["Charge at 1C until 4.1 V", "Hold at 4.1 V for 10 minutes"]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=experiment,
+            solver=pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-3}),
+        )
+        sim.solve()
+        charge, hold = experiment.steps
+        solver = sim._get_built_experiment_solver(charge)
+        model = sim._get_built_experiment_model(charge)
+        assert solver._upsampling_variable(model) is not None
+        model.upsampling_variable = "Not a variable"
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            assert solver._upsampling_variable(model) is None
+        assert "no 'Not a variable' variable" in caplog.text
+
+        # In a voltage hold the current is an algebraic state
+        solver = sim._get_built_experiment_solver(hold)
+        model = sim._get_built_experiment_model(hold)
+        assert model.upsampling_variable == "Current [A]"
+        assert solver._upsampling_variable(model) is None
+
+    def test_t_additive_survives_saving_and_joining(self, tmp_path):
+        experiment = pybamm.Experiment(
+            [
+                ("Discharge at 1C until 3.5 V", "Rest for 10 minutes"),
+                "Charge at 1C until 4 V",
+            ]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=experiment,
+            solver=pybamm.IDAKLUSolver(options={"upsampling_tolerance": 1e-4}),
+        )
+        solution = sim.solve()
+        t_additive = solution.t_additive
+        assert t_additive.size > 0
+        sim.save(tmp_path / "sim.pkl")
+        solution.save(tmp_path / "solution.pkl")
+        for other in [
+            solution.copy(),
+            pybamm.load(tmp_path / "solution.pkl"),
+            pybamm.load_sim(tmp_path / "sim.pkl").solution,
+            pybamm.Solution.from_sub_solutions(solution.sub_solutions),
+            solution.cycles[0] + solution.cycles[1],
+        ]:
+            np.testing.assert_array_equal(other.t_additive, t_additive)
+            np.testing.assert_array_equal(other.t, solution.t)
+        # The cycles and steps split the added times between them
+        steps = [step for cycle in solution.cycles for step in cycle.steps]
+        np.testing.assert_array_equal(
+            np.concatenate([step.t_additive for step in steps]), t_additive
+        )
+
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_experiment_sets_variable_at_build(self, mode):
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C until 3.0 V", "Hold at 3.0 V for 10 minutes"]
+        )
+        sims = [
+            pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                experiment=experiment,
+                solver=pybamm.IDAKLUSolver(options={"upsampling_tolerance": tolerance}),
+                experiment_model_mode=mode,
+            )
+            for tolerance in [None, 1e-4]
+        ]
+        solutions = [sim.solve() for sim in sims]
+        models = [
+            sims[1]._get_built_experiment_model(step) for step in experiment.steps
+        ]
+        if mode == "legacy":
+            assert [model.upsampling_variable for model in models] == [
+                "Voltage [V]",
+                "Current [A]",
+            ]
+        else:
+            # One model serves every step, so it selects the step's output
+            model = models[0]
+            assert model.upsampling_variable == "Experiment upsampling variable"
+            assert isinstance(
+                model.variables["Experiment upsampling variable"], pybamm.Conditional
+            )
+            # Without upsampling the model gets no extra variable
+            off_model = sims[0]._get_built_experiment_model(experiment.steps[0])
+            assert "Experiment upsampling variable" not in off_model.variables
+        assert solutions[0].t_additive is None
+        np.testing.assert_array_equal(
+            np.concatenate(solutions[1].all_ts), solutions[0].t
+        )
+        discharge, hold = solutions[1].cycles
+        assert discharge.t_additive.size > 0
+        # The hold's current is an algebraic state, so it is not upsampled
+        if mode == "legacy":
+            assert hold.t_additive is None
+        else:
+            assert hold.t_additive.size == 0
+        np.testing.assert_array_equal(discharge.t_additive, solutions[1].t_additive)
+
+
+def _inconsistent_dae_model():
+    """Discretised ``du/dt = -a u``, ``0 = v - b u``, with ``v`` started off its
+    consistent value ``b``, so the initial conditions have to be solved for."""
+    model = pybamm.BaseModel()
+    u = pybamm.Variable("u")
+    v = pybamm.Variable("v")
+    a = pybamm.InputParameter("a")
+    b = pybamm.InputParameter("b")
+    model.rhs = {u: -a * u}
+    model.algebraic = {v: v - b * u}
+    model.initial_conditions = {u: 1, v: 1}
+    model.variables = {"u": u, "v": v}
+    pybamm.Discretisation().process_model(model)
+    return model
+
+
+@pytest.mark.usefixtures("model_format")
+class TestIDAKLUNonFiniteResiduals:
+    """A NaN or inf residual makes IDAS cut the step rather than accept it."""
+
+    @staticmethod
+    def _square_root_decay_model():
+        """``du/dt = -a sqrt(u) + b``: a full step overshoots ``u`` below zero,
+        where the residual is NaN, so the solver has to cut the step."""
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        a = pybamm.InputParameter("a")
+        b = pybamm.InputParameter("b")
+        model.rhs = {u: -a * pybamm.sqrt(u) + b}
+        model.initial_conditions = {u: 1}
+        model.variables = {"u": u}
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    def test_a_nan_iterate_is_rejected_with_sensitivities(self):
+        # The simultaneous corrector accepted this NaN state; its norm drops NaN
+        model = self._square_root_decay_model()
+        t_eval = np.linspace(0, 5, 6)
+        inputs = {"a": 10.0, "b": 1e-3}
+        solver = pybamm.IDAKLUSolver()
+        reference = solver.solve(model, t_eval, inputs=inputs)
+        solution = solver.solve(
+            model, t_eval, inputs=inputs, calculate_sensitivities=True
+        )
+
+        assert solution.termination == "final time"
+        assert np.all(np.isfinite(solution.y))
+        np.testing.assert_allclose(
+            solution["u"](t_eval), reference["u"](t_eval), rtol=1e-3, atol=1e-6
+        )
+        for name in inputs:
+            assert np.all(np.isfinite(solution["u"].sensitivities[name]))
+
+    @pytest.mark.parametrize("sensitivity_error_control", [False, True])
+    def test_a_state_that_reaches_the_nan_region_fails(self, sensitivity_error_control):
+        # u reaches 0 at t = 0.2, where a converged step can land just below it and
+        # error control's residual check there retried without restoring the step
+        solver = pybamm.IDAKLUSolver(
+            options={"sensitivity_error_control": sensitivity_error_control}
+        )
+        with pytest.raises(pybamm.SolverError, match=r"^input set 0: IDA_"):
+            solver.solve(
+                self._square_root_decay_model(),
+                np.linspace(0, 5, 6),
+                inputs={"a": 10.0, "b": 0.0},
+                calculate_sensitivities=True,
+            )
+
+    @pytest.mark.parametrize("output_variables", [None, ["u"]])
+    @pytest.mark.parametrize("calculate_sensitivities", [False, True])
+    def test_a_residual_that_stays_nan_fails(
+        self, calculate_sensitivities, output_variables
+    ):
+        # NaN for every state once t > 0.5, so no step past it can succeed
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        a = pybamm.InputParameter("a")
+        model.rhs = {u: -a * u + pybamm.sqrt(0.5 - pybamm.t)}
+        model.initial_conditions = {u: 1}
+        model.variables = {"u": u}
+        pybamm.Discretisation().process_model(model)
+
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+        with pytest.raises(pybamm.SolverError, match=r"^input set 0: IDA_"):
+            solver.solve(
+                model,
+                np.linspace(0, 1, 5),
+                inputs={"a": 2.0},
+                calculate_sensitivities=calculate_sensitivities,
+            )
+
+    @pytest.mark.parametrize("calculate_sensitivities", [False, True])
+    def test_a_failing_step_after_a_breakpoint_reports_its_own_error(
+        self, calculate_sensitivities
+    ):
+        # Smooth up to the breakpoint at t = 0.5 and NaN after it, where the
+        # restarted solver has no step to read back the derivatives of
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        c = pybamm.InputParameter("c")
+        model.rhs = {u: -2 * u + c * pybamm.log(0.5 - pybamm.t)}
+        model.initial_conditions = {u: 1}
+        model.variables = {"u": u}
+        pybamm.Discretisation().process_model(model)
+
+        # IDAS's Newton test fails on a NaN residual itself
+        with pytest.raises(pybamm.SolverError, match=r"^input set 0: IDA_CONV_FAIL"):
+            pybamm.IDAKLUSolver().solve(
+                model,
+                np.linspace(0, 1, 5),
+                inputs={"c": 0.0},
+                calculate_sensitivities=calculate_sensitivities,
+            )
+
+    def test_a_newton_initialisation_step_into_the_nan_region_is_cut(self):
+        # The full Newton step from z = 1 lands on z = -0.8, where sqrt(z) is NaN
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        z = pybamm.Variable("z")
+        model.rhs = {u: -u}
+        model.algebraic = {z: pybamm.sqrt(z) - 0.1}
+        model.initial_conditions = {u: 1, z: 1}
+        model.variables = {"z": z}
+        pybamm.Discretisation().process_model(model)
+
+        t_eval = np.linspace(0, 1, 3)
+        solution = pybamm.IDAKLUSolver().solve(model, t_eval)
+
+        np.testing.assert_allclose(solution["z"](t_eval), 0.01, rtol=1e-6)
+
+    def test_an_infinite_sensitivity_residual_fails(self):
+        # d sqrt(k) / dk is infinite at k = 0, though the residual is not
+        with pytest.raises(pybamm.SolverError, match=r"IDA_REP_SRES_ERR"):
+            pybamm.IDAKLUSolver().solve(
+                get_broken_input_model(),
+                [0, 1],
+                inputs={"k": 0.0},
+                calculate_sensitivities=True,
+            )
+
+
+@pytest.mark.usefixtures("model_format")
+class TestIDAKLUFullNewtonIterativeLinearSolver:
+    """``newton_mode="full"`` with an iterative linear solver, which IDA must
+    set up before its linear solver can be driven."""
+
+    @pytest.mark.parametrize("calculate_sensitivities", [False, True])
+    @pytest.mark.parametrize(
+        ("jacobian", "preconditioner"),
+        [
+            ("sparse", "BBDP"),
+            ("sparse", "none"),
+            ("matrix-free", "BBDP"),
+            ("matrix-free", "none"),
+        ],
+    )
+    def test_initial_conditions_and_solution(
+        self, jacobian, preconditioner, calculate_sensitivities
+    ):
+        a, b = 2.0, 3.0
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-8,
+            atol=1e-10,
+            options={
+                "newton_mode": "full",
+                "linear_solver": "SUNLinSol_SPGMR",
+                "jacobian": jacobian,
+                "preconditioner": preconditioner,
+            },
+        )
+        t = np.linspace(0, 1, 11)
+        solution = solver.solve(
+            _inconsistent_dae_model(),
+            t,
+            inputs={"a": a, "b": b},
+            calculate_sensitivities=calculate_sensitivities,
+        )
+
+        decay = np.exp(-a * t)
+        np.testing.assert_allclose(solution["u"](t), decay, rtol=1e-5, atol=1e-8)
+        np.testing.assert_allclose(solution["v"](t), b * decay, rtol=1e-5, atol=1e-8)
+        if calculate_sensitivities:
+            sensitivities = solution["v"].sensitivities
+            np.testing.assert_allclose(
+                sensitivities["b"].ravel()[[0, -1]], decay[[0, -1]], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                sensitivities["a"].ravel()[[0, -1]],
+                (-b * t * decay)[[0, -1]],
+                atol=1e-5,
+            )
+
+
+@pytest.mark.usefixtures("model_format")
+class TestIDAKLUSensitivityErrorControl:
+    """The ``sensitivity_error_control`` option."""
+
+    @staticmethod
+    def _forced_model(algebraic=False, switch=False):
+        """``du/dt = -u / 10 + p sin(2 t)`` at ``p = 0``: ``u`` decays slowly,
+        so only error control on ``du/dp`` resolves its oscillation.
+
+        Parameters
+        ----------
+        algebraic : bool, optional
+            Add ``0 = v - b u``, with ``v`` started off its consistent value.
+        switch : bool, optional
+            Add ``(t > t_switch) / 10`` to ``du/dt``, which leaves ``du/dp`` as
+            it is.
+        """
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        p = pybamm.InputParameter("p")
+        rhs = -u / 10 + p * pybamm.sin(2 * pybamm.t)
+        if switch:
+            rhs = rhs + (pybamm.t > pybamm.InputParameter("t_switch")) / 10
+        model.rhs = {u: rhs}
+        initial_conditions = {u: 1}
+        variables = {"u": u}
+        if algebraic:
+            v = pybamm.Variable("v")
+            model.algebraic = {v: v - pybamm.InputParameter("b") * u}
+            initial_conditions[v] = 1
+            variables["v"] = v
+        model.initial_conditions = initial_conditions
+        model.variables = variables
+        pybamm.Discretisation().process_model(model)
+        return model
+
+    @staticmethod
+    def _forced_sensitivity(t):
+        """``du/dp`` of :meth:`_forced_model` at ``p = 0``."""
+        return (np.sin(2 * t) / 10 - 2 * np.cos(2 * t) + 2 * np.exp(-t / 10)) / 4.01
+
+    @staticmethod
+    def _solver(output_variables=None, **options):
+        """An ``IDAKLUSolver`` at tight tolerances with sensitivity error control."""
+        return pybamm.IDAKLUSolver(
+            rtol=1e-6,
+            atol=1e-6,
+            output_variables=output_variables,
+            options={"sensitivity_error_control": True, **options},
+        )
+
+    def test_defaults_to_off(self):
+        assert pybamm.IDAKLUSolver().options["sensitivity_error_control"] is False
+
+    @pytest.mark.parametrize("value", [1, "True", None])
+    def test_must_be_a_bool(self, value):
+        with pytest.raises(pybamm.SolverError, match="sensitivity_error_control"):
+            pybamm.IDAKLUSolver(options={"sensitivity_error_control": value})
+
+    @pytest.mark.parametrize("output_variables", [None, ["u"]])
+    # Breakpoints reinitialise the sensitivities, in the staggered corrector too
+    @pytest.mark.parametrize("t_eval", [[0, 20], np.array([0, 7, 13, 20])])
+    def test_sensitivities_meet_the_tolerances(self, t_eval, output_variables):
+        t = np.linspace(0, 20, 101)
+        solution = self._solver(output_variables).solve(
+            self._forced_model(),
+            t_eval,
+            inputs={"p": 0.0},
+            calculate_sensitivities=True,
+            t_interp=t,
+        )
+        np.testing.assert_allclose(
+            solution["u"].sensitivities["p"].ravel(),
+            self._forced_sensitivity(t),
+            atol=1e-4,
+        )
+
+    def test_dae_sensitivities_meet_the_tolerances(self):
+        b = 3.0
+        t = np.linspace(0, 20, 101)
+        solution = self._solver().solve(
+            self._forced_model(algebraic=True),
+            [0, 20],
+            inputs={"p": 0.0, "b": b},
+            calculate_sensitivities=True,
+            t_interp=t,
+        )
+        sensitivities = solution["v"].sensitivities
+        np.testing.assert_allclose(
+            sensitivities["p"].ravel(), b * self._forced_sensitivity(t), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            sensitivities["b"].ravel(), np.exp(-t / 10), atol=1e-4
+        )
+
+    @pytest.mark.parametrize("output_variables", [None, ["u"]])
+    def test_stays_on_after_a_restart(self, output_variables):
+        solution = self._solver(output_variables).solve(
+            self._forced_model(switch=True),
+            [0, 20],
+            inputs={"p": 0.0, "t_switch": 7.0},
+            calculate_sensitivities=["p"],
+            t_interp=np.linspace(0, 20, 101),
+        )
+        # An input-dependent switch time makes the solver restart there
+        assert len(solution.sub_solutions) == 2
+        np.testing.assert_allclose(
+            solution["u"].sensitivities["p"].ravel(),
+            self._forced_sensitivity(solution.t),
+            atol=1e-4,
+        )
+
+    def test_max_nonlinear_iterations_caps_the_sensitivity_corrector(self):
+        def number_of_steps(max_nonlinear_iterations):
+            solver = self._solver(max_nonlinear_iterations=max_nonlinear_iterations)
+            solution = solver.solve(
+                self._forced_model(),
+                [0, 20],
+                inputs={"p": 0.0},
+                calculate_sensitivities=True,
+            )
+            return solution.solver_statistics.number_of_steps
+
+        # The states converge in one iteration, so only the staggered
+        # corrector's cap of one iteration makes the solver cut its steps
+        assert number_of_steps(1) > 2 * number_of_steps(40)
+
+
+def _coupled_dae(mass_scale=1.0, switch=None):
+    """Discretised ``m y' = -a y + z``, ``0 = z - b y - c s(t)``.
+
+    ``m`` is ``mass_scale``, ``s`` is ``switch`` (zero if None), ``y(0) = 1``, and
+    ``z(0) = 0`` is an inconsistent guess, so the algebraic sensitivities at t0
+    must be computed by the solver.
+    """
+    model = pybamm.BaseModel()
+    y = pybamm.Variable("y")
+    z = pybamm.Variable("z")
+    a = pybamm.InputParameter("a")
+    b = pybamm.InputParameter("b")
+    residual = z - b * y
+    if switch is not None:
+        residual = residual - pybamm.InputParameter("c") * switch
+    model.rhs = {y: -a * y + z}
+    model.algebraic = {z: residual}
+    model.initial_conditions = {y: 1, z: 0}
+    model.variables = {"y": y, "z": z, "2z": 2 * z}
+    pybamm.Discretisation().process_model(model)
+    if mass_scale != 1:
+        model.mass_matrix = pybamm.Matrix(mass_scale * model.mass_matrix.entries)
+    return model
+
+
+def _coupled_dae_solution(t, a, b, c=0.0, mass_scale=1.0, t0=0.0):
+    """Closed-form ``(y, z)`` of :func:`_coupled_dae` with ``s(t) = [t > 0.5]``,
+    from ``y(t0) = 1`` with ``t0 <= 0.5``."""
+    rate = (b - a) / mass_scale
+    y_half = np.exp(rate * (0.5 - t0))
+    after = t > 0.5
+    shift = np.where(after, t - 0.5, 0.0)
+    y = np.where(
+        after,
+        y_half * np.exp(rate * shift)
+        + c / mass_scale / rate * (np.exp(rate * shift) - 1),
+        np.exp(rate * (t - t0)),
+    )
+    return {"y": y, "z": b * y + c * after}
+
+
+def _closed_form_sensitivities(closed_form, t, inputs, step=1e-6):
+    """Central differences of a closed-form solution, ``{(name, input): ...}``."""
+    sensitivities = {}
+    for name in inputs:
+        plus = dict(inputs, **{name: inputs[name] + step})
+        minus = dict(inputs, **{name: inputs[name] - step})
+        values_plus = closed_form(t, **plus)
+        values_minus = closed_form(t, **minus)
+        for variable in values_plus:
+            sensitivities[variable, name] = (
+                values_plus[variable] - values_minus[variable]
+            ) / (2 * step)
+    return sensitivities
+
+
+class TestIDAKLUSensitivityInitialConditions:
+    inputs = {"a": 2.0, "b": 0.5, "c": 1.0}
+
+    def _assert_matches(self, solution, closed_form, inputs, scales=None):
+        """Assert the states and their sensitivities at every stored time."""
+        scales = scales or {}
+        t = solution.t
+        exact = closed_form(t, **inputs)
+        exact_sensitivities = _closed_form_sensitivities(closed_form, t, inputs)
+        for variable, values in exact.items():
+            name, scale = scales.get(variable, (variable, 1))
+            np.testing.assert_allclose(
+                solution[name](t), scale * values, rtol=1e-7, atol=1e-8
+            )
+            for parameter in inputs:
+                np.testing.assert_allclose(
+                    np.ravel(solution[name].sensitivities[parameter]),
+                    scale * exact_sensitivities[variable, parameter],
+                    rtol=1e-6,
+                    atol=1e-7,
+                    err_msg=f"d{name}/d{parameter}",
+                )
+
+    @pytest.mark.parametrize(
+        ("mass_scale", "options", "output_variables"),
+        [
+            (1.0, {}, []),
+            (1.0, {}, ["2z"]),
+            (1.0, {"calc_ic": False}, []),
+            (1.0, {"newton_mode": "full"}, []),
+            (1.0, {"hermite_interpolation": False}, []),
+            (10.0, {}, []),
+        ],
+    )
+    def test_sensitivities_across_a_discontinuity(
+        self, mass_scale, options, output_variables
+    ):
+        # z(0) = 0 is inconsistent, and t > 0.5 adds a t_eval point a float after it
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, options=options, output_variables=output_variables
+        )
+        solution = solver.solve(
+            _coupled_dae(mass_scale, switch=pybamm.t > 0.5),
+            [0, 1],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+        )
+
+        assert np.nextafter(0.5, 1) in solution.t
+
+        def closed_form(t, a, b, c):
+            values = _coupled_dae_solution(t, a, b, c, mass_scale=mass_scale)
+            return {"z": values["z"]} if output_variables else values
+
+        scales = {"z": ("2z", 2)} if output_variables else None
+        self._assert_matches(solution, closed_form, self.inputs, scales=scales)
+        if output_variables:
+            # The full initial sensitivities, dz/db = y(0) = 1
+            np.testing.assert_allclose(
+                solution._y0_sensitivities["b"].ravel(), [0, 1], atol=1e-10
+            )
+
+    def test_three_points_around_a_discontinuity(self):
+        # t >= 0.5 adds a t_eval point a float before 0.5, and t > 0.5 one after
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        solution = solver.solve(
+            _coupled_dae(switch=(pybamm.t > 0.5) * (pybamm.t >= 0.5)),
+            [0, 1],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+        )
+
+        np.testing.assert_array_equal(
+            solution.t[np.abs(solution.t - 0.5) < 1e-15],
+            [np.nextafter(0.5, 0), 0.5, np.nextafter(0.5, 1)],
+        )
+        self._assert_matches(solution, _coupled_dae_solution, self.inputs)
+
+    @pytest.mark.parametrize("output_variables", [[], ["2z"]])
+    def test_start_at_a_discontinuity(self, output_variables):
+        # As for a step that starts at the switch, t_eval[1] is a float after t0
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
+        )
+        solution = solver.solve(
+            _coupled_dae(switch=pybamm.t > 0.5),
+            [0.5, 1],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+        )
+
+        np.testing.assert_array_equal(solution.t[:2], [0.5, np.nextafter(0.5, 1)])
+
+        def closed_form(t, a, b, c):
+            values = _coupled_dae_solution(t, a, b, c, t0=0.5)
+            return {"z": values["z"]} if output_variables else values
+
+        scales = {"z": ("2z", 2)} if output_variables else None
+        self._assert_matches(solution, closed_form, self.inputs, scales=scales)
+
+    def test_end_just_after_a_discontinuity(self):
+        # The last t_eval point is the one a float after the switch
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        solution = solver.solve(
+            _coupled_dae(switch=pybamm.t > 0.5),
+            [0, np.nextafter(0.5, 1)],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+        )
+
+        np.testing.assert_array_equal(solution.t[-2:], [0.5, np.nextafter(0.5, 1)])
+        self._assert_matches(solution, _coupled_dae_solution, self.inputs)
+
+    @pytest.mark.parametrize(
+        "t_end", [1.0, np.nextafter(0.5, 1)], ids=["steps", "jump"]
+    )
+    def test_init_all_y_ic_sensitivities_ignore_the_previous_solve(self, t_end):
+        # IDAS's staggered IDA_Y_INIT reads ypS from workspace that the last step,
+        # or the restart a float after a jump, leaves behind
+        model = _coupled_dae(10.0, switch=pybamm.t > 0.5)
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-8, atol=1e-10, options={"init_all_y_ic": True}
+        )
+        first, second = (
+            solver.solve(
+                model,
+                [0, t_end],
+                inputs=self.inputs,
+                calculate_sensitivities=True,
+            )
+            for _ in range(2)
+        )
+
+        for parameter in self.inputs:
+            np.testing.assert_allclose(
+                second["y"].sensitivities[parameter],
+                first["y"].sensitivities[parameter],
+                rtol=1e-10,
+                atol=1e-12,
+                err_msg=parameter,
+            )
+
+    def test_interpolation_times_around_a_discontinuity(self):
+        right = np.nextafter(0.5, 1)
+        t_interp = np.array([0, 0.25, 0.5, right, 0.75, 1])
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        solution = solver.solve(
+            _coupled_dae(switch=pybamm.t > 0.5),
+            [0, 1],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+            t_interp=t_interp,
+        )
+
+        np.testing.assert_array_equal(solution.t, t_interp)
+        self._assert_matches(solution, _coupled_dae_solution, self.inputs)
+
+    def test_interpolation_just_after_a_discontinuity(self):
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        solution = solver.solve(
+            _coupled_dae(switch=pybamm.t > 0.5),
+            [0, 1],
+            inputs=self.inputs,
+            calculate_sensitivities=True,
+        )
+
+        # Midpoints of the first steps after the restart, whose start is t_R
+        first_after = np.flatnonzero(solution.t > 0.5)[0]
+        stored = solution.t[first_after : first_after + 4]
+        t = (stored[:-1] + stored[1:]) / 2
+        np.testing.assert_allclose(
+            solution["z"](t),
+            _coupled_dae_solution(t, **self.inputs)["z"],
+            rtol=1e-7,
+            atol=1e-8,
+        )
+
+    def test_singular_algebraic_jacobian_at_a_breakpoint(self, caplog):
+        # z is undetermined at t = 0.5 only, which the steps after it resolve
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        model.rhs = {y: -y}
+        model.algebraic = {z: (pybamm.t - 0.5) * (z - pybamm.InputParameter("b") * y)}
+        model.initial_conditions = {y: 1, z: 1}
+        model.variables = {"z": z}
+        pybamm.Discretisation().process_model(model)
+        # Tighter tolerances fail before t = 0.5, with or without sensitivities
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-6, atol=1e-6, options={"silence_sundials_errors": True}
+        )
+        t_eval = np.array([0, 0.25, 0.5, 0.75, 1])
+
+        def solve():
+            caplog.clear()
+            with caplog.at_level(logging.DEBUG, logger=pybamm.logger.name):
+                solution = solver.solve(
+                    model, t_eval, inputs={"b": 1.0}, calculate_sensitivities=True
+                )
+            failures = [m for m in caplog.messages if "consistent sensitivities" in m]
+            return solution, failures
+
+        solution, failures = solve()
+        assert solution.termination == "final time"
+        t = np.array([0.75, 1])
+        np.testing.assert_allclose(
+            solution["z"].sensitivities["b"][np.isin(solution.t, t)].ravel(),
+            np.exp(-t),
+            rtol=1e-4,
+        )
+        # The singular factorisation leaves the next solve's sub-block working
+        assert len(failures) == 1
+        assert solve()[1] == failures

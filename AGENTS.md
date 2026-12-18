@@ -44,7 +44,7 @@ uv run --group dev pytest -m integration packages/pybamm/tests # integration sui
 uv run --group dev pytest packages/pybamm/tests/unit/test_solvers/test_solution.py   # one file
 uv run --group dev pytest "packages/pybamm/tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model"  # one test
 nox -s unit | nox -s tests | nox -s integration | nox -s doctests   # sessions used in CI
-nox -s type-check   # Pyrefly type check of packages/pybamm/src
+nox -s type-check   # Pyrefly type check of packages/pybamm/src, and per-package type coverage floors
 ```
 
 Lint/format is Ruff via pre-commit; this is the source of truth for style.
@@ -93,6 +93,13 @@ Model (symbolic) -> ParameterValues -> Geometry -> Mesh -> Discretisation -> Sol
   **Read solution values through the interpolating call interface — `solution["Voltage [V]"](t)`
   for a value at time(s) `t` — not the raw `.data` / `.entries` arrays**, which bypass
   interpolation and are tied to the solver's internal time points.
+  **Split solves meet exactly: a part that ends at `t` is followed by one that starts at
+  `np.nextafter(t, np.inf)`** (switches, modulo resets, steps, experiment steps). Fix any other
+  gap where the solve is split, and compare times exactly — a time tolerance (`np.isclose`, ulp
+  counts) only hides the gap. `assert_sub_solutions_meet` in
+  `packages/pybamm/tests/shared.py` checks it. The one exception is a part that would start
+  at a jump in an algebraic state on a solver that cannot restart inside a part
+  (`CasadiSolver`): it starts one float later.
 - **Experiment / Simulation** (`experiment/`, `simulation.py`) — `Experiment` parses
   English-like step instructions; `Simulation` runs the pipeline, drives multi-step experiments,
   and computes summary variables.
@@ -138,7 +145,7 @@ gets wrong:
 - Naming is descriptive: prefer full words over abbreviations (`mean`, not `mu`); avoid
   abbreviating class/argument names.
 - Imports are absolute (relative imports are linted out), ruff-sorted (don't reorder by hand), and
-  use Python 3.10+ syntax (`X | Y`, `dict[...]`). No bare `assert` in `packages/pybamm/src/`; validate and raise.
+  use Python 3.11+ syntax and stdlib (`X | Y`, `dict[...]`, `typing.Self`, `tomllib`). No bare `assert` in `packages/pybamm/src/`; validate and raise.
 - Type-hint public functions; start new modules with `from __future__ import annotations`, type
   arrays as `npt.NDArray[np.float64]`, and reuse the aliases in `type_definitions.py`.
 - **Raise PyBaMM's own exceptions for framework errors** — `OptionError`, `ModelError`,
@@ -150,10 +157,17 @@ gets wrong:
   `import matplotlib` breaks `import pybamm` for minimal installs.
 - Public, user-facing objects are re-exported through `packages/pybamm/src/pybamm/__init__.py` (users write
   `pybamm.X`) and get a `docs/source/api/*.rst` entry.
-- Every feature or fix adds a `CHANGELOG.md` bullet under `# [Unreleased]` (Keep a Changelog
-  format), ending with the PR link, e.g. `([#1234](https://github.com/pybamm-team/PyBaMM/pull/1234))`.
-  Get a prediction from `uv run --no-project scripts/next_pr_number.py`. If another issue, pull
-  request, or discussion takes that number before the PR opens, update the entry manually.
+- **The Rust bindings ship hand-written stubs.** Any change to the Python-visible API in
+  `packages/pybamm-rust/pybamm-python/src` must update `packages/pybamm/src/pybamm/rust/_core.pyi`
+  in the same commit. `mypy.stubtest` (run by `packages/pybamm/tests/unit/test_rust_stubs.py`)
+  machine-checks names, arities and defaults against the built extension; the types are
+  review-enforced, so keep them as precise as the bindings' own coercions (e.g. the `p`
+  mapping-or-array union).
+- Every feature or fix adds a changelog fragment, `changelog.d/<PR number>.<type>.md`, with
+  `<type>` one of `breaking`, `deprecated`, `feature`, `bugfix`, `optimization` (see
+  `changelog.d/README.md`). It holds the entry text only: no leading `- `, no PR link. Never edit
+  `CHANGELOG.md` directly. Get the number from `uv run --no-project scripts/next_pr_number.py`, or
+  open the PR first; CI fails if a fragment the PR adds is named after another number.
 
 ### Tests
 

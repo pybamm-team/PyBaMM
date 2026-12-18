@@ -105,7 +105,7 @@ def run_coverage(session):
     set_environment_variables(PYBAMM_ENV, session=session)
     # sys.monitoring core (Python 3.12+) slashes coverage tracing overhead.
     session.env["COVERAGE_CORE"] = "sysmon"
-    install_locked(session, extras=["all", "jax"], groups=["dev"])
+    install_locked(session, extras=["all", "jax", "model-explorer"], groups=["dev"])
     # Using plugin here since coverage runs unit tests on linux with latest python version.
     if "CI" in os.environ:
         session.install("pytest-github-actions-annotate-failures")
@@ -157,15 +157,22 @@ def run_unit(session):
 
 @nox.session(name="type-check", python="3.13", default=False)
 def run_type_check(session):
-    """Type check pybamm with Pyrefly."""
+    """Type check pybamm with Pyrefly, then check type coverage per package.
+
+    Pass ``--update-coverage`` to raise the coverage floors in
+    ``packages/pybamm/type-coverage.json`` to the current coverage.
+    """
     install_locked(session, extras=["all", "jax"], groups=["typecheck"])
+    update = "--update-coverage" in session.posargs
+    pyrefly_args = [arg for arg in session.posargs if arg != "--update-coverage"]
     session.run(
         "pyrefly",
         "check",
         "--config",
         "packages/pybamm/pyproject.toml",
-        *session.posargs,
+        *pyrefly_args,
     )
+    session.run("python", "scripts/type_coverage.py", *(["--update"] if update else []))
 
 
 @nox.session(name="memory", default=False)
@@ -237,14 +244,50 @@ def run_benchmark_memory(session):
     )
 
 
+EXAMPLES_DIR = Path("docs/source/examples")
+SMOKE_NOTEBOOKS = tuple(
+    EXAMPLES_DIR / "notebooks/getting_started" / filename
+    for filename in (
+        "tutorial-1-how-to-run-a-model.ipynb",
+        "tutorial-4-setting-parameter-values.ipynb",
+        "tutorial-5-run-experiments.ipynb",
+    )
+)
+
+
 @nox.session(name="examples", default=False)
-def run_examples(session):
+def run_examples(session: nox.Session) -> None:
     """Run the examples tests for Jupyter notebooks."""
+    _run_example_notebooks(session, EXAMPLES_DIR)
+
+
+@nox.session(name="examples-smoke", default=False)
+def run_examples_smoke(session: nox.Session) -> None:
+    """Run notebooks covering basic simulations, parameters and experiments."""
+    _run_example_notebooks(session, *SMOKE_NOTEBOOKS)
+
+
+def _run_example_notebooks(session: nox.Session, *paths: Path) -> None:
+    # Paths after `--` replace the default notebooks; pytest flags alone keep them.
+    selected = any(Path(arg).exists() for arg in session.posargs)
+    if not selected:
+        missing = [str(path) for path in SMOKE_NOTEBOOKS if not path.is_file()]
+        if missing:
+            session.error(f"Missing smoke notebooks: {', '.join(missing)}")
     set_environment_variables(PYBAMM_ENV, session=session)
     install_locked(session, extras=["all", "jax"], groups=["dev"])
-    notebooks_to_test = session.posargs if session.posargs else []
+    defaults = [] if selected else [str(path) for path in paths]
+    # The repo-root pytest config has no -nauto, so ask for workers here; -v keeps
+    # a line per notebook in the log, which xdist's progress dots would drop
     session.run(
-        "pytest", "--nbmake", *notebooks_to_test, "docs/source/examples/", external=True
+        "pytest",
+        "--nbmake",
+        "-n",
+        "auto",
+        "-v",
+        *session.posargs,
+        *defaults,
+        external=True,
     )
 
 

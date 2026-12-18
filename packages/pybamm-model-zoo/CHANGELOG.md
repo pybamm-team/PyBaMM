@@ -7,6 +7,18 @@ PyBaMM's.
 
 ### Changed
 
+- `multilayer_3d_thermal`: zone temperature fields use `pybamm.FiniteVolumeUnstructured` on hexahedra instead of scikit-fem; `mesh_h` sets the in-plane cell size ([#6225](https://github.com/pybamm-team/PyBaMM/pull/6225))
+- Require `pybamm>=26.12`, the first release whose `FiniteVolumeUnstructured` resolves `x_min`...`z_max` to box faces ([#6225](https://github.com/pybamm-team/PyBaMM/pull/6225))
+- `multilayer_3d_thermal` no longer needs scikit-fem: its `zoo-multilayer-3d-thermal` extra is removed, and `zoo-all` is empty ([#6258](https://github.com/pybamm-team/PyBaMM/pull/6258))
+
+## [0.2.0] - 2026-11-25
+
+### Added
+
+- `dual_continuum`: the dual-continuum model of Paten et al. (2026), a DFN with a homogenised active-material balance (DC0, DC1, transient DC1t or Yang closures), closure fitting, and the `Paten2026_DC`, `Paten2026_DFN` and `Paten2026_3D_NMC` parameter sets ([#5911](https://github.com/pybamm-team/PyBaMM/pull/5911))
+
+### Changed
+
 - Require `pybamm[plot]` so that every model's examples and README snippets can
   plot results in a clean install ([#5926](https://github.com/pybamm-team/PyBaMM/pull/5926))
 

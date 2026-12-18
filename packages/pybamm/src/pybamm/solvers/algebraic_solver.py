@@ -3,11 +3,10 @@
 #
 import casadi
 import numpy as np
-from scipy import optimize
-from scipy.sparse import issparse
 
 import pybamm
 from pybamm.solvers.base_solver import stack_inputs
+from pybamm.util import is_sparse
 
 
 class AlgebraicSolver(pybamm.BaseSolver):
@@ -26,6 +25,8 @@ class AlgebraicSolver(pybamm.BaseSolver):
         specified in the form "lsq_methodname"
     tol : float, optional
         The tolerance for the solver (default is 1e-6).
+        Each equation's absolute residual must be below this value for the
+        solution to be accepted.
     extra_options : dict, optional
         Any options to pass to the rootfinder. Vary depending on which method is chosen.
         Please consult `SciPy documentation
@@ -105,9 +106,11 @@ class AlgebraicSolver(pybamm.BaseSolver):
             A Solution object containing the times and values of the solution,
             as well as various diagnostic messages.
         """
+        from scipy import optimize
+
         inputs_dict = inputs_dict or {}
         if model.uses_stacked_inputs:
-            inputs = stack_inputs(inputs_dict)
+            inputs = stack_inputs(inputs_dict, model.convert_to_format)
         else:
             inputs = inputs_dict
 
@@ -157,7 +160,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
 
             jac = model.jac_algebraic_eval
             if jac:
-                if issparse(jac(t_eval[0], y0, inputs)):
+                if is_sparse(jac(t_eval[0], y0, inputs)):
 
                     def jac_fn(y_alg, jac=jac):
                         """
@@ -182,6 +185,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
             maxiter = 2
             success = False
             while not success:
+                previous_state = y0_alg.copy()
                 # Methods which use least-squares are specified as either "lsq",
                 # which uses the default method, or with "lsq__methodname"
                 if self.method.startswith("lsq"):
@@ -208,7 +212,6 @@ class AlgebraicSolver(pybamm.BaseSolver):
                         else:
                             raise e from e
                     integration_time += timer.time()
-                    success |= sol.success
                 # Methods which use minimize are specified as either "minimize",
                 # which uses the default method, or with "minimize__methodname"
                 elif self.method.startswith("minimize"):
@@ -252,7 +255,8 @@ class AlgebraicSolver(pybamm.BaseSolver):
                         root_norm,
                         y0_alg,
                         method=method,
-                        tol=self.tol,
+                        # Square the tolerance because the cost is sum(residual**2).
+                        tol=self.tol**2,
                         jac=jac_norm,
                         bounds=bounds,
                         hess=hess,
@@ -279,16 +283,18 @@ class AlgebraicSolver(pybamm.BaseSolver):
                     # it and use the norm of the residual instead
 
                 y0_alg = sol.x
-                success |= np.all(abs(sol.fun) < self.tol)
+                residual = root_fun(y0_alg)
+                success = np.all(abs(residual) < self.tol)
                 if success:
                     y_alg[:, idx] = y0_alg
                     break
 
-                if itr > maxiter:
+                # Restarting an unchanged state repeats the same deterministic solve.
+                if np.array_equal(y0_alg, previous_state) or itr > maxiter:
                     raise pybamm.SolverError(
-                        "Could not find acceptable solution: solver terminated "
-                        "unsuccessfully and maximum solution error "
-                        f"({np.max(abs(sol.fun))}) above tolerance ({self.tol})"
+                        "Could not find acceptable solution: maximum solution error "
+                        f"({np.max(abs(residual))}) above tolerance ({self.tol}). "
+                        f"SciPy termination: {sol.message}"
                     )
                 itr += 1
 
