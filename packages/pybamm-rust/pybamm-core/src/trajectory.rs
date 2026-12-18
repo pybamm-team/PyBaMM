@@ -179,9 +179,9 @@ impl<'a> HermiteKnots<'a> {
         })
     }
 
-    /// Append the state at `t` on the cubic through the knots that bracket it, or past either
-    /// end, the end interval's cubic continued.
-    fn push_state(self, t: f64, out: &mut Vec<f64>) {
+    /// Write rows `reads` of the state at `t` into `out`, `n_states` long, on the cubic through
+    /// the knots that bracket it, or past either end, the end interval's cubic continued.
+    fn write_state(self, t: f64, reads: &[Range<usize>], out: &mut [f64]) {
         let (ts, n) = (self.ts, self.n_states);
         let i = locate_interval(ts, t);
         let h = ts[i + 1] - ts[i];
@@ -195,7 +195,19 @@ impl<'a> HermiteKnots<'a> {
         let column = |values: &'a [f64], j: usize| &values[j * n..(j + 1) * n];
         let (y0, y1) = (column(self.ys, i), column(self.ys, i + 1));
         let (yp0, yp1) = (column(self.yps, i), column(self.yps, i + 1));
-        out.extend((0..n).map(|m| h00 * y0[m] + h10 * h * yp0[m] + h01 * y1[m] + h11 * h * yp1[m]));
+        // Zipped per-range slices carry no bounds checks, so the inner loop vectorises.
+        for range in reads {
+            let [y0, y1, yp0, yp1] = [y0, y1, yp0, yp1].map(|column| &column[range.clone()]);
+            let rows = out[range.clone()]
+                .iter_mut()
+                .zip(y0)
+                .zip(y1)
+                .zip(yp0)
+                .zip(yp1);
+            for ((((value, y0), y1), yp0), yp1) in rows {
+                *value = h00 * y0 + h10 * h * yp0 + h01 * y1 + h11 * h * yp1;
+            }
+        }
     }
 }
 
@@ -206,6 +218,23 @@ fn locate_interval(ts: &[f64], x: f64) -> usize {
         return 0;
     }
     ts[1..ts.len() - 1].partition_point(|&t| t <= x)
+}
+
+/// Read ranges at most this many rows apart are rebuilt as one: rebuilding a short gap costs
+/// less than restarting the loop.
+const MAX_REBUILT_GAP: usize = 4;
+
+/// The state rows to rebuild for `expr`: the ranges it reads, joined across gaps of at most
+/// [`MAX_REBUILT_GAP`] rows. The rest are never read.
+fn rebuilt_rows(expr: &CompiledExpr) -> Vec<Range<usize>> {
+    let mut rows: Vec<Range<usize>> = Vec::new();
+    for read in crate::adjoint::merged_state_reads(expr.ir()) {
+        match rows.last_mut() {
+            Some(last) if read.start - last.end <= MAX_REBUILT_GAP => last.end = read.end,
+            _ => rows.push(read),
+        }
+    }
+    rows
 }
 
 /// Working space for this module's evaluations, each buffer grown to the most it has needed;
@@ -293,14 +322,16 @@ impl<'e> TrajectoryTape<'e> {
         out: &mut [f64],
     ) {
         let TrajectoryScratch { walk, rebuilt, .. } = scratch;
+        let n = knots.n_states;
+        let reads = rebuilt_rows(self.expr);
+        let rebuilt = grown(rebuilt, n * self.lanes().min(query.len()));
         self.walk(walk, query.len(), out, |walk, range| {
-            rebuilt.clear();
-            for &t in &query[range.clone()] {
-                knots.push_state(t, rebuilt);
-            }
             let ts = &query[range];
-            self.expr
-                .eval_batch(walk, ts.len(), ts, rebuilt, knots.n_states, inputs)
+            let states = &mut rebuilt[..n * ts.len()];
+            for (j, &t) in ts.iter().enumerate() {
+                knots.write_state(t, &reads, &mut states[j * n..(j + 1) * n]);
+            }
+            self.expr.eval_batch(walk, ts.len(), ts, states, n, inputs)
         });
     }
 
@@ -868,9 +899,13 @@ mod tests {
         let yps = [0.5, -0.5, 1.0, 1.5, -2.0, 0.0];
         let knots = HermiteKnots::new(&ts, &ys, &yps, 2).expect("valid knots");
         let query: Vec<f64> = (0..2 * tape.lanes() + 3).map(|i| 0.02 * i as f64).collect();
-        let mut states = Vec::new();
-        for &t in &query {
-            knots.push_state(t, &mut states);
+        let mut states = vec![0.0; 2 * query.len()];
+        for (j, &t) in query.iter().enumerate() {
+            knots.write_state(
+                t,
+                std::slice::from_ref(&(0..2)),
+                &mut states[2 * j..2 * (j + 1)],
+            );
         }
         let mut out = vec![0.0; 2 * query.len()];
         let mut scratch = TrajectoryScratch::default();
@@ -879,6 +914,50 @@ mod tests {
             bits(&out),
             bits(&per_point(&primal, &query, &states, &[7.0]))
         );
+    }
+
+    #[test]
+    fn hermite_rebuilds_only_the_rows_the_tape_reads() {
+        // Overlapping 1..3 and 2..4, 6..7 a short gap later and 12..13 a long one, over a
+        // partial final walk: rows 1..7 and 12 are rebuilt, the rest keep the sentinel.
+        let mut arena = Arena::new();
+        let reads = [1..3, 2..4, 6..7, 12..13].map(|r| {
+            arena.alloc(Node::StateVector {
+                start: r.start,
+                end: r.end,
+            })
+        });
+        let root = arena.alloc(Node::Concat(reads.to_vec()));
+        let primal = simplified(&arena, &[root]).root(0).primal();
+        let tape = TrajectoryTape::new(&primal).expect("a primal tape walks in lanes");
+        let n = 14;
+        let ts = [0.0, 1.0, 3.0];
+        let ys: Vec<f64> = (0..n * ts.len()).map(|i| 0.5 + 0.25 * i as f64).collect();
+        let yps: Vec<f64> = (0..n * ts.len()).map(|i| 1.0 - 0.125 * i as f64).collect();
+        let knots = HermiteKnots::new(&ts, &ys, &yps, n).expect("valid knots");
+        let query: Vec<f64> = (0..=tape.lanes()).map(|i| 0.04 * i as f64).collect();
+
+        let mut states = vec![0.0; n * query.len()];
+        for (j, &t) in query.iter().enumerate() {
+            knots.write_state(
+                t,
+                std::slice::from_ref(&(0..n)),
+                &mut states[j * n..(j + 1) * n],
+            );
+        }
+        let mut scratch = TrajectoryScratch {
+            rebuilt: vec![f64::NAN; n * tape.lanes()],
+            ..TrajectoryScratch::default()
+        };
+        let mut out = vec![0.0; primal.output_len() * query.len()];
+        tape.eval_hermite(&mut scratch, &query, knots, &[], &mut out);
+
+        assert_eq!(bits(&out), bits(&per_point(&primal, &query, &states, &[])));
+        assert_eq!(rebuilt_rows(&primal), [1..7, 12..13]);
+        for column in scratch.rebuilt.chunks_exact(n) {
+            let unread = [0, 7, 8, 9, 10, 11, 13].map(|m| column[m]);
+            assert!(unread.iter().all(|v| v.is_nan()), "{column:?}");
+        }
     }
 
     #[test]
