@@ -11,7 +11,7 @@ from typing import cast
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse, kron
+from scipy.sparse import csr_matrix, kron
 
 import pybamm
 from pybamm.expression_tree.operations._casadi_matmul import (
@@ -22,6 +22,7 @@ from pybamm.expression_tree.tracing import is_tracing
 
 # create type alias(s)
 from pybamm.type_definitions import ChildSymbol, ChildValue, Numeric
+from pybamm.util import is_sparse
 
 
 def _preprocess_binary(
@@ -84,7 +85,7 @@ def _sparse_column_entries(symbol: pybamm.Symbol) -> csr_matrix | None:
     """
     if not (
         isinstance(symbol, pybamm.Array)
-        and issparse(symbol.entries)
+        and is_sparse(symbol.entries)
         and symbol.entries.shape[1:] == (1,)
     ):
         return None
@@ -169,7 +170,7 @@ def _sparse_column_numerator_to_rust(
     if operator.right.size > 1:
         gather = csr_matrix((ones, (positions, stored)), shape=(stored.size, rows))
         right = graph.matmul(pybamm.Array._rust_sparse_matrix(graph, gather), right)
-    left = graph.array(entries.data.astype(float))
+    left = graph.array(entries.data)
     scatter = csr_matrix((ones, (stored, positions)), shape=(rows, stored.size))
     return graph.matmul(
         pybamm.Array._rust_sparse_matrix(graph, scatter),
@@ -208,31 +209,9 @@ class BinaryOperator(pybamm.Symbol):
     def left(self) -> pybamm.Symbol:
         return self._children[0]
 
-    @left.setter
-    def left(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "left", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[0] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
-
     @property
     def right(self) -> pybamm.Symbol:
         return self._children[1]
-
-    @right.setter
-    def right(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "right", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[1] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
 
     @classmethod
     def _from_json(cls, snippet: dict):
@@ -274,7 +253,7 @@ class BinaryOperator(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
 
         if new_children and len(new_children) != 2:
             raise ValueError(
@@ -568,9 +547,9 @@ class Multiplication(BinaryOperator):
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
-        if issparse(left):
+        if is_sparse(left):
             return csr_matrix(left.multiply(right))
-        elif issparse(right):
+        elif is_sparse(right):
             # Hadamard product is commutative, so we can switch right and left
             return csr_matrix(right.multiply(left))
         else:
@@ -618,7 +597,7 @@ class KroneckerProduct(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
-        if issparse(left) or issparse(right):
+        if is_sparse(left) or is_sparse(right):
             return kron(left, right)
         else:
             return np.kron(left, right)
@@ -803,7 +782,7 @@ class Division(BinaryOperator):
 
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
-        if issparse(left):
+        if is_sparse(left):
             return csr_matrix(left.multiply(1 / right))
         # casadi oversimplifies division of sparse matrices
         elif isinstance(right, casadi.casadi.MX):
@@ -871,9 +850,9 @@ class Inner(BinaryOperator):
     def _binary_evaluate(self, left, right):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
 
-        if issparse(left):
+        if is_sparse(left):
             return left.multiply(right)
-        elif issparse(right):
+        elif is_sparse(right):
             # Hadamard product is commutative, so we can switch right and left
             return right.multiply(left)
         else:
@@ -985,15 +964,10 @@ class _Heaviside(BinaryOperator):
     This class is semi-private and should not be called directly, use `EqualHeaviside`
     or `NotEqualHeaviside` instead, or `<` or `<=`.
 
-    Adding this operation to the rhs or algebraic equations in a model can often cause a
-    discontinuity in the solution. For the specific cases listed below, this will be
-    automatically handled by the solver. In the general case, you can explicitly tell
-    the solver of discontinuities by adding a :class:`Event` object with
-    :class:`EventType` DISCONTINUITY to the model's list of events.
-
-    In the case where the Heaviside function is of the form `pybamm.t < x`, `pybamm.t <=
-    x`, `x < pybamm.t`, or `x <= pybamm.t`, where `x` is any constant equation, this
-    DISCONTINUITY event will automatically be added by the solver.
+    The solver stops and restarts at a switch of the form `pybamm.t < x`,
+    `pybamm.t <= x`, `x < pybamm.t` or `x <= pybamm.t`, where `x` is constant in time.
+    For any other discontinuity, add an :class:`Event` with :class:`EventType`
+    DISCONTINUITY to the model's events.
     """
 
     __slots__ = ()
@@ -1504,6 +1478,46 @@ def _simplified_binary_broadcast_concatenation(
     return None
 
 
+def _power_distributes(
+    product: Multiplication | Division, exponent: pybamm.Symbol
+) -> bool:
+    """
+    Whether ``(a * b) ** c`` (or ``(a / b) ** c``) equals ``a ** c * b ** c`` (or
+    ``a ** c / b ** c``) for every value of the non-constant factor.
+
+    Parameters
+    ----------
+    product : :class:`pybamm.Multiplication` or :class:`pybamm.Division`
+        The base of the power, with at least one constant factor.
+    exponent : :class:`pybamm.Symbol`
+        The exponent of the power.
+
+    Returns
+    -------
+    bool
+        True if the exponent is constant and is an integer or every constant
+        factor is strictly positive.
+    """
+    # A negative factor to a fractional power is NaN, although the product may not be
+    if not exponent.is_constant():
+        return False
+    value = exponent.evaluate_ignoring_errors(t=None)
+    if value is not None:
+        value = value.toarray() if is_sparse(value) else np.asarray(value)
+        if np.all(np.isfinite(value)) and np.all(value == np.round(value)):
+            return True
+    for factor in product.children:
+        if not factor.is_constant():
+            continue
+        value = factor.evaluate_ignoring_errors(t=None)
+        # a sparse factor has implicit zeros, which are not strictly positive
+        if value is None or is_sparse(value):
+            return False
+        if not np.all(np.asarray(value) > 0):
+            return False
+    return True
+
+
 def simplified_power(
     left: ChildSymbol,
     right: ChildSymbol,
@@ -1531,14 +1545,18 @@ def simplified_power(
         if isinstance(left, Multiplication):
             # Simplify (a * b) ** c to (a ** c) * (b ** c)
             # if (a ** c) is constant or (b ** c) is constant
-            if left.left.is_constant() or left.right.is_constant():
+            if (
+                left.left.is_constant() or left.right.is_constant()
+            ) and _power_distributes(left, right):
                 l_left, l_right = left.orphans
                 new_left = l_left**right
                 new_right = l_right**right
                 if new_left.is_constant() or new_right.is_constant():
                     return new_left * new_right
-        elif isinstance(left, Division) and (
-            left.left.is_constant() or left.right.is_constant()
+        elif (
+            isinstance(left, Division)
+            and (left.left.is_constant() or left.right.is_constant())
+            and _power_distributes(left, right)
         ):
             # Simplify (a / b) ** c to (a ** c) / (b ** c)
             # if (a ** c) is constant or (b ** c) is constant

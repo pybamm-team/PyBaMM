@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import functools
-import warnings
 from datetime import timedelta
 from numbers import Number
 
@@ -166,11 +165,6 @@ class Simulation(BaseSimulation):
             self.__dict__.get("_experiment_model_mode", "legacy")
         )
 
-    def set_up_and_parameterise_experiment(self, solve_kwargs=None):
-        msg = "pybamm.simulation.set_up_and_parameterise_experiment is deprecated and not meant to be accessed by users."
-        warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        self._set_up_and_parameterise_experiment(solve_kwargs=solve_kwargs)
-
     def _update_experiment_models_for_capacity(self, inputs, solve_kwargs=None):
         """
         Check if the nominal capacity has changed and update the experiment models
@@ -228,16 +222,6 @@ class Simulation(BaseSimulation):
                 solver = self._solver.copy()
                 self.steps_to_built_solvers[step] = solver
                 self.steps_to_built_models[step] = built_model
-
-    @staticmethod
-    def _experiment_step_index_input_name():
-        warnings.warn(
-            "Simulation._experiment_step_index_input_name() is deprecated, "
-            "use Simulation._STEP_INDEX_INPUT instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return Simulation._STEP_INDEX_INPUT
 
     @classmethod
     def _step_value_input_name(cls, control):
@@ -787,22 +771,21 @@ class Simulation(BaseSimulation):
             in controls_module.control_parameters(self._model)
         )
 
+        # IDAKLU accounts for moving step start times.
         if (
             solve_kwargs is not None
-            and "calculate_sensitivities" in solve_kwargs
-            and solve_kwargs["calculate_sensitivities"]
+            and solve_kwargs.get("calculate_sensitivities")
+            and not isinstance(self._solver, pybamm.IDAKLUSolver)
         ):
-            for step in self.experiment.steps:
-                if any(
-                    isinstance(
-                        term,
-                        pybamm.experiment.step.step_termination.BaseTermination,
-                    )
-                    for term in step.termination
-                ):
+            # Only steps after an event-terminated step start at a moving time
+            for step in self.experiment.steps[:-1]:
+                if step.termination:
                     pybamm.logger.warning(
-                        f"Step '{step}' has a termination condition based on an event. Sensitivity calculation will be inaccurate "
-                        "if the time of each step event changes rapidly with respect to the parameters. "
+                        f"Step '{step}' has a termination condition based on an "
+                        "event. Sensitivity calculation will be inaccurate if the "
+                        "time of each step event changes rapidly with respect to the "
+                        "parameters. pybamm.IDAKLUSolver accounts for moving event "
+                        "times."
                     )
                     break
 
@@ -1388,6 +1371,8 @@ class Simulation(BaseSimulation):
                         save=False,
                         inputs=inputs,
                         state_mapper=state_mapper,
+                        # A step cut short by an end or stop time ends at that time
+                        end_time_fixed=dt < step.duration,
                         **kwargs,
                     )
                 except pybamm.SolverError as error:
@@ -1635,6 +1620,8 @@ class Simulation(BaseSimulation):
             save=False,
             inputs=inputs,
             state_mapper=state_mapper,
+            # The rest pads up to the next step's scheduled start time
+            end_time_fixed=True,
             **kwargs,
         )
 
@@ -1660,7 +1647,7 @@ class Simulation(BaseSimulation):
         self,
         filename: str | None = None,
         mesh: bool = False,
-        variables: bool = False,
+        variables: bool | None = None,
     ):
         if self.operating_mode == self.MODE_WITH_EXPERIMENT:
             raise NotImplementedError(

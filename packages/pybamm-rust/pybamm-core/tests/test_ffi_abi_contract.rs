@@ -62,6 +62,8 @@ fn canon(raw: &str) -> String {
         "c_int" | "int" => "i32",
         "*const f64" | "const double*" | "const double *" => "*const f64",
         "*mut f64" | "double*" | "double *" => "*mut f64",
+        "*mut i64" | "int64_t*" | "int64_t *" => "*mut i64",
+        "*mut c_int" | "int*" | "int *" => "*mut i32",
         "*const c_void" | "const void*" | "const void *" => "*const void",
         "*mut c_void" | "void*" | "void *" => "*mut void",
         "*mut EvaluatorHandle" | "PybammRustEvaluator*" => "*mut handle",
@@ -377,6 +379,10 @@ const FROZEN_TABLE: &[(&str, &str)] = &[
         "upsampling_eval",
         "fn(f64,*const f64,*const f64,*mut f64,*mut void)->i32",
     ),
+    ("jac_pattern", "fn(*const void,*mut i64,*mut i64)->i32"),
+    ("state_ids", "fn(*const void,*mut f64)->i32"),
+    ("alg_jac_pattern", "fn(*const void,*mut i64,*mut i64)->i32"),
+    ("events_read_y_dot", "fn(*const void,*mut i32)->i32"),
 ];
 
 #[test]

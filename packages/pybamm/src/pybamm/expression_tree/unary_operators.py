@@ -8,12 +8,12 @@ import warnings
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.expression_tree.symbol import _EMPTY_DOMAINS
-from pybamm.type_definitions import ChildSymbol, DomainsType
-from pybamm.util import import_optional_dependency
+from pybamm.type_definitions import DomainsType
+from pybamm.util import import_optional_dependency, is_sparse
 
 
 class UnaryOperator(pybamm.Symbol):
@@ -51,17 +51,6 @@ class UnaryOperator(pybamm.Symbol):
     def child(self) -> pybamm.Symbol:
         return self._children[0]
 
-    @child.setter
-    def child(self, value: ChildSymbol) -> None:
-        pybamm.expression_tree.symbol._warn_mutation(
-            "child", "Use symbol.create_copy(new_children=...) to replace children."
-        )
-        children = list(self._children)
-        children[0] = pybamm.convert_to_symbol(value)
-        object.__setattr__(
-            self, "_children", pybamm.expression_tree.symbol.SymbolChildren(children)
-        )
-
     def to_json(self):
         """See :meth:`pybamm.Symbol.to_json()`; extra symbol fields go in children."""
         json_dict = super().to_json()
@@ -92,7 +81,7 @@ class UnaryOperator(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         if new_children and len(new_children) > 1:
             raise ValueError(
                 f"Unary operator of type {type(self)} must have exactly one child."
@@ -325,7 +314,7 @@ class Sign(UnaryOperator):
 
     def _unary_evaluate(self, child):
         """See :meth:`UnaryOperator._unary_evaluate()`."""
-        if issparse(child):
+        if is_sparse(child):
             return csr_matrix.sign(child)
         else:
             with np.errstate(invalid="ignore"):

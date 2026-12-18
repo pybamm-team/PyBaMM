@@ -6,8 +6,8 @@ from .quick_plot import ax_max, ax_min
 
 def plot(x, y, ax=None, show_plot=True, **kwargs):
     """
-    Generate a simple 1D plot. Calls `matplotlib.pyplot.plot` with keyword
-    arguments 'kwargs'. For a list of 'kwargs' see the
+    Generate a simple 1D plot. Calls :func:`matplotlib.pyplot.plot` with keyword
+    arguments ``kwargs``. For a list of ``kwargs`` see the
     `matplotlib plot documentation
     <https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.plot.html>`_
 
@@ -17,13 +17,13 @@ def plot(x, y, ax=None, show_plot=True, **kwargs):
         The array to plot on the x axis
     y : :class:`pybamm.Array`
         The array to plot on the y axis
-    ax : matplotlib Axis, optional
+    ax : :class:`matplotlib.axes.Axes`, optional
         The axis on which to put the plot. If None, a new figure and axis is created.
     show_plot : bool, optional
         Whether to show the plots. Default is True. Set to False if you want to
-        only display the plot after plt.show() has been called.
+        only display the plot after ``matplotlib.pyplot.show()`` has been called.
     kwargs
-        Keyword arguments, passed to plt.plot
+        Keyword arguments, passed to :func:`matplotlib.pyplot.plot`
 
     """
     plt = import_optional_dependency("matplotlib.pyplot")

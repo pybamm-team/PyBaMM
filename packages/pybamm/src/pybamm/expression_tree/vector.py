@@ -9,7 +9,13 @@ import numpy as np
 import numpy.typing as npt
 
 import pybamm
-from pybamm.type_definitions import AuxiliaryDomainType, DomainsType, DomainType
+from pybamm.type_definitions import (
+    AuxiliaryDomainType,
+    DomainsType,
+    DomainType,
+    SparseMatrix,
+)
+from pybamm.util import is_sparse
 
 
 class Vector(pybamm.Array):
@@ -21,7 +27,7 @@ class Vector(pybamm.Array):
 
     def __init__(
         self,
-        entries: npt.NDArray[Any] | list[float] | np.matrix,
+        entries: npt.NDArray[Any] | list[float] | np.matrix | SparseMatrix,
         name: str | None = None,
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
@@ -31,7 +37,7 @@ class Vector(pybamm.Array):
         if isinstance(entries, list | np.matrix):
             entries = np.array(entries)
         # make sure that entries are a vector (can be a column vector)
-        if entries.ndim == 1:
+        if not is_sparse(entries) and entries.ndim == 1:
             entries = entries[:, np.newaxis]
         if entries.shape[1] != 1:
             raise ValueError(

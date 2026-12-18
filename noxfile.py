@@ -105,7 +105,7 @@ def run_coverage(session):
     set_environment_variables(PYBAMM_ENV, session=session)
     # sys.monitoring core (Python 3.12+) slashes coverage tracing overhead.
     session.env["COVERAGE_CORE"] = "sysmon"
-    install_locked(session, extras=["all", "jax"], groups=["dev"])
+    install_locked(session, extras=["all", "jax", "model-explorer"], groups=["dev"])
     # Using plugin here since coverage runs unit tests on linux with latest python version.
     if "CI" in os.environ:
         session.install("pytest-github-actions-annotate-failures")
@@ -157,15 +157,22 @@ def run_unit(session):
 
 @nox.session(name="type-check", python="3.13", default=False)
 def run_type_check(session):
-    """Type check pybamm with Pyrefly."""
+    """Type check pybamm with Pyrefly, then check type coverage per package.
+
+    Pass ``--update-coverage`` to raise the coverage floors in
+    ``packages/pybamm/type-coverage.json`` to the current coverage.
+    """
     install_locked(session, extras=["all", "jax"], groups=["typecheck"])
+    update = "--update-coverage" in session.posargs
+    pyrefly_args = [arg for arg in session.posargs if arg != "--update-coverage"]
     session.run(
         "pyrefly",
         "check",
         "--config",
         "packages/pybamm/pyproject.toml",
-        *session.posargs,
+        *pyrefly_args,
     )
+    session.run("python", "scripts/type_coverage.py", *(["--update"] if update else []))
 
 
 @nox.session(name="memory", default=False)

@@ -18,7 +18,11 @@ concentration_max = parameter_values[
 simulation = pybamm.Simulation(
     model,
     parameter_values=parameter_values,
-    var_pts={**model.default_var_pts, "r_p": 200},
+    var_pts={**model.default_var_pts, "r_p": 20},
+    submesh_types={
+        **model.default_submesh_types,
+        "positive particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+    },
 )
 
 print(f"particle diffusion time R^2/D = {radius**2 / DIFFUSIVITY:.0f} s")

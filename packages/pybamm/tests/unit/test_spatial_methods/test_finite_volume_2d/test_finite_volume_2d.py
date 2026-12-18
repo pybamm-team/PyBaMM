@@ -7,10 +7,24 @@ from tests import get_mesh_for_testing
 import pybamm
 
 
+class _MarkedFiniteVolume2D(pybamm.FiniteVolume2D):
+    def __init__(self, options=None):
+        super().__init__(options)
+        self.marker = "set by constructor"
+
+
 class TestFiniteVolume2D:
     def test_deprecated(self):
         with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
             pybamm.FiniteVolume2D()
+
+    def test_subclass_loads_through_its_constructor(self):
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            config = _MarkedFiniteVolume2D().to_config()
+        with pytest.warns(DeprecationWarning, match=r"FiniteVolume2D is deprecated"):
+            loaded = pybamm.SpatialMethod.from_config(config)
+        assert isinstance(loaded, _MarkedFiniteVolume2D)
+        assert loaded.marker == "set by constructor"
 
     def test_node_to_edge_to_node(self, mesh_2d):
         # Create discretisation

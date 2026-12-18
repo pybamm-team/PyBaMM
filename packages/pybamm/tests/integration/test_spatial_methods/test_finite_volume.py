@@ -437,15 +437,26 @@ class TestFiniteVolumeSymbolicMesh:
         def build(symbolic):
             model = model_class()
             parameter_values = pybamm.ParameterValues("Chen2020")
-            submesh_types = model.default_submesh_types
+            particles = ["negative particle", "positive particle"]
+            submesh_types = {
+                **model.default_submesh_types,
+                **dict.fromkeys(particles, pybamm.Uniform1DSubMesh),
+            }
+            spatial_methods = {
+                **model.default_spatial_methods,
+                **{domain: pybamm.FiniteVolume() for domain in particles},
+            }
             if symbolic:
                 parameter_values.update({name: "[input]" for name in radii})
-                for domain in ["negative particle", "positive particle"]:
+                for domain in particles:
                     submesh_types[domain] = pybamm.SymbolicUniform1DSubMesh
             else:
                 parameter_values.update(radii)
             simulation = pybamm.Simulation(
-                model, parameter_values=parameter_values, submesh_types=submesh_types
+                model,
+                parameter_values=parameter_values,
+                submesh_types=submesh_types,
+                spatial_methods=spatial_methods,
             )
             simulation.build()
             return simulation

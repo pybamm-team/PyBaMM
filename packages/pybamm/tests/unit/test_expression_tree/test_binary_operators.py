@@ -2,6 +2,7 @@
 # Tests for the Binary Operator classes
 #
 
+import casadi
 import numpy as np
 import pytest
 import sympy
@@ -860,6 +861,46 @@ class TestBinaryOperators:
         assert expr == 25 * var**2
         expr = (5 / var) ** 2
         assert expr == 25 / var**2
+
+    @pytest.mark.parametrize(
+        ("build", "expected"),
+        [
+            (lambda y: (-2 * y) ** 0.5, np.sqrt(6)),
+            (lambda y: (y * -2) ** 1.5, 6**1.5),
+            (lambda y: (-y / 2) ** 0.5, np.sqrt(1.5)),
+            (lambda y: (-6 / y) ** 0.5, np.sqrt(2)),
+            (lambda y: (y / -3) ** 2.5, 1.0),
+        ],
+    )
+    def test_power_of_product_with_negative_constant(self, build, expected):
+        y = pybamm.StateVector(slice(0, 1))
+        expr = build(y)
+        y_value = np.array([[-3.0]])
+        np.testing.assert_allclose(expr.evaluate(y=y_value), expected, rtol=1e-12)
+
+        t_casadi = casadi.MX.sym("t")
+        y_casadi = casadi.MX.sym("y")
+        casadi_function = casadi.Function(
+            "f", [t_casadi, y_casadi], [expr.to_casadi(t_casadi, y_casadi)]
+        )
+        np.testing.assert_allclose(
+            casadi_function(0, -3.0).full(), expected, rtol=1e-12
+        )
+
+    def test_power_of_product_integer_exponent_still_distributes(self):
+        var = pybamm.Variable("var")
+        assert (-2 * var) ** 2 == 4 * var**2
+        assert (var / -2) ** 3 == -0.125 * var**3
+        # positive constant with fractional power still distributes
+        assert (2 * var) ** 0.5 == np.sqrt(2) * var**0.5
+
+    def test_power_of_product_with_negative_parameter(self):
+        v = pybamm.StateVector(slice(0, 1))
+        a = pybamm.Parameter("a")
+        expr = pybamm.ParameterValues({"a": -2}).process_symbol((a * v) ** 0.5)
+        np.testing.assert_allclose(expr.evaluate(y=np.array([[-3.0]])), np.sqrt(6))
+        jac = ((-2 * v) ** 0.5).jac(v).evaluate(y=np.array([[-3.0]]))
+        np.testing.assert_allclose(jac, -1 / np.sqrt(6))
 
     def test_inner_simplifications(self):
         a1 = pybamm.Scalar(0)

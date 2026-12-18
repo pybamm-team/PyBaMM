@@ -108,7 +108,10 @@ class VariableBase(pybamm.Symbol):
 
     _leaf_fields = ("_scale", "_reference", "_bounds")
 
-    bounds = pybamm.expression_tree.legacy_mutation.bounds_property
+    @property
+    def bounds(self):
+        """Physical bounds on the variable."""
+        return self._bounds
 
     def create_copy(
         self,
@@ -119,7 +122,7 @@ class VariableBase(pybamm.Symbol):
         bounds: tuple[Numeric, Numeric] | None = None,
     ):
         """
-        See :meth:`pybamm.Symbol.new_copy()`.
+        See :meth:`pybamm.Symbol.create_copy()`.
 
         Parameters
         ----------
@@ -146,7 +149,7 @@ class VariableBase(pybamm.Symbol):
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
         else:
-            return self.name
+            return sympy.Symbol(self.name)
 
     def to_json(self):
         return {
@@ -195,7 +198,7 @@ class Variable(VariableBase):
 
     name : str
         name of the node
-        domain : iterable of str, optional
+    domain : iterable of str, optional
         list of domains that this variable is valid over
     auxiliary_domains : dict, optional
         dictionary of auxiliary domains ({'secondary': ..., 'tertiary': ...,

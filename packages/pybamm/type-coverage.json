@@ -1,0 +1,21 @@
+{
+  "pybamm": 75.7,
+  "pybamm.codegen": 0.0,
+  "pybamm.discretisations": 0.0,
+  "pybamm.dispatch": 9.5,
+  "pybamm.experiment": 5.0,
+  "pybamm.expression_tree": 54.1,
+  "pybamm.geometry": 0.0,
+  "pybamm.input": 0.0,
+  "pybamm.meshes": 10.8,
+  "pybamm.models": 25.1,
+  "pybamm.models.full_battery_models": 15.0,
+  "pybamm.models.submodels": 0.3,
+  "pybamm.parameters": 26.3,
+  "pybamm.plotting": 23.6,
+  "pybamm.rust": 100.0,
+  "pybamm.simulation": 5.3,
+  "pybamm.solvers": 29.9,
+  "pybamm.spatial_methods": 0.5,
+  "total": 25.8
+}

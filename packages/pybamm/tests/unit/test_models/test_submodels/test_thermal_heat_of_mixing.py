@@ -10,8 +10,20 @@ MODELS = [pybamm.lithium_ion.SPM, pybamm.lithium_ion.DFN, pybamm.lithium_ion.MPM
 
 
 def build(model_class):
+    # the boundary conditions give the finite volume gradient of U_eq its edges
     model = model_class({"thermal": "lumped", "heat of mixing": "true"})
-    pybamm.Simulation(model).build()
+    particles = [d for d in model.default_spatial_methods if d.endswith("particle")]
+    pybamm.Simulation(
+        model,
+        submesh_types={
+            **model.default_submesh_types,
+            **dict.fromkeys(particles, pybamm.Uniform1DSubMesh),
+        },
+        spatial_methods={
+            **model.default_spatial_methods,
+            **{domain: pybamm.FiniteVolume() for domain in particles},
+        },
+    ).build()
 
 
 def register_bcs_on(key):
