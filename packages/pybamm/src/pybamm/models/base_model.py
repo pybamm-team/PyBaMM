@@ -897,7 +897,9 @@ class BaseModel:
     def input_parameters(self):
         """Returns a list of all input parameter symbols used in the model."""
         if self._input_parameters is None:
-            self._input_parameters = self._find_symbols(pybamm.InputParameter)
+            self._input_parameters = self._find_symbols(
+                pybamm.InputParameter, processed_variables=True
+            )
         return self._input_parameters
 
     @property
@@ -1274,9 +1276,10 @@ class BaseModel:
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
         fixed_input_parameters=None,
         include_geometry=False,
+        processed_variables=False,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
-        default geometry)"""
+        default geometry or its processed variables)"""
         if fixed_input_parameters is None:
             fixed_input_parameters = self.fixed_input_parameters
         all_items = chain(
@@ -1289,6 +1292,8 @@ class BaseModel:
             self.boundary_conditions.keys(),
             (x[side][0] for x in self.boundary_conditions.values() for side in x),
             self.variables.values(),
+            # A variable removed from rhs keeps its initial condition's inputs here
+            self._variables_processed.values() if processed_variables else (),
             fixed_input_parameters,
             (event.expression for event in self.events),
         )
@@ -2602,11 +2607,12 @@ class BaseModel:
         # Built-in model (e.g. {"type": "SPM", "module": "lithium_ion"})
         if type_name is not None and type_name != "custom":
             mod_name = data.get("module", "lithium_ion")
-            mod = getattr(pybamm, mod_name, None)
-            if mod is None:
+            # Both names come from the config, so only look in the model modules
+            if mod_name not in _BUILTIN_MODULE_NAMES:
                 raise ValueError(f"Unknown pybamm module: {mod_name}")
+            mod = getattr(pybamm, mod_name)
             model_cls = getattr(mod, type_name, None)
-            if model_cls is None:
+            if not (isinstance(model_cls, type) and issubclass(model_cls, BaseModel)):
                 raise ValueError(f"Model '{type_name}' not found in pybamm.{mod_name}")
             # JSON has no tuples; convert (nested) lists back to tuples
             options = Serialise._convert_options(data.get("options", {}))
@@ -2626,7 +2632,7 @@ class BaseModel:
                     or UNVERSIONED_CONFIG_OPTIONS <= set(options)
                 ):
                     options = restore_saved_options(options, version, options_format)
-            model = model_cls(options=options) if options else model_cls()
+            model = model_cls(options=options) if options else model_cls()  # pyrefly: ignore[unexpected-keyword]
             BaseModel.apply_builtin_overrides(model, data)
             return model
 
