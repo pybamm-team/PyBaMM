@@ -6,7 +6,7 @@ import re
 import warnings
 from functools import cached_property
 from sys import _getframe
-from types import ModuleType
+from typing import Any
 
 import pybamm
 from pybamm.util import import_optional_dependency
@@ -32,14 +32,14 @@ class Citations:
     """
 
     _module_import_error = False
-    # Set of citation keys that have been registered
-    _papers_to_cite: set
-    # Set of unknown citations to parse with pybtex
-    _unknown_citations: set
-    # Dict mapping citation tags for use when registering citations
-    _citation_tags: dict[str, set[str]]
 
-    def __init__(self):
+    def __init__(self) -> None:
+        # Set of citation keys that have been registered
+        self._papers_to_cite: set[str] = set()
+        # Set of unknown citations to parse with pybtex
+        self._unknown_citations: set[str] = set()
+        # Dict mapping citation tags for use when registering citations
+        self._citation_tags: dict[str, set[str]] = {}
         self._check_for_bibtex()
         self._citations_file = os.path.join(pybamm.__path__[0], "CITATIONS.bib")
         # Registering needs only the keys; entries are parsed when first needed
@@ -49,11 +49,11 @@ class Citations:
                 self._citation_keys.update(_BIBTEX_KEY.findall(file.read()))
         self._reset()
 
-    def _check_for_bibtex(self):
+    def _check_for_bibtex(self) -> None:
         if importlib.util.find_spec("pybtex") is None:
             self._module_import_error = True
 
-    def _reset(self):
+    def _reset(self) -> None:
         """Reset citations to default only (only for testing purposes)"""
         self._papers_to_cite = set()
         self._unknown_citations = set()
@@ -63,12 +63,12 @@ class Citations:
         self.register("Harris2020", reason="NumPy")
 
     @staticmethod
-    def _caller_name():
+    def _caller_name() -> str:
         """Return the qualified name of the class calling :meth:`register`."""
-        caller_name = _getframe().f_back.f_back.f_locals["self"].__class__.__qualname__
+        caller_name = _getframe(2).f_locals["self"].__class__.__qualname__
         return caller_name
 
-    def read_citations(self, filename: str | os.PathLike | None = None) -> None:
+    def read_citations(self, filename: str | os.PathLike[str] | None = None) -> None:
         """Load known citations from a BibTeX file without registering them.
 
         Parameters
@@ -83,8 +83,13 @@ class Citations:
                     self._papers_to_cite.add(key)
                     self._unknown_citations.discard(key)
 
-    def _parse_citations_file(self, filename=None):
-        """Parse a BibTeX file, defaulting to the bundled bibliography."""
+    def _parse_citations_file(
+        self, filename: str | os.PathLike[str] | None = None
+    ) -> dict[str, Any]:
+        """Parse a BibTeX file, defaulting to the bundled bibliography.
+
+        The entries are untyped because pybtex is an optional dependency.
+        """
         parse_file = import_optional_dependency("pybtex.database", "parse_file")
         if filename is None:
             filename = self._citations_file
@@ -101,15 +106,17 @@ class Citations:
         }
 
     @cached_property
-    def _bibtex_writer_class(self):
-        """The pybtex BibTeX writer plugin class."""
+    def _bibtex_writer_class(self) -> Any:
+        """The untyped pybtex BibTeX writer plugin class."""
         # Resolving by name scans installed distribution metadata on every call
         find_plugin = import_optional_dependency("pybtex.plugin", "find_plugin")
         return find_plugin("pybtex.database.output", "bibtex")
 
-    def _add_citation(self, key, entry):
+    def _add_citation(self, key: str, entry: Any) -> None:
         """Adds `entry` to `self._all_citations` under `key`, warning the user if a
         previous entry is overwritten
+
+        ``entry`` is a pybtex ``Entry``, untyped because pybtex is optional.
         """
         if not self._module_import_error:
             Entry = import_optional_dependency("pybtex.database", "Entry")
@@ -126,12 +133,12 @@ class Citations:
             self._all_citations[key] = new_citation
             self._citation_keys.add(key)
 
-    def _add_citation_tag(self, key, entry):
+    def _add_citation_tag(self, key: str, entry: str) -> None:
         """Add a distinct reason for citing a key or deferred BibTeX string."""
         self._citation_tags.setdefault(key, set()).add(entry)
 
     @property
-    def _cited(self):
+    def _cited(self) -> list[str]:
         """Return a list of the BibTeX entries that have been cited"""
         return [self._all_citations[key] for key in self._papers_to_cite]
 
@@ -177,7 +184,7 @@ class Citations:
             self._unknown_citations.add(key)
             return
 
-    def _parse_citation(self, key):
+    def _parse_citation(self, key: str) -> None:
         """
         Parses a citation with pybtex and adds it to the _papers_to_cite set. This
         method is called when a citation is unknown at the time of registration.
@@ -213,7 +220,7 @@ class Citations:
                     f"Not a bibtex citation or known citation: {key}"
                 ) from error
 
-    def _tag_citations(self):
+    def _tag_citations(self) -> str:
         """Format citation reasons in a stable order."""
         lines = [
             f"{key}: {'; '.join(sorted(reasons))}"
@@ -224,7 +231,7 @@ class Citations:
 
     def print(
         self,
-        filename: str | os.PathLike | None = None,
+        filename: str | os.PathLike[str] | None = None,
         output_format: str = "text",
         verbose: bool = False,
     ) -> None:
@@ -289,7 +296,7 @@ class Citations:
             self.print_import_warning()
 
     def write_citations(
-        self, cite_list: str, filename: str | os.PathLike | None, verbose: bool
+        self, cite_list: str, filename: str | os.PathLike[str] | None, verbose: bool
     ) -> None:
         if verbose:
             cite_list += self._tag_citations()
@@ -299,7 +306,8 @@ class Citations:
             with open(filename, "w") as f:
                 f.write(cite_list)
 
-    def format_citations(self, output_format: str, pybtex: ModuleType) -> str:
+    def format_citations(self, output_format: str, pybtex: Any) -> str:
+        # The pybtex module is optional and has no stubs, so it is untyped here
         if output_format == "text":
             cite_list = pybtex.format_from_strings(
                 self._cited, style="plain", output_backend="plaintext"
@@ -313,7 +321,7 @@ class Citations:
             )
         return cite_list
 
-    def print_import_warning(self):
+    def print_import_warning(self) -> None:
         if self._module_import_error:
             pybamm.logger.warning(
                 "Could not print citations because the 'pybtex' library is not installed. "
@@ -322,7 +330,7 @@ class Citations:
 
 
 def print_citations(
-    filename: str | os.PathLike | None = None,
+    filename: str | os.PathLike[str] | None = None,
     output_format: str = "text",
     verbose: bool = False,
 ) -> None:

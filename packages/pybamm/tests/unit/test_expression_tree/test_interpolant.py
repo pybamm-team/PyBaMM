@@ -8,12 +8,23 @@ import re
 import casadi
 import numpy as np
 import pytest
+import sympy
 from scipy import interpolate
 
 import pybamm
 
 
 class TestInterpolant:
+    def test_rust_rejection_includes_the_casadi_fallback(self):
+        from pybamm.rust import ExprGraph, InvalidInputError
+
+        table = pybamm.Interpolant(
+            np.array([0.0, np.inf]), np.array([1.0, 2.0]), pybamm.t
+        )
+        with pytest.raises(pybamm.ModelError, match=r"(?i)casadi") as caught:
+            table.to_rust(ExprGraph(), {})
+        assert isinstance(caught.value.__cause__, InvalidInputError)
+
     def test_errors(self):
         with pytest.raises(ValueError, match=r"x1"):
             pybamm.Interpolant(np.ones(10), np.ones(11), pybamm.Symbol("a"))
@@ -320,6 +331,23 @@ class TestInterpolant:
         assert interp.name == "name"
         interp = pybamm.Interpolant(x, x, a)
         assert interp.name == "interpolating_function"
+
+    def test_to_equation(self):
+        # The interpolant is an opaque function of its children, whatever their
+        # number: one per interpolation dimension
+        a = pybamm.Symbol("a")
+        x = np.array([0.0, 1.0, 2.0])
+        interp = pybamm.Interpolant(x, 2 * x, pybamm.t)
+        assert interp.to_equation() == sympy.Function("interpolating_function")(
+            sympy.Symbol("t")
+        )
+
+        x_2d = (np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        y_2d = np.array([[0.0, 1.0], [2.0, 3.0]])
+        interp_2d = pybamm.Interpolant(x_2d, y_2d, [pybamm.t, a], name="table")
+        assert interp_2d.to_equation() == sympy.Function("table")(
+            sympy.Symbol("t"), sympy.Symbol("a")
+        )
 
     def test_diff(self):
         x = np.linspace(0, 1, 200)
@@ -990,6 +1018,8 @@ class TestInterpolantSymbolicY:
             pybamm.Interpolant(self.KNOTS, inputs, child)
         with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
             self._fitted(child).diff(child)
+        with pytest.raises(NotImplementedError, match=r"cannot be differentiated"):
+            pybamm.Interpolant(self.KNOTS, values, child, _num_derivatives=1)
 
     def test_to_casadi_differentiates_by_slope_and_value_weights(self):
         y = casadi.MX.sym("y")

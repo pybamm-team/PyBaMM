@@ -1760,6 +1760,23 @@ class TestProcessedVariable:
 
         np.testing.assert_array_equal(computed_var.entries, t_sol * y_sol[0])
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_scalar_time_integral(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        y = pybamm.Variable("y")
+        model.rhs = {y: 0 * y}
+        model.initial_conditions = {y: 1}
+        model.variables["twice integral"] = 2 * pybamm.ExplicitTimeIntegral(
+            pybamm.Scalar(2), pybamm.Scalar(0)
+        )
+
+        solution = pybamm.IDAKLUSolver().solve(
+            model, [0, 2], t_interp=np.array([0.0, 1.0, 2.0])
+        )
+
+        np.testing.assert_allclose(solution["twice integral"](), [8.0])
+
     def test_as_computed_with_sensitivities(self):
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")

@@ -3,6 +3,8 @@
 #
 from __future__ import annotations
 
+from scipy.sparse import csr_matrix
+
 import pybamm
 
 
@@ -71,8 +73,13 @@ class Jacobian:
 
         elif isinstance(symbol, pybamm.UnaryOperator):
             child_jac = self.jac(symbol.child, variable)  # type: ignore[has-type]
-            # _unary_jac defined in derived classes for specific rules
-            jac = symbol._unary_jac(child_jac)
+            if isinstance(symbol, pybamm.Index) and (
+                pybamm.is_scalar_zero(child_jac) or pybamm.is_matrix_zero(child_jac)
+            ):
+                # A scalar zero has no column count. A slice can span several rows.
+                jac = pybamm.Matrix(csr_matrix((symbol.size, variable.size)))
+            else:
+                jac = symbol._unary_jac(child_jac)
 
         elif isinstance(symbol, pybamm.Function):
             children_jacs = [self.jac(child, variable) for child in symbol.children]

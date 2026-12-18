@@ -31,6 +31,27 @@ pub use mass::StateKinds;
 use mass::{MassKind, classify_mass_matrix};
 use sens::{compile_sensitivities, verify_sensitivities};
 
+#[cfg(feature = "unstable-codegen")]
+pub(crate) mod codegen {
+    //! Read-only access to the model's Jacobian and mass layouts.
+
+    use super::CompiledModel;
+    use crate::jacobian::plan::AssemblyPlan;
+
+    /// The model's state Jacobian on the merged CSC slots.
+    pub fn jacobian_plan(model: &CompiledModel) -> AssemblyPlan<'_> {
+        AssemblyPlan {
+            jac: &model.jac,
+            layout: &model.jac_layout,
+        }
+    }
+
+    /// CSC slot for each mass entry in CSR order. Subtract `cj * M` after filling `df/dy`.
+    pub fn mass_slots(model: &CompiledModel) -> &[usize] {
+        &model.mass_to_csc_map
+    }
+}
+
 /// Compile-time Jacobian-assembly statistics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JacobianStats {

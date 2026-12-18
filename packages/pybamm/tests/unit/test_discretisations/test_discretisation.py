@@ -267,13 +267,13 @@ class TestDiscretise:
         disc.y_slices = {var: [slice(53)], var_vec: [slice(53, 93)]}
         var_disc = disc.process_symbol(var)
         assert isinstance(var_disc, pybamm.StateVector)
-        assert var_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_disc.y_slices[0] == slice(0, 53)
 
         # variable dot
         var_dot = pybamm.VariableDot("var'")
         var_dot_disc = disc.process_symbol(var_dot)
         assert isinstance(var_dot_disc, pybamm.StateVectorDot)
-        assert var_dot_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_dot_disc.y_slices[0] == slice(0, 53)
 
         # the constant reference drops out of a time derivative
         var_ref = pybamm.Variable("var ref", scale=2, reference=3)
