@@ -23,6 +23,7 @@
 
 - The `post_sum` argument of `pybamm.ProcessedVariableTimeIntegral` is deprecated, ignored and scheduled for removal in 27.2. Omit it and supply the symbolic expression in `post_sum_node`. ([#5919](https://github.com/pybamm-team/PyBaMM/pull/5919))
 - `ProcessedVariableTimeIntegral.sum_over_time`, `check_discrete_times`, `postfix_sum` and `postfix_sensitivities` are deprecated and will be removed in 27.2. Select samples with `sample_indices`, build `terms`, then call `integral_from_terms`, `value_from_terms` or `sensitivities_from_terms`. ([#5919](https://github.com/pybamm-team/PyBaMM/pull/5919))
+- `ElectrodeSOHComposite.solve_full` and `solve_split` are deprecated and will be removed in 27.3. Use `ElectrodeSOHComposite.solve`, which retries a failed full solve from the split-solve result. Closes [#6255](https://github.com/pybamm-team/PyBaMM/issues/6255). ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
 - A `pybamm.Function` subclass that overrides `_function_evaluate` but not `_casadi_evaluate` now warns that CasADi conversion through `_function_evaluate` is deprecated and will be removed in 27.2. ([#6280](https://github.com/pybamm-team/PyBaMM/pull/6280))
 
 ## Features
@@ -39,6 +40,7 @@
 - `pybamm.lithium_ion.ElectrodeSOHSolver` gains a `variable_names` property listing the variables that `solve` returns. ([#6221](https://github.com/pybamm-team/PyBaMM/pull/6221))
 - `plot_3d_heatmap` and `plot_3d_cross_section` now plot solutions on unstructured meshes; the heatmap shows cell values at cell centroids. ([#6224](https://github.com/pybamm-team/PyBaMM/pull/6224))
 - Added `Experiment.to_config(compact=True)`, which writes runs of identical consecutive cycles once with a repeat count, so a cycle repeated thousands of times serialises to about one cycle; `from_config` reads it. ([#6234](https://github.com/pybamm-team/PyBaMM/pull/6234))
+- `ElectrodeSOHComposite.solve` is the public composite eSOH entry point. When every solve fails, it names an unreachable cyclable lithium or voltage limit instead of only the solver error. ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
 - Native extensions can reuse PyBaMM's experimental Rust lowering on their own graph without changing the model's cached solver graph. ([#6268](https://github.com/pybamm-team/PyBaMM/pull/6268))
 - Rust trajectory evaluation now accepts separate inputs for each point. ([#6271](https://github.com/pybamm-team/PyBaMM/pull/6271))
 - The Rust core now offers experimental, read-only access to compiled model data. ([#6272](https://github.com/pybamm-team/PyBaMM/pull/6272))
@@ -96,6 +98,12 @@
 - A `FunctionParameter`'s `post_processor` is now part of its id, so a shared `ParameterValues` no longer reuses one parameter's processed result for another that differs only in its post-processor. See [#6212](https://github.com/pybamm-team/PyBaMM/issues/6212). ([#6227](https://github.com/pybamm-team/PyBaMM/pull/6227))
 - Applying a `RegulariseSqrtAndPower` whose scales include plain numbers no longer raises `AttributeError`; the numbers are stored as `pybamm.Scalar`. ([#6227](https://github.com/pybamm-team/PyBaMM/pull/6227))
 - Take the eSOH stoichiometry limits and feasibility check from the OCP hysteresis branch each state of charge is solved on, not the equilibrium OCP. Fixes [#6231](https://github.com/pybamm-team/PyBaMM/issues/6231). ([#6253](https://github.com/pybamm-team/PyBaMM/pull/6253))
+- Composite eSOH initialization now rejects initial stoichiometries outside [0, 1], even when the stoichiometries at both SOC endpoints are physical. ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
+- The composite eSOH now rejects an invalid initial value before solving, and warns about an out-of-range initial SOC once, at the caller's line, instead of once per solve attempt. ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
+- The eSOH solve now raises a `ValueError` for an infeasible voltage window instead of returning stoichiometries outside [0, 1]. Closes [#6265](https://github.com/pybamm-team/PyBaMM/issues/6265). ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
+- The eSOH split solve no longer adds its 100% SOC solution to the caller's `inputs`, which could give a wrong theoretical energy when the same inputs were solved again. ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
+- The error for a linearised initial state that does not satisfy the eSOH equations now names a mismatched eSOH solver as a cause. Closes [#6266](https://github.com/pybamm-team/PyBaMM/issues/6266). ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
+- When cell capacity is known, the eSOH solver reports why the full solve failed and skips the unsupported split solve. ([#6256](https://github.com/pybamm-team/PyBaMM/pull/6256))
 - Fixed composite-electrode phase handling for total lithium plating, SEI on cracks, and crack propagation domains. Fixes [#6262](https://github.com/pybamm-team/PyBaMM/issues/6262). ([#6264](https://github.com/pybamm-team/PyBaMM/pull/6264))
 - With `"particle size": "distribution"`, the exchange current densities of composite electrodes are now size-averaged. ([#6267](https://github.com/pybamm-team/PyBaMM/pull/6267))
 - With MSMR particles and `"particle size": "distribution"`, the electrode extent of lithiation variables are now size-averaged, as they are for other particle models. ([#6267](https://github.com/pybamm-team/PyBaMM/pull/6267))
