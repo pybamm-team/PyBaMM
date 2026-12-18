@@ -298,6 +298,8 @@ class TestExperimentSteps:
             "Charge at 1 C for 1 hour (1 minute period",
             # used to drop the text after the period without an error
             "Charge at 1 C for 1 hour (1 minute period) and more",
+            # used to drop the 'until' cut-off without an error
+            "Charge at 1 C for 1 hour (1 minute period) or until 4.2 V",
             # used to drop the duration and say there is no 'for'
             "Charge at 1 C (1 minute period) for 1 hour",
         ],
