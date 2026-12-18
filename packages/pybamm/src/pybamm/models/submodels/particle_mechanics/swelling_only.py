@@ -31,21 +31,7 @@ class SwellingOnly(BaseMechanics):
         pybamm.citations.register("Deshpande2012")
 
     def get_fundamental_variables(self):
-        domain, Domain = self.domain_Domain
-        phase_name = self.phase_name
-
-        zero = pybamm.FullBroadcast(
-            pybamm.Scalar(0), f"{domain} electrode", "current collector"
-        )
-        zero_av = pybamm.x_average(zero)
-        variables = self._get_standard_variables(zero)
-        variables.update(
-            {
-                f"{Domain} {phase_name}particle cracking rate [m.s-1]": zero,
-                f"X-averaged {domain} {phase_name}particle cracking rate [m.s-1]": zero_av,
-            }
-        )
-        return variables
+        return self._get_no_cracking_variables()
 
     def get_coupled_variables(self, variables):
         variables.update(self._get_standard_surface_variables(variables))

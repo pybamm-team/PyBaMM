@@ -388,11 +388,6 @@ class BaseParticle(pybamm.BaseSubModel):
             " distribution": c_s_surf_distribution / c_scale,
             f"X-averaged {domain} {phase_name}particle surface stoichiometry"
             " distribution": c_s_surf_xav_distribution / c_scale,
-            # Electrode extent of lithiation
-            f"{Domain} electrode {phase_name}extent of lithiation": c_s_rav_distribution
-            / c_scale,
-            f"X-averaged {domain} electrode {phase_name}extent of lithiation": c_s_av_distribution
-            / c_scale,
         }
         return variables
 
