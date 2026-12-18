@@ -349,6 +349,13 @@ def casadi_to_idaklu_function(fn: casadi.Function):
     return idaklu.generate_function(fn.serialize())
 
 
+_ITERATIVE_LINEAR_SOLVERS = (
+    "SUNLinSol_SPBCGS",
+    "SUNLinSol_SPFGMR",
+    "SUNLinSol_SPGMR",
+    "SUNLinSol_SPTFQMR",
+)
+
 # Function entries staged in ``_setup`` while building the C++ solver
 # group; popped after construction (C++ owns them via shared_ptr).
 _SETUP_FCN_KEYS = (
@@ -387,6 +394,15 @@ def _check_klu_pivot_tolerance(value):
         raise pybamm.SolverError("klu_pivot_tolerance must be a real number")
     if not 0 < value <= 1:
         raise pybamm.SolverError(f"klu_pivot_tolerance must be in (0, 1], got {value}")
+
+
+def _compiled_preconditioner(model):
+    if model.preconditioner is None:
+        raise pybamm.SolverError(
+            "The model has no compiled preconditioner. Discretise it with "
+            "pybamm.Discretisation, or set preconditioner='none'."
+        )
+    return model.preconditioner
 
 
 class IDAKLUSolver(pybamm.BaseSolver):
@@ -457,13 +473,17 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 ## Linear solver interface
                 # name of sundials linear solver to use options are: "SUNLinSol_KLU",
                 # "SUNLinSol_Dense", "SUNLinSol_Band", "SUNLinSol_SPBCGS",
-                # "SUNLinSol_SPFGMR", "SUNLinSol_SPGMR", "SUNLinSol_SPTFQMR",
+                # "SUNLinSol_SPFGMR", "SUNLinSol_SPGMR", "SUNLinSol_SPTFQMR", or
+                # "block" (solves with the model's preconditioner alone, so it
+                # must be exact: direct block solves and no dropped couplings)
                 "linear_solver": "SUNLinSol_KLU",
                 # Jacobian form, can be "none", "dense",
                 # "banded", "sparse", "matrix-free"
                 "jacobian": "sparse",
-                # Preconditioner for iterative solvers, can be "none", "BBDP"
-                "preconditioner": "BBDP",
+                # Preconditioner for iterative solvers, can be "none", "BBDP" or
+                # "block" (the model's block preconditioner, see
+                # pybamm.preconditioners)
+                "preconditioner": "block",
                 # For iterative linear solver preconditioner, bandwidth of
                 # approximate jacobian
                 "precon_half_bandwidth": 5,
@@ -573,7 +593,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
                 # "full": always use IDA's full-system linear solve. This uses the full
                 #         system of equations and can handle non-standard form DAEs.
                 #         With an iterative linear solver, IDA's own initial
-                #         condition solver is used instead.
+                #         condition solver is used instead, unless the
+                #         preconditioner is "block".
+                # "auto" uses "full" with the "block" linear solver or
+                # preconditioner, and with an iterative linear solver (except with
+                # "BBDP"), so the IC solve reuses it
                 "newton_mode": "auto",
                 ## Early termination
                 # Maximum number of consecutive steps allowed without advancing
@@ -640,6 +664,43 @@ class IDAKLUSolver(pybamm.BaseSolver):
         pybamm.citations.register("Hindmarsh2000")
         pybamm.citations.register("Hindmarsh2005")
 
+    def _block_options(self, model, options: dict, indptr, indices) -> dict:
+        """The solver options, with the model's block preconditioner analysed on
+        the iteration matrix when the linear solver applies it.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model.
+        options : dict
+            The solver options.
+        indptr, indices : array-like
+            CSC pattern of the iteration matrix, in the solver's order.
+
+        Returns
+        -------
+        dict
+        """
+        if not (self._block_linear_solver or self._block_preconditioned):
+            return options
+        n = len(indptr) - 1
+        pattern = csc_matrix((np.ones(len(indices)), indices, indptr), shape=(n, n))
+        analysis = pybamm.preconditioners.analyse(
+            _compiled_preconditioner(model), pattern
+        )
+        if self._block_linear_solver and not analysis.exact:
+            raise pybamm.SolverError(
+                "The 'block' linear solver applies the model's preconditioner "
+                "directly, so it must be exact: every block solved directly and "
+                "no couplings between blocks dropped. Use an iterative linear "
+                "solver with preconditioner='block' for an approximate one."
+            )
+        options = {**options, "_preconditioner": analysis.capsule()}
+        if self._block_preconditioned:
+            # Krylov products come from the jacobian action, not a matrix
+            options["jacobian"] = "matrix-free"
+        return options
+
     def _rust_options(self) -> dict:
         """The solver options for the Rust backend.
 
@@ -670,7 +731,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             "print_stats": False,
             "compile": False,
             "jacobian": "sparse",
-            "preconditioner": "BBDP",
+            "preconditioner": "block",
             "precon_half_bandwidth": 5,
             "precon_half_bandwidth_keep": 5,
             "num_threads": 1,
@@ -744,6 +805,11 @@ class IDAKLUSolver(pybamm.BaseSolver):
             raise pybamm.SolverError("sensitivity_error_control must be a bool")
 
         _check_klu_pivot_tolerance(options["klu_pivot_tolerance"])
+        if options["linear_solver"] == "block" and options["jacobian"] != "sparse":
+            raise pybamm.SolverError(
+                "The 'block' linear solver needs jacobian='sparse', not "
+                f"'{options['jacobian']}'."
+            )
 
         # The Newton initialisation, built before IDAS checks this, needs one trial step
         if options["max_linesearch_backtracks_ic"] < 1:
@@ -772,7 +838,9 @@ class IDAKLUSolver(pybamm.BaseSolver):
         compiled : :class:`pybamm.rust.CompiledModel`
             The model's ``CompiledModel``.
         """
-        options = self._rust_options()
+        options = self._block_options(
+            model, self._rust_options(), *compiled.csc_sparsity_pattern()
+        )
         sensitivity_names = list(model.calculate_sensitivities)
         output_lens = [output.output_len for output in compiled.outputs]
 
@@ -794,10 +862,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             rtol=self.rtol,
             options=options,
             # The sub-block Newton IC needs a standard-form DAE
-            algebraic_subblock=(
-                self._options.get("newton_mode", "auto") == "auto"
-                and model.is_standard_form_dae
-            ),
+            algebraic_subblock=self._newton_sub_block and model.is_standard_form_dae,
         )
         self._setup = {
             "solver": solver,
@@ -973,10 +1038,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
         atol = self._check_atol_type(atol, model)
 
         # The sub-block Newton IC needs a standard-form DAE; else full system
-        if (
-            self._options.get("newton_mode", "auto") == "auto"
-            and model.is_standard_form_dae
-        ):
+        if self._newton_sub_block and model.is_standard_form_dae:
             alg_res_fn = model.algebraic_eval
             jac_alg_fn = model.jac_algebraic_eval
         else:
@@ -1082,6 +1144,10 @@ class IDAKLUSolver(pybamm.BaseSolver):
                     casadi_to_idaklu_function(fns[f"dvar_dp:{key}"])
                 )
 
+        cpp_options = self._block_options(
+            model, self._options, jac_times_cjmass_colptrs, jac_times_cjmass_rowvals
+        )
+
         self._setup["solver"] = idaklu.create_casadi_solver_group(
             number_of_states=self._setup["number_of_states"],
             number_of_parameters=self._setup["number_of_sensitivity_parameters"],
@@ -1104,7 +1170,7 @@ class IDAKLUSolver(pybamm.BaseSolver):
             var_fcns=self._setup["var_idaklu_fcns"],
             dvar_dy_fcns=self._setup["dvar_dy_idaklu_fcns"],
             dvar_dp_fcns=self._setup["dvar_dp_idaklu_fcns"],
-            options=self._options,
+            options=cpp_options,
             alg_res=self._setup["alg_res"],
             alg_jac=self._setup["alg_jac"],
             upsampling_fcn=self._setup["upsampling_fcn"],
@@ -1281,6 +1347,33 @@ class IDAKLUSolver(pybamm.BaseSolver):
             )
             for soln, inputs_dict in zip(solns, inputs_list, strict=False)
         ]
+
+    @property
+    def _block_linear_solver(self) -> bool:
+        """Whether the model's block preconditioner is the linear solver."""
+        return self._options["linear_solver"] == "block"
+
+    @property
+    def _block_preconditioned(self) -> bool:
+        """Whether an iterative linear solver uses the block preconditioner."""
+        return (
+            self._options["linear_solver"] in _ITERATIVE_LINEAR_SOLVERS
+            and self._options["preconditioner"] == "block"
+        )
+
+    @property
+    def _newton_sub_block(self) -> bool:
+        """Whether the IC Newton solve uses its own algebraic sub-block solver."""
+        if self._options["newton_mode"] != "auto":
+            return False
+        # The block solver or preconditioner is reused in full mode; BBDP's
+        # setup reads IDA state that is unset there
+        if self._block_linear_solver or self._block_preconditioned:
+            return False
+        return (
+            self._options["linear_solver"] not in _ITERATIVE_LINEAR_SOLVERS
+            or self._options["preconditioner"] == "BBDP"
+        )
 
     @property
     def _internal_initialisation(self) -> bool:

@@ -17,7 +17,7 @@ serialize = ["pybamm-core/serialize", "dep:bincode"]
 diffsol = ["pybamm-core/diffsol", "dep:rayon"]
 
 [dependencies]
-pybamm-core = { path = "../pybamm-core", default-features = false }
+pybamm-core = { path = "../pybamm-core", default-features = false, features = ["preconditioner"] }
 pyo3 = { version = "0.30" }
 numpy = "0.30"
 bincode = { workspace = true, optional = true }

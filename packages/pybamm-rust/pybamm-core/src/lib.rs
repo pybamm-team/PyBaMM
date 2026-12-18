@@ -29,6 +29,8 @@ mod newtype;
 pub mod node;
 mod observable;
 mod params;
+#[cfg(feature = "preconditioner")]
+pub mod preconditioner;
 mod products;
 mod row_extract;
 mod simplify;

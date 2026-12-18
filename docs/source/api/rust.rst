@@ -78,6 +78,16 @@ so its tape can be shorter.
 .. autoclass:: pybamm.rust.DagView
   :members:
 
+A :class:`~pybamm.rust.BlockAnalysis` is a block preconditioner tree analysed on
+an iteration-matrix pattern, from :func:`pybamm.preconditioners.analyse`; its
+:class:`~pybamm.rust.BlockPreconditioner` applies it.
+
+.. autoclass:: pybamm.rust.BlockAnalysis
+  :members:
+
+.. autoclass:: pybamm.rust.BlockPreconditioner
+  :members:
+
 Array arguments
 ---------------
 

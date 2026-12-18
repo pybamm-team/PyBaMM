@@ -10,6 +10,8 @@ from scipy.sparse import csc_matrix
 from typing_extensions import CapsuleType
 
 __all__ = [
+    "BlockAnalysis",
+    "BlockPreconditioner",
     "CompiledFunction",
     "CompiledJacobian",
     "CompiledModel",
@@ -24,6 +26,7 @@ __all__ = [
     "UnsupportedExpressionError",
     "_pool_ids",
     "default_solver_options",
+    "example_block_solver",
 ]
 
 _FloatArray: TypeAlias = npt.NDArray[np.float64]
@@ -793,6 +796,43 @@ class PreparedSolver:
         y0_sens: _RealMatrix | None = None,
     ) -> list[SolveOutcome | Exception]:
         """Solve one row per set; a failed set yields its exception, unraised."""
+
+@final
+class BlockAnalysis:
+    """A preconditioner tree analysed against the iteration matrix's CSC pattern."""
+
+    def __new__(
+        cls,
+        tree: dict[str, object],
+        indptr: npt.NDArray[np.int64],
+        indices: npt.NDArray[np.int64],
+    ) -> BlockAnalysis: ...
+    @property
+    def exact(self) -> bool: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def read_entries(self) -> _IndexArray: ...
+    def preconditioner(self) -> BlockPreconditioner:
+        """A new preconditioner applying this analysis."""
+
+    def capsule(self) -> CapsuleType:
+        """The analysis in a ``pybamm.rust.block_analysis`` capsule, which a solver
+        claims and then owns."""
+
+@final
+class BlockPreconditioner:
+    """A block preconditioner, for applying an analysis from Python."""
+
+    def setup(self, matrix_data: _FloatArray) -> int:
+        """Set up from the iteration matrix's CSC data; 0 on success, 1 if a block is
+        singular."""
+
+    def solve(self, r: _FloatArray) -> _FloatArray:
+        """Apply the preconditioner: ``z = P^-1 r``."""
+
+def example_block_solver() -> CapsuleType:
+    """A capsule of an example block solver plugin (Jacobi), for tests."""
 
 def default_solver_options() -> _SolverOptions:
     """diffsol's integrator defaults, with IDAKLU's step budget for diffsol's 5000."""

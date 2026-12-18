@@ -35,7 +35,8 @@ proptest = "1"
 [features]
 default = ["diffsol"]
 serialize = ["dep:serde", "dep:bincode"]
-diffsol = ["dep:diffsol", "dep:faer", "dep:rayon"]
+preconditioner = ["dep:faer"]
+diffsol = ["dep:diffsol", "preconditioner", "dep:rayon"]
 
 [[test]]
 name = "test_faer_global_parallelism"

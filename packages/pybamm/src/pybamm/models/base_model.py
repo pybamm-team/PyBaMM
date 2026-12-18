@@ -170,6 +170,7 @@ class BaseModel:
         self._rhs = {}
         self._algebraic = {}
         self._initial_conditions = {}
+        self._default_preconditioner = {}
         self._boundary_conditions = {}
         self._variables_by_submodel = {}
         self._variables = pybamm.FuzzyDict({})
@@ -183,6 +184,7 @@ class BaseModel:
         self._concatenated_initial_conditions = None
         self._mass_matrix = None
         self._mass_matrix_inv = None
+        self._preconditioner = None
         self._jacobian = None
         self._jacobian_algebraic = None
         self._parameters = None
@@ -255,6 +257,7 @@ class BaseModel:
         instance.bounds = properties["bounds"]
         instance.events = properties["events"]
         instance.mass_matrix = properties["mass_matrix"]
+        instance.preconditioner = properties.get("preconditioner")
         instance._variables_processed = dict(properties.get("_variables_processed", {}))
 
         def assign_meshes_to_variables(variables_dict, mesh):
@@ -690,6 +693,15 @@ class BaseModel:
         self._mass_matrix = mass_matrix
 
     @property
+    def preconditioner(self):
+        """Returns the preconditioner compiled for the states after discretisation."""
+        return self._preconditioner
+
+    @preconditioner.setter
+    def preconditioner(self, preconditioner):
+        self._preconditioner = preconditioner
+
+    @property
     def jacobian(self):
         """Returns the Jacobian matrix for the model, computed automatically if `use_jacobian` is True."""
         return self._jacobian
@@ -842,6 +854,16 @@ class BaseModel:
     def default_var_pts(self):
         """Returns a dictionary of the default variable points for the model, which is empty by default."""
         return getattr(self, "_default_var_pts", None) or {}
+
+    @property
+    def default_preconditioner(self):
+        """
+        Returns a dictionary of the default block solvers of the preconditioner
+        (:class:`pybamm.preconditioners.BlockSolver`), keyed by state variable
+        name, which is empty by default. A state variable without an entry is
+        solved by :class:`pybamm.preconditioners.LU` in the last stage.
+        """
+        return self._default_preconditioner
 
     @property
     def default_geometry(self):

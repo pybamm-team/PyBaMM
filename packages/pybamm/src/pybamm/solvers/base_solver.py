@@ -838,6 +838,33 @@ class BaseSolver:
                 model.convert_to_format = "casadi"
 
     @staticmethod
+    def _mapper_inputs(model: pybamm.BaseModel, inputs: dict) -> dict:
+        """
+        Values of every input parameter of a discretised ``model``, sorted by name,
+        for a state mapper from it. Missing inputs are zero, shaped as the model's
+        input parameters, so a mapper compiled with them takes any later values.
+
+        Parameters
+        ----------
+        model : :class:`pybamm.BaseModel`
+            The discretised model the mapper maps from.
+        inputs : dict
+            Input values, which may omit some of the model's inputs.
+
+        Returns
+        -------
+        dict
+        """
+        sizes = {parameter.name: parameter.size for parameter in model.input_parameters}
+        values = {}
+        for name in sorted(sizes):
+            value = inputs.get(name)
+            if value is None:
+                value = 0.0 if sizes[name] == 1 else np.zeros(sizes[name])
+            values[name] = value
+        return values
+
+    @staticmethod
     def _get_vars_for_processing(model, inputs: dict):
         vars_for_processing = {
             "model": model,
@@ -2401,12 +2428,8 @@ class BaseSolver:
                 # (include_temperature=False). Padding-rest models still list ambient
                 # as an input parameter; match compile-time defaults from
                 # Simulation._build_experiment_state_mappers (inputs.get(name, 0)).
-                mapper_p_inputs = dict(inputs)
-                for name in sorted(ip.name for ip in previous_model.input_parameters):
-                    if name not in mapper_p_inputs or mapper_p_inputs[name] is None:
-                        mapper_p_inputs[name] = inputs.get(name, 0)
                 mapper_inputs = BaseSolver.set_up_model_inputs(
-                    previous_model, mapper_p_inputs
+                    previous_model, BaseSolver._mapper_inputs(previous_model, inputs)
                 )
                 p_casadi_stacked = casadi.vertcat(*[p for p in mapper_inputs.values()])
 
