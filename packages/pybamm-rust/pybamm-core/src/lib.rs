@@ -22,6 +22,7 @@ pub mod eval;
 mod eval_batch;
 pub mod ffi;
 pub mod inspect;
+mod interrupt;
 pub mod ir;
 pub mod jacobian;
 pub mod model;
@@ -41,6 +42,8 @@ pub mod tangent_sweep;
 #[cfg(test)]
 mod test_support;
 pub mod trajectory;
+#[cfg(feature = "unstable-codegen")]
+pub mod unstable;
 mod zero_propagate;
 
 #[cfg(feature = "diffsol")]
@@ -51,6 +54,7 @@ pub use derivation::{Simplified, SimplifiedRoots, ValidatedRoots};
 pub use error::CoreError;
 pub use eval::{CompiledExpr, SplitCompiledExpr, TangentInputs};
 pub use eval_batch::BatchEvalError;
+pub use interrupt::Interrupt;
 pub use ir::{GraphError, TypedIr, infer_sizes, validate};
 pub use jacobian::{JacobianData, JacobianScratch};
 pub use model::{CompiledModel, CompiledModelOptions};

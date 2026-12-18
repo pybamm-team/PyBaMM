@@ -35,7 +35,7 @@ GREEK_LETTERS = [
 ]
 
 
-def prettify_print_name(name):
+def prettify_print_name(name: str | None) -> str | None:
     """Prettify print_name using regex"""
 
     # Skip prettify_print_name() for cases like `create_copy()`
@@ -44,8 +44,8 @@ def prettify_print_name(name):
 
     # Find subscripts, superscripts, and averaging
     # Remove them from the name one by one and add them later in processed form
-    subscripts = []
-    superscripts = []
+    subscripts: list[str] = []
+    superscripts: list[str] = []
     average = False
 
     processing = True

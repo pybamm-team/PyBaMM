@@ -4,12 +4,15 @@ VectorField class - a rank-1 tensor field with N components.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import casadi
 
 import pybamm
 from pybamm.expression_tree.tensor_field import TensorField
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pybamm.type_definitions import DomainsType, RustSymbols
 
 
 class VectorField(TensorField):
@@ -51,19 +54,24 @@ class VectorField(TensorField):
         self._disc_state_vector = disc_state_vector
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # N positional args, not a single list -- override TensorField._from_json.
         return cls(*snippet["children"])
 
     @property
-    def disc_state_vector(self):
+    def components(self) -> list[pybamm.Symbol]:
+        """Return the components, in order."""
+        return list(self._children)
+
+    @property
+    def disc_state_vector(self) -> pybamm.StateVector | None:
         """State vector attached by the unstructured FV discretisation (else None)."""
         return self._disc_state_vector
 
     def with_meshes(
         self,
         mesh: pybamm.Mesh,
-        domains: dict[str, list[str]] | None = None,
+        domains: DomainsType = None,
     ) -> VectorField:
         """See :meth:`pybamm.Symbol.with_meshes()`; components carry the meshes too."""
         domains = self._domains if domains is None else domains
@@ -105,14 +113,21 @@ class VectorField(TensorField):
             ]
         return VectorField(*new_children)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         return casadi.vertcat(
             *self._children_to_casadi(t, y, y_dot, inputs, casadi_symbols)
         )
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         return graph.concat(self._children_to_rust(graph, rust_symbols))
 

@@ -104,6 +104,11 @@ impl std::fmt::Debug for CompiledModel {
 }
 
 impl CompiledModel {
+    /// Share the immutable model with another consumer in this native module.
+    pub fn compiled_model(&self) -> Arc<core_model::CompiledModel> {
+        Arc::clone(&self.compiled)
+    }
+
     /// Run `body` against the artifact and a pooled [`core_model::Workspace`].
     ///
     /// The workspace returns to the pool only when `body` does, so no scratch state from an
@@ -318,7 +323,7 @@ impl CompiledModel {
         upsampling_expr = None,
     ))]
     #[allow(clippy::too_many_arguments)] // PyO3 keyword args, all distinct concerns
-    fn from_expr(
+    pub(crate) fn from_expr(
         py: Python<'_>,
         graph: Py<ExprGraph>,
         expr: &Expr,

@@ -5,6 +5,8 @@ build-backend = "maturin"
 
 [tool.maturin]
 manifest-path = "pybamm-python/Cargo.toml"
+# The example is also a cdylib. Selecting both rebuilds _core without thin LTO.
+targets = [{ name = "_core", kind = "cdylib" }]
 # One wheel per platform for CPython 3.11 and later, at a small per-FFI-call cost.
 features = ["pyo3/abi3-py311", "diffsol"]
 profile = "release"

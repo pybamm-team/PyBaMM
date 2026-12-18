@@ -1133,6 +1133,37 @@ class TestSerialise:
 
         assert type(loaded) is pybamm.BaseModel
 
+    @staticmethod
+    def _serialised_dummy_model():
+        model = pybamm.BaseModel(name="DummyModel")
+        a = pybamm.Variable("a")
+        model.rhs = {a: a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        model.variables = {"a": a}
+        return Serialise.serialise_custom_model(model)
+
+    @pytest.mark.parametrize("base_class", ["os.getcwd", "pybamm.Scalar"])
+    def test_load_rejects_base_class_that_is_not_a_model(self, base_class):
+        data = self._serialised_dummy_model()
+        data["model"]["base_class"] = base_class
+        data["model"]["base_class_mro"] = []
+        with pytest.raises(
+            pybamm.InvalidModelJSONError,
+            match=r"is not a subclass of pybamm\.BaseModel",
+        ):
+            Serialise.load_custom_model(data)
+
+    def test_load_skips_mro_entry_that_is_not_a_model(self):
+        data = self._serialised_dummy_model()
+        _make_base_class_unimportable(
+            data,
+            "nonexistent_module.A",
+            mro=["os.getcwd", "pybamm.models.base_model.BaseModel"],
+        )
+        with pytest.warns(UserWarning, match=r"Falling back to ancestor"):
+            loaded = Serialise.load_custom_model(data)
+        assert type(loaded) is pybamm.BaseModel
+
     def test_load_restores_discretisation_after_base_model_fallback(self, tmp_path):
         """A custom model's discretisation recipe (geometry / var_pts / submesh
         types / spatial methods) survives a load that falls back to
@@ -2197,6 +2228,17 @@ class TestGeometrySerialization:
 
 
 class TestSpatialMethodsSerialization:
+    @pytest.mark.parametrize(
+        "method_info",
+        [
+            {"class": "OrderedDict", "module": "collections", "options": {}},
+            {"$type": "type", "class": "collections.OrderedDict", "options": {}},
+        ],
+    )
+    def test_spatial_method_item_rejects_other_classes(self, method_info):
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SpatialMethod"):
+            Serialise.deserialise_spatial_method_item(method_info)
+
     def test_serialise_and_load_spatial_methods(self):
         """Test saving and loading spatial methods to/from file."""
         # Create spatial methods dict
@@ -2517,6 +2559,14 @@ class TestSubmeshTypesSerialization:
         for shape in (legacy, canonical):
             cls = Serialise.deserialise_submesh_item(shape, return_class_only=True)
             assert cls is pybamm.Uniform1DSubMesh
+
+    @pytest.mark.parametrize("return_class_only", [True, False])
+    def test_submesh_item_rejects_other_classes(self, return_class_only):
+        item = {"class": "OrderedDict", "module": "collections"}
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SubMesh"):
+            Serialise.deserialise_submesh_item(
+                item, return_class_only=return_class_only
+            )
 
     def test_submesh_item_round_trips_meshgenerator_with_params(self):
         gen = pybamm.MeshGenerator(pybamm.Uniform1DSubMesh, {"npts": 7})

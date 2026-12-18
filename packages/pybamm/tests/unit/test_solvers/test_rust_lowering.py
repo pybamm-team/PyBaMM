@@ -64,6 +64,34 @@ class TestOutputLengths:
         assert idaklu._setup["output_assembly"]._rows == diffsol._output_assembly._rows
 
 
+class TestLocalBindings:
+    @pytest.mark.parametrize("version", [None, -1, 1])
+    def test_mismatched_graph_fails_before_construction(self, version):
+        attributes = {} if version is None else {"LOWERING_API_VERSION": version}
+        graph_type = type("IncompatibleGraph", (), attributes)
+        with pytest.raises(pybamm.ModelError, match="Incompatible Rust lowering API"):
+            RustModelLowering(_built_model(), [], graph_type=graph_type)
+
+    def test_explicit_input_layout(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        pair = pybamm.InputParameter("pair", expected_size=2)
+        model.rhs = {y: -pybamm.Index(pair, 0) * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model = pybamm.Discretisation().process_model(model)
+
+        for names, expected, parameters in [
+            (["initial", "pair"], [("initial", 1), ("pair", 2)], [3.0, 2.0, 1.0]),
+            (["pair", "initial"], [("pair", 2), ("initial", 1)], [2.0, 1.0, 3.0]),
+        ]:
+            lowering = RustModelLowering(model, names)
+            assert list(lowering.input_widths.items()) == expected
+            assert lowering.graph.input_index(expected[0][0]) == 0
+            initial = lowering.function(model.concatenated_initial_conditions, "ic")
+            np.testing.assert_array_equal(initial(0.0, [0.0], parameters), [3.0])
+        assert RustModelLowering.current(model) is None
+
+
 class TestInputRegistration:
     def test_graph_input_order_follows_the_inputs_dict(self):
         model = _built_model(with_input=True)
