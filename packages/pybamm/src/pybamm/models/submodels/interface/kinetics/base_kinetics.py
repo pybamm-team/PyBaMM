@@ -136,6 +136,8 @@ class BaseKinetics(BaseInterface):
         elif getattr(domain_options, self.phase)["SEI"] == "none":
             # A size average of zero thickness can retain a symbolic resistivity.
             eta_sei = pybamm.Scalar(0)
+            if self.options["SEI film resistance"] != "none":
+                eta_sei = pybamm.PrimaryBroadcast(eta_sei, "current collector")
         elif self.options["SEI film resistance"] == "average":
             R_sei = self.phase_param.R_sei
             L_sei_av = variables[f"X-averaged {domain} {phase_name}SEI thickness [m]"]

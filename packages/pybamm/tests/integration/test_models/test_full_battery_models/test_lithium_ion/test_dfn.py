@@ -188,6 +188,22 @@ class TestDFN(BaseIntegrationTestLithiumIon):
             atol=1e-10,
         )
 
+    @pytest.mark.parametrize("resistance", ["average", "distributed"])
+    def test_disabled_sei_film_drop_keeps_current_collector(self, resistance):
+        model = pybamm.lithium_ion.DFN(
+            {
+                "current collector": "potential pair",
+                "dimensionality": 1,
+                "SEI": ("constant", "none"),
+                "SEI film resistance": resistance,
+            }
+        )
+        solution = pybamm.Simulation(
+            model, parameter_values=pybamm.ParameterValues("Marquis2019")
+        ).solve([0, 60])
+        name = "X-averaged positive electrode SEI film overpotential [V]"
+        assert solution[name](60, z=0.05) == pytest.approx(0)
+
 
 class TestDFNWithSizeDistribution:
     @pytest.fixture(autouse=True)
@@ -242,7 +258,9 @@ class TestDFNWithSizeDistribution:
         current = solution[prefix + "total interfacial current density [A.m-2]"](60)
         thickness = solution["X-averaged negative SEI thickness [m]"](60)
         film_drop = current * thickness * self.params["SEI resistivity [Ohm.m]"]
-        np.testing.assert_allclose(eta, delta_phi - ocp - film_drop, atol=1e-12)
+        np.testing.assert_allclose(
+            eta, delta_phi - ocp - film_drop, rtol=1e-7, atol=1e-12
+        )
 
     @pytest.mark.parametrize("resistance", ["average", "distributed"])
     @pytest.mark.parametrize("secondary_sei", ["constant", "none"])
