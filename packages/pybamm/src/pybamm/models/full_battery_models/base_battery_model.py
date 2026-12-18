@@ -308,7 +308,6 @@ class BaseBatteryModel(pybamm.BaseModel):
         ] not in [
             "default",
             "composite",
-            "integrated",
         ]:
             raise pybamm.OptionError(
                 "electrolyte conductivity '{}' not suitable for SPMe".format(

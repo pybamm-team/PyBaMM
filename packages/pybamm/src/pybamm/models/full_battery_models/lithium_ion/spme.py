@@ -9,9 +9,12 @@ from .spm import SPM
 class SPMe(SPM):
     """
     Single Particle Model with Electrolyte (SPMe) of a lithium-ion battery, from
-    :footcite:t:`Marquis2019`. Inherits most submodels from SPM, only modifies
-    potentials and electrolyte. See :class:`pybamm.lithium_ion.BaseModel` for more
-    details.
+    :footcite:t:`Marquis2019`, with the electrolyte potential of
+    :footcite:t:`BrosaPlanella2021`, which evaluates the electrolyte properties at
+    the local electrolyte concentration (see
+    :class:`pybamm.electrolyte_conductivity.Composite`). Inherits most submodels from
+    SPM, only modifies potentials and electrolyte. See
+    :class:`pybamm.lithium_ion.BaseModel` for more details.
 
     Examples
     --------
@@ -54,34 +57,15 @@ class SPMe(SPM):
     def set_electrolyte_potential_submodel(self):
         surf_form = pybamm.electrolyte_conductivity.surface_potential_form
 
-        # The surface-form submodels are composite only, and the integrated submodel
-        # needs a porous negative electrode
-        if self.options["electrolyte conductivity"] == "integrated" and (
-            self.options["surface form"] != "false"
-            or self.options.electrode_types["negative"] == "planar"
-        ):
-            raise pybamm.OptionError(
-                "electrolyte conductivity 'integrated' is only supported for SPMe "
-                "with surface form 'false' and a porous negative electrode; use "
-                "electrolyte conductivity 'composite'"
-            )
-
         if (
             self.options["surface form"] == "false"
             or self.options.electrode_types["negative"] == "planar"
         ):
-            if self.options["electrolyte conductivity"] in ["default", "composite"]:
-                self.submodels["electrolyte conductivity"] = (
-                    pybamm.electrolyte_conductivity.Composite(
-                        self.param, options=self.options
-                    )
+            self.submodels["electrolyte conductivity"] = (
+                pybamm.electrolyte_conductivity.Composite(
+                    self.param, options=self.options
                 )
-            elif self.options["electrolyte conductivity"] == "integrated":
-                self.submodels["electrolyte conductivity"] = (
-                    pybamm.electrolyte_conductivity.Integrated(
-                        self.param, options=self.options
-                    )
-                )
+            )
         if self.options["surface form"] == "false":
             surf_model = surf_form.Explicit
         elif self.options["surface form"] == "differential":

@@ -242,8 +242,6 @@ class Discretisation:
         # set boundary conditions (only need key ids for boundary_conditions)
         pybamm.logger.verbose(f"Discretise boundary conditions for {model.name}")
         self._bcs = self.process_boundary_conditions(model)
-        pybamm.logger.verbose(f"Set internal boundary conditions for {model.name}")
-        self.set_internal_boundary_conditions(model)
 
         # set up inplace vs not inplace
         if inplace:
@@ -543,6 +541,24 @@ class Discretisation:
         These are required to properly calculate the gradient.
         Note: this method modifies the state of self.boundary_conditions.
         """
+        # children that already have boundary conditions keep them
+        bc_keys = set(self.bcs)
+
+        for var in list(model.boundary_conditions):
+            if isinstance(var, pybamm.Concatenation):
+                self._set_internal_boundary_conditions_for_concatenation(var, bc_keys)
+
+    def _set_internal_boundary_conditions_for_concatenation(self, var, bc_keys):
+        """
+        Set the internal boundary conditions for the children of a concatenation.
+
+        Parameters
+        ----------
+        var : :class:`pybamm.Concatenation`
+            The concatenation, which must already be in ``self.bcs``.
+        bc_keys : set of :class:`pybamm.Symbol`
+            The symbols whose boundary conditions must not be replaced.
+        """
 
         def boundary_gradient(left_symbol, right_symbol):
             pybamm.logger.debug(
@@ -561,68 +577,62 @@ class Discretisation:
                 left_symbol_disc, right_symbol_disc, left_mesh, right_mesh
             )
 
-        # ``self.bcs`` is only extended after this loop, so read it live.
-        bc_keys = self.bcs
-
         internal_bcs = {}
-        for var in model.boundary_conditions:
-            if not isinstance(var, pybamm.Concatenation):
-                continue
-            children = var.orphans
+        children = var.orphans
 
-            # Dispatch hook: a spatial method may own its own internal-BC
-            # logic (e.g. graph-traversal for arbitrary topology); a non-None
-            # return replaces the default 1D-stack pairwise routine.
-            primary_method = self.spatial_methods.get(children[0].domain[0])
-            if primary_method is not None:
-                handled = primary_method.set_internal_bcs_for_concat(
-                    self, var, children, self.bcs[var]
-                )
-                if handled is not None:
-                    # Only adopt entries for children not already user-supplied.
-                    for child, child_bcs in handled.items():
-                        if child in bc_keys:
-                            continue
-                        if not child_bcs:
-                            # adopting an empty dict would strip the child of
-                            # BCs entirely; surface it instead
-                            pybamm.logger.warning(
-                                f"No internal or external boundary conditions "
-                                f"were found for {child.name!r} in domain "
-                                f"{child.domain}; it will be discretised "
-                                "without boundary conditions."
-                            )
-                            continue
-                        internal_bcs[child] = child_bcs
-                    continue
-                # else fall through to legacy 1D-stack pairwise logic
+        # A spatial method may set the internal BCs itself (e.g. on a graph
+        # topology); a non-None return replaces the 1D-stack routine below.
+        primary_method = self.spatial_methods.get(children[0].domain[0])
+        if primary_method is not None:
+            handled = primary_method.set_internal_bcs_for_concat(
+                self, var, children, self.bcs[var]
+            )
+            if handled is not None:
+                # Only adopt entries for children not already user-supplied.
+                for child, child_bcs in handled.items():
+                    if child in bc_keys:
+                        continue
+                    if not child_bcs:
+                        # adopting an empty dict would strip the child of
+                        # BCs entirely; surface it instead
+                        pybamm.logger.warning(
+                            f"No internal or external boundary conditions "
+                            f"were found for {child.name!r} in domain "
+                            f"{child.domain}; it will be discretised "
+                            "without boundary conditions."
+                        )
+                        continue
+                    internal_bcs[child] = child_bcs
+                self.bcs.update(internal_bcs)
+                return
+            # else fall through to legacy 1D-stack pairwise logic
 
-            first_child = children[0]
-            next_child = children[1]
+        first_child = children[0]
+        next_child = children[1]
 
-            if "left" not in self.bcs[var] or "right" not in self.bcs[var]:
-                raise pybamm.DiscretisationError(
-                    f"Boundary conditions for the concatenated variable "
-                    f"{var.name!r} must include 'left' and 'right' entries "
-                    f"(got {sorted(self.bcs[var])}); other sides are not "
-                    "supported by the 1D-stack internal-BC routine."
-                )
-            lbc = self.bcs[var]["left"]
-            rbc = (boundary_gradient(first_child, next_child), "Neumann")
+        if "left" not in self.bcs[var] or "right" not in self.bcs[var]:
+            raise pybamm.DiscretisationError(
+                f"Boundary conditions for the concatenated variable "
+                f"{var.name!r} must include 'left' and 'right' entries "
+                f"(got {sorted(self.bcs[var])}); other sides are not "
+                "supported by the 1D-stack internal-BC routine."
+            )
+        lbc = self.bcs[var]["left"]
+        rbc = (boundary_gradient(first_child, next_child), "Neumann")
 
-            if first_child not in bc_keys:
-                internal_bcs.update({first_child: {"left": lbc, "right": rbc}})
+        if first_child not in bc_keys:
+            internal_bcs.update({first_child: {"left": lbc, "right": rbc}})
 
-            for current_child, next_child in itertools.pairwise(children[1:]):
-                lbc = rbc
-                rbc = (boundary_gradient(current_child, next_child), "Neumann")
-                if current_child not in bc_keys:
-                    internal_bcs.update({current_child: {"left": lbc, "right": rbc}})
-
+        for current_child, next_child in itertools.pairwise(children[1:]):
             lbc = rbc
-            rbc = self.bcs[var]["right"]
-            if children[-1] not in bc_keys:
-                internal_bcs.update({children[-1]: {"left": lbc, "right": rbc}})
+            rbc = (boundary_gradient(current_child, next_child), "Neumann")
+            if current_child not in bc_keys:
+                internal_bcs.update({current_child: {"left": lbc, "right": rbc}})
+
+        lbc = rbc
+        rbc = self.bcs[var]["right"]
+        if children[-1] not in bc_keys:
+            internal_bcs.update({children[-1]: {"left": lbc, "right": rbc}})
 
         self.bcs.update(internal_bcs)
 
@@ -697,16 +707,19 @@ class Discretisation:
         Returns
         -------
         dict
-            Dictionary of processed boundary conditions
+            Dictionary of processed boundary conditions, including the internal
+            boundary conditions of the children of concatenations
 
         """
         self._check_valid_flux_bcs(model)
-        processed_bcs = {}
+        # Make the boundary conditions available as they are processed, since the
+        # discretisation of one may contain gradients that need another
+        processed_bcs = self._bcs = {}
+        # children with their own boundary conditions keep them
+        bc_keys = set(model.boundary_conditions)
 
-        # process and set pybamm.variables first incase required
-        # in discrisation of other boundary conditions
-        for key, bcs in model.boundary_conditions.items():
-            processed_bcs[key] = {}
+        def process(key):
+            bcs = model.boundary_conditions[key]
 
             # check if the boundary condition at the origin for sphere domains is other
             # than no flux
@@ -727,11 +740,37 @@ class Discretisation:
                 bcs = self.check_tab_conditions(key, bcs)
 
             # Process boundary conditions
+            processed = {}
             for side, bc in bcs.items():
                 eqn, typ = bc
                 pybamm.logger.debug(f"Discretise {key} ({side} bc)")
-                processed_eqn = self.process_symbol(eqn)
-                processed_bcs[key][side] = (processed_eqn, typ)
+                processed[side] = (self.process_symbol(eqn), typ)
+            processed_bcs[key] = processed
+
+        def set_internal(key):
+            self._set_internal_boundary_conditions_for_concatenation(key, bc_keys)
+
+        tasks = [(process, key) for key in model.boundary_conditions]
+        tasks += [
+            (set_internal, key)
+            for key in model.boundary_conditions
+            if isinstance(key, pybamm.Concatenation)
+        ]
+        # A gradient whose boundary conditions are not set yet gives a shape error,
+        # so retry those tasks once the others have been done
+        while tasks:
+            deferred = []
+            for task, key in tasks:
+                try:
+                    task(key)
+                except pybamm.ShapeError as error:
+                    deferred.append((task, key))
+                    shape_error = error
+                # cached symbols were discretised with the previous conditions
+                self._discretised_symbols = {}
+            if len(deferred) == len(tasks):
+                raise shape_error
+            tasks = deferred
 
         return processed_bcs
 
@@ -1152,6 +1191,20 @@ class Discretisation:
     def _disc_gradient(self, symbol, disc_children):
         return self._child_spatial_method(symbol).gradient(
             symbol.child, disc_children[0], self.bcs
+        )
+
+    def _disc_gradient_dot(self, symbol, disc_children):
+        child = symbol.child
+        child_dot = child.diff(pybamm.t)
+        # the time derivative of the child takes that of its boundary conditions
+        bcs = {
+            child_dot: {
+                side: (value.diff(pybamm.t), typ)
+                for side, (value, typ) in self.bcs.get(child, {}).items()
+            }
+        }
+        return self._child_spatial_method(symbol).gradient(
+            child_dot, self.process_symbol(child_dot), bcs
         )
 
     def _disc_divergence(self, symbol, disc_children):
@@ -1607,6 +1660,7 @@ Discretisation._handlers = {
     pybamm._BaseAverage: Discretisation._disc_average,
     pybamm.UnaryOperator: Discretisation._disc_unary_default,
     pybamm.Gradient: Discretisation._disc_gradient,
+    pybamm.GradientDot: Discretisation._disc_gradient_dot,
     pybamm.Divergence: Discretisation._disc_divergence,
     pybamm.Laplacian: Discretisation._disc_laplacian,
     pybamm.GradientSquared: Discretisation._disc_gradient_squared,
