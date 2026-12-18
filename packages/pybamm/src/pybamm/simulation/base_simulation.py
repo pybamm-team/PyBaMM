@@ -571,6 +571,46 @@ class BaseSimulation:
         inputs = inputs or {}
         return t_eval, solver, calc_esoh, callbacks, inputs
 
+    def _warn_unused_solve_inputs(self, supplied_inputs):
+        """Warn about ``inputs`` keys that no built model will use.
+
+        Dropping unknown keys is deliberate (experiments share one inputs dict
+        across step models). Warn so a forgotten ``"[input]"`` declaration is
+        visible. Keys declared as ``"[input]"`` in the parameter values, and
+        experiment-internal keys, never warn.
+        """
+        if not supplied_inputs:
+            return
+        if isinstance(supplied_inputs, list):
+            keys: set[str] = set()
+            for item in supplied_inputs:
+                if item:
+                    keys.update(item)
+        else:
+            keys = set(supplied_inputs)
+        if not keys:
+            return
+
+        known: set[str] = set(
+            getattr(type(self), "_INTERNAL_EXPERIMENT_INPUTS", frozenset())
+        )
+        for model in self._get_built_models():
+            known.update(ip.name for ip in model.input_parameters)
+        pv = self._unprocessed_parameter_values
+        if pv is not None:
+            for name, value in pv.items():
+                if value == "[input]":
+                    known.add(name)
+
+        unused = sorted(keys - known)
+        if unused:
+            pybamm.logger.warning(
+                f"Inputs {unused} are not input parameters of the simulation "
+                "models, so they are dropped. Set a parameter to "
+                "'[input]' in the parameter values for its key in inputs to "
+                "have an effect."
+            )
+
     def _get_built_models(self):
         """Return list of built models that need IC recomputation."""
         models = []
@@ -715,7 +755,9 @@ class BaseSimulation:
             implement all the methods defined in :class:`pybamm.callbacks.BaseCallback`.
         inputs : dict or list of dict, optional
             Input parameters. With ``initial_soc``, input sets are solved together
-            in groups that give the same initial state.
+            in groups that give the same initial state. A parameter must be set to
+            ``"[input]"`` in the parameter values for its key in ``inputs`` to have
+            an effect; other keys are dropped with a warning.
         t_interp : None, list or ndarray, optional
             The times (in seconds) at which to interpolate the solution. Defaults to None.
             Only valid for solvers that support intra-solve interpolation (`IDAKLUSolver`).
@@ -759,6 +801,7 @@ class BaseSimulation:
             inputs=inputs,
             calculate_sensitivities=kwargs.get("calculate_sensitivities", False),
         )
+        self._warn_unused_solve_inputs(inputs)
 
         # eSOH models ignore the applied current, so a drive cycle sets no t_eval.
         # The name check keeps custom models named "ElectrodeSOH ..." working.

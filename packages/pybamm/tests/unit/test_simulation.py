@@ -1,3 +1,4 @@
+import logging
 import os
 import warnings
 
@@ -632,6 +633,31 @@ class TestSimulation:
         sim.solve(t_eval=[0, 600], inputs={"Current function [A]": 1})
         np.testing.assert_array_equal(
             sim.solution.all_inputs[0]["Current function [A]"], 1
+        )
+
+    def test_unused_solve_inputs_warn(self, caplog):
+        model = pybamm.lithium_ion.SPM()
+        sim = pybamm.Simulation(model)
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sim.solve([0, 600], inputs={"Current function [A]": 10})
+        assert "Current function [A]" in caplog.text
+        assert "are not input parameters of the simulation models" in caplog.text
+        # Default Marquis2019 current is used, not 10 A
+        np.testing.assert_allclose(
+            sim.solution["Current [A]"].entries[-1],
+            model.default_parameter_values["Current function [A]"],
+            rtol=1e-6,
+        )
+
+        param = model.default_parameter_values
+        param.update({"Current function [A]": "[input]"})
+        sim_ok = pybamm.Simulation(model, parameter_values=param)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            sim_ok.solve([0, 600], inputs={"Current function [A]": 10})
+        assert "Current function [A]" not in caplog.text
+        np.testing.assert_allclose(
+            sim_ok.solution["Current [A]"].entries[-1], 10.0, rtol=1e-6
         )
 
     def test_solve_with_sensitivities(self):
