@@ -8,13 +8,34 @@
     { "title": "Documentation", "url": "https://docs.pybamm.org/en/stable/" },
     {
       "title": "Learn",
-      "sublinks": [
-        { "title": "Get started", "url": "/learn/" },
-        { "title": "Battery modelling guide", "url": "/battery-modelling/" },
-        { "title": "Training material", "url": "/training/" },
-        { "title": "Upgrading", "url": "/upgrade/" },
-        { "title": "Release notes", "url": "/changelog/" },
-        { "title": "Cite PyBaMM", "url": "/publications/" }
+      "groups": [
+        {
+          "title": "Get started",
+          "links": [
+            { "title": "Your first simulation", "url": "/learn/" },
+            {
+              "title": "Example notebooks",
+              "url": "https://docs.pybamm.org/en/stable/source/examples/index.html"
+            },
+            { "title": "Workshops and training", "url": "/training/" }
+          ]
+        },
+        {
+          "title": "Battery modelling",
+          "links": [
+            { "title": "Battery modelling guide", "url": "/battery-modelling/" },
+            { "title": "DFN model", "url": "/battery-modelling/dfn/" },
+            { "title": "Parameter sets", "url": "/battery-modelling/parameter-sets/" }
+          ]
+        },
+        {
+          "title": "Resources",
+          "links": [
+            { "title": "Upgrade PyBaMM", "url": "/upgrade/" },
+            { "title": "Release notes", "url": "/changelog/" },
+            { "title": "Cite PyBaMM", "url": "/publications/" }
+          ]
+        }
       ]
     },
     {

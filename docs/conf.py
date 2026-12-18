@@ -261,20 +261,30 @@ def site_link(url: str) -> dict[str, str]:
     return {"url": url}
 
 
+def navbar_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Resolve links in a pybamm.org navigation item or menu."""
+    if "url" in item:
+        return {"title": item["title"], **site_link(item["url"])}
+    if "sublinks" in item:
+        return {
+            "title": item["title"],
+            "sublinks": [navbar_item(link) for link in item["sublinks"]],
+        }
+    return {
+        "title": item["title"],
+        "groups": [
+            {
+                "title": group["title"],
+                "links": [navbar_item(link) for link in group["links"]],
+            }
+            for group in item["groups"]
+        ],
+    }
+
+
 html_context["pybamm_site"] = {
     "home": site_navigation["home"],
-    "navbar": [
-        {
-            "title": item["title"],
-            "sublinks": [
-                {"title": link["title"], **site_link(link["url"])}
-                for link in item["sublinks"]
-            ],
-        }
-        if "sublinks" in item
-        else {"title": item["title"], **site_link(item["url"])}
-        for item in site_navigation["navbar"]
-    ],
+    "navbar": [navbar_item(item) for item in site_navigation["navbar"]],
     "socialmedia": site_navigation["footer"]["socialmedia"],
     "quicklinks": [
         {
@@ -418,6 +428,9 @@ github_notebooks_url = (
 )
 
 colab_notebooks_url = github_notebooks_url.replace("github.com", "githubtocolab.com")
+html_js_files.append(
+    ("analytics.js", {"defer": "defer", "data-colab-url": f"{colab_notebooks_url}/"})
+)
 html_context.update(
     {
         "github_notebooks_url": github_notebooks_url,

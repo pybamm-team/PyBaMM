@@ -2,6 +2,11 @@
 {%- set site = pybamm_site %}
 {%- set nav_docs = site.navbar | selectattr("doc", "defined") | map(attribute="doc") | list %}
 {%- set current_doc = pagename if pagename in nav_docs else root_doc %}
+{%- macro menu_links(links) %}
+  {%- for link in links %}
+    <a href="{{ pathto(link.doc) if link.doc else link.url }}"{% if link.doc == pagename %} aria-current="page"{% endif %}>{{ link.title }}</a>
+  {%- endfor %}
+{%- endmacro %}
 <nav class="site-nav d-print-none" aria-label="pybamm.org">
   <div class="site-width">
     <a class="brand" href="{{ site.home }}">
@@ -11,12 +16,17 @@
     <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="site-links" hidden>Menu</button>
     <div id="site-links">
       {%- for item in site.navbar %}
-        {%- if item.sublinks %}
+        {%- if item.sublinks or item.groups %}
           <details name="navigation">
             <summary>{{ item.title }}</summary>
-            <div class="sub-links">
-              {%- for link in item.sublinks %}
-                <a href="{{ pathto(link.doc) if link.doc else link.url }}">{{ link.title }}</a>
+            <div class="sub-links{% if item.groups %} grouped-links{% endif %}">
+              {%- for group in item.groups %}
+                <div role="group" aria-label="{{ group.title }}">
+                  <strong>{{ group.title }}</strong>
+                  {{ menu_links(group.links) }}
+                </div>
+              {%- else %}
+                {{ menu_links(item.sublinks) }}
               {%- endfor %}
             </div>
           </details>

@@ -21,6 +21,44 @@ def run_docs_config(monkeypatch, **environment):
 
 
 class TestDocsConfig:
+    def test_learn_menu_groups_and_versioned_examples(self, monkeypatch):
+        jinja2 = pytest.importorskip("jinja2")
+        bs4 = pytest.importorskip("bs4")
+        config = run_docs_config(monkeypatch)
+        template = jinja2.Environment(
+            loader=jinja2.FileSystemLoader(DOCS_DIRECTORY / "_templates"),
+            autoescape=True,
+        ).get_template("site-header.html")
+        html = template.render(
+            **config["html_context"],
+            pagename="source/examples/index",
+            root_doc="index",
+            pathto=lambda path, resource=False: (
+                f"../../{path}" + ("" if resource else ".html")
+            ),
+        )
+        header = bs4.BeautifulSoup(html, "html.parser")
+        groups = header.select(".grouped-links [role=group]")
+
+        assert [group["aria-label"] for group in groups] == [
+            "Get started",
+            "Battery modelling",
+            "Resources",
+        ]
+        assert [len(group.select("a")) for group in groups] == [3, 3, 3]
+        assert groups[0].select_one("a[aria-current=page]")["href"] == (
+            "../../source/examples/index.html"
+        )
+        assert [link["href"] for link in groups[1].select("a")] == [
+            "https://pybamm.org/battery-modelling/",
+            "https://pybamm.org/battery-modelling/dfn/",
+            "https://pybamm.org/battery-modelling/parameter-sets/",
+        ]
+        assert (
+            header.find("a", string="Contact")["href"]
+            == "https://pybamm.org/community/"
+        )
+
     @pytest.mark.parametrize(
         ("environment", "expected_ref"),
         [({"READTHEDOCS_GIT_COMMIT_HASH": "0123abcd"}, "0123abcd"), ({}, "main")],
@@ -37,6 +75,8 @@ class TestDocsConfig:
         assert context["colab_notebooks_url"] == expected_colab_url
         colab_link, _ = config["extlinks"]["colab"]
         assert colab_link % "a.ipynb" == f"{expected_colab_url}/a.ipynb"
+        analytics = dict(config["html_js_files"])["analytics.js"]
+        assert analytics["data-colab-url"] == f"{expected_colab_url}/"
 
     def test_release_build_takes_its_version_from_the_tag(self, monkeypatch):
         config = run_docs_config(
