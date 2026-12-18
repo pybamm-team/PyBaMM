@@ -555,7 +555,7 @@ class Interpolant(pybamm.Function):
         if self.y is None:
             child, values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear, self.x[0], values, child
+                graph, graph.interpolant_1d_linear, self.x[0], values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
@@ -605,6 +605,7 @@ class Interpolant(pybamm.Function):
             powers[:, : degree + 1] = coefficients[::-1, :, column].T
             tables.append(
                 self._rust_table(
+                    graph,
                     graph.interpolant_1d_cubic,
                     breakpoints,
                     powers.ravel(),
@@ -624,21 +625,20 @@ class Interpolant(pybamm.Function):
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients, order, children
+            graph, graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
     def _rust_table(
         self,
+        graph: pybamm.rust.ExprGraph,
         build: Callable[_BuildArguments, pybamm.rust.Expr],
         *args: _BuildArguments.args,
         **kwargs: _BuildArguments.kwargs,
     ) -> pybamm.rust.Expr:
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
-        from pybamm.rust import InvalidInputError
-
         try:
             return build(*args, **kwargs)
-        except InvalidInputError as error:
+        except graph.InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"
