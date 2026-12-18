@@ -804,3 +804,29 @@ class TestThreeElectrodeEIS:
             "Cell",
             "Positive electrode",
         ]
+
+
+class TestImpedanceModelHierarchy:
+    @staticmethod
+    def _impedance(model_class, frequencies):
+        model = model_class(options={"surface form": "differential"})
+        simulation = pybamm.EISSimulation(
+            model, parameter_values=pybamm.ParameterValues("Chen2020")
+        )
+        return np.asarray(simulation.solve(frequencies).impedance)
+
+    def test_spme_matches_dfn_below_10_hz(self):
+        frequencies = np.logspace(-4, 1, 11)
+        dfn = self._impedance(pybamm.lithium_ion.DFN, frequencies)
+        spme = self._impedance(pybamm.lithium_ion.SPMe, frequencies)
+
+        # Measured error is 0.3%; the SPMe is only a first-order DFN reduction
+        np.testing.assert_allclose(spme, dfn, rtol=1e-2)
+
+    def test_spm_has_lower_resistance_than_dfn(self):
+        frequencies = np.logspace(-4, 1, 11)
+        dfn = self._impedance(pybamm.lithium_ion.DFN, frequencies)
+        spm = self._impedance(pybamm.lithium_ion.SPM, frequencies)
+
+        # The SPM omits the electrolyte and solid ohmic and diffusion losses
+        assert np.all(spm.real < dfn.real)
