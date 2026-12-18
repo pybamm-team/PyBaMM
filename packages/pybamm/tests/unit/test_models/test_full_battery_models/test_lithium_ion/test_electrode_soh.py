@@ -1243,6 +1243,31 @@ class TestCalculateTheoreticalEnergy:
         energy = electrode_soh.calculate_theoretical_energy(parameter_values)
         assert integral == pytest.approx(energy, rel=1e-12)
 
+    @pytest.mark.parametrize(
+        ("name", "value", "other_values"),
+        [
+            ("Positive electrode active material volume fraction", 0.6, {}),
+            # Chen2020 has no entropic change, so without one the temperature
+            # would not affect the energy integral
+            (
+                "Ambient temperature [K]",
+                320.0,
+                {"Positive electrode OCP entropic change [V.K-1]": -2e-4},
+            ),
+        ],
+    )
+    def test_inputs(self, name, value, other_values):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update({name: value, **other_values})
+        electrode_soh = pybamm.lithium_ion.electrode_soh
+        expected = electrode_soh.calculate_theoretical_energy(parameter_values)
+
+        parameter_values.update({name: "[input]"})
+        energy = electrode_soh.calculate_theoretical_energy(
+            parameter_values, inputs={name: value}
+        )
+        assert energy == pytest.approx(expected, rel=1e-9)
+
     def test_repeated_solves_do_not_grow_parameter_cache(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
         param = pybamm.LithiumIonParameters()
