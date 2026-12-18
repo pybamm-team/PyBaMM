@@ -251,12 +251,12 @@ class GraphView:
         stage: Stage = "built",
         dag_view: DagView | None = None,
     ):
-        self.nodes = {node.id: node for node in nodes}
-        self.roots = dict(roots)
-        self.name = name
-        self.stage = stage
-        self.dag_view = dag_view
-        self.namespaces = self._namespaces()
+        self.nodes: dict[int, GraphNode] = {node.id: node for node in nodes}
+        self.roots: dict[str, int] = dict(roots)
+        self.name: str = name
+        self.stage: Stage = stage
+        self.dag_view: DagView | None = dag_view
+        self.namespaces: dict[int, tuple[str, ...]] = self._namespaces()
 
     @classmethod
     def from_graph(

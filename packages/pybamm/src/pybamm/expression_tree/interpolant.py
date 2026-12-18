@@ -202,6 +202,12 @@ class Interpolant(pybamm.Function):
             )
         self._num_derivatives = _num_derivatives
         for _ in range(_num_derivatives):
+            if not isinstance(interpolating_function, interpolate.PPoly):
+                # A symbolic y's table, unlike a piecewise polynomial, has no derivative
+                raise AttributeError(
+                    f"'{type(interpolating_function).__name__}' object has no "
+                    "attribute 'derivative'"
+                )
             interpolating_function = interpolating_function.derivative()
 
         if values is not None:

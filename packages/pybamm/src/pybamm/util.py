@@ -11,8 +11,17 @@ import pickle
 import sys
 import timeit
 import weakref
+from typing import TYPE_CHECKING
+
+from scipy.sparse import sparray, spmatrix
 
 import pybamm
+
+if TYPE_CHECKING:
+    # TypeIs is in typing from Python 3.13; annotations here are never evaluated
+    from typing import TypeIs
+
+    from pybamm.type_definitions import SparseMatrix
 
 
 def root_dir():
@@ -506,6 +515,25 @@ def raise_jax_not_found():
         "Jax or jaxlib is not installed, please see "
         "https://docs.pybamm.org/en/latest/source/user_guide/installation/index.html#optional-jaxsolver"
     )
+
+
+def is_sparse(value: object) -> TypeIs[SparseMatrix]:
+    """
+    Return whether ``value`` is a SciPy sparse array or matrix.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    bool
+        True if ``value`` is a SciPy sparse array or matrix.
+    """
+    # Every SciPy sparse format is one of these; checking the public classes keeps
+    # this working if SciPy renames its private base class
+    return isinstance(value, sparray | spmatrix)
 
 
 def is_constant_and_can_evaluate(symbol):
