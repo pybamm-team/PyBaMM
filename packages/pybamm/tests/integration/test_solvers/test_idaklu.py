@@ -538,7 +538,7 @@ class TestIDAKLUEventTimeSensitivities:
         # Compare at fixed times inside the hold, away from either moving end.
         indices = np.searchsorted(step.t, step.t[0] + np.array([60, 180, 450]))
         times = step.t[indices]
-        for variable in ["Current [A]", "Discharge capacity [A.h]", "Voltage [V]"]:
+        for variable in ["Current [A]", "Discharge capacity [A.h]"]:
             difference = (plus[variable](times) - minus[variable](times)) / (2 * delta)
             np.testing.assert_allclose(
                 step[variable].sensitivities[name][indices],
@@ -546,6 +546,11 @@ class TestIDAKLUEventTimeSensitivities:
                 rtol=1e-3,
                 atol=1e-5,
             )
+        # The hold fixes the voltage, whatever the inputs; a finite difference of it
+        # only measures the solver's tolerance divided by delta.
+        np.testing.assert_allclose(
+            step["Voltage [V]"].sensitivities[name][indices], 0.0, atol=1e-8
+        )
 
     @classmethod
     def _diffusivity_run(cls, experiment, name):
