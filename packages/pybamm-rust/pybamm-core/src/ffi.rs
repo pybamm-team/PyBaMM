@@ -1,17 +1,18 @@
 //! C ABI for the C++ IDAKLU solver: each [`EvaluatorHandle`] carries its build's [`FfiTable`].
 //!
 //! Entries other than `release` return `SUCCESS` (or a count), `ERROR_NULL_POINTER` on a null,
-//! or `ERROR_PANIC` on a caught panic. All require `user_data` to be a handle's `model` no other call is using,
-//! `inputs` to hold `input_width` elements (or be null at width zero), each buffer to hold the
-//! count its `# Safety` names, and no output to overlap another argument.
+//! or `ERROR_PANIC` on a caught panic. All require `user_data` to be a handle's `model` no other
+//! call is using, `inputs` to hold `input_width` elements (or be null at width zero), each buffer
+//! to hold the count its `# Safety` names, and no output to overlap another argument.
 
 #![allow(unsafe_code)]
 
-use crate::model::{AlgebraicBlock, CompiledModel, ModelEvaluator, Workspace};
+use crate::model::{AlgebraicBlock, CompiledModel, Workspace};
 use crate::observable::ObservableKind;
 use std::ffi::{CStr, c_void};
 use std::os::raw::c_int;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 /// Success return code.
 pub const SUCCESS: c_int = 0;
@@ -57,6 +58,25 @@ pub const EVALUATOR_CAPSULE: &CStr = c"pybamm.rust.evaluator";
 /// consumer may release it.
 pub const CLAIMED_EVALUATOR_CAPSULE: &CStr = c"pybamm.rust.evaluator.claimed";
 
+/// What an [`EvaluatorHandle`]'s `model` points to: a shared model and the handle's own
+/// scratch.
+#[derive(Debug)]
+pub struct FfiEvaluator {
+    compiled: Arc<CompiledModel>,
+    workspace: Workspace,
+}
+
+impl FfiEvaluator {
+    /// Bind a fresh [`Workspace`] to an already-compiled model, without recompiling.
+    pub fn new(compiled: Arc<CompiledModel>) -> Self {
+        let workspace = compiled.create_workspace();
+        Self {
+            compiled,
+            workspace,
+        }
+    }
+}
+
 /// One evaluator and the entry points of the build that made it.
 ///
 /// `ffi` leads in every version, so a consumer can reach the version check through a handle of
@@ -66,13 +86,13 @@ pub const CLAIMED_EVALUATOR_CAPSULE: &CStr = c"pybamm.rust.evaluator.claimed";
 pub struct EvaluatorHandle {
     /// Entry points for `model`.
     pub ffi: &'static FfiTable,
-    /// The `user_data` every entry point takes: a boxed `ModelEvaluator`.
+    /// The `user_data` every entry point takes: a boxed [`FfiEvaluator`].
     pub model: *mut c_void,
 }
 
 impl EvaluatorHandle {
     /// Box `evaluator` into a handle, which only [`FfiTable::release`] frees.
-    pub fn into_raw(evaluator: ModelEvaluator) -> NonNull<Self> {
+    pub fn into_raw(evaluator: FfiEvaluator) -> NonNull<Self> {
         let model = Box::into_raw(Box::new(evaluator)).cast::<c_void>();
         NonNull::from(Box::leak(Box::new(Self {
             ffi: &FFI_TABLE,
@@ -155,6 +175,10 @@ pub struct FfiTable {
     pub upsampling_len: unsafe extern "C" fn(*const c_void) -> c_int,
     pub upsampling_eval:
         unsafe extern "C" fn(f64, *const f64, *const f64, *mut f64, *mut c_void) -> c_int,
+    pub jac_pattern: unsafe extern "C" fn(*const c_void, *mut i64, *mut i64) -> c_int,
+    pub state_ids: unsafe extern "C" fn(*const c_void, *mut f64) -> c_int,
+    pub alg_jac_pattern: unsafe extern "C" fn(*const c_void, *mut i64, *mut i64) -> c_int,
+    pub events_read_y_dot: unsafe extern "C" fn(*const c_void, *mut c_int) -> c_int,
 }
 
 #[expect(
@@ -198,6 +222,10 @@ pub static FFI_TABLE: FfiTable = FfiTable {
     events_eval: pybamm_rust_events_eval,
     upsampling_len: pybamm_rust_upsampling_len,
     upsampling_eval: pybamm_rust_upsampling_eval,
+    jac_pattern: pybamm_rust_jac_pattern,
+    state_ids: pybamm_rust_state_ids,
+    alg_jac_pattern: pybamm_rust_alg_jac_pattern,
+    events_read_y_dot: pybamm_rust_events_read_y_dot,
 };
 
 /// Free a handle from [`EvaluatorHandle::into_raw`], and its evaluator; null is a no-op.
@@ -212,7 +240,7 @@ pub unsafe extern "C" fn pybamm_rust_release(handle: *mut EvaluatorHandle) {
     // SAFETY: the caller hands back a live handle from `into_raw`, whose `model` it boxed.
     unsafe {
         let handle = Box::from_raw(handle);
-        drop(Box::from_raw(handle.model.cast::<ModelEvaluator>()));
+        drop(Box::from_raw(handle.model.cast::<FfiEvaluator>()));
     }
 }
 
@@ -220,7 +248,7 @@ pub unsafe extern "C" fn pybamm_rust_release(handle: *mut EvaluatorHandle) {
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`, not mutably aliased for the call.
+/// `user_data` must point to a live `FfiEvaluator`, not mutably aliased for the call.
 #[inline]
 unsafe fn with_model<const N: usize, F>(
     user_data: *const c_void,
@@ -233,8 +261,8 @@ where
     if user_data.is_null() || any_null(required) {
         return ERROR_NULL_POINTER;
     }
-    // SAFETY: null-checked above; the caller guarantees a live `ModelEvaluator`.
-    let model = unsafe { &*user_data.cast::<ModelEvaluator>() };
+    // SAFETY: null-checked above; the caller guarantees a live `FfiEvaluator`.
+    let model = unsafe { &*user_data.cast::<FfiEvaluator>() };
     caught(|| body(&model.compiled)).unwrap_or(ERROR_PANIC)
 }
 
@@ -245,7 +273,7 @@ where
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live, unaliased `ModelEvaluator`. When the model declares input
+/// `user_data` must point to a live, unaliased `FfiEvaluator`. When the model declares input
 /// parameters, `inputs` must point to at least that many `f64`.
 #[inline]
 unsafe fn with_model_and_inputs<const N: usize, F>(
@@ -260,11 +288,11 @@ where
     if user_data.is_null() || any_null(required) {
         return ERROR_NULL_POINTER;
     }
-    // SAFETY: null-checked above; the caller guarantees a live `ModelEvaluator`.
-    let ModelEvaluator {
+    // SAFETY: null-checked above; the caller guarantees a live `FfiEvaluator`.
+    let FfiEvaluator {
         compiled,
         workspace,
-    } = unsafe { &mut *user_data.cast::<ModelEvaluator>() };
+    } = unsafe { &mut *user_data.cast::<FfiEvaluator>() };
     let input_width = compiled.input_width().get();
     if input_width != 0 && inputs.is_null() {
         return ERROR_NULL_POINTER;
@@ -276,7 +304,7 @@ where
         unsafe { borrow_slice(inputs, input_width) }
     };
     caught(|| body(compiled, workspace, inputs)).unwrap_or_else(|| {
-        // Cannot unwind: `from_compiled` built the same workspace.
+        // Cannot unwind: `FfiEvaluator::new` built the same workspace.
         *workspace = compiled.create_workspace();
         ERROR_PANIC
     })
@@ -325,6 +353,16 @@ const fn blocks_len(blocks: usize, width: usize) -> usize {
     blocks
         .checked_mul(width)
         .expect("buffer length overflows usize")
+}
+
+/// Copy `indices` into `out` as C's `int64_t`, panicking (so `ERROR_PANIC`) on a length
+/// mismatch or an index past its range.
+#[inline]
+fn write_indices(out: &mut [i64], indices: &[usize]) {
+    assert_eq!(out.len(), indices.len(), "index buffer length");
+    for (out, &index) in out.iter_mut().zip(indices) {
+        *out = i64::try_from(index).expect("index exceeds the int64_t range");
+    }
 }
 
 /// Borrow `len` elements of a caller-provided buffer.
@@ -386,7 +424,7 @@ pub unsafe extern "C" fn pybamm_rust_eval_rhs(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_n_states(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.n_states())) }
@@ -396,7 +434,7 @@ pub unsafe extern "C" fn pybamm_rust_n_states(user_data: *const c_void) -> c_int
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_n_inputs(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.input_width().get())) }
@@ -441,7 +479,7 @@ pub unsafe extern "C" fn pybamm_rust_jac_assemble(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_jac_nnz(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.nnz())) }
@@ -548,7 +586,7 @@ pub unsafe extern "C" fn pybamm_rust_mass_action(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_n_sens_params(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.n_sens_params())) }
@@ -643,7 +681,7 @@ pub unsafe extern "C" fn pybamm_rust_output_sens_project(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_n_outputs(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.n_outputs())) }
@@ -653,7 +691,7 @@ pub unsafe extern "C" fn pybamm_rust_n_outputs(user_data: *const c_void) -> c_in
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_output_len(user_data: *const c_void, var_idx: c_int) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe {
@@ -700,7 +738,6 @@ pub unsafe extern "C" fn pybamm_rust_output_eval_batch(
                 let total = model.total_output_len();
                 model.eval_outputs_batch(
                     ws,
-                    points,
                     borrow_slice(ts, points),
                     borrow_slice(ys, blocks_len(points, n_states)),
                     inputs,
@@ -716,7 +753,7 @@ pub unsafe extern "C" fn pybamm_rust_output_eval_batch(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_n_algebraic(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe {
@@ -730,7 +767,7 @@ pub unsafe extern "C" fn pybamm_rust_n_algebraic(user_data: *const c_void) -> c_
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_alg_jac_nnz(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe {
@@ -814,7 +851,7 @@ pub unsafe extern "C" fn pybamm_rust_alg_jac_assemble(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_total_event_len(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.total_event_len())) }
@@ -873,7 +910,7 @@ pub unsafe extern "C" fn pybamm_rust_events_eval(
 ///
 /// # Safety
 ///
-/// `user_data` must point to a live `ModelEvaluator`.
+/// `user_data` must point to a live `FfiEvaluator`.
 pub unsafe extern "C" fn pybamm_rust_upsampling_len(user_data: *const c_void) -> c_int {
     // SAFETY: the caller keeps `user_data` live, and `with_model` null-checks it.
     unsafe { with_model(user_data, [], |model| c_count(model.upsampling_len())) }
@@ -918,6 +955,99 @@ pub unsafe extern "C" fn pybamm_rust_upsampling_eval(
     }
 }
 
+/// Write the CSC pattern `jac_assemble` fills: `n_states + 1` column pointers and `jac_nnz` row
+/// indices, each column's rows ascending.
+///
+/// # Safety
+///
+/// `colptrs` must hold `n_states + 1` elements and `rowvals` `jac_nnz`.
+pub unsafe extern "C" fn pybamm_rust_jac_pattern(
+    user_data: *const c_void,
+    colptrs: *mut i64,
+    rowvals: *mut i64,
+) -> c_int {
+    // SAFETY: the `# Safety` counts size every borrow, and the guard null-checks each pointer.
+    unsafe {
+        with_model(user_data, [colptrs.cast(), rowvals.cast()], |model| {
+            let csc = model.csc_sparsity();
+            write_indices(
+                borrow_slice_mut(colptrs, model.n_states() + 1),
+                csc.colptr(),
+            );
+            write_indices(borrow_slice_mut(rowvals, model.nnz()), csc.rowind());
+            SUCCESS
+        })
+    }
+}
+
+/// Write IDA's `id` for each state: `1.0` differential, `0.0` algebraic.
+///
+/// # Safety
+///
+/// `ids` must hold `n_states` elements.
+pub unsafe extern "C" fn pybamm_rust_state_ids(user_data: *const c_void, ids: *mut f64) -> c_int {
+    // SAFETY: the `# Safety` counts size every borrow, and the guard null-checks each pointer.
+    unsafe {
+        with_model(user_data, [ids.cast()], |model| {
+            model
+                .state_kinds()
+                .write_ida_id(borrow_slice_mut(ids, model.n_states()));
+            SUCCESS
+        })
+    }
+}
+
+/// Write the COO pattern `alg_jac_assemble` fills, rows indexing the algebraic block and
+/// columns the state. Also returns `ERROR_NO_ALG`.
+///
+/// # Safety
+///
+/// `rows` and `cols` must each hold `alg_jac_nnz` elements.
+pub unsafe extern "C" fn pybamm_rust_alg_jac_pattern(
+    user_data: *const c_void,
+    rows: *mut i64,
+    cols: *mut i64,
+) -> c_int {
+    // SAFETY: the `# Safety` counts size every borrow, and the guard null-checks each pointer.
+    unsafe {
+        with_model(user_data, [rows.cast(), cols.cast()], |model| {
+            let Some(block) = model.algebraic() else {
+                return ERROR_NO_ALG;
+            };
+            let nnz = block.jacobian().nnz();
+            let (block_rows, block_cols) = block.jacobian_coo();
+            write_indices(borrow_slice_mut(rows, nnz), block_rows);
+            write_indices(borrow_slice_mut(cols, nnz), block_cols);
+            SUCCESS
+        })
+    }
+}
+
+/// Write `1` for each event component that reads `y_dot` and `0` for each that does not, in
+/// the order `events_eval` writes them. Also returns `ERROR_NO_EVENTS`.
+///
+/// # Safety
+///
+/// `flags` must hold `total_event_len` elements.
+pub unsafe extern "C" fn pybamm_rust_events_read_y_dot(
+    user_data: *const c_void,
+    flags: *mut c_int,
+) -> c_int {
+    // SAFETY: the `# Safety` counts size every borrow, and the guard null-checks each pointer.
+    unsafe {
+        with_model(user_data, [flags.cast()], |model| {
+            if model.n_events() == 0 {
+                return ERROR_NO_EVENTS;
+            }
+            let flags = borrow_slice_mut(flags, model.total_event_len());
+            for (flag, reads) in flags.iter_mut().zip(model.event_components_read_y_dot()) {
+                *flag = c_int::from(reads);
+            }
+            SUCCESS
+        })
+    }
+}
+
 #[cfg(test)]
 // Each test owns the pointers it passes, so its setup is the safety argument.
 #[allow(clippy::undocumented_unsafe_blocks)]
@@ -928,26 +1058,25 @@ mod tests {
     use crate::arena::{Arena, NodeId};
     use crate::jacobian::tests::banded_nonlinear;
     use crate::model::test_fixtures::{
-        compile, compile_with_sens, doubling_model, element, identity_mass_matrix, input,
-        split_algebraic_model,
+        compile, compile_with, compile_with_sens, doubling_model, element, identity_mass_matrix,
+        input, observing, split_algebraic_model,
     };
     use crate::node::Node;
     use crate::params::ParamIdx;
 
     /// An evaluator over `model`, as C++ receives one.
-    fn evaluator(model: CompiledModel) -> Box<ModelEvaluator> {
-        Box::new(ModelEvaluator::from_compiled(Arc::new(model)))
+    fn evaluator(model: CompiledModel) -> Box<FfiEvaluator> {
+        Box::new(FfiEvaluator::new(Arc::new(model)))
     }
 
     /// `f(y) = 2*y` with an identity mass matrix.
-    fn create_test_model() -> Box<ModelEvaluator> {
+    fn create_test_model() -> Box<FfiEvaluator> {
         evaluator(doubling_model(2))
     }
 
     #[test]
     fn a_handle_serves_its_model_through_its_own_table() {
-        let handle =
-            EvaluatorHandle::into_raw(ModelEvaluator::from_compiled(Arc::new(doubling_model(2))));
+        let handle = EvaluatorHandle::into_raw(FfiEvaluator::new(Arc::new(doubling_model(2))));
         let (ffi, model) = unsafe { (handle.as_ref().ffi, handle.as_ref().model) };
         assert!(std::ptr::eq(ffi, &raw const FFI_TABLE));
         assert_eq!(
@@ -1196,7 +1325,7 @@ mod tests {
     }
 
     /// `f(y) = k*y` with input `k`, and sensitivities for `k`.
-    fn create_sens_test_model() -> Box<ModelEvaluator> {
+    fn create_sens_test_model() -> Box<FfiEvaluator> {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let k = input(&mut arena, "k", 0, 0, 1);
@@ -1251,7 +1380,7 @@ mod tests {
         assert!((out[1] - 4.0).abs() < 1e-12);
     }
 
-    fn create_output_test_model() -> Box<ModelEvaluator> {
+    fn create_output_test_model() -> Box<FfiEvaluator> {
         observed_test_model(ObservableKind::Outputs, |arena, y| {
             let y0 = element(arena, y, 0);
             let two = arena.alloc(Node::Scalar(2.0));
@@ -1259,7 +1388,7 @@ mod tests {
         })
     }
 
-    fn create_event_test_model() -> Box<ModelEvaluator> {
+    fn create_event_test_model() -> Box<FfiEvaluator> {
         observed_test_model(ObservableKind::Events, |arena, y| {
             let y0 = element(arena, y, 0);
             let threshold = arena.alloc(Node::Scalar(0.5));
@@ -1267,7 +1396,7 @@ mod tests {
         })
     }
 
-    fn create_upsampling_test_model() -> Box<ModelEvaluator> {
+    fn create_upsampling_test_model() -> Box<FfiEvaluator> {
         observed_test_model(ObservableKind::Upsampling, |arena, y| {
             let y1 = element(arena, y, 1);
             let three = arena.alloc(Node::Scalar(3.0));
@@ -1279,15 +1408,19 @@ mod tests {
     fn observed_test_model(
         kind: ObservableKind,
         build: impl FnOnce(&mut Arena, NodeId) -> NodeId,
-    ) -> Box<ModelEvaluator> {
+    ) -> Box<FfiEvaluator> {
         let mut arena = Arena::new();
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let root = build(&mut arena, y);
-        let mut model = compile(&arena, y, identity_mass_matrix(2), 2, 0);
-        model
-            .set_observables(kind, &arena, &[root])
-            .expect("a valid observable");
-        evaluator(model)
+        let mass = identity_mass_matrix(2);
+        evaluator(compile_with(
+            &arena,
+            y,
+            mass,
+            2,
+            0,
+            observing(kind, &[root]),
+        ))
     }
 
     #[test]
@@ -1297,7 +1430,7 @@ mod tests {
         let (outputs, events) = (create_output_test_model(), create_event_test_model());
         let upsampling = create_upsampling_test_model();
         let algebraic = evaluator(split_algebraic_model());
-        let queries: [(&str, CountQuery, &ModelEvaluator, c_int); 12] = [
+        let queries: [(&str, CountQuery, &FfiEvaluator, c_int); 12] = [
             ("n_states", pybamm_rust_n_states, &plain, 2),
             ("jac_nnz", pybamm_rust_jac_nnz, &plain, 2),
             ("n_inputs", pybamm_rust_n_inputs, &sens, 1),
@@ -1573,7 +1706,7 @@ mod tests {
     fn statuses_for_null_user_data(
         input: *const f64,
         output: *mut f64,
-    ) -> [(&'static str, c_int); 22] {
+    ) -> [(&'static str, c_int); 26] {
         let nil_data = std::ptr::null_mut::<c_void>();
         [
             ("pybamm_rust_eval_rhs", unsafe {
@@ -1643,6 +1776,18 @@ mod tests {
             }),
             ("pybamm_rust_upsampling_eval", unsafe {
                 pybamm_rust_upsampling_eval(0.0, input, input, output, nil_data)
+            }),
+            ("pybamm_rust_jac_pattern", unsafe {
+                pybamm_rust_jac_pattern(std::ptr::null(), output.cast(), output.cast())
+            }),
+            ("pybamm_rust_state_ids", unsafe {
+                pybamm_rust_state_ids(std::ptr::null(), output)
+            }),
+            ("pybamm_rust_alg_jac_pattern", unsafe {
+                pybamm_rust_alg_jac_pattern(std::ptr::null(), output.cast(), output.cast())
+            }),
+            ("pybamm_rust_events_read_y_dot", unsafe {
+                pybamm_rust_events_read_y_dot(std::ptr::null(), output.cast())
             }),
         ]
     }
@@ -1772,5 +1917,113 @@ mod tests {
         let events = |y, out| unsafe { pybamm_rust_events_eval(0.0, y, nil, nil, out, user_data) };
         assert_eq!(events(nil, ok), ERROR_NULL_POINTER, "y");
         assert_eq!(events(ok_const, nil_mut), ERROR_NULL_POINTER, "output");
+    }
+
+    #[test]
+    fn jac_pattern_writes_the_jacobian_in_csc_order() {
+        // f = [y1, y1] with M = I: entries (0,0), (0,1), (1,1), which CSR would order otherwise.
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let y1 = element(&mut arena, y, 1);
+        let rhs = arena.alloc(Node::Concat(vec![y1, y1]));
+        let model = evaluator(compile(&arena, rhs, identity_mass_matrix(2), 2, 0));
+        let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
+
+        let (mut colptrs, mut rowvals) = ([-1_i64; 3], [-1_i64; 3]);
+        let status = unsafe {
+            pybamm_rust_jac_pattern(user_data, colptrs.as_mut_ptr(), rowvals.as_mut_ptr())
+        };
+        assert_eq!(status, SUCCESS);
+        assert_eq!((colptrs, rowvals), ([0, 1, 3], [0, 0, 1]));
+    }
+
+    #[test]
+    fn state_ids_mark_the_states_the_mass_matrix_leaves_out_as_algebraic() {
+        let model = evaluator(split_algebraic_model());
+        let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
+        let mut ids = [f64::NAN; 3];
+        assert_eq!(
+            unsafe { pybamm_rust_state_ids(user_data, ids.as_mut_ptr()) },
+            SUCCESS
+        );
+        // M has one entry, on state 0.
+        assert_eq!(ids.map(f64::to_bits), [1.0_f64, 0.0, 0.0].map(f64::to_bits));
+    }
+
+    #[test]
+    fn alg_jac_pattern_matches_the_order_alg_jac_assemble_fills() {
+        let model = evaluator(split_algebraic_model());
+        let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
+        let (mut rows, mut cols) = ([-1_i64; 4], [-1_i64; 4]);
+        let status =
+            unsafe { pybamm_rust_alg_jac_pattern(user_data, rows.as_mut_ptr(), cols.as_mut_ptr()) };
+        assert_eq!(status, SUCCESS);
+        // `test_rust_alg_jac_assemble_success` fills [y2, 1, y1, 2*y2] in this order; columns
+        // index the state, not the block.
+        assert_eq!((rows, cols), ([0, 1, 0, 1], [1, 1, 2, 2]));
+
+        let plain = create_test_model();
+        let user_data: *const c_void = std::ptr::from_ref(plain.as_ref()).cast();
+        let status =
+            unsafe { pybamm_rust_alg_jac_pattern(user_data, rows.as_mut_ptr(), cols.as_mut_ptr()) };
+        assert_eq!(status, ERROR_NO_ALG);
+    }
+
+    #[test]
+    fn events_read_y_dot_flags_every_component_of_each_event() {
+        // A scalar event on y, then a two-component event on y_dot.
+        let mut arena = Arena::new();
+        let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+        let y0 = element(&mut arena, y, 0);
+        let y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 2 });
+        let model = evaluator(compile_with(
+            &arena,
+            y,
+            identity_mass_matrix(2),
+            2,
+            0,
+            observing(ObservableKind::Events, &[y0, y_dot]),
+        ));
+        let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
+        let mut flags: [c_int; 3] = [-1; 3];
+        assert_eq!(
+            unsafe { pybamm_rust_events_read_y_dot(user_data, flags.as_mut_ptr()) },
+            SUCCESS
+        );
+        assert_eq!(flags, [0, 1, 1]);
+
+        let plain = create_test_model();
+        let user_data: *const c_void = std::ptr::from_ref(plain.as_ref()).cast();
+        assert_eq!(
+            unsafe { pybamm_rust_events_read_y_dot(user_data, flags.as_mut_ptr()) },
+            ERROR_NO_EVENTS
+        );
+    }
+
+    /// The model has no events, so this also pins nulls outranking `ERROR_NO_EVENTS`.
+    #[test]
+    fn every_buffer_of_the_layout_queries_is_null_checked() {
+        let model = evaluator(split_algebraic_model());
+        let user_data: *const c_void = std::ptr::from_ref(model.as_ref()).cast();
+        let (mut indices, mut values) = ([0_i64; 4], [0.0_f64; 4]);
+        let ok = indices.as_mut_ptr();
+        let nil = std::ptr::null_mut::<i64>();
+
+        let jac_pattern =
+            |colptrs, rowvals| unsafe { pybamm_rust_jac_pattern(user_data, colptrs, rowvals) };
+        assert_eq!(jac_pattern(nil, ok), ERROR_NULL_POINTER, "colptrs");
+        assert_eq!(jac_pattern(ok, nil), ERROR_NULL_POINTER, "rowvals");
+
+        let alg_jac_pattern =
+            |rows, cols| unsafe { pybamm_rust_alg_jac_pattern(user_data, rows, cols) };
+        assert_eq!(alg_jac_pattern(nil, ok), ERROR_NULL_POINTER, "rows");
+        assert_eq!(alg_jac_pattern(ok, nil), ERROR_NULL_POINTER, "cols");
+
+        let state_ids = |ids| unsafe { pybamm_rust_state_ids(user_data, ids) };
+        assert_eq!(state_ids(std::ptr::null_mut()), ERROR_NULL_POINTER, "ids");
+        assert_eq!(state_ids(values.as_mut_ptr()), SUCCESS);
+
+        let flags = unsafe { pybamm_rust_events_read_y_dot(user_data, std::ptr::null_mut()) };
+        assert_eq!(flags, ERROR_NULL_POINTER, "flags");
     }
 }

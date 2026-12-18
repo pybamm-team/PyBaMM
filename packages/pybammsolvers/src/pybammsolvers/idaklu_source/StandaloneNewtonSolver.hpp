@@ -100,13 +100,12 @@ public:
     bool use_sparse,
     sunrealtype klu_pivot_tolerance);
 
-  /** @brief Rust-backed constructor, owning the evaluator `rust_evaluator` holds. */
+  /**
+   * @brief Rust-backed constructor, owning the evaluator `rust_evaluator` holds and solving
+   * for its model's trailing algebraic states.
+   */
   StandaloneNewtonSolver(
     const py::object& rust_evaluator,
-    int n_rhs,
-    int n_alg,
-    const std::vector<expr_int>& jac_rows,
-    const std::vector<expr_int>& jac_cols,
     const std::vector<sunrealtype>& atol,
     sunrealtype rtol,
     sunrealtype step_tol,
@@ -130,7 +129,8 @@ public:
    * @brief Batch solve over multiple time points in a single C++ call.
    *
    * Each solve reuses the previous solution as the initial guess.
-   * Stops early on the first failure.
+   * Stops at the first failure, whose column holds the failed iterate; the
+   * later columns are NaN.
    *
    * @return (all_success, y_matrix) where y_matrix has shape (n_vars, n_times).
    */

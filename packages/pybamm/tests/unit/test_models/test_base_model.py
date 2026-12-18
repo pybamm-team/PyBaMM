@@ -502,6 +502,21 @@ class TestBaseModel:
         }
         assert all(isinstance(x, pybamm.InputParameter) for x in model.input_parameters)
 
+    def test_read_input_parameters_of_removed_initial_condition(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        q = pybamm.Variable("q")
+        model.rhs = {u: -pybamm.InputParameter("a") * u, q: u}
+        model.initial_conditions = {u: 1, q: pybamm.InputParameter("q0")}
+        model.variables = {"q": q}
+        disc = pybamm.Discretisation(remove_independent_variables_from_rhs=True)
+
+        disc.process_model(model)
+
+        # q0 now only sets the initial value of the time integral q became
+        assert q not in model.initial_conditions
+        assert {x.name for x in model.input_parameters} == {"a", "q0"}
+
     def test_update(self):
         # model
         whole_cell = ["negative electrode", "separator", "positive electrode"]
@@ -707,6 +722,19 @@ class TestBaseModel:
             pybamm.ModelError, match=r"time derivative of state vector found"
         ):
             model.check_well_posedness(post_discretisation=True)
+
+    def test_check_well_posedness_finds_a_shared_time_derivative(self):
+        # Each node is checked once, however many terms share it
+        c = pybamm.Variable("c")
+        d = pybamm.Variable("d")
+        rate = d.diff(pybamm.t)
+        model = pybamm.BaseModel()
+        model.rhs = {c: rate * c + rate, d: -1}
+        model.initial_conditions = {c: 1, d: 1}
+        with pytest.raises(
+            pybamm.ModelError, match=r"time derivative of variable found \(d'\)"
+        ):
+            model.check_well_posedness()
 
     def test_check_well_posedness_initial_boundary_conditions(self):
         # Well-posed model - Dirichlet
@@ -1876,14 +1904,19 @@ class TestBaseModel:
         ):
             model.convert_to_format = "fortran"
 
-    def test_convert_to_format_none_deprecated(self):
+    def test_convert_to_format_none_raises(self):
         model = pybamm.BaseModel()
-        with pytest.warns(
-            DeprecationWarning, match=r"convert_to_format=None is deprecated"
+        with pytest.raises(
+            pybamm.OptionError, match="convert_to_format must be one of"
         ):
             model.convert_to_format = None
-        assert model.convert_to_format is None
-        assert model.uses_stacked_inputs is False
+
+    def test_legacy_none_convert_to_format_loads_as_python(self):
+        state = pybamm.BaseModel().__getstate__()
+        state["_convert_to_format"] = None
+        restored = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        restored.__setstate__(state)
+        assert restored.convert_to_format == "python"
 
     def test_uses_stacked_inputs(self):
         model = pybamm.BaseModel()

@@ -108,6 +108,61 @@ class TestPlot3DCrossSection:
             )
             assert ax is not None
 
+    def test_plot_3d_cross_section_scikit_fem_pouch(self):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            options={"cell geometry": "pouch", "dimensionality": 3}
+        )
+        params = pybamm.ParameterValues("Marquis2019")
+        params.update(
+            {
+                "Current function [A]": 1.0,
+                "Cell width [m]": 0.01,
+                "Cell height [m]": 0.01,
+            }
+            | {
+                f"{face} face heat transfer coefficient [W.m-2.K-1]": 10
+                for face in ["Left", "Right", "Front", "Back", "Bottom", "Top"]
+            }
+        )
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=params,
+            submesh_types=model.default_submesh_types
+            | {"cell": pybamm.ScikitFemGenerator3D("pouch", h="0.1")},
+            spatial_methods=model.default_spatial_methods
+            | {"cell": pybamm.ScikitFiniteElement3D()},
+            var_pts=model.default_var_pts | {"x": None, "y": None, "z": None},
+        )
+        solution = sim.solve([0, 100])
+        for plane in ["xy", "yz", "xz"]:
+            ax = pybamm.plot_3d_cross_section(
+                solution,
+                plane=plane,
+                n_pts=5,
+                show_plot=False,
+                variable="Cell temperature [K]",
+                t=None,
+            )
+            assert ax.collections
+
+    def test_plot_3d_cross_section_unstructured_cylindrical_error(
+        self, box_3d_solution, monkeypatch
+    ):
+        model = box_3d_solution.all_models[0]
+        monkeypatch.setattr(
+            model,
+            "_options",
+            {"cell geometry": "cylindrical", "dimensionality": 3},
+        )
+        with pytest.raises(NotImplementedError, match=r"need a scikit-fem mesh"):
+            pybamm.plot_3d_cross_section(
+                box_3d_solution,
+                variable="Cell temperature [K]",
+                t=None,
+                plane="xy",
+                show_plot=False,
+            )
+
     def test_plot_3d_cross_section_cylindrical_xy(self, cylindrical_3d_solution):
         ax = pybamm.plot_3d_cross_section(
             cylindrical_3d_solution,

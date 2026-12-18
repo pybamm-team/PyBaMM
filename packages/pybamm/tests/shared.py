@@ -2,6 +2,7 @@
 # Shared methods and classes for testing
 #
 import importlib.metadata as importlib_metadata
+import itertools
 import re
 import socket
 
@@ -437,16 +438,38 @@ def get_base_model_with_battery_geometry(**kwargs):
     return model
 
 
-def get_broken_input_model():
+def get_secondary_unstructured_solution_for_testing():
+    """A solution holding ``"field"``, on a 1D x mesh by a y-z quad mesh."""
+    from pybamm.meshes.unstructured_submesh import _make_quad_grid
+
+    nodes, elements = _make_quad_grid(np.linspace(0, 2, 9), np.linspace(0, 1, 5))
+    mesh = pybamm.UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+    mesh.detect_box_boundaries()
+    line_mesh = pybamm.SubMesh1D(np.array([0.0, 0.5, 1.0]), "cartesian")
+    field = pybamm.StateVector(
+        slice(0, 2 * mesh.npts),
+        domains={"primary": ["line"], "secondary": ["current collector"]},
+    ).with_mesh(line_mesh, secondary_mesh=mesh)
+    model = pybamm.BaseModel()
+    model._geometry = {"line": {"x": {}}, "current collector": {"y": {}, "z": {}}}
+    model.variables = {"field": field}
+    model.update_processed_variables(model.variables)
+    return pybamm.Solution(np.array([0.0, 1.0]), np.ones((2 * mesh.npts, 2)), model, {})
+
+
+def get_broken_input_model(convert_to_format=None):
     """Return the discretised model ``dv/dt = -sqrt(k) * v``.
 
-    Its residual is NaN for any input ``k < 0``, whatever the state.
+    Its residual is NaN for any input ``k < 0``, whatever the state. Without
+    ``convert_to_format`` it keeps the model's default format.
     """
     model = pybamm.BaseModel()
     v = pybamm.Variable("v")
     model.rhs = {v: -pybamm.sqrt(pybamm.InputParameter("k")) * v}
     model.initial_conditions = {v: 1.0}
     model.variables = {"v": v}
+    if convert_to_format is not None:
+        model.convert_to_format = convert_to_format
     pybamm.Discretisation().process_model(model)
     return model
 
@@ -632,3 +655,67 @@ def concatenated_states(states):
     if isinstance(states[0], casadi.DM | casadi.MX):
         return casadi.horzcat(*states)
     return np.hstack(states)
+
+
+def assert_sub_solutions_meet(solution):
+    """Assert each sub-solution starts at the float after the previous one ends.
+
+    Parameters
+    ----------
+    solution : :class:`pybamm.Solution`
+        The solution whose sub-solutions to check.
+    """
+    sub_solutions = [sub for sub in solution.sub_solutions if len(sub.t)]
+    for before, after in itertools.pairwise(sub_solutions):
+        end = before.t[-1]
+        np.testing.assert_array_equal(
+            after.t[0],
+            np.nextafter(end, np.inf),
+            err_msg=f"a sub-solution ends at {end!r} but the next starts at "
+            f"{after.t[0]!r}",
+        )
+
+
+POUCH_OPTIONS = {"current collector": "potential pair", "dimensionality": 2}
+POUCH_PTS = {"x_n": 4, "x_s": 4, "x_p": 4, "r_n": 4, "r_p": 4, "y": 8, "z": 8}
+
+
+def build_rust_model(model, var_pts=None):
+    """Set up `model` on the Rust backend, returning its built model and core."""
+    model.convert_to_format = "rust"
+    sim = pybamm.Simulation(model, var_pts=var_pts)
+    sim.build()
+    sim.solver.set_up(sim.built_model, inputs=[{}])
+    return sim.built_model, sim.solver._setup["rust_model"]
+
+
+def dense_rust_jacobian(built_model, rust_model):
+    """Assemble the Rust merged CSC at `y0` and scatter it dense."""
+    import numpy as np
+    from scipy import sparse
+
+    n = built_model.len_rhs_and_alg
+    y = np.ascontiguousarray(np.asarray(built_model.y0_list[0]).flatten().astype(float))
+    jac_data = np.zeros(rust_model.nnz)
+    rust_model.assemble_jacobian_csc_into(0.0, y, 0.0, np.array([]), jac_data)
+    colptr, rowind = rust_model.csc_sparsity_pattern()
+    dense = sparse.csc_matrix(
+        (jac_data, np.asarray(rowind), np.asarray(colptr)), shape=(n, n)
+    ).toarray()
+    return y, dense
+
+
+def dense_casadi_jacobian(model, y, var_pts=None):
+    """The same Jacobian off the CasADi backend, for a value comparison."""
+    import casadi
+    import numpy as np
+
+    model.convert_to_format = "casadi"
+    sim = pybamm.Simulation(model, var_pts=var_pts)
+    sim.build()
+    sim.solver.set_up(sim.built_model, inputs=[{}])
+    return np.array(
+        sim.built_model.jac_rhs_algebraic_eval(
+            casadi.DM(0.0), casadi.DM(y), casadi.DM(np.zeros((0, 1)))
+        )
+    )

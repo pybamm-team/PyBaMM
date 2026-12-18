@@ -12,9 +12,10 @@ from typing import Any
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import issparse, vstack
+from scipy.sparse import vstack
 
 import pybamm
+from pybamm.util import is_sparse
 
 
 class Concatenation(pybamm.Symbol):
@@ -156,7 +157,7 @@ class Concatenation(pybamm.Symbol):
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
     ):
-        """See :meth:`pybamm.Symbol.new_copy()`."""
+        """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
 
         return self._concatenation_new_copy(children, perform_simplifications)
@@ -265,8 +266,33 @@ class NumpyConcatenation(Concatenation):
     def _to_rust(
         self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
     ) -> pybamm.rust.Expr:
-        converted_children = self._children_to_rust(graph, rust_symbols)
+        converted_children = [
+            self._child_to_rust(child, graph, rust_symbols) for child in self.children
+        ]
         return graph.concat(converted_children)
+
+    @staticmethod
+    def _child_to_rust(
+        child: pybamm.Symbol, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+    ) -> pybamm.rust.Expr:
+        """
+        Allocate ``child`` into a Rust graph, without the column that holds a scalar.
+
+        Rust has no column shape, so ``Vector([c])`` lowers as the scalar ``c`` and
+        ``Vector([1]) * value`` as ``value``.
+        """
+        if isinstance(child, pybamm.Vector) and child.size == 1:
+            return graph.scalar(child.entries.item())
+        if isinstance(child, pybamm.Multiplication):
+            one, value = child.children
+            if (
+                isinstance(one, pybamm.Vector)
+                and one.size == 1
+                and one.entries.item() == 1
+                and value.evaluates_to_number()
+            ):
+                return value._to_rust_inner(graph, rust_symbols)
+        return child._to_rust_inner(graph, rust_symbols)
 
     def _concatenation_jac(self, children_jacs):
         """See :meth:`pybamm.Concatenation.concatenation_jac()`."""
@@ -563,7 +589,7 @@ class SparseStack(Concatenation):
 
     def __init__(self, *children, name="sparse_stack"):
         children = list(children)
-        if not any(issparse(child.evaluate_for_shape()) for child in children):
+        if not any(is_sparse(child.evaluate_for_shape()) for child in children):
             concatenation_function = np.vstack
         else:
             concatenation_function = vstack
@@ -639,10 +665,15 @@ class ConcatenationVariable(Concatenation):
                 raise ValueError("Cannot concatenate symbols with different bounds")
         super().__init__(*children, name=name)
 
-        print_name = intersect(children[0]._raw_print_name, children[1]._raw_print_name)
-        for child in children[2:]:
-            print_name = intersect(print_name, child._raw_print_name)
-        print_name = print_name.removesuffix("_")
+        raw_print_names = [child._raw_print_name for child in children]
+        if any(raw_print_name is None for raw_print_name in raw_print_names):
+            # A child without a print name has nothing to share
+            print_name = None
+        else:
+            print_name = intersect(raw_print_names[0], raw_print_names[1])
+            for raw_print_name in raw_print_names[2:]:
+                print_name = intersect(print_name, raw_print_name)
+            print_name = print_name.removesuffix("_")
 
         self.print_name = print_name
 
@@ -651,7 +682,10 @@ class ConcatenationVariable(Concatenation):
         # The derivatives are not variables, so they make a plain concatenation
         return concatenation(*[child.diff(variable) for child in self.children])
 
-    bounds = pybamm.expression_tree.legacy_mutation.bounds_property
+    @property
+    def bounds(self):
+        """Physical bounds on the variable."""
+        return self._bounds
 
 
 def substrings(s: str):

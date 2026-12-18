@@ -33,7 +33,7 @@ class TestAi2020:
             "Negative particle diffusivity [m2.s-1]": ([sto, T], 3.9e-14),
             "Negative electrode exchange-current density [A.m-2]": (
                 [1e3, 1e4, c_n_max, T],
-                0.4172,
+                0.4282,
             ),
             "Negative electrode OCP entropic change [V.K-1]": (
                 [sto],

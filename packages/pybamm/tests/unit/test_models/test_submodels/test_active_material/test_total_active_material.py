@@ -20,7 +20,6 @@ def two_phase_parameter_values(eps_1, R_1, eps_2, R_2):
         value = parameter_values[name]
         parameter_values.update(
             {f"Primary: {name}": value, f"Secondary: {name}": value},
-            check_already_exists=False,
         )
         del parameter_values[name]
     parameter_values.update(
