@@ -4,6 +4,10 @@
 # The code in this file is adapted from Pints
 # (see https://github.com/pints-team/pints)
 #
+import operator
+
+import pytest
+
 import pybamm
 
 
@@ -11,9 +15,6 @@ class TestTimer:
     """
     Tests the basic methods of the Timer class.
     """
-
-    def __init__(self, name):
-        super().__init__(name)
 
     def test_timing(self):
         t = pybamm.Timer()
@@ -53,6 +54,16 @@ class TestTimer:
         )
 
         assert repr(pybamm.TimerTime(1.5)) == "pybamm.TimerTime(1.5)"
+
+    def test_timer_time_equality(self):
+        assert pybamm.TimerTime(1) == pybamm.TimerTime(1)
+        assert pybamm.TimerTime(1) != pybamm.TimerTime(2)
+        assert pybamm.TimerTime(1) != 1
+
+    @pytest.mark.parametrize("operation", [operator.sub, operator.truediv])
+    def test_unsupported_left_operand(self, operation):
+        with pytest.raises(TypeError, match="unsupported operand type"):
+            operation(object(), pybamm.TimerTime(1))
 
     def test_timer_operations(self):
         assert (pybamm.TimerTime(1) + 2).value == 3

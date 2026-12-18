@@ -117,6 +117,7 @@ jobs:
               - '.github/actions/**'
             docs:
               - 'docs/**'
+              - '.github/scripts/check_docsearch_index.py'
             # What decides the sdist's contents and how a wheel builds from it.
             sdist:
               - 'packages/pybamm-rust/**'
