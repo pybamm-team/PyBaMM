@@ -506,3 +506,30 @@ class TestSearch:
                 fake_out.getvalue()
                 == "Results for 'electro': ['Electrolyte concentration', 'Electrode potential']\n"
             )
+
+    def test_search_lists_each_key_once(self, mocker):
+        # The first key has several words that are similar to "electrode"
+        keys = {
+            "Negative electrode reaction-driven LAM factor [m3.mol-1]": 1,
+            "Electrode height [m]": 2,
+        }
+        d = pybamm.FuzzyDict(keys)
+
+        with mocker.patch("sys.stdout", new=StringIO()) as fake_out:
+            d.search(["electrode", "zzzzq"])
+            out = (
+                "Exact matches for 'electrode': "
+                "['Negative electrode reaction-driven LAM factor [m3.mol-1]', "
+                "'Electrode height [m]']\n"
+                "No matches found for 'zzzzq'\n"
+            )
+            assert fake_out.getvalue() == out
+
+        with mocker.patch("sys.stdout", new=StringIO()) as fake_out:
+            d.search(["electrode", "zzzzq"], print_values=True)
+            lines = fake_out.getvalue().splitlines()
+            assert (
+                lines.count(f"Electrode height [m] -> {keys['Electrode height [m]']}")
+                == 1
+            )
+            assert len([line for line in lines if " -> " in line]) == 2
