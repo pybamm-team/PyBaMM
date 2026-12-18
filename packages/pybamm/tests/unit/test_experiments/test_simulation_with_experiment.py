@@ -3,7 +3,7 @@ import itertools
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -2800,6 +2800,32 @@ class TestSimulationExperiment:
 
         # test that the final time is correct (i.e. starting solution correctly set)
         assert new_solution["Time [s]"].entries[-1] == 5400
+
+    @pytest.mark.parametrize("resume", [False, True])
+    @pytest.mark.parametrize("time_limit", [10, 20, 60, 65])
+    def test_experiment_time_limit_during_padding(self, resume, time_limit):
+        start = datetime(2026, 1, 1)
+        first = pybamm.step.rest(10, start_time=start)
+        second = pybamm.step.current(
+            0.5, duration=10, start_time=start + timedelta(seconds=60)
+        )
+        starting_solution = None
+        if resume:
+            starting_solution = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(), experiment=pybamm.Experiment([first])
+            ).solve(calc_esoh=False)
+
+        experiment = pybamm.Experiment(
+            [second] if resume else [first, second],
+            termination=[f"{time_limit} seconds", "2.5 V"],
+        )
+        solution = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), experiment=experiment
+        ).solve(starting_solution=starting_solution, calc_esoh=False)
+
+        assert solution.t[-1] == pytest.approx(time_limit)
+        assert solution.termination == "experiment time limit reached"
+        assert len(solution.cycles) == (2 if time_limit > 60 else 1)
 
     def test_experiment_start_time_identical_steps(self):
         # Test that if we have the same step twice, with different start times,
