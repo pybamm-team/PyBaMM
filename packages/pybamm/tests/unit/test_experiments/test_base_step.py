@@ -114,6 +114,17 @@ def test_non_positive_string_time_in_step(time):
 
 
 @pytest.mark.parametrize(
+    "temperature", ["-300 oC", "-273.15 oC", "-5 K", 0, -5, np.nan]
+)
+def test_temperature_at_or_below_absolute_zero(temperature):
+    # A Kelvin value meant as Celsius ("-5 K") used to fail later in the solver
+    with pytest.raises(ValueError, match=r"temperature must be above absolute zero"):
+        pybamm.step.current(1, duration=10, temperature=temperature)
+    with pytest.raises(ValueError, match=r"temperature must be above absolute zero"):
+        pybamm.Experiment(["Rest for 1 hour"], temperature=temperature)
+
+
+@pytest.mark.parametrize(
     "helper,input_value,match",
     [
         (
