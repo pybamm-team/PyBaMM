@@ -1,7 +1,10 @@
 //! Jacobian construction: symbolic derivative, sparsity, coloring, assembly.
 //!
-//! [`JacobianData::assemble_into`] is the *only* way to assemble one; a consumer supplies a
+//! [`JacobianData::assemble_into`] assembles the Jacobian with a caller-supplied
 //! [`JacobianLayout`] and a [`JacobianScratch`].
+
+#[cfg(feature = "unstable-codegen")]
+pub(crate) mod plan;
 
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};

@@ -79,6 +79,28 @@ bounded as the number of points grows.
 Only primal evaluation accepts independent inputs. Hermite interpolation,
 Jacobian-vector products and sensitivities still use shared inputs.
 
+## Experimental compiled model views
+
+The optional `unstable-codegen` feature exposes compiler views under
+`pybamm_core::unstable`. Pin an exact revision and rebuild with each upgrade.
+The default build omits this interface.
+
+`jacobian_plan(model)` borrows the model's tapes, colouring and slot maps.
+Copy `template()`, then iterate over `colors()`. For each colour, set its
+`columns()` to one in a zeroed seed buffer, evaluate the tangent, copy the
+entries listed by `scatter()` and clear those columns for the next sweep.
+
+Start with a zeroed gradient buffer. For each block in `dense()`, call
+`block.tape.eval_forward` once, then `assemble_row` once per local row and
+scatter its gradient. After the last row, call
+`block.tape.clear_state_reads(grad)` before reusing the buffer for another
+block. Use `mass_slots(model)` to subtract the mass term in merged CSC order.
+The tests in `pybamm-core/src/unstable/tests.rs` show both steps.
+
+Dense blocks expose CPU evaluation only. The reverse tape's instructions
+and the tables for multidimensional interpolants are private, so external
+code generators need a fallback for these operations.
+
 ## Building
 
 Build through the workspace, not `cargo` or `maturin` directly:
