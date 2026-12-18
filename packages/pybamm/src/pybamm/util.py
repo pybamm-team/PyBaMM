@@ -327,8 +327,9 @@ class TimerTime:
     def __add__(self, other: Numeric | TimerTime) -> TimerTime:
         if _is_number(other):
             return TimerTime(self.value + other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value + other.value)
+        return NotImplemented
 
     def __radd__(self, other: Numeric | TimerTime) -> TimerTime:
         return self.__add__(other)
@@ -336,8 +337,9 @@ class TimerTime:
     def __sub__(self, other: Numeric | TimerTime) -> TimerTime:
         if _is_number(other):
             return TimerTime(self.value - other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value - other.value)
+        return NotImplemented
 
     def __rsub__(self, other: Numeric) -> TimerTime:
         if _is_number(other):
@@ -347,8 +349,9 @@ class TimerTime:
     def __mul__(self, other: Numeric | TimerTime) -> TimerTime:
         if _is_number(other):
             return TimerTime(self.value * other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value * other.value)
+        return NotImplemented
 
     def __rmul__(self, other: Numeric | TimerTime) -> TimerTime:
         return self.__mul__(other)
@@ -356,8 +359,9 @@ class TimerTime:
     def __truediv__(self, other: Numeric | TimerTime) -> TimerTime:
         if _is_number(other):
             return TimerTime(self.value / other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value / other.value)
+        return NotImplemented
 
     def __rtruediv__(self, other: Numeric) -> TimerTime:
         if _is_number(other):

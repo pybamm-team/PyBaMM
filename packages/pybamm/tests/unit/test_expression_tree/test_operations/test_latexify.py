@@ -154,10 +154,47 @@ class TestLatexify:
         model_spme.latexify(str(filename))
         assert filename.stat().st_size > 0
 
+    def test_latexify_pouch_cell_tab_areas(self):
+        model = pybamm.lithium_ion.SPM(
+            {"thermal": "x-lumped", "cell geometry": "pouch", "dimensionality": 1}
+        )
+        assert r"\begin{cases}" in str(model.latexify())
+
     def test_latexify_with_lithium_plating(self):
         model = pybamm.lithium_ion.SPM(options={"lithium plating": "irreversible"})
         # Should not raise KeyError
         model.latexify()
+
+    def test_latexify_geometry_ignores_non_symbol_print_name(self):
+        class Bound:
+            print_name = "ignored"
+
+            def __str__(self):
+                return "0"
+
+        class Model(pybamm.BaseModel):
+            @property
+            def default_geometry(self):
+                return {
+                    "current collector": {
+                        pybamm.standard_spatial_vars.z: {"min": Bound(), "max": 1}
+                    }
+                }
+
+        model = Model()
+        var = pybamm.Variable("u", domain="current collector")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        equations = str(model.latexify())
+        assert "ignored" not in equations
+        assert "0 < z < 1" in equations
+
+    def test_latexify_without_initial_condition(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("u")
+        model.rhs = {var: -var}
+        with pytest.raises(pybamm.ModelError, match=r"'u' has an rhs equation but no"):
+            model.latexify()
 
     @pytest.mark.parametrize(
         ("z_range", "derivative", "geometry_range"),

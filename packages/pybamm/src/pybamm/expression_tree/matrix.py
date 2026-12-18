@@ -7,7 +7,6 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.type_definitions import (
@@ -33,7 +32,7 @@ class Matrix(pybamm.Array):
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        entries_string: tuple | None = None,
+        entries_string: tuple[Any, ...] | None = None,
     ) -> None:
         if isinstance(entries, list):
             entries = np.array(entries)
@@ -41,9 +40,6 @@ class Matrix(pybamm.Array):
             name = f"Matrix {entries.shape!s}"
             if is_sparse(entries):
                 name = "Sparse " + name
-        # Convert all sparse matrices to csr
-        if is_sparse(entries) and not isinstance(entries, csr_matrix):
-            entries = csr_matrix(entries)
         super().__init__(
             entries, name, domain, auxiliary_domains, domains, entries_string
         )

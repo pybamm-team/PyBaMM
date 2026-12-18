@@ -7,7 +7,19 @@ import casadi
 import numpy as np
 import pytest
 import sympy
-from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
+from scipy.sparse import (
+    coo_array,
+    coo_matrix,
+    csc_array,
+    csc_matrix,
+    csr_array,
+    csr_matrix,
+    dia_array,
+    dia_matrix,
+    lil_array,
+    lil_matrix,
+    sparray,
+)
 
 import pybamm
 
@@ -70,6 +82,39 @@ class TestArray:
 
         # json to array conversion
         assert pybamm.Array._from_json(created_json) == arr
+
+    @pytest.mark.parametrize(
+        "sparse_format",
+        [
+            coo_matrix,
+            csc_matrix,
+            dia_matrix,
+            lil_matrix,
+            coo_array,
+            csc_array,
+            dia_array,
+            lil_array,
+        ],
+    )
+    def test_sparse_entries_become_csr(self, sparse_format):
+        entries = [[1.0, 0.0], [0.0, 2.0]]
+        arr = pybamm.Array(sparse_format(entries))
+        expected = csr_array if issubclass(sparse_format, sparray) else csr_matrix
+        assert isinstance(arr.entries, expected)
+        np.testing.assert_array_equal(arr.entries.toarray(), entries)
+
+    def test_one_dimensional_sparse_array(self):
+        entries = csr_array(np.array([1.0, 2.0]))
+        arr = pybamm.Array(entries)
+        assert isinstance(arr.entries, csr_array)
+        assert arr.shape == (2,)
+        np.testing.assert_array_equal(arr.entries.toarray(), [1.0, 2.0])
+
+    def test_one_dimensional_sparse_array_to_casadi(self, casadi_sharing):
+        entries = csr_array([1.0, 0.0, 2.0])
+        converted = pybamm.expression_tree.array.to_casadi_dm(entries)
+        np.testing.assert_array_equal(converted.full(), [[1.0], [0.0], [2.0]])
+        assert converted.nnz() == 2
 
     @pytest.mark.parametrize(
         "matrix_format, shape", [(csc_matrix, (3, 4)), (csr_matrix, (4, 3))]

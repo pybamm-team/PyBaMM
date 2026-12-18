@@ -370,6 +370,13 @@ class ProcessedVariableTimeIntegral:
         initial_condition = self.initial_condition
         if isinstance(initial_condition, pybamm.Symbol):
             initial_condition = initial_condition.evaluate(inputs=inputs)
+            if isinstance(initial_condition, bool) or not isinstance(
+                initial_condition, int | float | np.number | np.ndarray
+            ):
+                raise TypeError(
+                    "Time-integral initial condition must be a number or array, "
+                    f"not {type(initial_condition).__name__}"
+                )
         return np.asarray(initial_condition, dtype=float).reshape(-1)
 
     def initial_condition_sensitivities(
@@ -884,9 +891,8 @@ class ProcessedVariableTimeIntegral:
         if sum_node == var:
             post_sum_node = None
         else:
-            sum_y_len = sum_node.evaluate_for_shape().shape[0]
             post_sum_node = ProcessedVariableTimeIntegral.to_post_sum_expr(
-                var, sum_node, sum_y_len
+                var, sum_node, sum_node.size
             )
         if isinstance(sum_node, pybamm.DiscreteTimeSum):
             return ProcessedVariableTimeIntegral(
