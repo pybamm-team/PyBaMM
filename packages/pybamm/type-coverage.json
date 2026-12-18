@@ -1,5 +1,5 @@
 {
-  "pybamm": 13.3,
+  "pybamm": 75.7,
   "pybamm.codegen": 0.0,
   "pybamm.discretisations": 0.0,
   "pybamm.dispatch": 9.5,
@@ -17,5 +17,5 @@
   "pybamm.simulation": 5.3,
   "pybamm.solvers": 29.9,
   "pybamm.spatial_methods": 0.5,
-  "total": 24.0
+  "total": 25.8
 }
