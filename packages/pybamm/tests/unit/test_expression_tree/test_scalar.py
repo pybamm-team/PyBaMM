@@ -44,9 +44,21 @@ class TestScalar:
 
     def test_signed_zero_dictionary_keys(self):
         positive, negative = pybamm.Scalar(0.0), pybamm.Scalar(-0.0)
-        assert positive.id == negative.id
-        assert len({positive, negative, 0}) == len({0, negative, positive}) == 1
+        assert positive.id != negative.id
+        assert hash(positive) == hash(negative) == hash(0)
+        assert {positive: "positive", negative: "negative"}[-0.0] == "positive"
+        assert len({positive, negative, 0}) == len({0, negative, positive}) == 2
         assert np.signbit(negative.evaluate())
+
+    def test_signed_zero_in_cached_expressions(self):
+        positive = pybamm.Function(np.copysign, pybamm.t, 0.0)
+        negative = pybamm.Function(np.copysign, pybamm.t, -0.0)
+        expression = pybamm.Subtraction(positive, negative)
+        expected = expression.evaluate(t=1.0)
+        assert expected == pytest.approx(2.0)
+        assert pybamm.EvaluatorPython(expression)(t=1.0) == pytest.approx(expected)
+        rewritten = pybamm.replace(expression, {pybamm.t: 1.0}, simplify=False)
+        assert rewritten.evaluate() == pytest.approx(expected)
 
     def test_nan_dictionary_keys(self):
         number = float("nan")

@@ -60,6 +60,10 @@ class Scalar(pybamm.Symbol):
         if isinstance(other, numbers.Number):
             if type(self) is not Scalar or self._domains is not _EMPTY_DOMAINS:
                 return False
+            # Numeric zeros share a key. Only positive zero can share it without
+            # making distinct signed-zero symbols equal through a third key.
+            if self.value == 0 and np.signbit(self.value):
+                return False
             # Python compares floats to integers without rounding the integer.
             if isinstance(other, np.number):
                 other = other.item()
