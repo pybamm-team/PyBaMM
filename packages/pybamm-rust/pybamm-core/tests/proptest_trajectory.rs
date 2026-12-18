@@ -8,7 +8,7 @@ use common::cases::{
 };
 use common::numeric_eq::{assert_bitwise_eq, assert_close};
 use proptest::prelude::*;
-use pybamm_core::trajectory::{Jvp, Points, TrajectoryScratch, TrajectoryTape};
+use pybamm_core::trajectory::{Jvp, LanePoints, Points, TrajectoryScratch, TrajectoryTape};
 use pybamm_core::{CompiledExpr, DagRef, Wrt};
 
 const FD_STEP: f64 = 1e-5;
@@ -29,8 +29,8 @@ const FD_EXTRAS: &[Extra] = &[
 ];
 
 /// `(case, ts, states)`: up to three walks of points, read at `|t| <= 1.5`.
-fn arb_trajectory() -> impl Strategy<Value = (DagCase, Vec<f64>, Vec<f64>)> {
-    (arb_eval_case_with(ALL_EXTRAS), 0_usize..=140).prop_flat_map(|(case, n_points)| {
+fn arb_trajectory(min_points: usize) -> impl Strategy<Value = (DagCase, Vec<f64>, Vec<f64>)> {
+    (arb_eval_case_with(ALL_EXTRAS), min_points..=140).prop_flat_map(|(case, n_points)| {
         let n_states = case.n_states;
         (
             Just(case),
@@ -84,13 +84,36 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
     #[test]
-    fn a_trajectory_matches_one_point_at_a_time((case, ts, states) in arb_trajectory()) {
+    fn a_trajectory_matches_one_point_at_a_time((case, ts, states) in arb_trajectory(0)) {
         let expr = CompiledExpr::new(DagRef::new(&case.arena, case.root));
         let tape = TrajectoryTape::new(&expr).expect("a generated primal tape walks in lanes");
         let mut out = vec![f64::NAN; expr.output_len() * ts.len()];
         let points = Points::new(&ts, &states, case.n_states);
         tape.eval(&mut TrajectoryScratch::default(), points, &case.inputs, &mut out);
         assert_bitwise_eq(&out, &per_point(&expr, &ts, &states, case.n_states, &case.inputs));
+    }
+
+    #[test]
+    fn independent_inputs_match_one_point_at_a_time(
+        (case, ts, states, inputs) in arb_trajectory(1).prop_flat_map(|(case, ts, states)| {
+            let inputs = prop::collection::vec(0.5_f64..2.0, case.inputs.len() * ts.len());
+            (Just(case), Just(ts), Just(states), inputs)
+        })
+    ) {
+        let expr = CompiledExpr::new(DagRef::new(&case.arena, case.root));
+        let tape = TrajectoryTape::new(&expr).expect("a generated primal tape walks in lanes");
+        let points = LanePoints::new(&ts, &states, case.n_states, &inputs, case.inputs.len());
+        let mut out = vec![f64::NAN; expr.output_len() * ts.len()];
+        tape.eval_lanes(&mut TrajectoryScratch::default(), points, &mut out);
+
+        let mut scratch = vec![0.0; expr.scratch_len()];
+        for (i, &t) in ts.iter().enumerate() {
+            let lane = |values: &[f64]| {
+                values.chunks_exact(ts.len()).map(|row| row[i]).collect::<Vec<_>>()
+            };
+            let expected = expr.eval(&mut scratch, t, &lane(&states), &[], &lane(&inputs));
+            assert_bitwise_eq(&lane(&out), expected);
+        }
     }
 
     #[test]
