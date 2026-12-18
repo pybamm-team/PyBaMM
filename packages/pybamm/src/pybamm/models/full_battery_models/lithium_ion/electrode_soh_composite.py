@@ -774,7 +774,13 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
 
     @staticmethod
     def solve_split(
-        initial_value: float | str, *args: Any, **kwargs: Any
+        initial_value: float | str,
+        parameter_values: pybamm.ParameterValues,
+        direction: str | None = None,
+        param: pybamm.LithiumIonParameters | None = None,
+        options: dict | None = None,
+        tol: float = 1e-6,
+        inputs: dict | None = None,
     ) -> dict[str, float]:
         """
         Split solve for the composite electrode SOH, without a full solve.
@@ -790,12 +796,26 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             stacklevel=2,
         )
         return ElectrodeSOHComposite._solve_split(
-            _parse_initial_value(initial_value), *args, **kwargs
+            _parse_initial_value(initial_value),
+            parameter_values,
+            direction=direction,
+            param=param,
+            options=options,
+            tol=tol,
+            inputs=inputs,
         )
 
     @staticmethod
     def solve_full(
-        initial_value: float | str, *args: Any, **kwargs: Any
+        initial_value: float | str,
+        parameter_values: pybamm.ParameterValues,
+        direction: str | None = None,
+        param: pybamm.LithiumIonParameters | None = None,
+        options: dict | None = None,
+        tol: float = 1e-6,
+        inputs: dict | None = None,
+        initial_conditions: dict[str, float] | None = None,
+        esoh_sim: pybamm.Simulation | None = None,
     ) -> dict[str, float]:
         """
         Full solve for the composite electrode SOH, without the split-solve retry.
@@ -812,7 +832,15 @@ class ElectrodeSOHComposite(pybamm.BaseModel):
             stacklevel=2,
         )
         return ElectrodeSOHComposite._solve_full(
-            _parse_initial_value(initial_value), *args, **kwargs
+            _parse_initial_value(initial_value),
+            parameter_values,
+            direction=direction,
+            param=param,
+            options=options,
+            tol=tol,
+            inputs=inputs,
+            initial_conditions=initial_conditions,
+            esoh_sim=esoh_sim,
         )
 
     @staticmethod
