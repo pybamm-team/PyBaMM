@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import itertools
 import multiprocessing as mp
 import numbers
 import platform
 import re
 import warnings
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import casadi
 import numpy as np
@@ -22,10 +23,60 @@ from pybamm.models.base_model import ModelSolutionObservability
 from pybamm.solvers.rust_lowering import RustModelLowering, rust_input_parameter_widths
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pybamm.rust import CompiledModel
 
 # CasADi function names allow only letters, digits and single underscores
 _NOT_IDENTIFIER_CHARS = re.compile(r"[^a-z0-9]+")
+
+
+@dataclasses.dataclass(frozen=True)
+class _StartTimeShift:
+    """How the start time of a step moves with the differentiated inputs.
+
+    Attributes
+    ----------
+    sensitivities : numpy.ndarray
+        ``dt_start/dp``, one entry per sensitivity name in solver column order.
+    end_time_fixed : bool
+        Whether the step ends at a fixed time, rather than a fixed duration after
+        its start.
+    step_times : numpy.ndarray
+        The step's own time points.
+    undefined : numpy.ndarray
+        Columns whose initial state or time derivative is undefined.
+    first_segment : bool
+        Whether the integration starts at the step's start time, rather than at a
+        discontinuity within the step.
+    last_segment : bool
+        Whether the integration ends at the step's end time, rather than at a
+        discontinuity within the step.
+    """
+
+    sensitivities: npt.NDArray[np.float64]
+    end_time_fixed: bool
+    step_times: npt.NDArray[np.float64]
+    undefined: npt.NDArray[np.bool_]
+    first_segment: bool = True
+    last_segment: bool = True
+
+    def for_segment(self, first: bool, last: bool) -> _StartTimeShift:
+        """The shift for one integration of a step split at discontinuities.
+
+        Parameters
+        ----------
+        first : bool
+            Whether the integration starts at the step's start time.
+        last : bool
+            Whether the integration ends at the step's end time.
+
+        Returns
+        -------
+        :class:`_StartTimeShift`
+            This shift, for that integration.
+        """
+        return dataclasses.replace(self, first_segment=first, last_segment=last)
 
 
 class BaseSolver:
@@ -448,10 +499,10 @@ class BaseSolver:
             model.concatenated_algebraic, "algebraic", vars_for_processing
         )
 
-        # combine rhs and algebraic functions
-        if len(model.rhs) == 0:
+        # Saved models keep the block lengths but can lack the equation dictionaries.
+        if model.len_rhs == 0:
             rhs_algebraic = model.concatenated_algebraic
-        elif len(model.algebraic) == 0:
+        elif model.len_alg == 0:
             rhs_algebraic = model.concatenated_rhs
         else:
             rhs_algebraic = pybamm.NumpyConcatenation(
@@ -495,7 +546,7 @@ class BaseSolver:
                 cast(casadi.Function, algebraic),
             )
             # can use DAE solver to solve model with algebraic equations only
-            if len(model.rhs) > 0:
+            if model.len_rhs > 0:
                 t_casadi = vars_for_processing["t_casadi"]
                 y_casadi = vars_for_processing["y_casadi"]
                 p_casadi_stacked = vars_for_processing["p_casadi_stacked"]
@@ -846,10 +897,7 @@ class BaseSolver:
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
-        # Check for heaviside and modulo functions in rhs and algebraic and add
-        # discontinuity events if these exist.
-        # Note: only checks for the case of t < X, t <= X, X < t, or X <= t,
-        # but also accounts for the fact that t might be dimensional
+        # Only switches of the form t < X, t <= X, X < t or X <= t restart the solver
 
         def supports_t_eval_discontinuities(expr):
             # Only IDAKLUSolver supports discontinuities represented by t_eval
@@ -859,28 +907,19 @@ class BaseSolver:
             # Evaluated as the residual is, since numpy can round it differently
             return process(expression, name, vars_for_processing, use_jacobian=False)[0]
 
-        def add_discontinuity_event(name, expression):
-            # Set-up reruns on the same model, which may already have this event
-            for event in model.events:
-                if (
-                    event.event_type == pybamm.EventType.DISCONTINUITY
-                    and event.name == name
-                    and event.expression == expression
-                ):
-                    return
-            model.events.append(
-                pybamm.Event(name, expression, pybamm.EventType.DISCONTINUITY)
-            )
-
         # Find all the constant time-based discontinuities
         t_discon_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]] = []
+        # Switches at times that change with the inputs, each with its time
+        switches: dict[_Heaviside, pybamm.Symbol] = {}
         # Periods of `t mod period` that restart the solver, expanded at each solve,
         # with their evaluators
         discontinuity_periods = []
 
+        # Each node once: a repeat only re-adds events and stop times, which are
+        # deduplicated
         for symbol in itertools.chain(
-            model.concatenated_rhs.pre_order(),
-            model.concatenated_algebraic.pre_order(),
+            model.concatenated_rhs.pre_order(unique=True),
+            model.concatenated_algebraic.pre_order(unique=True),
         ):
             if isinstance(symbol, _Heaviside):
                 if symbol.right == pybamm.t:
@@ -896,7 +935,7 @@ class BaseSolver:
                     # save the symbol and expression ready for evaluation later
                     t_discon_symbols.append((symbol, expr))
                 else:
-                    add_discontinuity_event(str(symbol), expr)
+                    switches[symbol] = expr
 
             elif isinstance(symbol, pybamm.Modulo) and symbol.left == pybamm.t:
                 expr = symbol.right
@@ -912,13 +951,16 @@ class BaseSolver:
         casadi_switch_events = []
         terminate_events = []
         interpolant_extrapolation_events = []
-        discontinuity_events = []
+        # Evaluated before the solver is called, for each input set
+        discontinuity_events: list[tuple[_Heaviside | None, Callable[..., Any]]] = [
+            (symbol, process_time(expr, f"switch_event_{n}"))
+            for n, (symbol, expr) in enumerate(switches.items())
+        ]
         skip_event_lowering = model.convert_to_format == "rust"
         for n, event in enumerate(model.events):
             if event.event_type == pybamm.EventType.DISCONTINUITY:
-                # Evaluated before the solver is called, for each input set
                 discontinuity_events.append(
-                    process_time(event.expression, f"event_{n}")
+                    (None, process_time(event.expression, f"event_{n}"))
                 )
             elif event.event_type == pybamm.EventType.SWITCH and (
                 isinstance(self, pybamm.CasadiSolver)
@@ -1018,7 +1060,12 @@ class BaseSolver:
                 )
 
     def _set_consistent_initialization(
-        self, model: pybamm.BaseModel, time: float, inputs_list: list[dict]
+        self,
+        model: pybamm.BaseModel,
+        time: float,
+        inputs_list: list[dict],
+        *,
+        start_shift: _StartTimeShift | None = None,
     ):
         """
         Set initialized states for the model. This is skipped if the solver is an
@@ -1034,6 +1081,8 @@ class BaseSolver:
             The time at which to calculate the initial conditions
         inputs_list : list of dict
             Any input parameters to pass to the model when solving
+        start_shift : _StartTimeShift, optional
+            How the step start moves with the differentiated inputs.
         """
 
         if self._algebraic_solver or model.len_alg == 0:
@@ -1315,12 +1364,17 @@ class BaseSolver:
             the model does not use. Only scalar inputs are supported, and the columns
             of ``sensitivities["all"]`` follow the sorted ``Solution.sensitivity_names``.
             If only a subset of sensitivities are required, can also pass a
-            list of input parameter names.  **Limitations**: sensitivities are not calculated up to numerical tolerances
-            so are not guaranteed to be within the tolerances set by the solver, please raise an issue if you
-            require this functionality. Also, when using this feature with `pybamm.Experiment`, the sensitivities
-            do not take into account the movement of step-transitions wrt input parameters, so do not use this feature
-            if the timings of your experimental protocol change rapidly with respect to your input parameters.
-            Likewise, they do not include the movement of a discontinuity whose time depends on an input.
+            list of input parameter names. Sensitivities at each solution time are
+            partial derivatives at that fixed time. With :class:`pybamm.IDAKLUSolver`,
+            a solve terminated by an event also reports how the event time moves,
+            :attr:`pybamm.Solution.t_event_sensitivities`, and its last state
+            (:attr:`pybamm.Solution.last_state`) holds the total derivative of the
+            final state, including the moving event time. **Limitations**: sensitivities
+            are not calculated up to numerical tolerances so are not guaranteed to be
+            within the tolerances set by the solver, please raise an issue if you
+            require this functionality.
+            They do not include the movement of a discontinuity whose time depends
+            on an input.
         t_interp : None, list or ndarray, optional
             The times (in seconds) at which to interpolate the solution. Defaults to None.
             Only valid for solvers that support intra-solve interpolation (`IDAKLUSolver`).
@@ -1466,6 +1520,10 @@ class BaseSolver:
             t_interp = np.asarray(t_interp, dtype=float)
             t_interp = np.where(t_interp == t_start, t_eval[0], t_interp)
 
+        # Fail before integrating if a discrete-sum output will miss its times
+        for name, time_integral in self._time_integral_vars.items():
+            time_integral.check_output_times(name, t_eval, t_interp)
+
         # Solve for the consistent initialization
         self._set_consistent_initialization(model, t_eval[0], model_inputs_list)
 
@@ -1545,6 +1603,7 @@ class BaseSolver:
         t_interp: npt.NDArray[np.float64],
         timer: pybamm.Timer,
         nproc: int | None = None,
+        start_shift: _StartTimeShift | None = None,
     ) -> list[pybamm.Solution]:
         """Integrate over each segment of ``t_eval`` between discontinuities.
 
@@ -1568,6 +1627,9 @@ class BaseSolver:
             The timer that gives each segment its solve time.
         nproc : int, optional
             Number of processes to use for more than one input set.
+        start_shift : :class:`_StartTimeShift`, optional
+            How the start time of a step moves with the inputs, from
+            ``_prepare_start_time_shift``, or None if it does not move.
 
         Returns
         -------
@@ -1585,17 +1647,19 @@ class BaseSolver:
             pybamm.logger.verbose(
                 f"Calling solver for {segment_t_eval[0]} < t < {segment_t_eval[-1]}"
             )
+            first, last = start_index == 0, end_index == len(t_eval)
+            segment_kwargs = {}
+            if start_shift is not None:
+                segment_kwargs["start_shift"] = start_shift.for_segment(first, last)
             new_solutions = self._integrate(
                 model,
                 segment_t_eval,
                 [inputs_list[i] for i in running],
                 self._segment_t_interp(
-                    t_interp,
-                    segment_t_eval,
-                    first=start_index == 0,
-                    last=end_index == len(t_eval),
+                    t_interp, segment_t_eval, first=first, last=last
                 ),
                 nproc=nproc,
+                **segment_kwargs,
             )
             # pybamm.Solution.__add__ assumes attribute solve_time
             solve_time = timer.time()
@@ -1627,7 +1691,12 @@ class BaseSolver:
                     for _, sol in restarts
                 ]
             self._set_consistent_initialization(
-                model, t_eval[end_index], [inputs_list[i] for i in running]
+                model,
+                t_eval[end_index],
+                [inputs_list[i] for i in running],
+                start_shift=start_shift.for_segment(False, False)
+                if start_shift is not None
+                else None,
             )
 
         model.y0_list = old_y0_list
@@ -1703,13 +1772,28 @@ class BaseSolver:
                 return np.array(value.elements())
             return np.ravel(value)
 
-        # The last float before and the first float after each discontinuity
+        # Only a solver that restarts at each time in t_eval restarts inside a segment
+        restarts_in_segment = self.supports_t_eval_discontinuities
+        # An integrator fails on a jump in an algebraic state inside a segment
+        jump_in_segment = (
+            restarts_in_segment or self._algebraic_solver or model.len_alg == 0
+        )
+
+        # Adjacent floats either side of each discontinuity, the switch time on the
+        # side whose value the switch takes there
         stops, restarts = [], []
-        for event in model.discontinuity_events_eval:
+        for switch, event in model.discontinuity_events_eval:
             t_discon = evaluate(event)
-            # Either side of a switch time may be continuous, so skip it
-            stops.append(np.nextafter(t_discon, -np.inf))
-            restarts.append(np.nextafter(t_discon, np.inf))
+            if switch is not None:
+                t_next = switch._t_discon_next(t_discon)
+            else:
+                # An event's side is unknown, so its time restarts on its own if it can
+                t_next = np.nextafter(t_discon, np.inf)
+                if restarts_in_segment:
+                    stops.append(np.nextafter(t_discon, -np.inf))
+                    restarts.append(t_discon)
+            stops.append(np.minimum(t_discon, t_next))
+            restarts.append(np.maximum(t_discon, t_next))
         for period_expression, period_eval in discontinuity_periods:
             period = evaluate(period_eval)[0]
             if not period > 0:
@@ -1750,11 +1834,10 @@ class BaseSolver:
                 )
                 end_indices.append(lower + 1)
                 start_indices.append(lower + 1)
-            else:
-                # No time to stop in since the segment started, so start it after
-                t_eval = np.concatenate(
-                    [t_eval[:segment_start], [after], t_eval[upper:]]
-                )
+            elif before == t_eval[segment_start]:
+                # The segment starts at the stop, and keeps it if it can hold the jump
+                keep = segment_start + 1 if jump_in_segment else segment_start
+                t_eval = np.concatenate([t_eval[:keep], [after], t_eval[upper:]])
         end_indices.append(len(t_eval))
 
         return start_indices, end_indices, t_eval
@@ -1876,13 +1959,47 @@ class BaseSolver:
                 "multi-step solves."
             )
         # Only the final segment's sensitivities describe the final state
-        available = old_solution.sub_solutions[-1].sensitivity_names
+        available = old_solution._y_event_sensitivities
+        if available is None:
+            available = old_solution.sensitivity_names
         missing = [name for name in sensitivity_names if name not in available]
         if missing:
             raise pybamm.SolverError(
                 f"The solution to continue from has no sensitivities for {missing}. "
                 "Solve it with 'calculate_sensitivities' including these inputs."
             )
+
+    def _prepare_start_time_shift(
+        self,
+        old_solution: pybamm.Solution | pybamm.EmptySolution,
+        model: pybamm.BaseModel,
+        inputs: dict,
+        end_time_fixed: bool,
+        step_times: npt.NDArray[np.float64],
+    ) -> _StartTimeShift | None:
+        """Account for a step start time that moves with the inputs.
+
+        This solver treats every start time as fixed.
+
+        Parameters
+        ----------
+        old_solution : :class:`pybamm.Solution` or :class:`pybamm.EmptySolution`
+            The solution the step continues.
+        model : :class:`pybamm.BaseModel`
+            The step's model, with its initial states and sensitivities set.
+        inputs : dict
+            The step's inputs.
+        end_time_fixed : bool
+            Whether the step ends at a fixed time.
+        step_times : numpy.ndarray
+            The step's own time points, which move with its start.
+
+        Returns
+        -------
+        :class:`_StartTimeShift` or None
+            The shift, passed to ``_integrate`` as ``start_shift``, or None if
+            there is none.
+        """
 
     @staticmethod
     def _check_saved_sensitivities(
@@ -2083,6 +2200,7 @@ class BaseSolver:
         calculate_sensitivities=False,
         t_interp=None,
         state_mapper=None,
+        end_time_fixed=False,
     ):
         """
         Step the solution of the model forward by a given time increment. The
@@ -2114,12 +2232,15 @@ class BaseSolver:
             the model does not use. Only scalar inputs are supported, and the columns
             of ``sensitivities["all"]`` follow the sorted ``Solution.sensitivity_names``.
             If only a subset of sensitivities are required, can also pass a
-            list of input parameter names. **Limitations**: sensitivities are not calculated up to numerical tolerances
-            so are not guaranteed to be within the tolerances set by the solver, please raise an issue if you
-            require this functionality. Also, when using this feature with `pybamm.Experiment`, the sensitivities
-            do not take into account the movement of step-transitions wrt input parameters, so do not use this feature
-            if the timings of your experimental protocol change rapidly with respect to your input parameters.
-            Likewise, they do not include the movement of a discontinuity whose time depends on an input.
+            list of input parameter names. Sensitivities at each solution time are
+            partial derivatives at that fixed time. With :class:`pybamm.IDAKLUSolver`,
+            a step that starts where an event-terminated step ended accounts for its
+            start time moving with the inputs, and an event-terminated step reports
+            :attr:`pybamm.Solution.t_event_sensitivities` and the total derivative of
+            its last state. To include sensitivities in IDAKLU's local error test,
+            set ``options={"sensitivity_error_control": True}``. This can improve
+            accuracy where the slope of a drive cycle changes. Sensitivities
+            exclude the movement of a discontinuity whose time depends on an input.
         t_interp : None, list or ndarray, optional
             The times (in seconds) at which to interpolate the solution. Defaults to None.
             Only valid for solvers that support intra-solve interpolation (`IDAKLUSolver`).
@@ -2129,6 +2250,10 @@ class BaseSolver:
             are mapped by forward-mode differentiation of it; otherwise they are matched by variable name.
             If not provided, then `BaseModel.set_initial_conditions_from` maps the state, and sensitivities are
             matched by variable name.
+        end_time_fixed : bool, optional
+            Whether the step ends at a fixed time, rather than ``dt`` after a start
+            time that may move with the inputs. Only changes the sensitivities of
+            the step's end time and last state. Defaults to False.
 
         Raises
         ------
@@ -2199,6 +2324,8 @@ class BaseSolver:
             t_eval[0] = t_start_shifted
             if t_interp.size > 0 and t_interp[0] == t_start:
                 t_interp[0] = t_start_shifted
+        # Before discontinuities at constant times, which do not move, are added
+        step_times = t_eval
 
         # Set timer
         timer = pybamm.Timer()
@@ -2332,10 +2459,22 @@ class BaseSolver:
         if t_eval[0] != t_start_shifted:
             t_interp = np.where(t_interp == t_start_shifted, t_eval[0], t_interp)
 
+        start_shift = None
+        if using_sensitivities:
+            start_shift = self._prepare_start_time_shift(
+                old_solution,
+                model,
+                model_inputs,
+                end_time_fixed,
+                step_times=step_times,
+            )
+
         set_up_time = timer.time()
 
         # (Re-)calculate consistent initialization
-        self._set_consistent_initialization(model, t_eval[0], [model_inputs])
+        self._set_consistent_initialization(
+            model, t_eval[0], [model_inputs], start_shift=start_shift
+        )
 
         # Check consistent initialization doesn't violate events
         self._check_event_violation_on_initialisation(
@@ -2347,7 +2486,14 @@ class BaseSolver:
         timer.reset()
 
         solution = self._integrate_segments(
-            model, t_eval, start_indices, end_indices, [model_inputs], t_interp, timer
+            model,
+            t_eval,
+            start_indices,
+            end_indices,
+            [model_inputs],
+            t_interp,
+            timer,
+            start_shift=start_shift,
         )[0]
         solution.solve_time = timer.time()
 
@@ -2663,10 +2809,11 @@ def validate_rust_input_widths(model: pybamm.BaseModel, inputs: dict) -> None:
         expected = widths.get(name)
         if value is None or expected is None:
             continue
-        if np.size(value) != expected:
+        # `np.size` dominates a check over thousands of scalar inputs.
+        size = 1 if isinstance(value, float | int) else np.size(value)
+        if size != expected:
             raise pybamm.SolverError(
-                f"Input '{name}' has {np.size(value)} value(s), but the model "
-                f"expects {expected}."
+                f"Input '{name}' has {size} value(s), but the model expects {expected}."
             )
 
 
@@ -2708,12 +2855,16 @@ def flatten_inputs(inputs_dict: dict) -> npt.NDArray[np.float64]:
     """
     if not inputs_dict:
         return np.zeros(0, dtype=np.float64)
-    return np.concatenate(
-        [
-            np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
-            for v in inputs_dict.values()
-        ]
-    )
+    try:
+        # One conversion when every value has the same shape, as all-scalar inputs do.
+        return np.asarray(list(inputs_dict.values()), dtype=np.float64).reshape(-1)
+    except ValueError:
+        return np.concatenate(
+            [
+                np.atleast_1d(np.asarray(v, dtype=np.float64)).ravel()
+                for v in inputs_dict.values()
+            ]
+        )
 
 
 def stack_inputs(
@@ -2738,10 +2889,7 @@ def stack_inputs(
         return flatten_inputs(inputs_dict)
     if not inputs_dict:
         return casadi.DM.zeros(0, 1)
-    stacked = np.concatenate(
-        [np.asarray(value, dtype=float).reshape(-1) for value in inputs_dict.values()]
-    )
-    return to_casadi_dm(stacked)
+    return to_casadi_dm(flatten_inputs(inputs_dict))
 
 
 def process(

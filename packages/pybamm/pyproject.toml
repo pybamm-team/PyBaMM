@@ -64,6 +64,7 @@ plot = [
 cite = ["pybtex>=0.25.0"]
 # For diffsl export integration tests
 pydiffsol = ["pydiffsol>=0.6.2"]
+model-explorer = ["ai-edge-model-explorer>=0.2.0"]
 # Battery Parameter eXchange format
 bpx = ["bpx>=1.1.1,<1.2.0"]
 # Low-overhead progress bars
@@ -74,26 +75,24 @@ jax = ["jax>=0.7.0, <0.12.0; sys_platform != 'darwin' or platform_machine != 'x8
 vtk = ["vtk>=9.3.1; python_version < '3.15'", "pillow"]
 # Finite-element meshes: scikit-fem builds 2D and 3D meshes, meshio reads mesh files
 fem = ["scikit-fem>=12.0.2", "meshio>=5.3.0"]
-# Contains all optional dependencies, except for jax, and dev dependencies
+# The platform-specific JAX, pydiffsol and Model Explorer wheels are opt-in.
 all = ["pybamm[examples,plot,cite,bpx,tqdm,vtk,fem]"]
 
 [dependency-groups]
 docs = [
     "sphinx>=6",
-    "sphinx_rtd_theme>=0.5",
     "pydata-sphinx-theme",
     "sphinx_design",
     "sphinx-copybutton",
     "myst-parser",
-    "sphinx-inline-tabs",
     "sphinxcontrib-bibtex",
     "sphinx-autobuild",
     "sphinx-last-updated-by-git",
     "nbsphinx",
     "ipykernel",
     "ipywidgets",
-    "sphinx-gallery",
     "sphinx-docsearch",
+    "pillow",
 ]
 # Benchmark-only dependencies, kept out of dev so the Bencher image stays small
 bench = [
@@ -106,7 +105,7 @@ bench = [
     "memray; sys_platform != 'win32'",
     "pytest-memray>=1.7.0; sys_platform != 'win32'",
 ]
-typecheck = ["pyrefly>=1.4.0"]
+typecheck = ["pyrefly>=1.5.3", "scipy-stubs", "types-PyYAML"]
 dev = [
     # For working with pre-commit hooks
     "pre-commit",
@@ -273,3 +272,74 @@ errors = { missing-attribute = "ignore" }
 [[tool.pyrefly.sub-config]]
 matches = "src/pybamm/models/full_battery_models/base_battery_model.py"
 errors = { missing-attribute = "ignore" }
+
+# Locked packages: fully annotated and checked with the strict preset
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/util.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/logger.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/citations.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/settings.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/config.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/callbacks.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/telemetry.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"

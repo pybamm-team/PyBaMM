@@ -9,10 +9,16 @@ import casadi
 import numpy as np
 import numpy.typing as npt
 from pybammsolvers import idaklu
-from scipy.sparse import csc_matrix, csr_matrix, issparse
+from scipy.sparse import csc_matrix, csr_matrix
 
 import pybamm
-from pybamm.type_definitions import AuxiliaryDomainType, DomainsType, DomainType
+from pybamm.type_definitions import (
+    AuxiliaryDomainType,
+    DomainsType,
+    DomainType,
+    SparseMatrix,
+)
+from pybamm.util import is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
     import sympy
@@ -53,7 +59,7 @@ class Array(pybamm.Symbol):
 
     def __init__(
         self,
-        entries: npt.NDArray | list[float] | csr_matrix,
+        entries: npt.NDArray | list[float] | SparseMatrix,
         name: str | None = None,
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
@@ -63,7 +69,7 @@ class Array(pybamm.Symbol):
         # if
         if isinstance(entries, list):
             entries = np.array(entries)
-        if entries.ndim == 1:
+        if not is_sparse(entries) and entries.ndim == 1:
             entries = entries[:, np.newaxis]
         if name is None:
             name = f"Array of shape {entries.shape!s}"
@@ -120,7 +126,7 @@ class Array(pybamm.Symbol):
             return value
         entries = self._entries
         # Slightly different syntax for sparse and non-sparse matrices
-        if issparse(entries):
+        if is_sparse(entries):
             dct = entries.__dict__
             entries_string = ["shape", str(dct["_shape"])]
             for key in ["data", "indices", "indptr"]:
@@ -138,7 +144,7 @@ class Array(pybamm.Symbol):
         entries = self.evaluate()
         # The Rust sparse node is only valid as a matmul's left operand, so a sparse
         # column goes dense; a matrix would cost rows * cols and cannot compile
-        if issparse(entries):
+        if is_sparse(entries):
             sparse = cast(csr_matrix, entries)
             rows, columns = sparse.shape
             if columns > 1:
@@ -161,7 +167,7 @@ class Array(pybamm.Symbol):
         self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
     ) -> pybamm.rust.Expr:
         entries = self.evaluate()
-        if not issparse(entries):
+        if not is_sparse(entries):
             return self._to_rust_inner(graph, rust_symbols)
         # Keyed apart from the dense value of the same symbol
         key = (self.id, "matmul left")
@@ -194,9 +200,9 @@ class Array(pybamm.Symbol):
         csr = csr_matrix(entries, copy=True)
         csr.sum_duplicates()
         return graph.sparse_matrix(
-            csr.indptr.tolist(),
-            csr.indices.tolist(),
-            csr.data.astype(float),
+            csr.indptr,
+            csr.indices,
+            csr.data,
             csr.shape[0],
             csr.shape[1],
         )
@@ -305,9 +311,10 @@ def to_casadi_dm(entries) -> casadi.DM:
     casadi.DM
         The values, sparse if ``entries`` is sparse.
     """
-    if issparse(entries):
+    if is_sparse(entries):
         compressed_rows = entries.format == "csr"
-        compressed = entries if compressed_rows else csc_matrix(entries)
+        # Converting shares the arrays of one already in the format
+        compressed = csr_matrix(entries) if compressed_rows else csc_matrix(entries)
         # casadi aborts the process on unsorted or duplicate entries
         if not compressed.has_canonical_format:
             compressed = compressed.copy()

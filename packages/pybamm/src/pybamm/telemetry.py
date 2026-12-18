@@ -1,22 +1,24 @@
 import sys
+from typing import Any
 
 import pybamm
 
 
 class MockTelemetry:
-    def __init__(self):
-        self.disabled = True
+    def __init__(self) -> None:
+        self.disabled: bool = True
 
     @staticmethod
-    def capture(**kwargs):  # pragma: no cover
+    def capture(**kwargs: object) -> None:  # pragma: no cover
         pass
 
 
-# Created on first use: importing PostHog would slow every `import pybamm`
-_posthog = None
+# Created on first use: importing PostHog would slow every `import pybamm`.
+# The PostHog client is untyped here: it is an optional third-party object.
+_posthog: Any = None
 
 
-def _client():
+def _client() -> Any:
     """Return the telemetry client, creating it on first use."""
     global _posthog
     if _posthog is None:
@@ -34,7 +36,7 @@ def _client():
     return _posthog
 
 
-def disable():
+def disable() -> None:
     global _posthog
     if _posthog is None:
         _posthog = MockTelemetry()
@@ -42,7 +44,7 @@ def disable():
         _posthog.disabled = True
 
 
-def capture(event):  # pragma: no cover
+def capture(event: str) -> None:  # pragma: no cover
     if pybamm.config.is_running_tests() or (_posthog is not None and _posthog.disabled):
         return
 

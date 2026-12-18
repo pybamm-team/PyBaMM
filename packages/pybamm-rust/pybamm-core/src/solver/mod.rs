@@ -92,7 +92,7 @@ mod tests {
     use crate::error::CoreError;
     use crate::model::CompiledModel;
     use crate::model::test_fixtures::differential_then_algebraic_mass;
-    use crate::model::test_fixtures::{compile, identity_mass_matrix};
+    use crate::model::test_fixtures::{compile, compile_with, identity_mass_matrix, observing};
     use crate::node::Node;
     use crate::observable::ObservableKind;
     use crate::test_support::bits;
@@ -132,10 +132,9 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let rhs = arena.alloc(Node::Neg(y));
         let y_dot = arena.alloc(Node::StateVectorDot { start: 0, end: 1 });
-        let mut model = compile(&arena, rhs, identity_mass_matrix(1), 1, 0);
-        model
-            .set_observables(ObservableKind::Events, &arena, &[y_dot])
-            .expect("a compiled model's events may read y_dot");
+        let events = [y_dot];
+        let options = observing(ObservableKind::Events, &events);
+        let model = compile_with(&arena, rhs, identity_mass_matrix(1), 1, 0, options);
         let err = PreparedSolver::new(model, SolverConfig::new(1e-8, &[1e-10]))
             .expect_err("diffsol's root function takes no y_dot");
         assert!(

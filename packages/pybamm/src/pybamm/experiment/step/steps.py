@@ -1,4 +1,5 @@
 import copy
+import re
 
 import numpy as np
 
@@ -28,6 +29,17 @@ from .controls import (
 )
 
 
+def _check_keyword_has_value(text):
+    """Raise if the step string ends with a "for" or "until" that has nothing after it."""
+    if text.endswith((" for", " until")):
+        keyword = text.split()[-1]
+        raise ValueError(
+            f"'{keyword}' must be followed by a "
+            f"{'duration' if keyword == 'for' else 'condition'}, e.g. "
+            "'Charge at 1 C for 1 hour or until 4.2 V'."
+        )
+
+
 def string(text, **kwargs):
     """
     Create a step from a string.
@@ -39,10 +51,12 @@ def string(text, **kwargs):
         be of the form "Do this for this long" or "Do this until this happens". For
         example, "Charge at 1 C for 1 hour", or "Charge at 1 C until 4.2 V", or "Charge
         at 1 C for 1 hour or until 4.2 V". The instructions can be of the form
-        "(Dis)charge at x A/C/W", "Rest", or "Hold at x V until y A". The running
-        time should be a time in seconds, minutes or hours, e.g. "10 seconds",
-        "3 minutes" or "1 hour". The stopping conditions should be
-        a circuit state, e.g. "1 A", "C/50" or "3 V".
+        "(Dis)charge at x A/C/W", "Rest", or "Hold at x V until y A". "(Dis)charge at
+        x V" is the same as "Hold at x V": the current direction is not enforced. The
+        running time should be a time in seconds, minutes or hours, e.g. "10 seconds",
+        "3 minutes" or "1 hour". The stopping conditions should be a circuit state,
+        e.g. "1 A", "C/50" or "3 V". An optional sampling period can be given in
+        brackets at the end, e.g. "Rest for 1 hour (1 minute period)".
     **kwargs
         Any other keyword arguments are passed to the step class
 
@@ -65,16 +79,23 @@ def string(text, **kwargs):
     # Extra spaces or newlines would otherwise end up inside the parsed units
     text = " ".join(text.split())
 
-    # extract period
-    if "period)" in text:
+    # extract period, e.g. "Charge at 1 C for 1 hour (1 minute period)"
+    if "period" in text.lower():
+        match = re.fullmatch(
+            r"(.*?) ?\( ?([^()]+?) period ?\)", text, flags=re.IGNORECASE
+        )
+        if match is None or text.lower().count("period") > 1:
+            raise ValueError(
+                "The period must be given once, in brackets at the end of the "
+                "string, e.g. 'Charge at 1 C for 1 hour (1 minute period)'."
+            )
         if "period" in kwargs:
             raise ValueError(
                 "Period cannot be specified both as a keyword argument "
                 "and in the string"
             )
-        text, period_full = text.split(" (")
-        period, _ = period_full.split(" period)")
-        kwargs["period"] = period
+        text, kwargs["period"] = match.groups()
+    _check_keyword_has_value(text)
     # extract termination condition based on "until" keyword
     if " until " in text:
         if text.count(" until ") > 1:
@@ -91,6 +112,8 @@ def string(text, **kwargs):
             )
         # sometimes we use "or until" instead of "until", so remove "or"
         text = text.replace(" or", "")
+        # e.g. "Charge at 1 C for until 4.2 V" leaves a bare "for" here
+        _check_keyword_has_value(text)
     else:
         termination = None
 
@@ -134,8 +157,9 @@ def string(text, **kwargs):
             )
         # extract units (type) and convert value to float
         typ, value = _convert_electric(value_string)
-        # Make current positive for discharge and negative for charge
-        value *= sign
+        # Charge/discharge sets the sign of a current; a voltage has no direction
+        if typ != "voltage":
+            value *= sign
 
         # Use the appropriate step class
         step_class = {

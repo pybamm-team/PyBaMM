@@ -95,6 +95,23 @@ class Discretisation:
                         f"{n_edges} edges. Set submesh_types for '{domain}' too, "
                         "for example to Uniform1DSubMesh."
                     )
+                # The 3D finite-volume and scikit-fem methods each need their own submesh
+                pairs = {
+                    pybamm.FiniteVolumeUnstructured: pybamm.ScikitFemSubMesh3D,
+                    pybamm.ScikitFiniteElement3D: pybamm.UnstructuredSubMesh,
+                }
+                for method_type, wrong_submesh in pairs.items():
+                    if isinstance(method, method_type) and isinstance(
+                        submesh, wrong_submesh
+                    ):
+                        raise pybamm.DiscretisationError(
+                            f"{type(method).__name__} cannot discretise the "
+                            f"{type(submesh).__name__} of '{domain}'. Set "
+                            f"submesh_types and spatial_methods for '{domain}' "
+                            "together: UnstructuredMeshGenerator with "
+                            "FiniteVolumeUnstructured(), or ScikitFemGenerator3D "
+                            "with ScikitFiniteElement3D()."
+                        )
                 # Check zero-dimensional methods are only applied to zero-dimensional
                 # meshes
                 if isinstance(
@@ -655,7 +672,7 @@ class Discretisation:
         """
         div_children = []
         for equation in itertools.chain(model.rhs.values(), model.algebraic.values()):
-            for symbol in equation.pre_order():
+            for symbol in equation.pre_order(unique=True):
                 if isinstance(symbol, pybamm.Divergence):
                     div_children.append(symbol.child)
 
@@ -1362,7 +1379,12 @@ class Discretisation:
         )
 
     def _disc_concatenation(self, symbol, disc_children):
-        return self._spatial_method_of(symbol).concatenation(list(disc_children))
+        spatial_method = self._spatial_method_of(symbol)
+        if spatial_method is None:
+            # A concatenation without a domain, as a NumpyConcatenation always is, needs no
+            # mesh: its discretised children join as they are
+            return self._disc_children_copy(symbol, disc_children)
+        return spatial_method.concatenation(list(disc_children))
 
     def _disc_input_parameter(self, symbol, disc_children):
         if symbol.domain != []:

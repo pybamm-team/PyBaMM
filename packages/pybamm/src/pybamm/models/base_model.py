@@ -15,10 +15,11 @@ import numpy as np
 import scipy
 
 import pybamm
+from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
-from pybamm.util import _is_flux_boundary_condition
+from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
 
@@ -148,7 +149,7 @@ class BaseModel:
     jacp_rhs_algebraic_eval: Callable[..., Any] | None
     terminate_events_eval: list[Callable[..., Any]]
     interpolant_extrapolation_events_eval: list[Callable[..., Any]]
-    discontinuity_events_eval: list[Callable[..., Any]]
+    discontinuity_events_eval: list[tuple[_Heaviside | None, Callable[..., Any]]]
     discontinuity_periods_eval: list[tuple[pybamm.Symbol, Callable[..., Any]]]
     t_discon_constant_symbols: list[tuple[pybamm.Symbol, pybamm.Symbol]]
     casadi_rhs: casadi.Function
@@ -276,6 +277,15 @@ class BaseModel:
         # Model has already been discretised and parameterised
         instance.is_discretised = True
         instance.is_parameterised = True
+        # Processing outputs erases the distinction between explicit and optional inputs.
+        if optional := properties.get("optional_input_parameters"):
+            instance.fixed_input_parameters = set(optional)
+            optional_names = {parameter.name for parameter in optional}
+            instance._required_input_parameters = [
+                parameter
+                for parameter in instance.input_parameters
+                if parameter.name not in optional_names
+            ]
         instance._solution_observable = ModelSolutionObservability[
             properties.get(
                 "_solution_observable", ModelSolutionObservability.DISABLED.value
@@ -887,7 +897,9 @@ class BaseModel:
     def input_parameters(self):
         """Returns a list of all input parameter symbols used in the model."""
         if self._input_parameters is None:
-            self._input_parameters = self._find_symbols(pybamm.InputParameter)
+            self._input_parameters = self._find_symbols(
+                pybamm.InputParameter, processed_variables=True
+            )
         return self._input_parameters
 
     @property
@@ -1141,7 +1153,7 @@ class BaseModel:
             return False
         mass = self.mass_matrix.entries
         M_ode = mass[:n_rhs, :n_rhs]
-        if scipy.sparse.issparse(M_ode):
+        if is_sparse(M_ode):
             identity = scipy.sparse.identity(n_rhs, format="csr")
             return (M_ode - identity).nnz == 0
         else:
@@ -1264,9 +1276,10 @@ class BaseModel:
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
         fixed_input_parameters=None,
         include_geometry=False,
+        processed_variables=False,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
-        default geometry)"""
+        default geometry or its processed variables)"""
         if fixed_input_parameters is None:
             fixed_input_parameters = self.fixed_input_parameters
         all_items = chain(
@@ -1279,9 +1292,22 @@ class BaseModel:
             self.boundary_conditions.keys(),
             (x[side][0] for x in self.boundary_conditions.values() for side in x),
             self.variables.values(),
+            # A variable removed from rhs keeps its initial condition's inputs here
+            self._variables_processed.values() if processed_variables else (),
             fixed_input_parameters,
             (event.expression for event in self.events),
         )
+        if self.is_discretised and self.y_slices is None:
+            # Loaded models retain the concatenated equations and processed outputs only.
+            all_items = chain(
+                all_items,
+                (
+                    self.concatenated_rhs,
+                    self.concatenated_algebraic,
+                    self.concatenated_initial_conditions,
+                ),
+                self._variables_processed.values(),
+            )
         if include_geometry:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters
@@ -1828,7 +1854,7 @@ class BaseModel:
     def check_for_time_derivatives(self):
         # Check that no variable time derivatives exist in the rhs equations
         for key, eq in self.rhs.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         "time derivative of variable found "
@@ -1842,7 +1868,7 @@ class BaseModel:
 
         # Check that no variable time derivatives exist in the algebraic equations
         for key, eq in self.algebraic.items():
-            for node in eq.pre_order():
+            for node in eq.pre_order(unique=True):
                 if isinstance(node, pybamm.VariableDot):
                     raise pybamm.ModelError(
                         f"time derivative of variable found ({node}) in algebraic"
@@ -2581,11 +2607,12 @@ class BaseModel:
         # Built-in model (e.g. {"type": "SPM", "module": "lithium_ion"})
         if type_name is not None and type_name != "custom":
             mod_name = data.get("module", "lithium_ion")
-            mod = getattr(pybamm, mod_name, None)
-            if mod is None:
+            # Both names come from the config, so only look in the model modules
+            if mod_name not in _BUILTIN_MODULE_NAMES:
                 raise ValueError(f"Unknown pybamm module: {mod_name}")
+            mod = getattr(pybamm, mod_name)
             model_cls = getattr(mod, type_name, None)
-            if model_cls is None:
+            if not (isinstance(model_cls, type) and issubclass(model_cls, BaseModel)):
                 raise ValueError(f"Model '{type_name}' not found in pybamm.{mod_name}")
             # JSON has no tuples; convert (nested) lists back to tuples
             options = Serialise._convert_options(data.get("options", {}))
@@ -2605,7 +2632,7 @@ class BaseModel:
                     or UNVERSIONED_CONFIG_OPTIONS <= set(options)
                 ):
                     options = restore_saved_options(options, version, options_format)
-            model = model_cls(options=options) if options else model_cls()
+            model = model_cls(options=options) if options else model_cls()  # pyrefly: ignore[unexpected-keyword]
             BaseModel.apply_builtin_overrides(model, data)
             return model
 

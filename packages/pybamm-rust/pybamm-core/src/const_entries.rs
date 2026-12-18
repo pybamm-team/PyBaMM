@@ -701,6 +701,8 @@ fn classify_node(
 
         // A parameter tangent seeds outside the state index space, so resolves nothing.
         Node::TangentParameter { .. } => NodeInfo::Seeded(Coeffs::unresolved(1)),
+        // Reads parameter seeds, as `TangentParameter` does, whatever its argument.
+        Node::InputInterpolant1DLinearTangent { .. } => NodeInfo::Seeded(Coeffs::unresolved(len)),
 
         Node::Neg(a) => match child_info(info, *a) {
             NodeInfo::Primal => NodeInfo::Primal,
@@ -747,6 +749,12 @@ fn classify_node(
         Node::ReduceArgSelect { basis, picker, .. } => {
             reduce_all(&[*basis, *picker], info, scratch)
         },
+        // Not element-wise: an element may read any value, so each carries every seed of
+        // `values` and `child`.
+        Node::ExprInterpolant1DLinear { values, child, .. }
+        | Node::ExprInterpolant1DLinearDeriv { values, child, .. } => {
+            reduce_all(&[*values, *child], info, scratch)
+        },
 
         other => unknown_elementwise(other, sizes, info, len, scratch),
     }
@@ -755,12 +763,11 @@ fn classify_node(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::Dag;
+    use crate::derivation::tangent_of_unsimplified;
     use crate::eval::{SplitCompiledExpr, TangentInputs};
-    use crate::node::{ArrayData, CsrData, Shape};
-    use crate::simplify::simplify_pipeline;
+    use crate::node::{ArrayData, CsrData, InputInterpolantData, Ordinate, Shape};
     use crate::sparsity::detect_sparsity_per_output;
-    use crate::tangent::tangent_wrt_states;
+    use crate::tangent::Wrt;
 
     fn classify_states(
         arena: &Arena,
@@ -768,9 +775,7 @@ mod tests {
         n_rows: usize,
         n_states: usize,
     ) -> (CsrPattern, Vec<bool>, Vec<(usize, f64)>) {
-        let mut tangent = Dag::new(arena.clone(), root);
-        tangent.rewrite_in_place(tangent_wrt_states);
-        let tangent = simplify_pipeline(tangent);
+        let tangent = tangent_of_unsimplified(DagRef::new(arena, root), Wrt::States);
         let pattern = detect_sparsity_per_output(DagRef::new(arena, root), n_rows, n_states);
         let (varying, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
         (pattern, varying, entries)
@@ -785,6 +790,54 @@ mod tests {
             .iter()
             .map(|&(csr_idx, value)| ((rows[csr_idx], pattern.indices()[csr_idx]), value))
             .collect()
+    }
+
+    #[test]
+    fn an_expr_interpolants_element_reads_every_value() {
+        // table(-0.0) over the values [t, y0]: element 0 reads y0, the values' second element.
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let time = arena.alloc(Node::Time);
+        let values = arena.alloc(Node::Concat(vec![time, y0]));
+        let x = arena.alloc(Node::Scalar(-0.0));
+        let data = crate::node::ExprInterpolantData::try_new(vec![-1.0, 0.5]).expect("valid");
+        let root = arena.alloc(Node::ExprInterpolant1DLinear {
+            data: Box::new(data),
+            values,
+            child: x,
+        });
+
+        let (pattern, varying, entries) = classify_states(&arena, root, 1, 1);
+        assert_eq!(pattern.nnz(), 1);
+        assert!(varying[0], "the entry must be swept, not folded");
+        assert_eq!(entries, Vec::<(usize, f64)>::new());
+    }
+
+    #[test]
+    fn an_input_tables_parameter_tangent_is_seeded() {
+        // 2 dy plus the table read over the parameter seeds, so the entry is not a constant 2.
+        let mut arena = Arena::new();
+        let dy = arena.alloc(Node::TangentStateVector { start: 0, end: 1 });
+        let two = arena.alloc(Node::Scalar(2.0));
+        let by_state = arena.alloc(Node::Mul(two, dy));
+        let x = arena.alloc(Node::Scalar(0.25));
+        let ordinates = (0..2)
+            .map(|index| Ordinate::Input {
+                index,
+                offset: index,
+            })
+            .collect();
+        let data = InputInterpolantData::try_new(vec![0.0, 1.0], ordinates).expect("valid");
+        let by_seeds = arena.alloc(Node::InputInterpolant1DLinearTangent {
+            data: Box::new(data),
+            child: x,
+        });
+        let root = arena.alloc(Node::Add(by_state, by_seeds));
+
+        let pattern = CsrPattern::dense(1, 1);
+        let (varying, entries) = classify_constant_entries(DagRef::new(&arena, root), &pattern);
+        assert!(varying[0], "the entry must be swept, not folded");
+        assert_eq!(entries, Vec::<(usize, f64)>::new());
     }
 
     #[test]
@@ -905,9 +958,7 @@ mod tests {
     /// Assert every folded entry of `root`'s Jacobian equals the tangent sweep bit for bit.
     fn assert_folds_match_the_tape(arena: &Arena, root: NodeId, y_values: &[f64]) {
         let n = y_values.len();
-        let mut tangent = Dag::new(arena.clone(), root);
-        tangent.rewrite_in_place(tangent_wrt_states);
-        let tangent = simplify_pipeline(tangent);
+        let tangent = tangent_of_unsimplified(DagRef::new(arena, root), Wrt::States);
         let pattern = detect_sparsity_per_output(DagRef::new(arena, root), n, n);
         let (_, entries) = classify_constant_entries(tangent.as_ref(), &pattern);
 

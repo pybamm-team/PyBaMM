@@ -263,12 +263,22 @@ class BaseSimulation:
         if pv_fp is None:
             pv_fp = self._pv_fingerprint(pv)
 
-        try:
-            evals = pybamm.lithium_ion.compute_esoh_fingerprint(
-                pv, self._model.param, self._model.options, inputs
-            )
-        except (KeyError, AttributeError, TypeError, ValueError, pybamm.ModelError):
-            evals = self._normalize_inputs(inputs) if inputs else ()
+        if not isinstance(self._model.param, pybamm.LithiumIonParameters):
+            # No eSOH: the inputs the initial state depends on are added below
+            evals = ()
+        else:
+            try:
+                evals = pybamm.lithium_ion.compute_esoh_fingerprint(
+                    pv, self._model.param, self._model.options, inputs
+                )
+            except (
+                KeyError,
+                AttributeError,
+                TypeError,
+                ValueError,
+                pybamm.ModelError,
+            ):
+                evals = self._normalize_inputs(inputs) if inputs else ()
 
         names = self._get_initial_state_input_names(initial_soc, direction, pv_fp)
         dependencies = (
@@ -372,7 +382,6 @@ class BaseSimulation:
         ):
             return pybamm.lithium_ion.ElectrodeSOHSolver(
                 pv,
-                direction=direction,
                 param=param,
                 options=options,
             )
@@ -475,7 +484,19 @@ class BaseSimulation:
         param = self._model.param
         options = self._model.options
 
-        if self._cache_esoh:
+        if isinstance(param, pybamm.EcmParameters):
+            # Dispatch on the model, not the parameter values, which lose their
+            # ECM tag when rebuilt from a dict
+            self._parameter_values = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc,
+                self._unprocessed_parameter_values,
+                direction=direction,
+                param=param,
+                inplace=False,
+                options=options,
+                inputs=inputs,
+            )
+        elif self._cache_esoh and isinstance(param, pybamm.LithiumIonParameters):
             # The solver holds a copy of the parameter values, so rebuild it when
             # they or the initial hysteresis states change
             from pybamm.models.full_battery_models.lithium_ion.initial_state import (
@@ -739,10 +760,17 @@ class BaseSimulation:
             calculate_sensitivities=kwargs.get("calculate_sensitivities", False),
         )
 
-        if (
-            self.operating_mode == self.MODE_WITHOUT_EXPERIMENT
-            or "ElectrodeSOH" in self._model.name
-        ):
+        # eSOH models ignore the applied current, so a drive cycle sets no t_eval.
+        # The name check keeps custom models named "ElectrodeSOH ..." working.
+        is_esoh_model = "ElectrodeSOH" in self._model.name or isinstance(
+            self._model,
+            (
+                pybamm.lithium_ion.electrode_soh._BaseElectrodeSOH,
+                pybamm.lithium_ion.ElectrodeSOHHalfCell,
+                pybamm.lithium_ion.ElectrodeSOHComposite,
+            ),
+        )
+        if self.operating_mode == self.MODE_WITHOUT_EXPERIMENT or is_esoh_model:
             if t_eval is None:
                 raise pybamm.SolverError(
                     "'t_eval' must be provided if not using an experiment or "
@@ -861,7 +889,6 @@ class BaseSimulation:
         return pybamm.lithium_ion.ElectrodeSOHSolver(
             self._parameter_values,
             param=self._model.param,
-            direction=direction,
             options=self._model.options,
         )
 

@@ -526,8 +526,12 @@ class TestRustSolverGuards:
         solver.on_failure = "warn"
         assert newton.on_failure == "warn"
 
-    @pytest.mark.parametrize("width", [1, 3])
-    def test_an_input_of_another_width_is_a_solver_error(self, width):
+    @pytest.mark.parametrize(
+        ("value", "width"),
+        [(2.0, 1), (np.ones(1), 1), (np.ones(3), 3)],
+        ids=["float", "one-element-array", "three-element-array"],
+    )
+    def test_an_input_of_another_width_is_a_solver_error(self, value, width):
         model = pybamm.BaseModel()
         v = pybamm.Variable("v")
         b = pybamm.InputParameter("b", expected_size=2)
@@ -543,7 +547,7 @@ class TestRustSolverGuards:
             pybamm.SolverError,
             match=rf"Input 'b' has {width} value\(s\), but the model expects 2",
         ):
-            solver.solve(model, [0], inputs={"b": np.ones(width)})
+            solver.solve(model, [0], inputs={"b": value})
 
     def test_a_vector_input_only_variables_use_must_be_given(self):
         model = pybamm.BaseModel()

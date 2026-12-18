@@ -124,9 +124,7 @@ class TestCompileModel:
         compiled = RustModelLowering.of(model, {}).compile_model()
 
         assert compiled.n_states == 0
-        np.testing.assert_allclose(
-            compiled.events[0](3.0, np.array([]), np.array([])), [2.0]
-        )
+        np.testing.assert_allclose(compiled.events[0](3.0, [], []), [2.0])
 
     def test_a_failed_compile_keeps_the_previous_one(self):
         model = _built_model()

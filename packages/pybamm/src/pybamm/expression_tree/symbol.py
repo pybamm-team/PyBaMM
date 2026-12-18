@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Self, cast
 
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.expression_tree.printing.print_name import prettify_print_name
-from pybamm.util import import_optional_dependency
+from pybamm.util import import_optional_dependency, is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
     import casadi
@@ -298,7 +298,7 @@ def is_matrix_x(expr: Symbol, x: int):
     if is_constant(expr):
         result = expr.evaluate_ignoring_errors(t=None)
         return (
-            issparse(result)
+            is_sparse(result)
             and (
                 (x == 0 and np.prod(len(result.__dict__["data"])) == 0)
                 or (
@@ -361,7 +361,7 @@ def simplify_if_constant(symbol: pybamm.Symbol):
                 # type-narrow for Scalar
                 new_result = cast(float, result)
                 return pybamm.Scalar(new_result)
-            elif isinstance(result, np.ndarray) or issparse(result):
+            elif isinstance(result, np.ndarray) or is_sparse(result):
                 if result.ndim == 1 or result.shape[1] == 1:
                     return pybamm.Vector(result, domains=symbol._domains)
                 else:
@@ -995,9 +995,16 @@ class Symbol:
 
         return new_node, counter
 
-    def pre_order(self):
+    def pre_order(self, unique: bool = False):
         """
         returns an iterable that steps through the tree in pre-order fashion.
+
+        Parameters
+        ----------
+        unique : bool, optional
+            Whether to yield each node object once, skipping its repeat occurrences
+            and their subtrees (default False). Nodes come in the order of their
+            first occurrence.
 
         Examples
         --------
@@ -1011,8 +1018,14 @@ class Symbol:
         b
         """
         stack = [self]
+        seen: set[int] = set()
         while stack:
             node = stack.pop()
+            if unique:
+                # By identity: a repeated object's subtree has already been yielded
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
             yield node
             stack.extend(reversed(node._children))
 
@@ -1398,7 +1411,9 @@ class Symbol:
         symbol_classes : pybamm class or iterable of classes
             The classes to test the symbol against
         """
-        return any(isinstance(symbol, symbol_classes) for symbol in self.pre_order())
+        return any(
+            isinstance(node, symbol_classes) for node in self.pre_order(unique=True)
+        )
 
     def to_casadi(
         self,

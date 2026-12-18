@@ -149,7 +149,7 @@ class VariableBase(pybamm.Symbol):
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
         else:
-            return self.name
+            return sympy.Symbol(self.name)
 
     def to_json(self):
         return {

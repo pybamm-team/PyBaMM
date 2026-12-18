@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from tests import assert_sub_solutions_meet
 
 
 class ShortDurationCRate(pybamm.step.CRate):
@@ -131,6 +132,22 @@ class TestSimulationExperiment:
         assert np.all(np.diff(sol.t) > 0)  # monotonic time preserved
         assert len(sol.cycles) == 5  # cycles wiring preserved
         assert sol.summary_variables is not None
+
+    def test_experiment_steps_meet(self):
+        experiment = pybamm.Experiment(
+            [
+                "Discharge at 1C until 3.6 V",
+                "Rest for 10 minutes",
+                "Charge at 1C until 4.0 V",
+                "Hold at 4.0 V until C/20",
+            ]
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve()
+
+        assert len(solution.cycles) == 4
+        assert_sub_solutions_meet(solution)
 
     def test_unified_model_mode_validation_and_blockers(self):
         with pytest.raises(ValueError, match="experiment_model_mode must be one of"):
@@ -1427,15 +1444,12 @@ class TestSimulationExperiment:
         )
         assert solution["Voltage [V]"](solution.t).shape == solution.t.shape
 
-        # The steps' sums cannot be joined, so only reading the variable raises
-        sum_of_squares = solution["Voltage sum of squares [V2]"]
-        match = r"ExplicitTimeIntegral"
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.entries
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares()
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.sensitivities
+        # The steps' sums join; 1800 s is after the experiment ends
+        np.testing.assert_allclose(
+            solution["Voltage sum of squares [V2]"](),
+            full_solution["Voltage sum of squares [V2]"](),
+            rtol=1e-6,
+        )
 
     def test_run_experiment_output_variables_repeated_step(self):
         # Repeated steps share one built model, which the second step solves again
@@ -1916,6 +1930,106 @@ class TestSimulationExperiment:
         assert sensitivity_keys == {input_param_name}
         assert not (sensitivity_keys & internal_inputs)
 
+    @staticmethod
+    def _diffusivity_simulation(experiment, **kwargs):
+        name = "Negative particle diffusivity [m2.s-1]"
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update({name: "[input]"})
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=parameter_values,
+            experiment=experiment,
+            **kwargs,
+        )
+        return simulation, {name: 3.3e-14}
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_step_after_event_starts_at_a_moving_time(self, experiment_model_mode):
+        simulation, inputs = self._diffusivity_simulation(
+            ["Discharge at 1C until 3.6 V", "Rest for 5 minutes"],
+            experiment_model_mode=experiment_model_mode,
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, rest = (cycle.steps[0] for cycle in sol.cycles)
+        dt_event = discharge.t_event_sensitivities
+        assert dt_event["all"].shape == (1, 1)
+        assert dt_event["all"][0, 0] > 0
+        # The rest lasts 5 minutes, so it ends as late as it starts
+        name = next(iter(inputs))
+        np.testing.assert_allclose(
+            rest.last_state["Time [s]"].sensitivities[name],
+            dt_event[name][0],
+            rtol=1e-12,
+        )
+        assert rest.t_event_sensitivities is None
+
+    @pytest.mark.parametrize("rest", ["Rest for 1 hour", "Rest for 1 minute"])
+    def test_steps_that_end_at_a_scheduled_time_do_not_move(self, rest):
+        # The rest is either cut short by the next step's start time or padded up to it
+        simulation, inputs = self._diffusivity_simulation(
+            [
+                pybamm.step.string(
+                    "Discharge at 1C until 3.6 V",
+                    start_time=datetime(2023, 1, 1, 8, 0, 0),
+                ),
+                rest,
+                pybamm.step.string(
+                    "Charge at 1C for 1 minute",
+                    start_time=datetime(2023, 1, 1, 9, 0, 0),
+                ),
+            ]
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, rest_step, charge = (cycle.steps[0] for cycle in sol.cycles)
+        assert discharge.t_event_sensitivities is not None
+        np.testing.assert_allclose(
+            rest_step.last_state["Time [s]"].sensitivities["all"], 0
+        )
+        assert charge._all_time_sensitivities is None
+
+    @pytest.mark.parametrize(
+        ("solver", "warns"), [(pybamm.IDAKLUSolver, False), (pybamm.DummySolver, True)]
+    )
+    def test_moving_event_times_warn_only_without_idaklu(self, caplog, solver, warns):
+        simulation, _ = self._diffusivity_simulation(
+            ["Discharge at 1C until 3.6 V", "Rest for 5 minutes"], solver=solver()
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            simulation.build_for_experiment(
+                solve_kwargs={"calculate_sensitivities": True}
+            )
+        assert ("termination condition based on an event" in caplog.text) is warns
+
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_output_current_tracks_the_moving_drive_cycle(self, mode):
+        time = np.arange(0, 61, 10.0)
+        current = 1 + 0.01 * time
+        simulation, inputs = self._diffusivity_simulation(
+            [
+                "Discharge at 1C until 3.6 V",
+                pybamm.step.current(np.column_stack([time, current])),
+            ],
+            solver=pybamm.IDAKLUSolver(output_variables=["Current [A]"]),
+            experiment_model_mode=mode,
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, drive = (cycle.steps[0] for cycle in sol.cycles)
+        name = next(iter(inputs))
+        assert drive.sensitivity_names == [name]
+        assert drive.t.size > 2
+        expected = -0.01 * discharge.t_event_sensitivities[name].item()
+        np.testing.assert_allclose(
+            drive["Current [A]"].sensitivities[name][1:-1],
+            expected,
+            rtol=1e-6,
+        )
+
     def test_unified_ambient_temperature_scalar_value(self):
         # Unified mode reads ambient temperature as a solver input; a pybamm.Scalar
         # value (vs a float) must be coerced or it breaks the casadi call.
@@ -2195,6 +2309,22 @@ class TestSimulationExperiment:
             assert sol.cycles[cycle_num] is not None
         # Summary variables are not None
         assert sol.summary_variables["Capacity [A.h]"] is not None
+
+    def test_a_read_between_saved_cycles_has_no_value(self):
+        experiment = pybamm.Experiment(
+            [("Discharge at 1C for 10 minutes", "Rest for 10 minutes")] * 3
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve(save_at_cycles=[1])
+
+        assert solution.cycles[1] is None
+        end, start = solution.cycles[0].t[-1], solution.cycles[2].t[0]
+        # The steps within each saved cycle touch
+        np.testing.assert_array_equal(solution._gaps, ((end, start),))
+        voltage = solution["Voltage [V]"](np.array([end, (end + start) / 2, start]))
+        assert np.isnan(voltage[1])
+        assert np.isfinite(voltage[[0, 2]]).all()
 
     def test_cycle_summary_variables(self):
         # Test cycle_summary_variables works for different combinations of data and
