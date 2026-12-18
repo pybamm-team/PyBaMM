@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Generic, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -11,8 +11,36 @@ import pybamm
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from typing import Protocol
+
+    from typing_extensions import TypeVar
 
     from pybamm.rust import CompiledFunction, CompiledModel, Expr, ExprGraph
+
+    _Graph_co = TypeVar("_Graph_co", covariant=True, bound=Any, default=ExprGraph)
+    _Expr_co = TypeVar("_Expr_co", covariant=True, default=Expr)
+    _Function_co = TypeVar("_Function_co", covariant=True, default=CompiledFunction)
+    _Model_co = TypeVar("_Model_co", covariant=True, default=CompiledModel)
+
+    class _GraphType(Protocol[_Graph_co, _Expr_co, _Function_co, _Model_co]):
+        """Infer the extension's native types from its constructor and unbound methods."""
+
+        LOWERING_API_VERSION: int
+
+        def __call__(self) -> _Graph_co: ...
+        def input_parameter(self, *args: Any, **kwargs: Any) -> _Expr_co: ...
+        def compile(self, *args: Any, **kwargs: Any) -> _Function_co: ...
+        def compile_outputs(self, *args: Any, **kwargs: Any) -> _Function_co: ...
+        def compile_model(self, *args: Any, **kwargs: Any) -> _Model_co: ...
+
+else:
+    # Avoid importing native bindings for the type defaults at module load.
+    from typing import TypeVar
+
+    _Graph_co = TypeVar("_Graph_co", covariant=True)
+    _Expr_co = TypeVar("_Expr_co", covariant=True)
+    _Function_co = TypeVar("_Function_co", covariant=True)
+    _Model_co = TypeVar("_Model_co", covariant=True)
 
 
 def rust_input_parameter_widths(model: pybamm.BaseModel) -> dict[str, int]:
@@ -76,7 +104,7 @@ class _LoweredSymbols(dict):
         self.input_names = frozenset(input_names)
 
 
-class RustModelLowering:
+class RustModelLowering(Generic[_Graph_co, _Expr_co, _Function_co, _Model_co]):
     """The Rust graph of one discretised model, and the functions compiled on it.
 
     Its ``CompiledModel`` and its standalone functions share one memo of lowered
@@ -104,13 +132,12 @@ class RustModelLowering:
         model: pybamm.BaseModel,
         input_names: Iterable[str],
         *,
-        graph_type: type[ExprGraph] | None = None,
+        graph_type: _GraphType[_Graph_co, _Expr_co, _Function_co, _Model_co]
+        | None = None,
     ) -> None:
         from pybamm.rust import ExprGraph
 
-        if graph_type is None:
-            graph_type = ExprGraph
-        else:
+        if graph_type is not None:
             version = getattr(graph_type, "LOWERING_API_VERSION", None)
             expected = ExprGraph.LOWERING_API_VERSION
             if version != expected:
@@ -125,13 +152,15 @@ class RustModelLowering:
         self.input_widths = {
             name: widths.get(name, 1) for name in self.input_name_order
         }
-        self.graph = graph_type()
+        self.graph: _Graph_co = (
+            cast(_Graph_co, ExprGraph()) if graph_type is None else graph_type()
+        )
         for name, width in self.input_widths.items():
             self.graph.input_parameter(name, width)
         self._symbols = _LoweredSymbols(self.input_name_order)
         self._cache: dict = {}
         #: The model's ``CompiledModel``, from the last :meth:`compile_model`, or None.
-        self.compiled: CompiledModel | None = None
+        self.compiled: _Model_co | None = None
 
     @classmethod
     def of(
@@ -156,7 +185,8 @@ class RustModelLowering:
         names = list(input_names)
         lowering = cls.current(model)
         if lowering is None or lowering.input_name_order != names:
-            lowering = cls(model, names)
+            # Only the built-in graph is ever cached on the model.
+            lowering = cast(RustModelLowering, cls(model, names))
             model._rust_lowering = lowering
         return lowering
 
@@ -170,7 +200,7 @@ class RustModelLowering:
         """The model's number of states."""
         return self.model.len_rhs_and_alg
 
-    def lower(self, symbol: pybamm.Symbol) -> Expr:
+    def lower(self, symbol: pybamm.Symbol) -> _Expr_co:
         """Lower one symbol into this graph, reusing already-lowered subtrees.
 
         Raises
@@ -178,9 +208,9 @@ class RustModelLowering:
         :class:`pybamm.SolverError`
             If ``symbol`` reads an input parameter the graph does not register.
         """
-        return symbol.to_rust(self.graph, self._symbols)
+        return cast(_Expr_co, symbol.to_rust(self.graph, self._symbols))
 
-    def lowered(self, symbol: pybamm.Symbol) -> Expr | None:
+    def lowered(self, symbol: pybamm.Symbol) -> _Expr_co | None:
         """The node ``symbol`` was lowered to, or ``None`` if it has not been."""
         return self._symbols.get(symbol.id)
 
@@ -196,7 +226,7 @@ class RustModelLowering:
         name: str,
         *,
         n_states: int | None = None,
-    ) -> CompiledFunction:
+    ) -> _Function_co:
         """Compile ``symbol`` on this graph, outside the ``CompiledModel``.
 
         Parameters
@@ -210,7 +240,8 @@ class RustModelLowering:
 
         Returns
         -------
-        :class:`pybamm.rust.CompiledFunction`
+        CompiledFunction
+            The function type provided by the graph's extension.
 
         Raises
         ------
@@ -226,7 +257,7 @@ class RustModelLowering:
 
     def outputs_function(
         self, symbols: dict[str, pybamm.Symbol], *, n_states: int | None = None
-    ) -> CompiledFunction:
+    ) -> _Function_co:
         """Compile named ``symbols`` on this graph into one function of their rows.
 
         Raises
@@ -250,7 +281,7 @@ class RustModelLowering:
         | None = None,
         upsampling: tuple[str, pybamm.Symbol] | None = None,
         allow_y_dot_events: bool = True,
-    ) -> CompiledModel:
+    ) -> _Model_co:
         """Compile the model's ``CompiledModel``, kept as :attr:`compiled` once it has.
 
         It holds the residual, the algebraic block of a DAE, the termination events
@@ -273,7 +304,8 @@ class RustModelLowering:
 
         Returns
         -------
-        :class:`pybamm.rust.CompiledModel`
+        CompiledModel
+            The model type provided by the graph's extension.
 
         Raises
         ------
@@ -308,7 +340,7 @@ class RustModelLowering:
         self.compiled = compiled
         return compiled
 
-    def _lower_algebraic_block(self) -> tuple[Expr | None, list[int]]:
+    def _lower_algebraic_block(self) -> tuple[_Expr_co | None, list[int]]:
         """Lower the algebraic sub-block a Newton initialisation solves."""
         model = self.model
         if model.len_alg == 0:
@@ -350,7 +382,7 @@ class RustModelLowering:
         self,
         output_variables: Iterable[str],
         time_integral_vars: dict[str, pybamm.ProcessedVariableTimeIntegral],
-    ) -> list[Expr]:
+    ) -> list[_Expr_co]:
         """Lower the output variables.
 
         Raises
@@ -362,6 +394,7 @@ class RustModelLowering:
         """
         exprs = []
         for name in output_variables:
+            symbol: pybamm.Symbol
             time_integral = time_integral_vars.get(name)
             if time_integral is not None:
                 symbol = time_integral.sum_node
@@ -377,7 +410,7 @@ class RustModelLowering:
             exprs.append(self.lower(symbol))
         return exprs
 
-    def _lower_upsampling(self, name: str, symbol: pybamm.Symbol) -> Expr:
+    def _lower_upsampling(self, name: str, symbol: pybamm.Symbol) -> _Expr_co:
         """Lower ``symbol``, the upsampling output read from the variable ``name``.
 
         Raises
@@ -394,7 +427,7 @@ class RustModelLowering:
         _reject_y_dot(symbol)
         return self.lower(symbol)
 
-    def _lower_termination_events(self, allow_y_dot: bool) -> list[Expr]:
+    def _lower_termination_events(self, allow_y_dot: bool) -> list[_Expr_co]:
         """Lower every termination event expression, for root-finding.
 
         Raises

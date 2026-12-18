@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from importlib import import_module
+from typing import TYPE_CHECKING, assert_type
 
+import lowering_example as extension
 import numpy as np
 import pytest
 
@@ -11,7 +12,23 @@ import pybamm
 import pybamm.rust
 from pybamm.solvers.rust_lowering import RustModelLowering
 
-extension = import_module("lowering_example")
+if TYPE_CHECKING:
+
+    def _check_lowering_types(model: pybamm.BaseModel, symbol: pybamm.Symbol) -> None:
+        local = RustModelLowering(model, [], graph_type=extension.ExprGraph)
+        assert_type(local.graph, extension.ExprGraph)
+        assert_type(local.lower(symbol), extension.Expr)
+        assert_type(local.lowered(symbol), extension.Expr | None)
+        assert_type(local.function(symbol, "ic"), extension.CompiledFunction)
+        assert_type(local.outputs_function({"x": symbol}), extension.CompiledFunction)
+        assert_type(local.compile_model(), extension.CompiledModel)
+        assert_type(local.compiled, extension.CompiledModel | None)
+
+        shared = RustModelLowering.of(model, [])
+        assert_type(shared.graph, pybamm.rust.ExprGraph)
+        assert_type(shared.lower(symbol), pybamm.rust.Expr)
+        assert_type(shared.function(symbol, "ic"), pybamm.rust.CompiledFunction)
+        assert_type(shared.compile_model(), pybamm.rust.CompiledModel)
 
 
 class TestExtension:

@@ -432,6 +432,10 @@ jobs:
             cargo build --locked --manifest-path packages/pybamm-rust/Cargo.toml \
               -p pybamm-python --no-default-features --features parallel --example lowering_example
           cp packages/pybamm-rust/target/debug/examples/liblowering_example.so "$RUNNER_TEMP/lowering_example.so"
+          # The two modules share signatures but have distinct native types.
+          cp packages/pybamm/src/pybamm/rust/_core.pyi "$RUNNER_TEMP/lowering_example.pyi"
+          MYPYPATH="$PWD/packages/pybamm/src:$RUNNER_TEMP" uv run python -m mypy --follow-imports=silent \
+            packages/pybamm/tests/unit/test_solvers/check_native_extension.py
           PYTHONPATH="$RUNNER_TEMP" uv run python -m pytest -n 0 -q \
             packages/pybamm/tests/unit/test_solvers/check_native_extension.py
 
