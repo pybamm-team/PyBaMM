@@ -256,6 +256,14 @@ class TestBaseBatteryModel:
                     "thermal": "x-full",
                 }
             )
+        with pytest.raises(pybamm.OptionError, match=r"3D current collectors"):
+            pybamm.BaseBatteryModel(
+                {
+                    "cell geometry": "pouch",
+                    "dimensionality": 3,
+                    "thermal": "x-lumped",
+                }
+            )
         with pytest.raises(pybamm.OptionError, match=r"surface form"):
             pybamm.BaseBatteryModel({"surface form": "bad surface form"})
         with pytest.raises(pybamm.OptionError, match=r"convection"):
