@@ -88,7 +88,9 @@ class BaseMechanics(pybamm.BaseSubModel):
     def _get_no_cracking_variables(self) -> dict[str, pybamm.Symbol]:
         """Generate zero crack length and cracking rate variables."""
         zero = pybamm.FullBroadcast(
-            pybamm.Scalar(0), f"{self.domain} electrode", "current collector"
+            pybamm.Scalar(0),
+            f"{self.domain} electrode",
+            {"secondary": "current collector"},
         )
         variables = self._get_standard_variables(zero)
         name, unit = "particle cracking rate", "[m.s-1]"
