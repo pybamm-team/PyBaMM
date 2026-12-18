@@ -2228,6 +2228,17 @@ class TestGeometrySerialization:
 
 
 class TestSpatialMethodsSerialization:
+    @pytest.mark.parametrize(
+        "method_info",
+        [
+            {"class": "OrderedDict", "module": "collections", "options": {}},
+            {"$type": "type", "class": "collections.OrderedDict", "options": {}},
+        ],
+    )
+    def test_spatial_method_item_rejects_other_classes(self, method_info):
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SpatialMethod"):
+            Serialise.deserialise_spatial_method_item(method_info)
+
     def test_serialise_and_load_spatial_methods(self):
         """Test saving and loading spatial methods to/from file."""
         # Create spatial methods dict
@@ -2548,6 +2559,14 @@ class TestSubmeshTypesSerialization:
         for shape in (legacy, canonical):
             cls = Serialise.deserialise_submesh_item(shape, return_class_only=True)
             assert cls is pybamm.Uniform1DSubMesh
+
+    @pytest.mark.parametrize("return_class_only", [True, False])
+    def test_submesh_item_rejects_other_classes(self, return_class_only):
+        item = {"class": "OrderedDict", "module": "collections"}
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SubMesh"):
+            Serialise.deserialise_submesh_item(
+                item, return_class_only=return_class_only
+            )
 
     def test_submesh_item_round_trips_meshgenerator_with_params(self):
         gen = pybamm.MeshGenerator(pybamm.Uniform1DSubMesh, {"npts": 7})
