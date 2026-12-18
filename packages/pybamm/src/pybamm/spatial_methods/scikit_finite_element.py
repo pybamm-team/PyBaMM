@@ -1,6 +1,8 @@
 #
 # Finite Element discretisation class which uses scikit-fem
 #
+import warnings
+
 import numpy as np
 from scipy.sparse import csc_matrix, csr_matrix
 
@@ -16,10 +18,19 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
     solving the Poisson problem -grad^2 u = f in the y-z plane (i.e. not the
     through-cell direction).
 
+    .. deprecated:: 27.1
+        Use :class:`pybamm.FiniteVolumeUnstructured` instead.
+
     For broadcast, we follow the default behaviour from SpatialMethod.
     """
 
     def __init__(self, options=None):
+        warnings.warn(
+            "ScikitFiniteElement is deprecated and will be removed in a future release. "
+            "Use pybamm.FiniteVolumeUnstructured instead.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
         super().__init__(options)
         pybamm.citations.register("Gustafsson2020")
 
