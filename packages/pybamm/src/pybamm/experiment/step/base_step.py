@@ -67,7 +67,7 @@ class BaseStep:
         the value should be a valid temperature string, e.g. "25 oC".
     tags : str or list, optional
         A string or list of strings indicating the tags associated with the step.
-    start_time : str or datetime, optional
+    start_time : datetime.datetime, optional
         The start time of the step.
     description : str, optional
         A description of the step.
