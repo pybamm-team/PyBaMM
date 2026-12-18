@@ -140,6 +140,32 @@ class TestExperiment:
                 ["Discharge at 1 C for 20 seconds"], termination="1 capacity"
             )
 
+    @pytest.mark.parametrize(
+        "conditions, kind, expected",
+        [
+            (["80% capacity", "4 Ah capacity"], "capacity", (4.0, "Ah")),
+            (["3.0 V", "2.5 V"], "voltage", (2.5, "V")),
+            (["1 hour", "45 minutes"], "time", 2700),
+        ],
+    )
+    def test_repeated_termination(self, conditions, kind, expected):
+        with pytest.warns(UserWarning, match=f"Multiple {kind} termination conditions"):
+            experiment = pybamm.Experiment(
+                ["Rest for 1 minute"], termination=conditions
+            )
+        assert experiment.termination == {kind: expected}
+
+    @pytest.mark.filterwarnings("error::UserWarning")
+    def test_mixed_terminations(self):
+        experiment = pybamm.Experiment(
+            ["Rest for 1 minute"], termination=["80% capacity", "2.5 V", "1 hour"]
+        )
+        assert experiment.termination == {
+            "capacity": (80.0, "%"),
+            "voltage": (2.5, "V"),
+            "time": 3600,
+        }
+
     def test_search_tag(self):
         s = pybamm.step.string
         experiment = pybamm.Experiment(

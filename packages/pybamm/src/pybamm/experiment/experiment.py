@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import warnings
 from collections.abc import Sequence
 
 import pybamm
@@ -39,7 +40,8 @@ class Experiment:
         is None whereby the ambient temperature is taken from the parameter set. This
         value is overwritten if the temperature is specified in a step.
     termination : list[str], optional
-        List of strings representing the conditions to terminate the experiment. Default is None.
+        Conditions to terminate the experiment. If a condition type is repeated,
+        a warning is issued and only the last limit of that type is used.
         This is different from the termination for individual steps. Termination for
         individual steps is specified in the step itself, and the simulation moves to
         the next step when the termination condition is met
@@ -148,7 +150,7 @@ class Experiment:
         ----------
         termination : str or list[str], optional
            A single string, or a list of strings, representing the conditions to terminate the experiment.
-           Only capacity or voltage can be provided as a termination reason.
+           Specify at most one limit each for capacity, voltage and time.
            e.g. '4 Ah capacity' or ['80% capacity', '2.5 V']
 
         Returns
@@ -168,22 +170,24 @@ class Experiment:
         for term in termination:
             term_list = term.split()
             if term_list[-1] == "capacity":
+                kind = "capacity"
                 end_discharge = "".join(term_list[:-1])
                 end_discharge = end_discharge.replace("A.h", "Ah")
                 if end_discharge.endswith("%"):
                     end_discharge_percent = end_discharge.split("%")[0]
-                    termination_dict["capacity"] = (float(end_discharge_percent), "%")
+                    value = (float(end_discharge_percent), "%")
                 elif end_discharge.endswith("Ah"):
                     end_discharge_Ah = end_discharge.split("Ah")[0]
-                    termination_dict["capacity"] = (float(end_discharge_Ah), "Ah")
+                    value = (float(end_discharge_Ah), "Ah")
                 else:
                     raise ValueError(
                         "Capacity termination must be given in the form "
                         "'80%', '4Ah', or '4A.h'"
                     )
             elif term.endswith("V"):
+                kind = "voltage"
                 end_discharge_V = term.split("V")[0]
-                termination_dict["voltage"] = (float(end_discharge_V), "V")
+                value = (float(end_discharge_V), "V")
             elif any(
                 term.endswith(key)
                 for key in [
@@ -201,12 +205,21 @@ class Experiment:
                     "sec",
                 ]
             ):
-                termination_dict["time"] = _convert_time_to_seconds(term)
+                kind = "time"
+                value = _convert_time_to_seconds(term)
             else:
                 raise ValueError(
-                    "Only capacity or voltage can be provided as a termination reason, "
+                    "Only capacity, voltage or time can be provided as a termination reason, "
                     "e.g. '80% capacity', '4 Ah capacity', or '2.5 V'"
                 )
+
+            if kind in termination_dict:
+                warnings.warn(
+                    f"Multiple {kind} termination conditions specified. "
+                    f"{term!r} replaces the previous {kind} limit.",
+                    stacklevel=3,
+                )
+            termination_dict[kind] = value
         return termination_dict
 
     def to_config(self, compact: bool = False) -> dict:
