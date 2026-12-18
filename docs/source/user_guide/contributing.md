@@ -3,3 +3,10 @@ to the hosted docs -->
 
 ```{include} ../../../CONTRIBUTING.md
 ```
+
+```{toctree}
+:hidden:
+
+../developer/rust_idaklu_build
+release
+```

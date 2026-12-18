@@ -19,7 +19,7 @@ from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
-from pybamm.util import _is_flux_boundary_condition
+from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
 
@@ -1153,7 +1153,7 @@ class BaseModel:
             return False
         mass = self.mass_matrix.entries
         M_ode = mass[:n_rhs, :n_rhs]
-        if scipy.sparse.issparse(M_ode):
+        if is_sparse(M_ode):
             identity = scipy.sparse.identity(n_rhs, format="csr")
             return (M_ode - identity).nnz == 0
         else:
