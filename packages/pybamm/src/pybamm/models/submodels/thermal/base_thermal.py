@@ -85,45 +85,19 @@ class BaseThermal(pybamm.BaseSubModel):
             Q_ohm_s_n = -pybamm.inner(i_s_n, pybamm.grad(phi_s_n))
         Q_ohm_s_s = pybamm.FullBroadcast(0, ["separator"], "current collector")
         Q_ohm_s_p = -pybamm.inner(i_s_p, pybamm.grad(phi_s_p))
-        Q_ohm_s = pybamm.concatenation(Q_ohm_s_n, Q_ohm_s_s, Q_ohm_s_p)
+        Q_ohm_s = self._concatenate(Q_ohm_s_n, Q_ohm_s_s, Q_ohm_s_p)
 
         # Ohmic heating in electrolyte
-        # TODO: change full stefan-maxwell conductivity so that i_e is always
-        # a Concatenation
         i_e = variables["Electrolyte current density [A.m-2]"]
-        # Special case for half cell -- i_e has to be a concatenation for this to work due to a mismatch with Q_ohm, so we make a new i_e which is a concatenation.
-        if (not isinstance(i_e, pybamm.Concatenation)) and (
-            self.options.electrode_types["negative"] == "planar"
-        ):
-            i_e = self._get_i_e_for_half_cell_thermal(variables)
-
         phi_e = variables["Electrolyte potential [V]"]
-        if isinstance(i_e, pybamm.Concatenation):
-            # compute by domain if possible
-            phi_e_s = variables["Separator electrolyte potential [V]"]
-            phi_e_p = variables["Positive electrolyte potential [V]"]
-            if self.options.electrode_types["negative"] == "planar":
-                i_e_s, i_e_p = i_e.orphans
-                Q_ohm_e_n = pybamm.FullBroadcast(
-                    0, ["negative electrode"], "current collector"
-                )
-            else:
-                i_e_n, i_e_s, i_e_p = i_e.orphans
-                phi_e_n = variables["Negative electrolyte potential [V]"]
-                Q_ohm_e_n = -pybamm.inner(i_e_n, pybamm.grad(phi_e_n))
-            Q_ohm_e_s = -pybamm.inner(i_e_s, pybamm.grad(phi_e_s))
-            Q_ohm_e_p = -pybamm.inner(i_e_p, pybamm.grad(phi_e_p))
-            Q_ohm_e = pybamm.concatenation(Q_ohm_e_n, Q_ohm_e_s, Q_ohm_e_p)
+        if self.options.electrode_types["negative"] == "planar":
+            Q_ohm_e_n = pybamm.FullBroadcast(
+                0, ["negative electrode"], "current collector"
+            )
+            Q_ohm_e_s_p = -pybamm.inner(i_e, pybamm.grad(phi_e))
+            Q_ohm_e = pybamm.concatenation(Q_ohm_e_n, Q_ohm_e_s_p)
         else:
-            # else compute using i_e across all domains
-            if self.options.electrode_types["negative"] == "planar":
-                Q_ohm_e_n = pybamm.FullBroadcast(
-                    0, ["negative electrode"], "current collector"
-                )
-                Q_ohm_e_s_p = -pybamm.inner(i_e, pybamm.grad(phi_e))
-                Q_ohm_e = pybamm.concatenation(Q_ohm_e_n, Q_ohm_e_s_p)
-            else:
-                Q_ohm_e = -pybamm.inner(i_e, pybamm.grad(phi_e))
+            Q_ohm_e = -pybamm.inner(i_e, pybamm.grad(phi_e))
 
         # Total Ohmic heating
         Q_ohm = Q_ohm_s + Q_ohm_e
@@ -260,21 +234,21 @@ class BaseThermal(pybamm.BaseSubModel):
                 Q_hys_n += i_vol_n * V_hys_n
 
         # Irreversible electrochemical heating
-        Q_rxn = pybamm.concatenation(
+        Q_rxn = self._concatenate(
             Q_rxn_n, pybamm.FullBroadcast(0, "separator", "current collector"), Q_rxn_p
         )
 
         # Reversible electrochemical heating
-        Q_rev = pybamm.concatenation(
+        Q_rev = self._concatenate(
             Q_rev_n, pybamm.FullBroadcast(0, "separator", "current collector"), Q_rev_p
         )
 
         # Heat of mixing
         Q_mix_s_n, Q_mix_s_s, Q_mix_s_p = self._heat_of_mixing(variables)
-        Q_mix = pybamm.concatenation(Q_mix_s_n, Q_mix_s_s, Q_mix_s_p)
+        Q_mix = self._concatenate(Q_mix_s_n, Q_mix_s_s, Q_mix_s_p)
 
         # Heating due to hysteresis
-        Q_hys = pybamm.concatenation(
+        Q_hys = self._concatenate(
             Q_hys_n, pybamm.FullBroadcast(0, "separator", "current collector"), Q_hys_p
         )
 
@@ -417,6 +391,13 @@ class BaseThermal(pybamm.BaseSubModel):
             }
         )
         return variables
+
+    def _concatenate(self, var_n, var_s, var_p):
+        """Ensure concatenations have the same number of children as Q_ohm_e."""
+        if self.options.electrode_types["negative"] == "planar":
+            var_s_p = pybamm.concatenation(var_s, var_p)
+            return pybamm.concatenation(var_n, var_s_p)
+        return pybamm.concatenation(var_n, var_s, var_p)
 
     def _current_collector_heating(self, variables):
         """Compute Ohmic heating in current collectors."""
@@ -725,23 +706,3 @@ class BaseThermal(pybamm.BaseSubModel):
             return pybamm.z_average(var)
         elif self.options["dimensionality"] == 2:
             return pybamm.yz_average(var)
-
-    def _get_i_e_for_half_cell_thermal(self, variables):
-        c_e_s = variables["Separator electrolyte concentration [mol.m-3]"]
-        c_e_p = variables["Positive electrolyte concentration [mol.m-3]"]
-        grad_phi_e_s = variables["Gradient of separator electrolyte potential [V.m-1]"]
-        grad_phi_e_p = variables["Gradient of positive electrolyte potential [V.m-1]"]
-        grad_c_e_s = pybamm.grad(c_e_s)
-        grad_c_e_p = pybamm.grad(c_e_p)
-        T_s = variables["Separator temperature [K]"]
-        T_p = variables["Positive electrode temperature [K]"]
-        tor_s = variables["Separator electrolyte transport efficiency"]
-        tor_p = variables["Positive electrolyte transport efficiency"]
-        i_e_s = (self.param.kappa_e(c_e_s, T_s) * tor_s) * (
-            self.param.chiRT_over_Fc(c_e_s, T_s) * grad_c_e_s - grad_phi_e_s
-        )
-        i_e_p = (self.param.kappa_e(c_e_p, T_p) * tor_p) * (
-            self.param.chiRT_over_Fc(c_e_p, T_p) * grad_c_e_p - grad_phi_e_p
-        )
-        i_e = pybamm.concatenation(i_e_s, i_e_p)
-        return i_e
