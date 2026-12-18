@@ -6,7 +6,9 @@ import copy
 import json
 import os
 import re
+import sys
 import tempfile
+import types
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -3280,6 +3282,51 @@ class TestSerializationEdgeCases:
         solver = loaded_model.default_solver
         solution = solver.solve(loaded_model, [0, 100])
         assert solution.t[-1] == 100
+
+    @staticmethod
+    def _serialised_discretised_model():
+        model = pybamm.BaseModel(name="tiny")
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        model.variables = {"a": a}
+        pybamm.Discretisation().process_model(model)
+        return Serialise().serialise_model(model)
+
+    def test_load_model_rejects_type_that_is_not_a_model(self, monkeypatch):
+        class NotAModel:
+            called = False
+
+            @classmethod
+            def deserialise(cls, data):
+                cls.called = True
+
+        module = types.ModuleType("not_a_pybamm_package")
+        module.NotAModel = NotAModel
+        monkeypatch.setitem(sys.modules, "not_a_pybamm_package", module)
+
+        model_dict = self._serialised_discretised_model()
+        model_dict["$type"] = "not_a_pybamm_package.NotAModel"
+        with pytest.raises(
+            pybamm.InvalidModelJSONError,
+            match=r"is not a subclass of pybamm\.BaseModel",
+        ):
+            Serialise().load_model(model_dict)
+        assert not NotAModel.called
+
+    @pytest.mark.parametrize("tag", ["Scalar", "pybamm.Scalar"])
+    def test_load_model_rejects_pybamm_type_that_is_not_a_model(self, tag):
+        model_dict = self._serialised_discretised_model()
+        model_dict["$type"] = tag
+        with pytest.raises(
+            pybamm.InvalidModelJSONError,
+            match=r"is not a subclass of pybamm\.BaseModel",
+        ):
+            Serialise().load_model(model_dict)
+
+    def test_load_model_accepts_model_type(self):
+        loaded = Serialise().load_model(self._serialised_discretised_model())
+        assert type(loaded) is pybamm.BaseModel
 
     def test_load_model_with_battery_model_param(self):
         """Test loading a model with battery_model parameter specified."""
