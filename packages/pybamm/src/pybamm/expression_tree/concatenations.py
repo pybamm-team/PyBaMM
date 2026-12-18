@@ -12,9 +12,10 @@ from typing import Any
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import issparse, vstack
+from scipy.sparse import vstack
 
 import pybamm
+from pybamm.util import is_sparse
 
 
 class Concatenation(pybamm.Symbol):
@@ -588,7 +589,7 @@ class SparseStack(Concatenation):
 
     def __init__(self, *children, name="sparse_stack"):
         children = list(children)
-        if not any(issparse(child.evaluate_for_shape()) for child in children):
+        if not any(is_sparse(child.evaluate_for_shape()) for child in children):
             concatenation_function = np.vstack
         else:
             concatenation_function = vstack

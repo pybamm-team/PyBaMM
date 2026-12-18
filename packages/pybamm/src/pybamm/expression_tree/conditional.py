@@ -8,6 +8,7 @@ import numpy.typing as npt
 import scipy.sparse
 
 import pybamm
+from pybamm.util import is_sparse
 
 
 class Conditional(pybamm.Symbol):
@@ -105,7 +106,7 @@ class Conditional(pybamm.Symbol):
     def _zero_like(template):
         if isinstance(template, numbers.Number):
             return 0
-        if scipy.sparse.issparse(template):
+        if is_sparse(template):
             return scipy.sparse.csr_matrix(template.shape)
         return np.zeros_like(template)
 

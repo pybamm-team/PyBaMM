@@ -19,7 +19,7 @@ from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
-from pybamm.util import _is_flux_boundary_condition
+from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
 
@@ -897,7 +897,9 @@ class BaseModel:
     def input_parameters(self):
         """Returns a list of all input parameter symbols used in the model."""
         if self._input_parameters is None:
-            self._input_parameters = self._find_symbols(pybamm.InputParameter)
+            self._input_parameters = self._find_symbols(
+                pybamm.InputParameter, processed_variables=True
+            )
         return self._input_parameters
 
     @property
@@ -1151,7 +1153,7 @@ class BaseModel:
             return False
         mass = self.mass_matrix.entries
         M_ode = mass[:n_rhs, :n_rhs]
-        if scipy.sparse.issparse(M_ode):
+        if is_sparse(M_ode):
             identity = scipy.sparse.identity(n_rhs, format="csr")
             return (M_ode - identity).nnz == 0
         else:
@@ -1274,9 +1276,10 @@ class BaseModel:
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
         fixed_input_parameters=None,
         include_geometry=False,
+        processed_variables=False,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
-        default geometry)"""
+        default geometry or its processed variables)"""
         if fixed_input_parameters is None:
             fixed_input_parameters = self.fixed_input_parameters
         all_items = chain(
@@ -1289,6 +1292,8 @@ class BaseModel:
             self.boundary_conditions.keys(),
             (x[side][0] for x in self.boundary_conditions.values() for side in x),
             self.variables.values(),
+            # A variable removed from rhs keeps its initial condition's inputs here
+            self._variables_processed.values() if processed_variables else (),
             fixed_input_parameters,
             (event.expression for event in self.events),
         )

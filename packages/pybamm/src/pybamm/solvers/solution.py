@@ -13,7 +13,7 @@ import os
 import pickle
 import warnings
 from dataclasses import astuple, dataclass, fields
-from itertools import chain
+from itertools import chain, pairwise
 
 import casadi
 import numpy as np
@@ -21,6 +21,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.codegen.compilation import aot_compile
+from pybamm.solvers.base_processed_variable import sensitivity_mismatch_message
 from pybamm.solvers.base_solver import flatten_inputs
 from pybamm.solvers.observation import build_variable, build_variables
 
@@ -601,17 +602,21 @@ class Solution(SolutionBase):
         "_all_models",
         "_all_sensitivities",
         "_all_t_evals",
+        "_all_time_sensitivities",
         "_all_ts",
         "_all_yps",
         "_all_ys",
         "_all_ys_and_sens",
         "_cycles",
         "_first_state",
+        "_gaps",
         "_initial_start_time",
+        "_is_time_point",
         "_last_state",
         "_observable",
         "_options",
         "_sensitivities",
+        "_sensitivity_mismatch",
         "_sub_solutions",
         "_summary_variables",
         "_t",
@@ -721,6 +726,8 @@ class Solution(SolutionBase):
         # Such a solve's state sensitivities at its first and last time points
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
+        self._all_time_sensitivities = None
+        self._is_time_point = False
 
         super().__init__()
         self.integration_time = None
@@ -735,6 +742,15 @@ class Solution(SolutionBase):
         # self"; storing self here would create a refcount cycle that the
         # cyclic GC would have to reap, delaying release of large solutions.
         self._sub_solutions = []
+        self._sensitivity_mismatch = None
+        # Joins supply their own gaps because they may have dropped a shared time.
+        self._gaps = ()
+        if _validate_time_structure and len(all_ts) > 1:
+            self._gaps = tuple(
+                (float(before[-1]), float(after[0]))
+                for before, after in pairwise(t for t in all_ts if len(t))
+                if after[0] > np.nextafter(before[-1], np.inf)
+            )
 
         # initialize empty cycles
         self._cycles = []
@@ -773,6 +789,11 @@ class Solution(SolutionBase):
         self._y0 = None
         self._y0_sensitivities = None
         self._y_event_sensitivities = None
+        self._sensitivity_mismatch = None
+        # Unknown: its gaps are inferred from its times
+        self._gaps = None
+        self._all_time_sensitivities = None
+        self._is_time_point = False
         if isinstance(state, dict):
             state = {
                 f"_{name}" if name in ("first_state", "last_state") else name: value
@@ -915,19 +936,108 @@ class Solution(SolutionBase):
 
     @property
     def sensitivities(self):
-        """Values of the sensitivities. Returns a dict of param_name: np_array"""
+        """Values of the sensitivities. Returns a dict of param_name: np_array
+
+        The arrays are read-only; copy one to change it.
+
+        Raises
+        ------
+        :class:`pybamm.SolverError`
+            If the solution joins segments with sensitivities to different
+            parameters.
+        """
+        mismatch = self._sensitivity_mismatch
+        if mismatch is not None:
+            raise pybamm.SolverError(mismatch)
         if self._sensitivities is None:
             self.set_sensitivities()
         return self._sensitivities
 
+    @staticmethod
+    def _join_sensitivity_mismatch(solutions) -> str | None:
+        """Why these solutions cannot share sensitivity columns, if applicable."""
+        for solution in solutions:
+            if solution._sensitivity_mismatch is not None:
+                return solution._sensitivity_mismatch
+        names = [solution.sensitivity_names for solution in solutions]
+        if any(columns != names[0] for columns in names[1:]):
+            return sensitivity_mismatch_message(names)
+        return None
+
+    def _set_join_endpoints(self, first, last, mismatch):
+        """Keep endpoint derivatives even when the joined trajectory has none."""
+        self._sensitivity_mismatch = mismatch
+        self._y0_sensitivities = first._y0_sensitivities
+        self._y_event_sensitivities = last._y_event_sensitivities
+        if mismatch is not None:
+            if self._y0_sensitivities is None:
+                self._y0_sensitivities = first._endpoint_sensitivities(0)
+            if self._y_event_sensitivities is None:
+                self._y_event_sensitivities = last._endpoint_sensitivities(-1)
+
     def set_sensitivities(self):
+        """Stack the per-segment sensitivities into one array per parameter.
+
+        Each array is read-only. A single segment's are views of the stored
+        ones; with several, the stacked ``"all"`` array is the only copy and
+        each parameter's entry is a view of its columns.
+        """
+        self._sensitivities = {}
         if not self.has_sensitivities():
-            self._sensitivities = {}
             return
 
-        self._sensitivities = {}
-        for key, sens in self._all_sensitivities.items():
-            self._sensitivities[key] = np.vstack(sens)
+        def stack(segments):
+            if len(segments) == 1:
+                # Flag a view, not the stored array that copies of the solution share
+                stacked = np.asarray(segments[0]).view()
+            else:
+                stacked = np.vstack(segments)
+            stacked.flags.writeable = False
+            return stacked
+
+        names = self.sensitivity_names
+        all_segments = self._all_sensitivities.get("all")
+        if all_segments is None:
+            columns = None
+        else:
+            stacked = stack(all_segments)
+            self._sensitivities["all"] = stacked
+            columns = self._name_columns(names, stacked)
+        for name in names:
+            if columns is None:
+                self._sensitivities[name] = stack(self._all_sensitivities[name])
+            else:
+                self._sensitivities[name] = stacked[:, columns[name]]
+
+    def _name_columns(self, names, stacked):
+        """Each parameter's columns of ``stacked``, or None if they do not tile it.
+
+        Parameters
+        ----------
+        names : list of str
+            The parameters, in column order.
+        stacked : numpy.ndarray
+            The stacked ``"all"`` sensitivities.
+
+        Returns
+        -------
+        dict or None
+            Map of name to the slice of its columns.
+        """
+        widths = []
+        for name in names:
+            first = self._all_sensitivities[name][0]
+            if np.ndim(first) != 2:
+                return None
+            widths.append(first.shape[1])
+        if np.ndim(stacked) != 2 or sum(widths) != stacked.shape[1]:
+            return None
+        columns = {}
+        start = 0
+        for name, width in zip(names, widths, strict=True):
+            columns[name] = slice(start, start + width)
+            start += width
+        return columns
 
     def check_ys_are_not_too_large(self):
         # Only check last one so that it doesn't take too long
@@ -1002,6 +1112,70 @@ class Solution(SolutionBase):
         return self._y_event
 
     @property
+    def t_event_sensitivities(self) -> dict | None:
+        """Sensitivities of the event time to the inputs.
+
+        ``dt_event/dp = -(g_y S + g_p + g_s ds/dp) / (g_y y' + g_t)`` at the event
+        ``g(t, y, p, s) = 0`` that ended the solve, with state sensitivities ``S``,
+        state time derivatives ``y'`` and step start time ``s``. A join takes its
+        last segment's, for every input that segment was solved for, as
+        :attr:`last_state` does. An entry is NaN where undefined, as at a tangent
+        event.
+
+        Returns
+        -------
+        dict or None
+            A read-only ``(1,)`` array per input and a ``(1, n_p)`` row under
+            ``"all"``, or None without an event or sensitivities.
+        """
+        if not self.termination or not self.termination.startswith("event"):
+            return None
+        end = self._t_end_sensitivities
+        if end is None:
+            return None
+        row = np.array(list(end.values()), dtype=float).reshape(1, -1)
+        row.flags.writeable = False
+        return {**{name: row[:, i] for i, name in enumerate(end)}, "all": row}
+
+    @property
+    def _t_end_sensitivities(self) -> dict | None:
+        """End time derivatives in the last segment's parameter order."""
+        if self._all_time_sensitivities is None:
+            return None
+        last = self._segment_time_sensitivities()[-1]
+        if last is None:
+            return None
+        return {name: bounds[1] for name, bounds in last.items()}
+
+    def _segment_time_sensitivities(self) -> list[dict | None]:
+        """How the first and last time of each segment move with the inputs.
+
+        Returns
+        -------
+        list
+            One entry per segment of ``all_ts``: a dict of ``[dt_first/dp,
+            dt_last/dp, dt_start/dp]`` per input, where ``t_start`` is the start
+            time of the step the segment belongs to, or None if no time moves.
+        """
+        segments = self._all_time_sensitivities
+        if segments is None:
+            return [None] * len(self.all_ts)
+        if len(segments) != len(self.all_ts):
+            raise pybamm.SolverError(
+                f"{len(segments)} segment time sensitivities for {len(self.all_ts)} segments"
+            )
+        return segments
+
+    @staticmethod
+    def _join_time_sensitivities(solutions) -> list[dict | None] | None:
+        """Concatenate the per-segment time sensitivities of ``solutions``."""
+        if all(s._all_time_sensitivities is None for s in solutions):
+            return None
+        return [
+            segment for s in solutions for segment in s._segment_time_sensitivities()
+        ]
+
+    @property
     def termination(self):
         """Reason for termination"""
         return self._termination
@@ -1024,11 +1198,18 @@ class Solution(SolutionBase):
             return
 
         # Collect unique reasons from all models
-        unique_reasons = {
-            model.solution_observable_status
-            for model in self.all_models
-            if not model.solution_observable
-        }
+        unique_reasons = set()
+        for model in self.all_models:
+            if model.solution_observable:
+                continue
+            status = model.solution_observable_status
+            if status:
+                unique_reasons.add(
+                    "the model was not processed by both `ParameterValues.process_model()` and "
+                    "`Discretisation.process_model()`, so it cannot process new symbols"
+                )
+            else:
+                unique_reasons.add(status.value)
         if unique_reasons:
             reasons_str = ", ".join(sorted(unique_reasons))
             raise ValueError(f"Solution is not observable: {reasons_str}")
@@ -1046,21 +1227,30 @@ class Solution(SolutionBase):
         """
         A Solution object that only contains the first state. This is faster to evaluate
         than the full solution when only the first state is needed (e.g. to initialize
-        a model with the solution)
+        a model with the solution). When the first time moves with the inputs (a
+        step that starts at an event), its sensitivities are total derivatives
+        along that moving time.
         """
         if self._first_state is None:
             self._first_state = self._build_first_state()
         return self._first_state
 
+    def _endpoint_sensitivities(self, end: int) -> dict:
+        """Sensitivities at the first (0) or last (-1) stored time."""
+        if not self._all_sensitivities:
+            return {}
+        n_states = self.all_models[end].len_rhs_and_alg
+        rows = slice(n_states) if end == 0 else slice(-n_states, None)
+        # A reduced solution must not retain a whole trajectory through a view.
+        return {
+            name: values[end][rows, :].copy()
+            for name, values in self._all_sensitivities.items()
+        }
+
     def _build_first_state(self):
-        n_states = self.all_models[0].len_rhs_and_alg
-        if self._y0_sensitivities is None:
-            sensitivities = {
-                key: value[0][:n_states, :]
-                for key, value in self._all_sensitivities.items()
-            }
-        else:
-            sensitivities = self._y0_sensitivities
+        sensitivities = self._y0_sensitivities
+        if sensitivities is None:
+            sensitivities = self._endpoint_sensitivities(0)
 
         if self.all_yps is None:
             all_yps = None
@@ -1086,6 +1276,12 @@ class Solution(SolutionBase):
         )
         # stacked/casadi stay lazy; built from all_inputs[:1] on first access
         new_sol._sub_solutions = self.sub_solutions[:1]
+        new_sol._is_time_point = True
+        first_segment = self._segment_time_sensitivities()[0]
+        if first_segment is not None:
+            new_sol._all_time_sensitivities = [
+                {name: bounds[[0, 0, 2]] for name, bounds in first_segment.items()}
+            ]
 
         new_sol.solve_time = 0
         new_sol.integration_time = 0
@@ -1099,21 +1295,20 @@ class Solution(SolutionBase):
         """
         A Solution object that only contains the final state. This is faster to evaluate
         than the full solution when only the final state is needed (e.g. to initialize
-        a model with the solution)
+        a model with the solution). When the final time moves with the inputs (an
+        event, see :attr:`t_event_sensitivities`), its sensitivities are total
+        derivatives along that moving time, unlike the rows of the full solution,
+        which are partial derivatives at fixed time. For an input whose event-time
+        sensitivity is undefined, they are partial derivatives too.
         """
         if self._last_state is None:
             self._last_state = self._build_last_state()
         return self._last_state
 
     def _build_last_state(self):
-        n_states = self.all_models[-1].len_rhs_and_alg
-        if self._y_event_sensitivities is None:
-            sensitivities = {
-                key: value[-1][-n_states:, :]
-                for key, value in self._all_sensitivities.items()
-            }
-        else:
-            sensitivities = self._y_event_sensitivities
+        sensitivities = self._y_event_sensitivities
+        if sensitivities is None:
+            sensitivities = self._endpoint_sensitivities(-1)
 
         if self.all_yps is None:
             all_yps = None
@@ -1140,6 +1335,12 @@ class Solution(SolutionBase):
         )
         # stacked/casadi stay lazy; built from all_inputs[-1:] on first access
         new_sol._sub_solutions = self.sub_solutions[-1:]
+        new_sol._is_time_point = True
+        last_segment = self._segment_time_sensitivities()[-1]
+        if last_segment is not None:
+            new_sol._all_time_sensitivities = [
+                {name: bounds[[1, 1, 2]] for name, bounds in last_segment.items()}
+            ]
         new_sol.solve_time = 0
         new_sol.integration_time = 0
         new_sol.solver_statistics = _NO_SOLVER_STATISTICS
@@ -1230,12 +1431,6 @@ class Solution(SolutionBase):
         )
         if time_integral is not None:
             var_pybamm = time_integral.sum_node.child
-            if time_integral.post_sum_node is not None:
-                time_integral.post_sum = self.process_casadi_var(
-                    time_integral.post_sum_node,
-                    inputs,
-                    ys_shape,
-                )
         var_casadi = self.process_casadi_var(
             var_pybamm,
             inputs,
@@ -1555,13 +1750,27 @@ class Solution(SolutionBase):
             rows_repeated = len(first) // len(s.all_ts[0]) if repeated else 0
             acc.setdefault(key, []).extend([first[rows_repeated:], *rest])
 
+    @staticmethod
+    def _join_gaps(gaps, end, later):
+        """
+        The gaps ``gaps`` of a solution ending at ``end``, then any between it and
+        ``later``, then ``later``'s; None if either's are unknown.
+        """
+        if gaps is None or later._gaps is None:
+            return None
+        start = later.all_ts[0][0]
+        # They touch if later repeats the end or starts at the float after it
+        if start <= np.nextafter(end, np.inf):
+            return gaps + later._gaps
+        return (*gaps, (float(end), float(start)), *later._gaps)
+
     def __add__(self, other):
         """Join ``other`` onto the end of this solution, e.g. when stepping.
 
-        If ``other`` starts after this solution ends, an ``ExplicitTimeIntegral``
-        integrates across the gap, interpolating its integrand linearly there. If
-        either solution returned output variables only, the integral is instead
-        the sum of the integrals over each solution, so the gap adds nothing.
+        If ``other`` starts after this solution ends, and not at the float after it,
+        a variable read in the gap between them gives its fill value, NaN by
+        default. An ``ExplicitTimeIntegral`` skips the gap, and a
+        ``DiscreteTimeSum`` with a sample in the gap raises when read.
 
         Parameters
         ----------
@@ -1623,12 +1832,13 @@ class Solution(SolutionBase):
                 all_t_evals=[self._all_t_evals[-1], *all_t_evals[n:]],
             )
 
-        # sensitivities are a dict of {parameter: [sensitivities]}; start from a
-        # fresh copy of self's lists so the in-place merge never aliases them
-        all_sensitivities = {
-            key: list(value) for key, value in self._all_sensitivities.items()
-        }
-        self._merge_sensitivities(all_sensitivities, other, repeated)
+        # Fresh lists, so the merge never aliases either operand's; a join of
+        # segments solved for different parameters has none
+        all_sensitivities = {}
+        mismatch = self._join_sensitivity_mismatch([self, other])
+        if mismatch is None:
+            self._merge_sensitivities(all_sensitivities, self, False)
+            self._merge_sensitivities(all_sensitivities, other, repeated)
 
         options = self.user_options | other.user_options
 
@@ -1651,8 +1861,8 @@ class Solution(SolutionBase):
 
         new_sol.closest_event_idx = other.closest_event_idx
         new_sol._y0 = self._y0
-        new_sol._y0_sensitivities = self._y0_sensitivities
-        new_sol._y_event_sensitivities = other._y_event_sensitivities
+        new_sol._set_join_endpoints(self, other, mismatch)
+        new_sol._all_time_sensitivities = self._join_time_sensitivities([self, other])
         new_sol._all_inputs_stacked = self.all_inputs_stacked + other.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi + other.all_inputs_casadi
 
@@ -1667,6 +1877,7 @@ class Solution(SolutionBase):
 
         # Set sub_solutions
         new_sol._sub_solutions = self.sub_solutions + other.sub_solutions
+        new_sol._gaps = self._join_gaps(self._gaps, self.all_ts[-1][-1], other)
 
         # update variables which were derived at the solver stage
         if any([self.variables_returned, other.variables_returned]):
@@ -1735,8 +1946,10 @@ class Solution(SolutionBase):
 
         # sensitivities: fresh dict, no aliasing of any input solution's dict
         all_sensitivities = {}
-        for s, repeated in kept:
-            cls._merge_sensitivities(all_sensitivities, s, repeated)
+        mismatch = cls._join_sensitivity_mismatch(segments)
+        if mismatch is None:
+            for s, repeated in kept:
+                cls._merge_sensitivities(all_sensitivities, s, repeated)
 
         options = {}
         for s in segments:
@@ -1766,11 +1979,15 @@ class Solution(SolutionBase):
         # last kept segment, not sols[-1]: __add__'s short-circuit keeps these from
         # self, and a trailing last_state duplicate has no event sensitivities.
         new_sol.closest_event_idx = segments[-1].closest_event_idx
-        new_sol._y_event_sensitivities = segments[-1]._y_event_sensitivities
+        new_sol._all_time_sensitivities = cls._join_time_sensitivities(segments)
         new_sol._y0 = segments[0]._y0
-        new_sol._y0_sensitivities = segments[0]._y0_sensitivities
+        new_sol._set_join_endpoints(segments[0], segments[-1], mismatch)
         # leave stacked/casadi unset; built lazily from all_inputs (casadi is costly)
         new_sol._sub_solutions = sub_sols
+        gaps = segments[0]._gaps
+        for before, later in pairwise(segments):
+            gaps = cls._join_gaps(gaps, before.all_ts[-1][-1], later)
+        new_sol._gaps = gaps
 
         for attr in ["solve_time", "integration_time", "set_up_time"]:
             vals = [getattr(s, attr, None) for s in segments]
@@ -1813,10 +2030,14 @@ class Solution(SolutionBase):
         new_sol._all_inputs_stacked = self.all_inputs_stacked
         new_sol._all_inputs_casadi = self.all_inputs_casadi
         new_sol._sub_solutions = self.sub_solutions
+        new_sol._sensitivity_mismatch = self._sensitivity_mismatch
+        new_sol._gaps = self._gaps
         new_sol.closest_event_idx = self.closest_event_idx
         new_sol._y0 = self._y0
         new_sol._y0_sensitivities = self._y0_sensitivities
         new_sol._y_event_sensitivities = self._y_event_sensitivities
+        new_sol._all_time_sensitivities = self._all_time_sensitivities
+        new_sol._is_time_point = self._is_time_point
 
         new_sol.solve_time = self.solve_time
         new_sol.integration_time = self.integration_time

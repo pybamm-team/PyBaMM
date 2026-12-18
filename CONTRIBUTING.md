@@ -128,6 +128,17 @@ ruff is configured inside the file `pre-commit-config.yaml`, allowing us to igno
 
 When you commit your changes they will be checked against ruff automatically (see [Pre-commit checks](#pre-commit-checks)).
 
+### Type checking
+
+`nox -s type-check` checks `packages/pybamm/src` with [Pyrefly](https://pyrefly.org), and fails if:
+
+- the code has a type error;
+- a package's type coverage falls below its floor in `packages/pybamm/type-coverage.json`.
+
+Fix errors in the code. Silence one only when the code is right and the types cannot say so, for example where a third-party stub is incomplete. Name the error, as in `# pyrefly: ignore[missing-attribute]`, and give the reason in a comment beside it; never use a bare `# pyrefly: ignore`.
+
+Type coverage is the share of parameters, return values and attributes annotated with a type other than `Any`. When your change raises a package's coverage, record it with `nox -s type-check -- --update-coverage`, which raises floors and never lowers them.
+
 ### Naming
 
 Naming is hard. In general, we aim for descriptive class, method, and argument names. Avoid abbreviations when possible without making names overly long, so `mean` is better than `mu`, but a class name like `MyClass` is fine.

@@ -84,11 +84,11 @@ class TapeView:
         tangent_start: int | None = None,
         graph: GraphView | None = None,
     ):
-        self.instructions = instructions
-        self.buffer_size = buffer_size
-        self.output = output
-        self.tangent_start = tangent_start
-        self.graph = graph
+        self.instructions: list[TapeInstruction] = instructions
+        self.buffer_size: int = buffer_size
+        self.output: Window = output
+        self.tangent_start: int | None = tangent_start
+        self.graph: GraphView | None = graph
 
     def node(self, instruction: TapeInstruction) -> GraphNode | None:
         """The graph node ``instruction`` lowers, when known."""

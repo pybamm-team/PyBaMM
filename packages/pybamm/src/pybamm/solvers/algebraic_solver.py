@@ -3,10 +3,10 @@
 #
 import casadi
 import numpy as np
-from scipy.sparse import issparse
 
 import pybamm
 from pybamm.solvers.base_solver import stack_inputs
+from pybamm.util import is_sparse
 
 
 class AlgebraicSolver(pybamm.BaseSolver):
@@ -160,7 +160,7 @@ class AlgebraicSolver(pybamm.BaseSolver):
 
             jac = model.jac_algebraic_eval
             if jac:
-                if issparse(jac(t_eval[0], y0, inputs)):
+                if is_sparse(jac(t_eval[0], y0, inputs)):
 
                     def jac_fn(y_alg, jac=jac):
                         """
