@@ -733,22 +733,22 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         # Create submatrix to compute delta function as a flux
         if hasattr(submesh, "length"):
-            d_nodes = self._get_d_nodes_symbolic_mesh(symbol.domain)
+            d_edges = self._get_d_edges_symbolic_mesh(symbol.domain)
         else:
-            d_nodes = pybamm.Vector(submesh.d_nodes)
+            d_edges = pybamm.Vector(submesh.d_edges)
         if symbol.side == "left":
             dx_sub_matrix = pybamm.Vector(
-                csr_matrix(([1.0], ([0], [0])), shape=(d_nodes.size, 1)).toarray()
+                csr_matrix(([1.0], ([0], [0])), shape=(d_edges.size, 1)).toarray()
             )
-            dx = pybamm.Transpose(dx_sub_matrix) @ d_nodes
+            dx = pybamm.Transpose(dx_sub_matrix) @ d_edges
             sub_matrix = csr_matrix(([1.0], ([0], [0])), shape=(prim_pts, 1))
         elif symbol.side == "right":
             dx_sub_matrix = pybamm.Vector(
                 csr_matrix(
-                    ([1], ([d_nodes.size - 1], [0])), shape=(d_nodes.size, 1)
+                    ([1], ([d_edges.size - 1], [0])), shape=(d_edges.size, 1)
                 ).toarray()
             )
-            dx = pybamm.Transpose(dx_sub_matrix) @ d_nodes
+            dx = pybamm.Transpose(dx_sub_matrix) @ d_edges
             sub_matrix = csr_matrix(([1.0], ([prim_pts - 1], [0])), shape=(prim_pts, 1))
 
         # Calculate domain width, to make sure that the integral of the delta function
