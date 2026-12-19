@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.14.0,<0.15.0",
+    "pybammsolvers>=0.14.1,<0.15.0",
     "black",
     "numpy>=2.0.0",
     "packaging>=26.4",
@@ -258,6 +258,9 @@ project-includes = ["src/pybamm"]
 python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
+# SymPy 1.14 ships no py.typed, so it is untyped (PEP 561) rather than wrongly typed;
+# remove once a SymPy release ships py.typed
+replace-imports-with-any = ["sympy", "sympy.*"]
 
 # Carried over from the mypy config this replaces
 [tool.pyrefly.errors]
@@ -336,6 +339,29 @@ possibly-uninitialized-attribute = "error"
 
 [[tool.pyrefly.sub-config]]
 matches = "src/pybamm/telemetry.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+# Typed with the late package; listed before the strict entry, since the first match wins
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/serialise.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/diffsl.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/**"
 preset = "strict"
 
 [tool.pyrefly.sub-config.errors]

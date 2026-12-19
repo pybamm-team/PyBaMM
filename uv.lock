@@ -3568,8 +3568,8 @@ fem = [
     { name = "scikit-fem" },
 ]
 jax = [
-    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine != 'x86_64') or (python_full_version < '3.12' and sys_platform != 'darwin')" },
-    { name = "jax", version = "0.11.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine != 'x86_64') or (python_full_version >= '3.12' and sys_platform != 'darwin')" },
+    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and (platform_machine != 'x86_64' or sys_platform != 'darwin')" },
+    { name = "jax", version = "0.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and (platform_machine != 'x86_64' or sys_platform != 'darwin')" },
 ]
 model-explorer = [
     { name = "ai-edge-model-explorer" },
@@ -3648,7 +3648,7 @@ requires-dist = [
     { name = "black" },
     { name = "bpx", marker = "extra == 'all'", specifier = ">=1.1.1,<1.2.0" },
     { name = "bpx", marker = "extra == 'bpx'", specifier = ">=1.1.1,<1.2.0" },
-    { name = "jax", marker = "(platform_machine != 'x86_64' and extra == 'jax') or (sys_platform != 'darwin' and extra == 'jax')", specifier = ">=0.7.0,<0.12.0" },
+    { name = "jax", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'jax'", specifier = ">=0.7.0,<0.12.0" },
     { name = "jupyter", marker = "extra == 'all'" },
     { name = "jupyter", marker = "extra == 'examples'" },
     { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.6.0" },
@@ -3733,7 +3733,7 @@ typecheck = [
 
 [[package]]
 name = "pybamm-model-zoo"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/pybamm-model-zoo" }
 dependencies = [
     { name = "packaging" },
@@ -3749,7 +3749,7 @@ provides-extras = ["zoo-all"]
 
 [[package]]
 name = "pybammsolvers"
-version = "0.14.0"
+version = "0.14.1"
 source = { editable = "packages/pybammsolvers" }
 dependencies = [
     { name = "casadi" },

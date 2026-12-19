@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 import sympy
+from scipy.sparse import csr_matrix
 
 import pybamm
 from tests import (
@@ -156,6 +157,15 @@ class TestConcatenations:
         conc = pybamm.concatenation(a, b)
         assert conc.bounds == (0, 1)
 
+    def test_concatenation_variable_needs_two_children(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable(a)
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable(a, name="a")
+        with pytest.raises(TypeError, match=r"at least two children"):
+            pybamm.ConcatenationVariable()
+
     def test_concatenation_variable_time_derivative(self):
         # the derivatives are not variables, so they make a plain concatenation
         a = pybamm.Variable("a", domain="negative electrode")
@@ -263,6 +273,30 @@ class TestConcatenations:
         conc = conc._replace(secondary_dimensions_npts=2)
         with pytest.raises(ValueError, match=r"Concatenation and children must have"):
             conc.create_slices(None)
+
+    def test_domain_concatenation_evaluates_array_like_children(self):
+        mesh = get_mesh_for_testing(xpts=3)
+
+        class ValueSymbol(pybamm.Symbol):
+            __slots__ = ("value",)
+
+            def __init__(self, value):
+                super().__init__("value", domain="negative electrode")
+                self.value = value
+
+            def _base_evaluate(self, t=None, y=None, y_dot=None, inputs=None):
+                return self.value
+
+        nested_list = ValueSymbol([[1.0], [2.0], [3.0]])
+        conc = pybamm.DomainConcatenation([nested_list], mesh)
+        np.testing.assert_array_equal(conc.evaluate(), np.array([[1.0], [2.0], [3.0]]))
+
+        for value in ("abc", csr_matrix(np.ones((3, 1)))):
+            conc = pybamm.DomainConcatenation([ValueSymbol(value)], mesh)
+            with pytest.raises(
+                pybamm.ModelError, match=r"only concatenates arrays, not"
+            ):
+                conc.evaluate()
 
     def test_concatenation_orphans(self):
         a = pybamm.Variable("a", domain=["negative electrode"])

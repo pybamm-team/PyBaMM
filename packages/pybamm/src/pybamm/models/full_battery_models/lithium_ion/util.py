@@ -9,6 +9,35 @@ def check_if_composite(options, electrode):
     return particle_phases == "2"
 
 
+def _check_stoichiometry_limits(solution, tol=1e-6):
+    """
+    Check that endpoint and initial stoichiometries are in [0, 1].
+
+    Parameters
+    ----------
+    solution : dict
+        Electrode SOH variables, keyed by name.
+    tol : float, optional
+        How far outside [0, 1] a stoichiometry can be. Default is 1e-6.
+
+    Raises
+    ------
+    :class:`pybamm.SolverError`
+        If a stoichiometry is outside [0, 1].
+    """
+    outside = {
+        name: value
+        for name, value in solution.items()
+        if name.startswith(("x_0", "x_100", "x_init", "y_0", "y_100", "y_init"))
+        and not -tol <= value <= 1 + tol
+    }
+    if outside:
+        values = ", ".join(f"{name}={value:.5f}" for name, value in outside.items())
+        raise pybamm.SolverError(
+            f"The electrode SOH solution has stoichiometries outside [0, 1]: {values}"
+        )
+
+
 def _initial_state_variant(options):
     """Name the electrode SOH formulation that sets the initial state."""
     if options.get("open-circuit potential") == "MSMR":

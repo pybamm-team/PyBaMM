@@ -8,7 +8,7 @@ import numpy as np
 
 import pybamm
 from pybamm.models.base_model import ModelSolutionObservability
-from pybamm.util import _is_flux_boundary_condition
+from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 if TYPE_CHECKING:
     from pybamm.type_definitions import Numeric
@@ -131,7 +131,10 @@ class ParameterSubstitutor:
             if isinstance(reference, pybamm.Vector):
                 # address numpy 1.25 deprecation warning: array should have ndim=0
                 # before conversion
-                reference = pybamm.Scalar(reference.entries.item())
+                entries = reference.entries
+                if is_sparse(entries):
+                    entries = entries.toarray()
+                reference = pybamm.Scalar(entries.item())
             return symbol.create_copy(
                 scale=scale, reference=reference, bounds=tuple(bounds)
             )

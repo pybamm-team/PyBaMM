@@ -6,14 +6,22 @@ from __future__ import annotations
 import itertools
 import math
 import numbers
-from collections.abc import Sequence
-from typing import Any, cast
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, ParamSpec, Self
 
 import casadi
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
+
+if TYPE_CHECKING:  # pragma: no cover
+    from scipy.interpolate import PPoly
+
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
+
+# The arguments a Rust table builder takes
+_BuildArguments = ParamSpec("_BuildArguments")
 
 
 class Interpolant(pybamm.Function):
@@ -59,6 +67,12 @@ class Interpolant(pybamm.Function):
         "x",
         "y",
     )
+    x: list[npt.NDArray[np.float64]] | tuple[npt.NDArray[np.float64], ...]
+    # None when y is symbolic, which only 1D linear interpolation allows
+    y: npt.NDArray[Any] | None
+    dimension: int
+    extrapolate: bool
+    interpolator: str
     # the data arrays are identified through their string form
     _id_excluded_fields = ("x", "y")
 
@@ -77,7 +91,7 @@ class Interpolant(pybamm.Function):
         extrapolate: bool = True,
         entries_string: str | None = None,
         _num_derivatives: int = 0,
-    ):
+    ) -> None:
         from scipy import interpolate
 
         # Check interpolator is valid
@@ -85,10 +99,10 @@ class Interpolant(pybamm.Function):
             raise ValueError(f"interpolator '{interpolator}' not recognised")
 
         # Normalise x to a list of arrays
-        if not isinstance(x, tuple | list):
+        if not isinstance(x, (tuple, list)):
             x = [x]
 
-        if isinstance(y, list | tuple) and any(
+        if isinstance(y, (tuple, list)) and any(
             isinstance(value, pybamm.Symbol) for value in y
         ):
             raise TypeError(
@@ -203,10 +217,9 @@ class Interpolant(pybamm.Function):
         self._num_derivatives = _num_derivatives
         for _ in range(_num_derivatives):
             if not isinstance(interpolating_function, interpolate.PPoly):
-                # A symbolic y's table, unlike a piecewise polynomial, has no derivative
-                raise AttributeError(
-                    f"'{type(interpolating_function).__name__}' object has no "
-                    "attribute 'derivative'"
+                raise NotImplementedError(
+                    f"Interpolant '{name}' has symbolic y, so cannot be "
+                    "differentiated symbolically"
                 )
             interpolating_function = interpolating_function.derivative()
 
@@ -219,7 +232,9 @@ class Interpolant(pybamm.Function):
         self.extrapolate = extrapolate
 
     @staticmethod
-    def _linear_polynomial(x, y, extrapolate):
+    def _linear_polynomial(
+        x: npt.NDArray[np.float64], y: npt.NDArray[Any], extrapolate: bool
+    ) -> PPoly:
         """A 1D linear interpolant as a degree-1 piecewise polynomial.
 
         Unlike ``interp1d``, it can be differentiated. A repeated x is a step whose
@@ -256,10 +271,10 @@ class Interpolant(pybamm.Function):
         return interpolate.PPoly(coefficients, breakpoints, extrapolate)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Create an Interpolant object from JSON data"""
 
-        x1 = []
+        x1: list[npt.NDArray[Any]] = []
 
         if len(snippet["x"]) == 1:
             x1 = [np.array(x) for x in snippet["x"]]
@@ -283,7 +298,7 @@ class Interpolant(pybamm.Function):
         )
 
     @property
-    def entries_string(self):
+    def entries_string(self) -> str:
         return self._entries_string
 
     def _make_entries_string(self, value: str | None) -> str:
@@ -300,7 +315,11 @@ class Interpolant(pybamm.Function):
             return entries_string
         return entries_string + "y_" + str(self.y.tobytes())
 
-    def create_copy(self, new_children=None, perform_simplifications=True):
+    def create_copy(
+        self,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
         if self.y is None:
@@ -330,14 +349,14 @@ class Interpolant(pybamm.Function):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         if self.y is not None:
             return super().evaluate(t, y, y_dot, inputs)
         x_child, y_child = self.children
         x = x_child.evaluate(t, y, y_dot, inputs)
-        function = cast(_LinearOverValues, self.function)
+        function = self._values_function()
         if not (
             isinstance(y_child, pybamm.NumpyConcatenation)
             and len(y_child.children) == len(function.knots)
@@ -350,8 +369,17 @@ class Interpolant(pybamm.Function):
             values[knot] = np.asarray(value, dtype=float).item()
         return self._function_evaluate([x, values])
 
-    def _function_evaluate(self, evaluated_children):
-        children_eval_flat = []
+    def _values_function(self) -> _LinearOverValues:
+        """The table of values a symbolic y is evaluated through."""
+        function = self.function
+        if not isinstance(function, _LinearOverValues):
+            raise pybamm.ModelError(f"Interpolant '{self.name}' has no values table")
+        return function
+
+    def _function_evaluate(
+        self, evaluated_children: list[ChildValue]
+    ) -> npt.NDArray[Any]:
+        children_eval_flat: list[ChildValue] = []
         for child in evaluated_children:
             if isinstance(child, np.ndarray):
                 children_eval_flat.append(child.flatten())
@@ -374,7 +402,7 @@ class Interpolant(pybamm.Function):
             shape = shapes.pop() if shapes else (1,)
             new_evaluated_children = []
             for child in evaluated_children:
-                if hasattr(child, "shape") and child.shape == shape:
+                if isinstance(child, np.ndarray) and child.shape == shape:
                     new_evaluated_children.append(child.flatten())
                 else:
                     new_evaluated_children.append(np.reshape(child, shape).flatten())
@@ -383,7 +411,7 @@ class Interpolant(pybamm.Function):
             if np.any(nans):
                 nan_children = []
                 for child, interp_range in zip(
-                    new_evaluated_children, self.function.grid, strict=True
+                    new_evaluated_children, self.x, strict=True
                 ):
                     nan_children.append(np.ones_like(child) * interp_range.mean())
                 nan_eval = self.function(np.transpose(nan_children))
@@ -392,7 +420,21 @@ class Interpolant(pybamm.Function):
                 res = self.function(np.transpose(new_evaluated_children))
                 return np.reshape(res, shape)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
+        """Apply appropriate SymPy operators."""
+        import sympy
+
+        # An interpolant has no closed form, so keep it as an opaque function
+        return sympy.Function(self.name)(*children)
+
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = super()._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -401,13 +443,13 @@ class Interpolant(pybamm.Function):
         if self.y is None:
             return self._linear_to_casadi(converted_children)
         elif self.dimension == 1:
-            return self._piecewise_polynomial_to_casadi(converted_children[0])
+            return self._piecewise_polynomial_to_casadi(self.y, converted_children[0])
         elif self.interpolator == "linear":
             return self._linear_to_casadi(converted_children)
         else:
             return self._nd_cubic_to_casadi(converted_children)
 
-    def _linear_to_casadi(self, converted_children):
+    def _linear_to_casadi(self, converted_children: list[casadi.MX]) -> casadi.MX:
         n_x = len(self.x)
         x = self.x
         v = converted_children[n_x] if self.y is None else self.y.ravel(order="F")
@@ -436,7 +478,7 @@ class Interpolant(pybamm.Function):
             x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
         )
 
-    def _nd_cubic_to_casadi(self, converted_children):
+    def _nd_cubic_to_casadi(self, converted_children: list[casadi.MX]) -> casadi.MX:
         """The per-cell tensor-product cubic that :meth:`evaluate` uses.
 
         Built from the same coefficients as the Rust conversion rather than a CasADi
@@ -470,7 +512,9 @@ class Interpolant(pybamm.Function):
             )
         return casadi.sum2(_table_rows(coefficients, row) * monomials)
 
-    def _piecewise_polynomial_to_casadi(self, child):
+    def _piecewise_polynomial_to_casadi(
+        self, data: npt.NDArray[Any], child: casadi.MX
+    ) -> casadi.MX:
         """The (differentiated) 1D piecewise polynomial that :meth:`evaluate` uses.
 
         Built from a segment lookup and Horner evaluation rather than a CasADi
@@ -479,7 +523,10 @@ class Interpolant(pybamm.Function):
         """
         from scipy import interpolate
 
-        polynomial = cast(interpolate.PPoly, self.function)
+        polynomial = self.function
+        if not isinstance(polynomial, interpolate.PPoly):
+            # only the piecewise polynomials are lowered by segment lookup
+            raise pybamm.ModelError(f"Interpolant '{self.name}' is not a spline")
         breakpoints = np.asarray(polynomial.x, dtype=np.float64)
         # Indexed (degree - power, segment, column); scalar y gains a column axis
         coefficients = polynomial.c.reshape(
@@ -497,18 +544,18 @@ class Interpolant(pybamm.Function):
         result = rows[:, :columns]
         for power in range(1, degree):
             result = result * dx + rows[:, power * columns : (power + 1) * columns]
-        if self.y.ndim > 1:
+        if data.ndim > 1:
             result = result.T
         return result
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         if self.y is None:
             child, values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear, self.x[0], values, child
+                graph, graph.interpolant_1d_linear, self.x[0], values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
@@ -535,7 +582,10 @@ class Interpolant(pybamm.Function):
         spline) piecewise polynomial :meth:`evaluate` uses."""
         from scipy import interpolate
 
-        polynomial = cast(interpolate.PPoly, self.function)
+        polynomial = self.function
+        if not isinstance(polynomial, interpolate.PPoly):
+            # only the piecewise polynomials are lowered as spline tables
+            raise pybamm.ModelError(f"Interpolant '{self.name}' is not a spline")
         # Indexed (degree - power, segment, column); scalar y gains a column axis
         coefficients = polynomial.c.reshape(
             polynomial.c.shape[0], polynomial.c.shape[1], -1
@@ -555,6 +605,7 @@ class Interpolant(pybamm.Function):
             powers[:, : degree + 1] = coefficients[::-1, :, column].T
             tables.append(
                 self._rust_table(
+                    graph,
                     graph.interpolant_1d_cubic,
                     breakpoints,
                     powers.ravel(),
@@ -574,22 +625,26 @@ class Interpolant(pybamm.Function):
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients, order, children
+            graph, graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
-    def _rust_table(self, build, *args):
+    def _rust_table(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        build: Callable[_BuildArguments, pybamm.rust.Expr],
+        *args: _BuildArguments.args,
+        **kwargs: _BuildArguments.kwargs,
+    ) -> pybamm.rust.Expr:
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
-        from pybamm.rust import InvalidInputError
-
         try:
-            return build(*args)
-        except InvalidInputError as error:
+            return build(*args, **kwargs)
+        except graph.InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"
             ) from error
 
-    def _nd_tensor_layout(self, coeff):
+    def _nd_tensor_layout(self, coeff: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """Flatten to the Rust layout: cell-major, then within-cell powers ascending.
 
         Axis 0 varies slowest in both the cell and the power index.
@@ -599,7 +654,7 @@ class Interpolant(pybamm.Function):
         pow_axes = tuple(2 * a for a in range(ndim))
         return np.ascontiguousarray(np.transpose(coeff, seg_axes + pow_axes)).ravel()
 
-    def _nd_linear_coeffs(self):
+    def _nd_linear_coeffs(self) -> tuple[int, npt.NDArray[Any]]:
         """Per-cell multilinear coefficients, matching linear RGI exactly."""
         coeff = np.asarray(self.y, dtype=float)
         for a in range(self.dimension):
@@ -610,7 +665,7 @@ class Interpolant(pybamm.Function):
             coeff = np.moveaxis(coeff, (0, 1), (pos, pos + 1))
         return 2, self._nd_tensor_layout(coeff)
 
-    def _nd_cubic_coeffs(self):
+    def _nd_cubic_coeffs(self) -> tuple[int, npt.NDArray[Any]]:
         """Per-cell ND cubic power coefficients matching ``self.function``.
 
         scipy >= 1.13 fits RGI cubic approximately, so Taylor-extract via ``nu=``
@@ -640,7 +695,9 @@ class Interpolant(pybamm.Function):
             coeff = np.moveaxis(coeff, (0, 1), (pos, pos + 1))
         return 4, self._nd_tensor_layout(coeff)
 
-    def _function_diff(self, children: Sequence[pybamm.Symbol], idx: float):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: float
+    ) -> pybamm.Symbol:
         """
         Derivative with respect to child number 'idx'.
         See :meth:`pybamm.Symbol._diff()`.
@@ -667,7 +724,7 @@ class Interpolant(pybamm.Function):
                 _num_derivatives=self._num_derivatives + 1,
             )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise an Interpolant object into JSON.
         """
@@ -696,11 +753,11 @@ class _LinearOverValues:
         Whether to extend the boundary segments past the knots, or return NaN.
     """
 
-    def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool):
+    def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool) -> None:
         self.knots = knots
         self.extrapolate = extrapolate
 
-    def knots_read(self, x) -> npt.NDArray[np.intp]:
+    def knots_read(self, x: ChildValue) -> npt.NDArray[np.intp]:
         """Indices of the knots read to interpolate at ``x``, extrapolating or not."""
         x = np.ravel(x)
         last = len(self.knots) - 1
@@ -710,7 +767,9 @@ class _LinearOverValues:
         lo = np.clip(np.searchsorted(self.knots, x, side="right") - 1, 0, last - 1)
         return np.unique(np.concatenate([hi - 1, hi, lo, lo + 1]))
 
-    def __call__(self, x, values):
+    def __call__(
+        self, x: float | npt.NDArray[Any], values: float | npt.NDArray[Any]
+    ) -> npt.NDArray[Any]:
         # The same polynomial as fixed data, so steps behave alike
         values = np.asarray(values, dtype=np.float64).ravel()
         return Interpolant._linear_polynomial(self.knots, values, self.extrapolate)(x)

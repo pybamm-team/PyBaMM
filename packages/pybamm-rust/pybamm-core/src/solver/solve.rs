@@ -6,7 +6,6 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use diffsol::error::OdeSolverError;
@@ -29,6 +28,7 @@ use faer::{Conj, Mat, MatMut, Par, Spec};
 use super::equations::Equations;
 use super::options::SolverOptions;
 use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
+pub use crate::Interrupt;
 use crate::error::CoreError;
 use crate::jacobian::CscPattern;
 use crate::model::CompiledModel;
@@ -141,20 +141,6 @@ pub struct SolveOutcome {
 /// Copy every lane of a batched sensitivity vector, one block per parameter.
 fn sens_blocks(s: &FaerVec<f64>) -> Vec<Vec<f64>> {
     lanes(s).map(<[f64]>::to_vec).collect()
-}
-
-/// Asks a running solve to stop; a solve polls it before every integration step.
-///
-/// A solve that sees it set returns [`CoreError::Interrupted`], so in a batch every set
-/// still running stops too.
-pub trait Interrupt: Sync + std::fmt::Debug {
-    fn interrupted(&self) -> bool;
-}
-
-impl Interrupt for AtomicBool {
-    fn interrupted(&self) -> bool {
-        self.load(Ordering::Relaxed)
-    }
 }
 
 /// What to integrate over and which payloads to report.

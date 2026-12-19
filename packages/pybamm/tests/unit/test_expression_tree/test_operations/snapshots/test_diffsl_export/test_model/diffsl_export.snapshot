@@ -45,7 +45,7 @@ u_i {
 dudt_i {
   (0:4): dy0:4dt = 0,
   dy4:5dt = 0,
-  (5.0:7.0): dy5:7dt = 0,
+  (5:7): dy5:7dt = 0,
 }
 varying9_i {
   (constant1_ij * max((y0:4_j[0:2] * y0:4_j[0:2]), 0)),

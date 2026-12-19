@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numbers
+from typing import Any, Self
 
 import casadi
 import numpy as np
@@ -11,7 +12,7 @@ import numpy.typing as npt
 import scipy.sparse
 
 import pybamm
-from pybamm.type_definitions import DomainType
+from pybamm.type_definitions import ChildValue, DomainType, RustSymbols
 
 DUMMY_INPUT_PARAMETER_VALUE = np.nan
 
@@ -48,11 +49,11 @@ class InputParameter(pybamm.Symbol):
                 expected_size = 1
             else:
                 expected_size = None
-        self._expected_size = expected_size
+        self._expected_size: int | None = expected_size
         super().__init__(name, domain=domain)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(
             snippet["name"],
             domain=snippet["domain"],
@@ -61,8 +62,8 @@ class InputParameter(pybamm.Symbol):
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
     ) -> pybamm.InputParameter:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         new_input_parameter = InputParameter(
@@ -70,7 +71,7 @@ class InputParameter(pybamm.Symbol):
         )
         return new_input_parameter
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns the scalar 'NaN' to represent the shape of a parameter.
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
@@ -82,12 +83,19 @@ class InputParameter(pybamm.Symbol):
         else:
             return np.nan * np.ones((self._expected_size, 1))
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
-        return casadi.MX(self.evaluate(t, y, y_dot, inputs))
+        return casadi.MX(self._base_evaluate(inputs=inputs))
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         # A model's graph fixes its inputs; another would shift the stacked inputs
         input_names = getattr(rust_symbols, "input_names", None)
@@ -98,14 +106,15 @@ class InputParameter(pybamm.Symbol):
             )
         return graph.input_parameter(self.name, self._expected_size or 1)
 
-    def _jac(self, variable: pybamm.StateVector) -> pybamm.Matrix:
+    def _jac(self, variable: pybamm.Symbol) -> pybamm.Matrix | pybamm.Scalar:
         """See :meth:`pybamm.Symbol._jac()`."""
         n_variable = variable.size
         nan_vector = self._evaluate_for_shape()
-        if isinstance(nan_vector, numbers.Number):
-            n_self = 1
-        else:
-            n_self = nan_vector.shape[0]
+        if isinstance(nan_vector, float | numbers.Number):
+            # A scalar input is constant with respect to the state, like a Scalar;
+            # a (1, n) matrix would not broadcast in a sum with a vector Jacobian.
+            return pybamm.Scalar(0)
+        n_self = nan_vector.shape[0]
         zero_matrix = scipy.sparse.csr_matrix((n_self, n_variable))
         return pybamm.Matrix(zero_matrix)
 
@@ -114,8 +123,8 @@ class InputParameter(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         # inputs should be a dictionary
         # convert 'None' to empty dictionary for more informative error
         if inputs is None:
@@ -131,7 +140,7 @@ class InputParameter(pybamm.Symbol):
         except KeyError as error:
             raise KeyError(f"Input parameter '{self.name}' not found") from error
 
-        if isinstance(input_eval, numbers.Number):
+        if isinstance(input_eval, float | int | np.number | numbers.Number):
             input_size = 1
             input_ndim = 0
         else:
@@ -148,12 +157,12 @@ class InputParameter(pybamm.Symbol):
                 + f" but was expecting an object of size '{self._expected_size}'."
             )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise an InputParameter object into JSON.
         """
 
-        json_dict = {
+        json_dict: dict[str, Any] = {
             "name": self.name,
             "domain": self._domains["primary"],
             "expected_size": self._expected_size,

@@ -72,6 +72,14 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         """Evaluate the symbolic expression (the child)"""
         return child
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return child
+
     def to_json(self):
         return {
             "name": self.name,

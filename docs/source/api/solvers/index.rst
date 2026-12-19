@@ -14,6 +14,7 @@ unless you have a reason not to. Solving a model returns a :class:`pybamm.Soluti
   idaklu_jax
   jax_solver
   diffsol_solver
+  rust_lowering
   algebraic_solvers
   base_solver
   dummy_solver

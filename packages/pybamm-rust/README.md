@@ -26,7 +26,7 @@ module, and explains how the Jacobian is assembled (see
 
 ## Who consumes it
 
-Two paths, and they differ in how they reach the crate:
+The compiler supports three integration paths:
 
 - **diffsol**, in-process. The `solver` module implements one operator trait per
   callback diffsol needs and runs the integration entirely in Rust.
@@ -38,6 +38,68 @@ Two paths, and they differ in how they reach the crate:
   must match, and its size: within a version entries are only appended, so a newer core
   still works with an older IDAKLU. Bumping the Rust version means bumping the C++ one
   in the same change.
+
+- **Native Python extensions** can link `pybamm-python` as an `rlib`. Disable default
+  features to omit the built-in module. The optional `parallel` feature provides
+  cancellation and worker pools independently of `diffsol`. Rename the dependency
+  for imports such as `use pybamm_bindings::bindings::ExprGraph`.
+
+```toml
+[dependencies]
+pybamm-bindings = { package = "pybamm-python", path = "path/to/pybamm-python", default-features = false, features = ["parallel"] }
+```
+
+The [example extension](pybamm-python/examples/lowering_example.rs) uses the
+crate's default name `_core`. Its [Python test](../pybamm/tests/unit/test_solvers/check_native_extension.py)
+passes the extension's graph class to the experimental `RustModelLowering`.
+The graph builds the model and `compiled_model()` shares it within the extension.
+Import `bindings::pybamm_core` to use the same core types as the bindings.
+Each separately linked extension has its own Rayon pool cache. Size the pools
+for the total number of solves that can run concurrently.
+
+Bump `ExprGraph.LOWERING_API_VERSION` when Python lowering starts using a new
+graph method or attribute, even if all existing methods still work. Also bump it for
+incompatible changes to graph construction, method signatures or semantics.
+Extensions with a different version must be rebuilt.
+
+Classes from separate extensions have distinct identities even when both display
+as `pybamm.rust.ExprGraph`. Catch `graph.InvalidInputError` for that graph's input
+errors. Mixing objects from different extensions or pickling an extension's model
+can fail. Exchange the discretised model and numerical inputs instead.
+
+## Evaluating independent inputs
+
+`TrajectoryTape::eval_lanes` takes one time, state and input vector per
+point. States, inputs and the caller's output buffer store the same
+component for consecutive points contiguously. The evaluator checks the
+required widths, walks at most `tape.lanes()` points at once and uses
+the scalar evaluator's power rules. Scratch space for the walk stays
+bounded as the number of points grows.
+
+Only primal evaluation accepts independent inputs. Hermite interpolation,
+Jacobian-vector products and sensitivities still use shared inputs.
+
+## Experimental compiled model views
+
+The optional `unstable-codegen` feature exposes compiler views under
+`pybamm_core::unstable`. Pin an exact revision and rebuild with each upgrade.
+The default build omits this interface.
+
+`jacobian_plan(model)` borrows the model's tapes, colouring and slot maps.
+Copy `template()`, then iterate over `colors()`. For each colour, set its
+`columns()` to one in a zeroed seed buffer, evaluate the tangent, copy the
+entries listed by `scatter()` and clear those columns for the next sweep.
+
+Start with a zeroed gradient buffer. For each block in `dense()`, call
+`block.tape.eval_forward` once, then `assemble_row` once per local row and
+scatter its gradient. After the last row, call
+`block.tape.clear_state_reads(grad)` before reusing the buffer for another
+block. Use `mass_slots(model)` to subtract the mass term in merged CSC order.
+The tests in `pybamm-core/src/unstable/tests.rs` show both steps.
+
+Dense blocks expose CPU evaluation only. The reverse tape's instructions
+and the tables for multidimensional interpolants are private, so external
+code generators need a fallback for these operations.
 
 ## Building
 

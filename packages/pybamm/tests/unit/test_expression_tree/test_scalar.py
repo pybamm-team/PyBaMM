@@ -2,6 +2,9 @@
 # Tests for the Scalar class
 #
 
+import numpy as np
+import pytest
+
 import pybamm
 from tests import get_discretisation_for_testing
 
@@ -26,6 +29,46 @@ class TestScalar:
         assert a1 == a2
         a3 = pybamm.Scalar(5)
         assert a1 != a3
+
+    @pytest.mark.parametrize("number", [2, 2.0, 2 + 0j, np.int64(2), np.float64(2)])
+    def test_numeric_dictionary_keys(self, number):
+        scalar = pybamm.Scalar(2)
+        assert {scalar: "value"}[number] == "value"
+        assert {number: "value"}[scalar] == "value"
+        assert len({scalar, number, 2 + 1j}) == 2
+
+    def test_numeric_comparison_preserves_precision(self):
+        assert pybamm.Scalar(2**53) != 2**53 + 1
+        assert pybamm.Scalar(2**53) != np.int64(2**53 + 1)
+        assert np.int64(2**53 + 1) != pybamm.Scalar(2**53)
+
+    def test_signed_zero_dictionary_keys(self):
+        positive, negative = pybamm.Scalar(0.0), pybamm.Scalar(-0.0)
+        assert positive.id != negative.id
+        assert hash(positive) == hash(negative) == hash(0)
+        assert {positive: "positive", negative: "negative"}[-0.0] == "positive"
+        assert len({positive, negative, 0}) == len({0, negative, positive}) == 2
+        assert np.signbit(negative.evaluate())
+
+    def test_signed_zero_in_cached_expressions(self):
+        positive = pybamm.Function(np.copysign, pybamm.t, 0.0)
+        negative = pybamm.Function(np.copysign, pybamm.t, -0.0)
+        expression = pybamm.Subtraction(positive, negative)
+        expected = expression.evaluate(t=1.0)
+        assert expected == pytest.approx(2.0)
+        assert pybamm.EvaluatorPython(expression)(t=1.0) == pytest.approx(expected)
+        rewritten = pybamm.replace(expression, {pybamm.t: 1.0}, simplify=False)
+        assert rewritten.evaluate() == pytest.approx(expected)
+
+    def test_nan_dictionary_keys(self):
+        number = float("nan")
+        scalar = pybamm.Scalar(number)
+        assert {scalar: "value"}[scalar.create_copy()] == "value"
+        assert scalar != number
+
+    def test_only_plain_scalars_compare_equal_to_numbers(self):
+        assert pybamm.Constant(2, "c") != 2
+        assert pybamm.Scalar(2).with_domains({"primary": "separator"}) != 2
 
     def test_to_equation(self):
         a = pybamm.Scalar(3)

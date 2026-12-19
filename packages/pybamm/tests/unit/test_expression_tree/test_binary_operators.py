@@ -2,11 +2,13 @@
 # Tests for the Binary Operator classes
 #
 
+import math
+
 import casadi
 import numpy as np
 import pytest
 import sympy
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, csr_array, csr_matrix
 
 import pybamm
 
@@ -344,6 +346,72 @@ class TestBinaryOperators:
         assert str(equal) == "1.0 == y[0:1]"
         assert equal.diff(b) == 0
 
+    def test_equality_array_children_is_elementwise(self):
+        left = pybamm.StateVector(slice(0, 2))
+        right = pybamm.StateVector(slice(2, 4))
+        equal = pybamm.Equality(left, right)
+        np.testing.assert_array_equal(
+            equal.evaluate(y=np.array([1.0, 2.0, 1.0, 3.0])), [[1.0], [0.0]]
+        )
+        single = pybamm.Equality(
+            pybamm.StateVector(slice(0, 1)), pybamm.StateVector(slice(1, 2))
+        )
+        np.testing.assert_array_equal(single.evaluate(y=np.array([1.0, 1.0])), [[1.0]])
+
+    @pytest.mark.parametrize("sparse_type", [csr_array, csr_matrix])
+    def test_sparse_equality(self, sparse_type):
+        vector = pybamm.Vector(sparse_type([[0.0], [1.0]]))
+        value = pybamm.InputParameter("value")
+        equal = pybamm.Equality(vector, value)
+        for evaluate in (equal.evaluate, pybamm.EvaluatorPython(equal)):
+            np.testing.assert_array_equal(evaluate(inputs={"value": 0}), [[1.0], [0.0]])
+        other = pybamm.Vector(sparse_type([[0.0], [2.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Equality(other, vector).evaluate(), [[1.0], [0.0]]
+        )
+
+    def test_generated_equality_is_numeric(self):
+        state = pybamm.StateVector(slice(0, 2))
+        value = pybamm.InputParameter("value")
+        total = pybamm.Equality(state, 1) + pybamm.Equality(state, value)
+        result = pybamm.EvaluatorPython(total)(
+            y=np.array([1.0, 2.0]), inputs={"value": 1}
+        )
+        np.testing.assert_array_equal(result, [[2.0], [0.0]])
+
+    def test_equality_in_symbolic_arithmetic(self):
+        x = pybamm.Variable("x")
+        indicator = pybamm.Equality(x, 2)
+        expression = (x * indicator).to_equation()
+        assert float(expression.subs(x.to_equation(), 2)) == pytest.approx(2)
+        assert float(expression.subs(x.to_equation(), 3)) == pytest.approx(0)
+        indicator.print_name = "mask"
+        assert (
+            x * indicator
+        ).to_equation() == x.to_equation() * indicator.to_equation()
+
+    def test_equality_to_casadi(self):
+        a = pybamm.InputParameter("a")
+        b = pybamm.InputParameter("b")
+        equal = pybamm.Equality(a, b)
+
+        casadi_a = casadi.MX.sym("a")
+        casadi_b = casadi.MX.sym("b")
+        casadi_function = casadi.Function(
+            "f",
+            [casadi_a, casadi_b],
+            [equal.to_casadi(inputs={"a": casadi_a, "b": casadi_b})],
+        )
+
+        # Equal children give 1, unequal children give 0, as the numeric hook does
+        for a_value, b_value in ((1.0, 1.0), (1.0, 2.0)):
+            np.testing.assert_array_equal(
+                np.array(casadi_function(a_value, b_value)).reshape(-1),
+                np.array(equal.evaluate(inputs={"a": a_value, "b": b_value})).reshape(
+                    -1
+                ),
+            )
+
     def test_sigmoid(self):
         a = pybamm.Scalar(1)
         b = pybamm.StateVector(slice(0, 1))
@@ -369,6 +437,34 @@ class TestBinaryOperators:
         assert mod.evaluate(y=np.array([4.3]))[0, 0] == pytest.approx(1.3)
         assert mod.evaluate(y=np.array([2.2]))[0, 0] == pytest.approx(2.2)
         assert str(mod) == "y[0:1] mod 3.0"
+
+    def test_modulo_truncates_toward_zero(self):
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            mod = pybamm.Modulo(pybamm.Scalar(left), pybamm.Scalar(right))
+            assert mod.evaluate() == math.fmod(left, right)
+
+        left = pybamm.Array(np.array([[-7.0], [7.0], [-7.5], [7.5]]))
+        right = pybamm.Array(np.array([[3.0], [-3.0], [2.0], [-2.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Modulo(left, right).evaluate(), np.fmod(left.entries, right.entries)
+        )
+
+        matrix_left = pybamm.Matrix(np.array([[-7.0], [7.0]]))
+        matrix_right = pybamm.Matrix(np.array([[3.0], [-3.0]]))
+        np.testing.assert_array_equal(
+            pybamm.Modulo(matrix_left, matrix_right).evaluate(),
+            np.array([[-1.0], [1.0]]),
+        )
+
+    def test_modulo_to_equation_truncates_toward_zero(self):
+        a, b = pybamm.Symbol("a"), pybamm.Symbol("b")
+        equation = pybamm.Modulo(a, b).to_equation()
+        sa, sb = sympy.symbols("a b")
+        assert equation == sa - sb * sympy.sign(sa / sb) * sympy.floor(
+            sympy.Abs(sa / sb)
+        )
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            assert float(equation.subs({sa: left, sb: right})) == math.fmod(left, right)
 
     def test_modulo_t_discon(self):
         # Only the resets over t_eval and one beyond each end, however far from t = 0
@@ -957,6 +1053,11 @@ class TestBinaryOperators:
             sympy.Symbol("a") ** 2 + sympy.Symbol("b") ** 2
         )
 
+        # Test Equality
+        assert pybamm.Equality(a, b).to_equation() == sympy.Eq(
+            sympy.Symbol("a"), sympy.Symbol("b")
+        )
+
     def test_to_json(self, mocker):
         # Test Addition
         add_json = {
@@ -1024,3 +1125,19 @@ class TestBinaryOperators:
         bin = pybamm.BinaryOperator("binary test", a, b)
         with pytest.raises(NotImplementedError):
             bin._t_discon(None, None, None, None)
+
+    def test_backend_hooks_raise_by_default(self):
+        left, right = pybamm.Scalar(1), pybamm.Scalar(2)
+        operator = pybamm.BinaryOperator("test", left, right)
+        with pytest.raises(NotImplementedError, match=r"implement _binary_new_copy"):
+            operator._binary_new_copy(left, right)
+        with pytest.raises(NotImplementedError, match=r"implement _casadi_evaluate"):
+            operator._casadi_evaluate(casadi.MX.sym("a"), casadi.MX.sym("b"))
+        with pytest.raises(NotImplementedError, match=r"implement _sympy_operator"):
+            operator._sympy_operator(sympy.Symbol("a"), sympy.Symbol("b"))
+
+    def test_tensor_product_has_no_casadi_form(self):
+        # CasADi has no outer product; this returned a NumPy array of CasADi symbols
+        product = pybamm.TensorProduct(pybamm.Scalar(1), pybamm.Scalar(2))
+        with pytest.raises(NotImplementedError, match=r"TensorProduct.*CasADi"):
+            product.to_casadi()
