@@ -293,6 +293,8 @@ def find_symbols(
                 for var, child in zip(children_vars, symbol.children, strict=True)
             )
             symbol_str = f"1.0 * ({left} == {right})"
+        elif isinstance(symbol, (pybamm.EqualHeaviside, pybamm.NotEqualHeaviside)):
+            symbol_str = f"1.0 * ({children_vars[0]} {symbol.name} {children_vars[1]})"
         elif isinstance(symbol, pybamm.Minimum):
             symbol_str = f"np.minimum({children_vars[0]},{children_vars[1]})"
         elif isinstance(symbol, pybamm.Maximum):

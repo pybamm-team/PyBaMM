@@ -1198,8 +1198,6 @@ class _Heaviside(BinaryOperator):
         """
         left = self._children[0].evaluate_for_shape()
         right = self._children[1].evaluate_for_shape()
-        # _binary_evaluate will return an array of bools, so we multiply by NaN to get
-        # an array of NaNs
         return self._binary_evaluate(left, right) * np.nan
 
     def _t_discon(
@@ -1242,7 +1240,8 @@ class EqualHeaviside(_Heaviside):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
-            return left <= right
+            # floats, as in CasADi: numpy bools can't be negated or subtracted
+            return 1.0 * (left <= right)
 
     def _binary_new_copy(
         self, left: pybamm.Symbol, right: pybamm.Symbol
@@ -1300,7 +1299,8 @@ class NotEqualHeaviside(_Heaviside):
         """See :meth:`pybamm.BinaryOperator._binary_evaluate()`."""
         # don't raise RuntimeWarning for NaNs
         with np.errstate(invalid="ignore"):
-            return left < right
+            # floats, as in CasADi: numpy bools can't be negated or subtracted
+            return 1.0 * (left < right)
 
     def _binary_new_copy(
         self, left: pybamm.Symbol, right: pybamm.Symbol
