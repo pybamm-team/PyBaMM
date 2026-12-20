@@ -6,12 +6,14 @@
 use crate::accumulate::dispatch;
 use crate::arena::DagRef;
 use crate::branch_regions::active_branch;
+use crate::eval_batch::{BatchEvalError, BatchWidths, batch_widths};
 use crate::ir::ids::{BufSlot, InterpSourceIdx, NdInterpolantIdx};
 use crate::ir::{
     BinaryOp, BroadcastKind, ConstPool, Instruction, Slot, SplitEvalInfo, TypedIr, UnaryOp,
 };
 use crate::node::{InterpolantData, NdInterpolantData};
 use crate::products::{CsrProduct, DenseProduct};
+use crate::tangent::Wrt;
 use crate::tangent_batch;
 
 /// `match $op`, expanding `$body` in each arm with `$f` bound to that arm's function.
@@ -609,6 +611,23 @@ pub struct TangentInputs<'a> {
     pub dp: Option<&'a [f64]>,
 }
 
+impl<'a> TangentInputs<'a> {
+    /// `seed` as the tangent of whichever of the states or parameters `wrt` names.
+    #[inline]
+    pub const fn along(wrt: Wrt, seed: &'a [f64]) -> Self {
+        match wrt {
+            Wrt::States => Self {
+                dy: Some(seed),
+                dp: None,
+            },
+            Wrt::Params => Self {
+                dy: None,
+                dp: Some(seed),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PrimalEvalInputs<'a> {
     t: f64,
@@ -998,6 +1017,8 @@ fn eval_instructions(
 #[derive(Debug, Clone)]
 pub struct CompiledExpr {
     ir: TypedIr,
+    /// Cached once so evaluating a small batch never rescans the instructions.
+    batch_widths: Result<BatchWidths, BatchEvalError>,
 }
 
 impl CompiledExpr {
@@ -1017,14 +1038,20 @@ impl CompiledExpr {
     }
 
     /// Wrap a pre-built `TypedIr`.
-    pub const fn from_ir(ir: TypedIr) -> Self {
-        Self { ir }
+    pub fn from_ir(ir: TypedIr) -> Self {
+        let batch_widths = batch_widths(&ir);
+        Self { ir, batch_widths }
     }
 
     /// Reference to the underlying `TypedIr`.
     #[inline]
     pub const fn ir(&self) -> &TypedIr {
         &self.ir
+    }
+
+    /// Minimum lane widths, or the instruction that prevents a primal batch.
+    pub(crate) const fn batch_widths(&self) -> Result<BatchWidths, BatchEvalError> {
+        self.batch_widths
     }
 
     /// Length of the scratch buffer this expression needs for evaluation.
@@ -1155,7 +1182,8 @@ impl SplitCompiledExpr {
         }
     }
 
-    /// Whether [`PrimalCache::eval_tangent_batch`] can sweep this tape.
+    /// Whether every tangent-section instruction has a batched form, so a
+    /// [`TangentSweep`](crate::tangent_sweep::TangentSweep) can walk several directions at once.
     #[inline]
     pub const fn is_batchable(&self) -> bool {
         self.batchable
@@ -1257,7 +1285,7 @@ impl PrimalCache<'_> {
     /// If `lanes` is not 8 or 4, the tape is not
     /// [`is_batchable`](SplitCompiledExpr::is_batchable), or `tangent` is shorter than
     /// [`tangent_scratch_len`](tangent_batch::tangent_scratch_len).
-    pub fn eval_tangent_batch<'t>(
+    pub(crate) fn eval_tangent_batch<'t>(
         &self,
         lanes: usize,
         tangent: &'t mut [f64],

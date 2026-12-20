@@ -304,6 +304,50 @@ class TestSerialise:
 
         assert existing.read_text() == "previous contents"
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_loaded_model_solves_with_its_saved_inputs(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        y = pybamm.Variable("y")
+        model.rhs = {y: -pybamm.InputParameter("rate") * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model.variables = {"scaled": y * pybamm.InputParameter("scale")}
+        pybamm.Discretisation().process_model(model)
+
+        loaded = Serialise().load_model(Serialise().serialise_model(model))
+        inputs = {"initial": 2.0, "rate": 1.0}
+        with pytest.raises(pybamm.SolverError, match="scale"):
+            pybamm.IDAKLUSolver().solve(loaded, [0, 1], inputs=inputs)
+        solution = pybamm.IDAKLUSolver().solve(
+            loaded, [0, 1], inputs=inputs | {"scale": 3.0}
+        )
+        np.testing.assert_allclose(
+            solution["scaled"](1), 6 * np.exp(-1), rtol=5e-4, atol=1e-6
+        )
+
+    def test_loaded_model_preserves_required_and_optional_inputs(self):
+        model = pybamm.BaseModel()
+        z = pybamm.Variable("z")
+        model.algebraic = {z: z - pybamm.InputParameter("target")}
+        model.initial_conditions = {z: 1}
+        model.events = [pybamm.Event("cutoff", z - pybamm.InputParameter("limit"))]
+        model.variables = {"scaled": z * pybamm.InputParameter("scale")}
+        model.fixed_input_parameters = {
+            pybamm.InputParameter("target"),
+            pybamm.InputParameter("optional"),
+        }
+        pybamm.Discretisation().process_model(model)
+
+        saved = Serialise().serialise_model(model)
+        loaded = Serialise().load_model(saved)
+        required = {"target", "limit", "scale"}
+        for m in (model, loaded):
+            assert {p.name for p in m.required_input_parameters} == required
+            assert {p.name for p in m.input_parameters} == required | {"optional"}
+        del saved["optional_input_parameters"]
+        legacy = Serialise().load_model(saved)
+        assert {p.name for p in legacy.required_input_parameters} == required
+
     @pytest.mark.parametrize("convert_to_format", ["python", "jax", "rust"])
     def test_discretised_model_round_trips_convert_to_format(self, convert_to_format):
         model = pybamm.BaseModel()
@@ -1087,6 +1131,37 @@ class TestSerialise:
         ):
             loaded = Serialise.load_custom_model(str(file_path))
 
+        assert type(loaded) is pybamm.BaseModel
+
+    @staticmethod
+    def _serialised_dummy_model():
+        model = pybamm.BaseModel(name="DummyModel")
+        a = pybamm.Variable("a")
+        model.rhs = {a: a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        model.variables = {"a": a}
+        return Serialise.serialise_custom_model(model)
+
+    @pytest.mark.parametrize("base_class", ["os.getcwd", "pybamm.Scalar"])
+    def test_load_rejects_base_class_that_is_not_a_model(self, base_class):
+        data = self._serialised_dummy_model()
+        data["model"]["base_class"] = base_class
+        data["model"]["base_class_mro"] = []
+        with pytest.raises(
+            pybamm.InvalidModelJSONError,
+            match=r"is not a subclass of pybamm\.BaseModel",
+        ):
+            Serialise.load_custom_model(data)
+
+    def test_load_skips_mro_entry_that_is_not_a_model(self):
+        data = self._serialised_dummy_model()
+        _make_base_class_unimportable(
+            data,
+            "nonexistent_module.A",
+            mro=["os.getcwd", "pybamm.models.base_model.BaseModel"],
+        )
+        with pytest.warns(UserWarning, match=r"Falling back to ancestor"):
+            loaded = Serialise.load_custom_model(data)
         assert type(loaded) is pybamm.BaseModel
 
     def test_load_restores_discretisation_after_base_model_fallback(self, tmp_path):
@@ -2002,6 +2077,22 @@ class TestExpressionFunctionParameter:
         assert 'interpolator="linear"' in src
         assert 'Parameter("scale")' in src
 
+    def test_differentiated_interpolant_1d(self):
+        # The derivative order is part of the constructor call
+        x_data = np.array([0.0, 0.5, 1.0])
+        sto = pybamm.Parameter("sto")
+        interp = pybamm.Interpolant(
+            [x_data], x_data**2, sto, name="D_interp", interpolator="cubic"
+        )
+        efp = ExpressionFunctionParameter("D_func", interp.diff(sto), "D_func", ["sto"])
+        assert "_num_derivatives=1" in efp.to_source()
+        assert (
+            "_num_derivatives"
+            not in ExpressionFunctionParameter(
+                "D_func", interp, "D_func", ["sto"]
+            ).to_source()
+        )
+
     def test_interpolant_symbolic_y_raises(self):
         sto = pybamm.Parameter("sto")
         values = pybamm.numpy_concatenation(
@@ -2137,6 +2228,17 @@ class TestGeometrySerialization:
 
 
 class TestSpatialMethodsSerialization:
+    @pytest.mark.parametrize(
+        "method_info",
+        [
+            {"class": "OrderedDict", "module": "collections", "options": {}},
+            {"$type": "type", "class": "collections.OrderedDict", "options": {}},
+        ],
+    )
+    def test_spatial_method_item_rejects_other_classes(self, method_info):
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SpatialMethod"):
+            Serialise.deserialise_spatial_method_item(method_info)
+
     def test_serialise_and_load_spatial_methods(self):
         """Test saving and loading spatial methods to/from file."""
         # Create spatial methods dict
@@ -2457,6 +2559,14 @@ class TestSubmeshTypesSerialization:
         for shape in (legacy, canonical):
             cls = Serialise.deserialise_submesh_item(shape, return_class_only=True)
             assert cls is pybamm.Uniform1DSubMesh
+
+    @pytest.mark.parametrize("return_class_only", [True, False])
+    def test_submesh_item_rejects_other_classes(self, return_class_only):
+        item = {"class": "OrderedDict", "module": "collections"}
+        with pytest.raises(sk.SerialisationError, match=r"not a pybamm\.SubMesh"):
+            Serialise.deserialise_submesh_item(
+                item, return_class_only=return_class_only
+            )
 
     def test_submesh_item_round_trips_meshgenerator_with_params(self):
         gen = pybamm.MeshGenerator(pybamm.Uniform1DSubMesh, {"npts": 7})

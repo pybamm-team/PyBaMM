@@ -1,0 +1,32 @@
+{%- extends "!layout.html" %}
+
+{#- The theme's head without Sphinx's search scripts: DocSearch replaces that search, so
+    its index, searchindex.js, is never built. #}
+{%- block extrahead %}
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="{{ language }}"/>
+  <meta name="docsearch:version" content="{{ version }}" />
+  {%- if last_updated %}
+    <meta name="docbuild:last-update" content="{{ last_updated | e }}"/>
+  {%- endif %}
+{%- endblock extrahead %}
+
+{#- The pybamm.org header scrolls away; the docs header below it stays at the top. It comes
+    after the skip link and before the theme's banners, which belong to the docs. #}
+{% block header %}
+  {{ super() }}
+  {%- if builder != "epub" %}
+    {% include "site-header.html" %}
+  {%- endif %}
+{% endblock header %}
+
+{#- The EPUB that Read the Docs builds from these templates leaves out pybamm.org's header and footer. #}
+{% block footer %}
+  {%- if builder == "epub" %}
+    {{ super() }}
+  {%- else %}
+    {% include "site-footer.html" %}
+    {% include "ask-dialog.html" %}
+  {%- endif %}
+{% endblock footer %}

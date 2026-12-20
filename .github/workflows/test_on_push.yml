@@ -117,6 +117,7 @@ jobs:
               - '.github/actions/**'
             docs:
               - 'docs/**'
+              - '.github/scripts/check_docsearch_index.py'
             # What decides the sdist's contents and how a wheel builds from it.
             sdist:
               - 'packages/pybamm-rust/**'
@@ -283,7 +284,7 @@ jobs:
         with:
           workspaces: packages/pybamm-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -297,7 +298,7 @@ jobs:
         if: needs.changes.outputs.style_checked == 'true'
         run: uvx pre-commit run cargo-fmt --all-files
 
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-hack@0.6.46
       - name: Lint every feature combination
@@ -413,7 +414,7 @@ jobs:
         with:
           workspaces: packages/pybamm-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
@@ -424,6 +425,19 @@ jobs:
         run: |
           uv sync --extra all --group dev
           uv run python -m pytest packages/pybamm/tests/unit/test_solvers/test_idaklu_solver.py -q
+
+      - name: Compile and exercise a second Rust extension without the built-in module
+        run: |
+          PYO3_PYTHON="$PWD/.venv/bin/python" PYO3_BUILD_EXTENSION_MODULE=1 \
+            cargo build --locked --manifest-path packages/pybamm-rust/Cargo.toml \
+              -p pybamm-python --no-default-features --features parallel --example lowering_example
+          cp packages/pybamm-rust/target/debug/examples/liblowering_example.so "$RUNNER_TEMP/lowering_example.so"
+          # The two modules share signatures but have distinct native types.
+          cp packages/pybamm/src/pybamm/rust/_core.pyi "$RUNNER_TEMP/lowering_example.pyi"
+          MYPYPATH="$PWD/packages/pybamm/src:$RUNNER_TEMP" uv run --group typecheck python -m mypy \
+            --follow-imports=silent packages/pybamm/tests/unit/test_solvers/check_native_extension.py
+          PYTHONPATH="$RUNNER_TEMP" uv run python -m pytest -n 0 -q \
+            packages/pybamm/tests/unit/test_solvers/check_native_extension.py
 
   run_doctests:
     needs: [changes, build_solver]

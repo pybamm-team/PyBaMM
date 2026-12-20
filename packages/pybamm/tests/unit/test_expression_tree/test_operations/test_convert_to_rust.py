@@ -5,7 +5,7 @@ import casadi
 import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
-from scipy.sparse import csc_matrix, csr_matrix
+from scipy.sparse import bsr_matrix, coo_matrix, csc_matrix, csr_array, csr_matrix
 
 import pybamm
 from pybamm.rust import ExprGraph
@@ -139,6 +139,13 @@ class TestRustExprGraph:
 
 
 class TestSymbolToRust:
+    def test_one_dimensional_sparse_array_to_rust(self):
+        array = pybamm.Array(csr_array([1.0, 0.0, 2.0]))
+        graph = ExprGraph()
+        expr = array.to_rust(graph, {})
+        result = graph.eval_to_array(expr, 0.0, np.array([]), np.array([]), [])
+        np.testing.assert_array_equal(result, [1.0, 0.0, 2.0])
+
     def test_scalar_to_rust(self):
         s = pybamm.Scalar(3.14)
         g = ExprGraph()
@@ -357,12 +364,17 @@ class TestInterpolantToRust:
         np.testing.assert_array_equal(result, expected)
         assert result[3] == pytest.approx(2.0)
 
-    def test_1d_linear_refused_table_raises_model_error(self):
-        # The first segment extrapolates, so it may not have zero width
-        x = np.array([0.0, 0.0, 1.0])
-        interp = pybamm.Interpolant(x, np.array([1.0, 2.0, 3.0]), pybamm.t)
-        with pytest.raises(pybamm.ModelError, match=r"repeat.*convert_to_format"):
-            interp.to_rust(ExprGraph(), {})
+    def test_1d_linear_step_at_an_end_matches_evaluate(self):
+        # A step at an end has no segment past it, so it is dropped, as evaluate
+        # does, rather than making an end segment zero-width
+        x = np.array([0.0, 0.0, 1.0, 1.0])
+        interp = pybamm.Interpolant(x, np.array([1.0, 2.0, 3.0, 7.0]), pybamm.t)
+        g = ExprGraph()
+        rust_expr = interp.to_rust(g, {})
+        for t in [-1.0, 0.0, 0.5, 1.0, 2.0]:
+            assert g.eval_to_float(rust_expr, t, [], [], []) == pytest.approx(
+                interp.evaluate(t=t).item()
+            )
 
     def test_1d_linear_symbolic_y_matches_the_fixed_table(self):
         x = np.array([0.0, 0.1, 0.3, 0.7])
@@ -383,7 +395,12 @@ class TestInterpolantToRust:
         expected = g.eval_to_array(
             fixed.to_rust(g, {}), 0.0, y_test, np.array([]), list(values.values())
         )
-        np.testing.assert_array_equal(result, expected)
+        # The fixed table is a degree-1 polynomial and the symbolic one a lerp: each
+        # rounds a few times on values up to max|y|
+        scale = max(abs(v) for v in values.values())
+        np.testing.assert_allclose(
+            result, expected, rtol=0, atol=4 * np.finfo(float).eps * scale
+        )
 
     def test_1d_linear_inputs_and_constants_evaluate_as_a_fixed_table_does(self):
         x = np.array([0.0, 0.1, 0.3, 0.7])
@@ -660,6 +677,20 @@ class TestConcatenationToRust:
         result = g.eval_to_array(rust_expr, 0.0, np.array([]), np.array([]), [])
         expected = expr_pybamm.evaluate().flatten()
         assert_array_almost_equal(result, expected)
+
+    @pytest.mark.parametrize("sparse_format", [csr_matrix, bsr_matrix, coo_matrix])
+    def test_numpy_concatenation_of_a_sparse_single_entry_vector(self, sparse_format):
+        # constant folding stores a sparse column result in a Vector
+        sparse_one = pybamm.Vector(sparse_format([[1.0]]))
+        y = pybamm.StateVector(slice(0, 2))
+        expr_pybamm = pybamm.NumpyConcatenation(
+            pybamm.Vector(sparse_format([[2.0]])), sparse_one * pybamm.t, y
+        )
+        g = ExprGraph()
+        rust_expr = expr_pybamm.to_rust(g, {})
+        y_eval = np.array([3.0, 4.0])
+        result = g.eval_to_array(rust_expr, 5.0, y_eval, np.array([]), [])
+        assert_array_almost_equal(result, [2.0, 5.0, 3.0, 4.0])
 
     def test_domain_concatenation_repeated_over_a_secondary_domain(
         self, dual_backend_compare
@@ -945,10 +976,8 @@ class TestRustCasadiParity:
     def test_modulo_with_negative_operands_truncates_like_casadi(
         self, a, b, dual_backend_compare
     ):
-        # evaluate() takes the floored remainder; Rust keeps CasADi's fmod
-
         expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
-        dual_backend_compare(expr, inputs={"a": a, "b": b}, check_evaluate=False)
+        dual_backend_compare(expr, inputs={"a": a, "b": b})
 
     @pytest.mark.parametrize(("a", "b"), [(3.0, 3.0), (3.0, 4.0)])
     def test_equality_matches_evaluate(self, a, b):

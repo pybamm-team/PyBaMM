@@ -6,14 +6,22 @@ from __future__ import annotations
 import itertools
 import math
 import numbers
-from collections.abc import Sequence
-from typing import Any, cast
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, ParamSpec, Self
 
 import casadi
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
+
+if TYPE_CHECKING:  # pragma: no cover
+    from scipy.interpolate import PPoly
+
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
+
+# The arguments a Rust table builder takes
+_BuildArguments = ParamSpec("_BuildArguments")
 
 
 class Interpolant(pybamm.Function):
@@ -46,8 +54,8 @@ class Interpolant(pybamm.Function):
         Whether to extrapolate for points that are outside of the parametrisation
         range, or return NaN (following default behaviour from scipy). Default is True.
         Generally, it is best to set this to be False for 3D interpolation due to
-        the higher potential for errors in extrapolation. The CasADi and Rust
-        conversions ignore this setting.
+        the higher potential for errors in extrapolation. The CasADi, Rust and
+        DiffSL conversions ignore this setting.
     """
 
     __slots__ = (
@@ -59,6 +67,12 @@ class Interpolant(pybamm.Function):
         "x",
         "y",
     )
+    x: list[npt.NDArray[np.float64]] | tuple[npt.NDArray[np.float64], ...]
+    # None when y is symbolic, which only 1D linear interpolation allows
+    y: npt.NDArray[Any] | None
+    dimension: int
+    extrapolate: bool
+    interpolator: str
     # the data arrays are identified through their string form
     _id_excluded_fields = ("x", "y")
 
@@ -77,7 +91,7 @@ class Interpolant(pybamm.Function):
         extrapolate: bool = True,
         entries_string: str | None = None,
         _num_derivatives: int = 0,
-    ):
+    ) -> None:
         from scipy import interpolate
 
         # Check interpolator is valid
@@ -85,10 +99,10 @@ class Interpolant(pybamm.Function):
             raise ValueError(f"interpolator '{interpolator}' not recognised")
 
         # Normalise x to a list of arrays
-        if not isinstance(x, tuple | list):
+        if not isinstance(x, (tuple, list)):
             x = [x]
 
-        if isinstance(y, list | tuple) and any(
+        if isinstance(y, (tuple, list)) and any(
             isinstance(value, pybamm.Symbol) for value in y
         ):
             raise TypeError(
@@ -168,16 +182,7 @@ class Interpolant(pybamm.Function):
         elif ndim == 1:
             x1 = x[0]
             if interpolator == "linear":
-                fill_value: float | str | None = (
-                    "extrapolate" if extrapolate else np.nan
-                )
-                interpolating_function = interpolate.interp1d(
-                    x1,
-                    data,
-                    bounds_error=False,
-                    fill_value=fill_value,
-                    axis=0,
-                )
+                interpolating_function = self._linear_polynomial(x1, data, extrapolate)
             elif interpolator == "cubic":
                 interpolating_function = interpolate.CubicSpline(
                     x1, data, extrapolate=extrapolate
@@ -205,8 +210,17 @@ class Interpolant(pybamm.Function):
         self._entries_string = self._make_entries_string(entries_string)
 
         # Differentiate the interpolating function if necessary
+        if _num_derivatives > 0 and len(x) > 1:
+            raise NotImplementedError(
+                "differentiation not implemented for N-D interpolants"
+            )
         self._num_derivatives = _num_derivatives
         for _ in range(_num_derivatives):
+            if not isinstance(interpolating_function, interpolate.PPoly):
+                raise NotImplementedError(
+                    f"Interpolant '{name}' has symbolic y, so cannot be "
+                    "differentiated symbolically"
+                )
             interpolating_function = interpolating_function.derivative()
 
         if values is not None:
@@ -217,11 +231,50 @@ class Interpolant(pybamm.Function):
         self.interpolator = interpolator
         self.extrapolate = extrapolate
 
+    @staticmethod
+    def _linear_polynomial(
+        x: npt.NDArray[np.float64], y: npt.NDArray[Any], extrapolate: bool
+    ) -> PPoly:
+        """A 1D linear interpolant as a degree-1 piecewise polynomial.
+
+        Unlike ``interp1d``, it can be differentiated. A repeated x is a step whose
+        zero-width segment is dropped, so the later value is taken at it, as in
+        CasADi. A step at an end holds its outer value outside the data, and data
+        at a single x is a constant.
+        """
+        from scipy import interpolate
+
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
+        dx = np.diff(x)
+        keep = dx > 0
+        if not keep.any():
+            constant = np.stack([np.zeros_like(y[-1:]), y[-1:]])
+            breakpoints = np.append(x[-1], np.nextafter(x[-1], np.inf))
+            return interpolate.PPoly(constant, breakpoints, extrapolate)
+        slopes = np.diff(y, axis=0)[keep] / dx[keep].reshape(
+            (-1,) + (1,) * (y.ndim - 1)
+        )
+        coefficients = np.stack([slopes, y[:-1][keep]])
+        breakpoints = np.append(x[:-1][keep], x[-1])
+        # An end step is a constant segment one ulp wide: PPoly and the backends
+        # need strictly increasing breakpoints
+        zero = np.zeros_like(y[:1])
+        if not keep[0]:
+            start = np.stack([zero, y[:1]])
+            coefficients = np.concatenate([start, coefficients], axis=1)
+            breakpoints = np.insert(breakpoints, 0, np.nextafter(x[0], -np.inf))
+        if not keep[-1]:
+            end = np.stack([zero, y[-1:]])
+            coefficients = np.concatenate([coefficients, end], axis=1)
+            breakpoints = np.append(breakpoints, np.nextafter(x[-1], np.inf))
+        return interpolate.PPoly(coefficients, breakpoints, extrapolate)
+
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Create an Interpolant object from JSON data"""
 
-        x1 = []
+        x1: list[npt.NDArray[Any]] = []
 
         if len(snippet["x"]) == 1:
             x1 = [np.array(x) for x in snippet["x"]]
@@ -245,7 +298,7 @@ class Interpolant(pybamm.Function):
         )
 
     @property
-    def entries_string(self):
+    def entries_string(self) -> str:
         return self._entries_string
 
     def _make_entries_string(self, value: str | None) -> str:
@@ -262,7 +315,11 @@ class Interpolant(pybamm.Function):
             return entries_string
         return entries_string + "y_" + str(self.y.tobytes())
 
-    def create_copy(self, new_children=None, perform_simplifications=True):
+    def create_copy(
+        self,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
         if self.y is None:
@@ -292,14 +349,14 @@ class Interpolant(pybamm.Function):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         if self.y is not None:
             return super().evaluate(t, y, y_dot, inputs)
         x_child, y_child = self.children
         x = x_child.evaluate(t, y, y_dot, inputs)
-        function = cast(_LinearOverValues, self.function)
+        function = self._values_function()
         if not (
             isinstance(y_child, pybamm.NumpyConcatenation)
             and len(y_child.children) == len(function.knots)
@@ -312,8 +369,17 @@ class Interpolant(pybamm.Function):
             values[knot] = np.asarray(value, dtype=float).item()
         return self._function_evaluate([x, values])
 
-    def _function_evaluate(self, evaluated_children):
-        children_eval_flat = []
+    def _values_function(self) -> _LinearOverValues:
+        """The table of values a symbolic y is evaluated through."""
+        function = self.function
+        if not isinstance(function, _LinearOverValues):
+            raise pybamm.ModelError(f"Interpolant '{self.name}' has no values table")
+        return function
+
+    def _function_evaluate(
+        self, evaluated_children: list[ChildValue]
+    ) -> npt.NDArray[Any]:
+        children_eval_flat: list[ChildValue] = []
         for child in evaluated_children:
             if isinstance(child, np.ndarray):
                 children_eval_flat.append(child.flatten())
@@ -336,7 +402,7 @@ class Interpolant(pybamm.Function):
             shape = shapes.pop() if shapes else (1,)
             new_evaluated_children = []
             for child in evaluated_children:
-                if hasattr(child, "shape") and child.shape == shape:
+                if isinstance(child, np.ndarray) and child.shape == shape:
                     new_evaluated_children.append(child.flatten())
                 else:
                     new_evaluated_children.append(np.reshape(child, shape).flatten())
@@ -345,7 +411,7 @@ class Interpolant(pybamm.Function):
             if np.any(nans):
                 nan_children = []
                 for child, interp_range in zip(
-                    new_evaluated_children, self.function.grid, strict=True
+                    new_evaluated_children, self.x, strict=True
                 ):
                     nan_children.append(np.ones_like(child) * interp_range.mean())
                 nan_eval = self.function(np.transpose(nan_children))
@@ -354,143 +420,142 @@ class Interpolant(pybamm.Function):
                 res = self.function(np.transpose(new_evaluated_children))
                 return np.reshape(res, shape)
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
+        """Apply appropriate SymPy operators."""
+        import sympy
+
+        # An interpolant has no closed form, so keep it as an opaque function
+        return sympy.Function(self.name)(*children)
+
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = super()._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
         )
 
-        if self.interpolator == "linear":
-            return self._linear_to_casadi(converted_children)
-        elif self.interpolator == "pchip":
-            return self._pchip_to_casadi(converted_children)
-        elif self.interpolator == "cubic":
-            return self._cubic_to_casadi(converted_children)
-        else:
-            raise NotImplementedError(  # pragma: no cover
-                f"Unknown interpolator: {self.interpolator}"
-            )
-
-    def _linear_to_casadi(self, converted_children):
-        n_x = len(self.x)
         if self.y is None:
-            v = converted_children[n_x]
+            return self._linear_to_casadi(converted_children)
         elif self.dimension == 1:
-            v = self.y.flatten()
+            return self._piecewise_polynomial_to_casadi(self.y, converted_children[0])
+        elif self.interpolator == "linear":
+            return self._linear_to_casadi(converted_children)
         else:
-            v = self.y.ravel(order="F")
+            return self._nd_cubic_to_casadi(converted_children)
+
+    def _linear_to_casadi(self, converted_children: list[casadi.MX]) -> casadi.MX:
+        n_x = len(self.x)
+        x = self.x
+        v = converted_children[n_x] if self.y is None else self.y.ravel(order="F")
+        if n_x == 1:
+            # Steps at the ends hold their outer value, as in _linear_polynomial
+            knots = x[0]
+            child = converted_children[0]
+            if knots[0] == knots[-1]:
+                return v[-1] * casadi.MX.ones(child.shape)
+            start = np.searchsorted(knots, knots[0], side="right") - 1
+            stop = np.searchsorted(knots, knots[-1])
+            result = casadi.MX.interpn_linear(
+                [knots[start : stop + 1]],
+                v[start : stop + 1],
+                [child],
+                {"lookup_mode": ["binary"]},
+            )
+            if start > 0:
+                result = casadi.if_else(child < knots[0], v[0], result)
+            if stop < len(knots) - 1:
+                result = casadi.if_else(child >= knots[-1], v[-1], result)
+            return result
         # CasADi's "exact" lookup can pick a neighbouring segment beside a knot
         lookup_modes = ["binary"] * n_x
-        result = casadi.MX.interpn_linear(
-            self.x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
+        return casadi.MX.interpn_linear(
+            x, v, converted_children[:n_x], {"lookup_mode": lookup_modes}
         )
-        if result.shape[0] == 1 and result.shape[1] > 1:
-            result = result.T
-        return result
 
-    def _cubic_to_casadi(self, converted_children):
-        from scipy import interpolate
+    def _nd_cubic_to_casadi(self, converted_children: list[casadi.MX]) -> casadi.MX:
+        """The per-cell tensor-product cubic that :meth:`evaluate` uses.
 
-        if self.dimension == 1:
-            # A cubic differentiated three or more times gives a degree-0
-            # (piecewise-constant) spline, which CasADi mis-evaluates at the
-            # knots (returns 0), so refuse rather than return wrong values (#5582).
-            if self._num_derivatives >= 3:
-                raise NotImplementedError(
-                    "CasADi cannot evaluate the degree-0 spline produced by "
-                    "differentiating a 'cubic' interpolant three or more times."
-                )
-            bspline = interpolate.make_interp_spline(self.x[0], self.y, k=3)
-            # Differentiate the spline to match scipy's evaluate (#5582)
-            for _ in range(self._num_derivatives):
-                bspline = bspline.derivative()
-            c_flat = bspline.c.flatten()
-            n_basis = len(bspline.t) - bspline.k - 1
-            m = c_flat.size // n_basis
-            f = casadi.Function.bspline(
-                self.name, [bspline.t], c_flat.tolist(), [bspline.k], m
+        Built from the same coefficients as the Rust conversion rather than a CasADi
+        b-spline, which fits a different spline and returns 0 outside the knots.
+        The edge cells continue outside the data.
+        """
+        order, flat_coefficients = self._nd_cubic_coeffs()
+        n_segments = [len(xi) - 1 for xi in self.x]
+        # One row per cell (axis 0 slowest), one column per power combination
+        coefficients = flat_coefficients.reshape(
+            math.prod(n_segments), order**self.dimension
+        )
+        row = casadi.MX(0)
+        monomials = casadi.MX(1)
+        for xi, segments, child in zip(
+            self.x, n_segments, converted_children, strict=True
+        ):
+            idx, start = _segment_lookup(np.asarray(xi, dtype=np.float64), child)
+            row = row * segments + idx
+            dx = child - start
+            powers = [casadi.MX.ones(dx.shape)]
+            for _ in range(order - 1):
+                powers.append(powers[-1] * dx)
+            # Row-wise Kronecker product, so this axis's power varies fastest
+            monomials = casadi.horzcat(
+                *[
+                    monomials[:, i] * power
+                    for i in range(monomials.shape[1])
+                    for power in powers
+                ]
             )
-            return f(converted_children[0])
-        elif self.dimension == 2:
-            bspline = interpolate.RectBivariateSpline(self.x[0], self.x[1], self.y)
-            [tx, ty, c] = bspline.tck
-            [kx, ky] = bspline.degrees
-            f = casadi.Function.bspline(self.name, [tx, ty], c.tolist(), [kx, ky], 1)
-            return f(casadi.hcat(converted_children).T).T
-        else:
-            LUT = casadi.interpolant("LUT", "bspline", self.x, self.y.ravel(order="F"))
-            return LUT(casadi.hcat(converted_children).T).T
+        return casadi.sum2(_table_rows(coefficients, row) * monomials)
 
-    def _pchip_to_casadi(self, converted_children):
+    def _piecewise_polynomial_to_casadi(
+        self, data: npt.NDArray[Any], child: casadi.MX
+    ) -> casadi.MX:
+        """The (differentiated) 1D piecewise polynomial that :meth:`evaluate` uses.
+
+        Built from a segment lookup and Horner evaluation rather than a CasADi
+        b-spline, which returns 0 outside the knots and mis-evaluates a degree-0
+        spline at them (#5582). The end segments continue outside the data.
+        """
         from scipy import interpolate
 
-        x_np = np.asarray(self.x[0], dtype=np.float64)
-        y_np = np.asarray(self.y, dtype=np.float64)
-        d_np = interpolate.PchipInterpolator(x_np, y_np).derivative()(x_np)
-
-        n = len(x_np) - 1
-        h = np.diff(x_np)
-        is_vector_valued = y_np.ndim > 1
-        y_2d = y_np if is_vector_valued else y_np[:, np.newaxis]
-        d_2d = d_np if d_np.ndim > 1 else d_np[:, np.newaxis]
-        m = y_2d.shape[1]
-
-        # Precompute Hermite cubic coefficients per interval, pre-divided by h^k.
-        # p(dx) = c0 + c1*dx + c2*dx² + c3*dx³,  dx = x - x_lo
-        stride = 5
-        coeffs = np.empty((n, stride, m))
-
-        y0 = y_2d[:-1]  # (n, m)
-        y1 = y_2d[1:]
-        inv_h = (1.0 / h)[:, np.newaxis]  # (n, 1) for broadcasting
-        hd0 = h[:, np.newaxis] * d_2d[:-1]
-        hd1 = h[:, np.newaxis] * d_2d[1:]
-
-        coeffs[:, 0] = y0
-        coeffs[:, 1] = hd0 * inv_h
-        coeffs[:, 2] = (-3 * y0 - 2 * hd0 + 3 * y1 - hd1) * inv_h**2
-        coeffs[:, 3] = (2 * y0 + hd0 - 2 * y1 + hd1) * inv_h**3
-        coeffs[:, 4, :] = x_np[:-1, np.newaxis]
-
-        # Honour _num_derivatives (#5582): since dx = x - x_lo, d/dx == d/d(dx),
-        # so differentiating just shifts/scales the coeffs (x_lo row untouched).
-        # Each row reads the next one up, so this is safe to do in place.
-        for _ in range(self._num_derivatives):
-            coeffs[:, 0, :] = coeffs[:, 1, :]
-            coeffs[:, 1, :] = 2 * coeffs[:, 2, :]
-            coeffs[:, 2, :] = 3 * coeffs[:, 3, :]
-            coeffs[:, 3, :] = 0.0
-
-        coeffs_flat = casadi.MX(coeffs.reshape(n * stride, m))
-
-        # 1. Single interval index lookup (clamp handles extrapolation)
-        x = converted_children[0]
-        idx = casadi.low(casadi.MX(x_np), x, {"lookup_mode": "binary"})
-        idx = casadi.fmin(casadi.fmax(idx, 0), n - 1)
-        base = idx * stride
-
-        # 2. Compute dx = x - x_lo
-        dx = x - coeffs_flat[base + 4, 0]
-
-        # 3. Coefficient lookup and Horner evaluation
-        c0 = coeffs_flat[base, :]
-        c1 = coeffs_flat[base + 1, :]
-        c2 = coeffs_flat[base + 2, :]
-        c3 = coeffs_flat[base + 3, :]
-        result = c0 + (c1 + (c2 + c3 * dx) * dx) * dx
-
-        if is_vector_valued:
+        polynomial = self.function
+        if not isinstance(polynomial, interpolate.PPoly):
+            # only the piecewise polynomials are lowered by segment lookup
+            raise pybamm.ModelError(f"Interpolant '{self.name}' is not a spline")
+        breakpoints = np.asarray(polynomial.x, dtype=np.float64)
+        # Indexed (degree - power, segment, column); scalar y gains a column axis
+        coefficients = polynomial.c.reshape(
+            polynomial.c.shape[0], polynomial.c.shape[1], -1
+        )
+        if len(coefficients) == 1:
+            # A zero slope keeps a structural dependence on the child, which the
+            # segment lookup alone lacks (the observer reads its Jacobian sparsity)
+            coefficients = np.concatenate([np.zeros_like(coefficients), coefficients])
+        idx, start = _segment_lookup(breakpoints, child)
+        dx = child - start
+        # One row per segment: each power's coefficients, highest power first
+        degree, segments, columns = coefficients.shape
+        rows = _table_rows(coefficients.transpose(1, 0, 2).reshape(segments, -1), idx)
+        result = rows[:, :columns]
+        for power in range(1, degree):
+            result = result * dx + rows[:, power * columns : (power + 1) * columns]
+        if data.ndim > 1:
             result = result.T
         return result
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         if self.y is None:
             child, values = converted_children
             return self._rust_table(
-                graph.interpolant_1d_linear, self.x[0], values, child
+                graph, graph.interpolant_1d_linear, self.x[0], values, child
             )
         if self.dimension in (2, 3):
             return self._nd_to_rust(graph, converted_children)
@@ -506,38 +571,21 @@ class Interpolant(pybamm.Function):
                 f"(y.ndim={self.y.ndim}). {self._RUST_FALLBACK_HINT}"
             )
         (child,) = converted_children
-        if self.interpolator == "linear":
-            tables = self._linear_tables_to_rust(graph, child)
-        else:
-            tables = self._spline_tables_to_rust(graph, child)
+        tables = self._spline_tables_to_rust(graph, child)
         # Vector-valued y (n, m): one table per column, in evaluate()'s order
         return graph.concat(tables) if self.y.ndim == 2 else tables[0]
-
-    def _linear_tables_to_rust(
-        self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
-    ) -> list[pybamm.rust.Expr]:
-        """Allocate one 1D linear table per column of ``y``."""
-        breakpoints = self.x[0]
-        values = np.asarray(self.y, dtype=float)
-        values = values.reshape(values.shape[0], -1)
-        return [
-            self._rust_table(
-                graph.interpolant_1d_linear,
-                breakpoints,
-                values[:, column],
-                child,
-            )
-            for column in range(values.shape[1])
-        ]
 
     def _spline_tables_to_rust(
         self, graph: pybamm.rust.ExprGraph, child: pybamm.rust.Expr
     ) -> list[pybamm.rust.Expr]:
-        """Allocate one 1D cubic table per column of ``y``, from the piecewise
-        polynomial :meth:`evaluate` uses."""
+        """Allocate one 1D cubic table per column of ``y``, from the (linear or
+        spline) piecewise polynomial :meth:`evaluate` uses."""
         from scipy import interpolate
 
-        polynomial = cast(interpolate.PPoly, self.function)
+        polynomial = self.function
+        if not isinstance(polynomial, interpolate.PPoly):
+            # only the piecewise polynomials are lowered as spline tables
+            raise pybamm.ModelError(f"Interpolant '{self.name}' is not a spline")
         # Indexed (degree - power, segment, column); scalar y gains a column axis
         coefficients = polynomial.c.reshape(
             polynomial.c.shape[0], polynomial.c.shape[1], -1
@@ -557,6 +605,7 @@ class Interpolant(pybamm.Function):
             powers[:, : degree + 1] = coefficients[::-1, :, column].T
             tables.append(
                 self._rust_table(
+                    graph,
                     graph.interpolant_1d_cubic,
                     breakpoints,
                     powers.ravel(),
@@ -576,22 +625,26 @@ class Interpolant(pybamm.Function):
         else:
             order, coefficients = self._nd_cubic_coeffs()
         return self._rust_table(
-            graph.interpolant_nd, breakpoints, coefficients, order, children
+            graph, graph.interpolant_nd, breakpoints, coefficients, order, children
         )
 
-    def _rust_table(self, build, *args):
+    def _rust_table(
+        self,
+        graph: pybamm.rust.ExprGraph,
+        build: Callable[_BuildArguments, pybamm.rust.Expr],
+        *args: _BuildArguments.args,
+        **kwargs: _BuildArguments.kwargs,
+    ) -> pybamm.rust.Expr:
         """Build a Rust interpolant table, raising one Rust refuses as a ModelError."""
-        from pybamm.rust import InvalidInputError
-
         try:
-            return build(*args)
-        except InvalidInputError as error:
+            return build(*args, **kwargs)
+        except graph.InvalidInputError as error:
             raise pybamm.ModelError(
                 f"Rust conversion cannot represent interpolant '{self.name}': "
                 f"{error}. {self._RUST_FALLBACK_HINT}"
             ) from error
 
-    def _nd_tensor_layout(self, coeff):
+    def _nd_tensor_layout(self, coeff: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """Flatten to the Rust layout: cell-major, then within-cell powers ascending.
 
         Axis 0 varies slowest in both the cell and the power index.
@@ -601,7 +654,7 @@ class Interpolant(pybamm.Function):
         pow_axes = tuple(2 * a for a in range(ndim))
         return np.ascontiguousarray(np.transpose(coeff, seg_axes + pow_axes)).ravel()
 
-    def _nd_linear_coeffs(self):
+    def _nd_linear_coeffs(self) -> tuple[int, npt.NDArray[Any]]:
         """Per-cell multilinear coefficients, matching linear RGI exactly."""
         coeff = np.asarray(self.y, dtype=float)
         for a in range(self.dimension):
@@ -612,7 +665,7 @@ class Interpolant(pybamm.Function):
             coeff = np.moveaxis(coeff, (0, 1), (pos, pos + 1))
         return 2, self._nd_tensor_layout(coeff)
 
-    def _nd_cubic_coeffs(self):
+    def _nd_cubic_coeffs(self) -> tuple[int, npt.NDArray[Any]]:
         """Per-cell ND cubic power coefficients matching ``self.function``.
 
         scipy >= 1.13 fits RGI cubic approximately, so Taylor-extract via ``nu=``
@@ -642,7 +695,9 @@ class Interpolant(pybamm.Function):
             coeff = np.moveaxis(coeff, (0, 1), (pos, pos + 1))
         return 4, self._nd_tensor_layout(coeff)
 
-    def _function_diff(self, children: Sequence[pybamm.Symbol], idx: float):
+    def _function_diff(
+        self, children: Sequence[pybamm.Symbol], idx: float
+    ) -> pybamm.Symbol:
         """
         Derivative with respect to child number 'idx'.
         See :meth:`pybamm.Symbol._diff()`.
@@ -656,6 +711,7 @@ class Interpolant(pybamm.Function):
             raise NotImplementedError(
                 "differentiation not implemented for functions with more than one child"
             )
+
         else:
             # keep using "derivative" as derivative
             return Interpolant(
@@ -668,7 +724,7 @@ class Interpolant(pybamm.Function):
                 _num_derivatives=self._num_derivatives + 1,
             )
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise an Interpolant object into JSON.
         """
@@ -697,11 +753,11 @@ class _LinearOverValues:
         Whether to extend the boundary segments past the knots, or return NaN.
     """
 
-    def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool):
+    def __init__(self, knots: npt.NDArray[np.float64], extrapolate: bool) -> None:
         self.knots = knots
-        self.fill_value: float | str = "extrapolate" if extrapolate else np.nan
+        self.extrapolate = extrapolate
 
-    def knots_read(self, x) -> npt.NDArray[np.intp]:
+    def knots_read(self, x: ChildValue) -> npt.NDArray[np.intp]:
         """Indices of the knots read to interpolate at ``x``, extrapolating or not."""
         x = np.ravel(x)
         last = len(self.knots) - 1
@@ -711,13 +767,60 @@ class _LinearOverValues:
         lo = np.clip(np.searchsorted(self.knots, x, side="right") - 1, 0, last - 1)
         return np.unique(np.concatenate([hi - 1, hi, lo, lo + 1]))
 
-    def __call__(self, x, values):
-        from scipy import interpolate
+    def __call__(
+        self, x: float | npt.NDArray[Any], values: float | npt.NDArray[Any]
+    ) -> npt.NDArray[Any]:
+        # The same polynomial as fixed data, so steps behave alike
+        values = np.asarray(values, dtype=np.float64).ravel()
+        return Interpolant._linear_polynomial(self.knots, values, self.extrapolate)(x)
 
-        interpolating_function = interpolate.interp1d(
-            self.knots,
-            np.asarray(values, dtype=float).ravel(),
-            bounds_error=False,
-            fill_value=self.fill_value,
-        )
-        return interpolating_function(x)
+
+def _table_rows(table: npt.NDArray[np.float64], index: casadi.MX) -> casadi.MX:
+    """The rows of ``table`` at the integer entries of the column ``index``.
+
+    A degree-0 core B-spline holds the table in its node: CasADi copies an ``MX``
+    constant in full on every call, and its interpolant plugins may not load in
+    the solver's own CasADi.
+    """
+    table = np.asarray(table, dtype=np.float64).reshape(len(table), -1)
+    cell = casadi.MX.sym("cell")
+    # Evaluated mid-cell: a degree-0 B-spline can misread a point on a knot
+    rows = casadi.bspline(
+        cell,
+        casadi.DM(table.ravel()),
+        [list(np.arange(len(table) + 1, dtype=np.float64))],
+        [0],
+        table.shape[1],
+        {},
+    )
+    lookup = casadi.Function("rows", [cell], [rows])
+    return lookup.map(index.shape[0])(index.T + 0.5).T
+
+
+def _segment_lookup(
+    breakpoints: npt.NDArray[np.float64], child: casadi.MX
+) -> tuple[casadi.MX, casadi.MX]:
+    """The segment of strictly increasing ``breakpoints`` holding each entry of the
+    column ``child`` (the later one at a knot, the end ones outside), and its start.
+    """
+    point = casadi.MX.sym("point")
+    # A degree-1 B-spline of the knot indices is exact at the knots, but 0 outside
+    inside = casadi.fmin(casadi.fmax(point, breakpoints[0]), breakpoints[-1])
+    knots = np.concatenate([breakpoints[:1], breakpoints, breakpoints[-1:]])
+    position = casadi.bspline(
+        inside,
+        casadi.DM(np.arange(len(breakpoints), dtype=np.float64)),
+        [list(knots)],
+        [1],
+        1,
+        {},
+    )
+    lookup = casadi.Function("position", [point], [position])
+    last = len(breakpoints) - 2
+    idx = casadi.floor(lookup.map(child.shape[0])(child.T).T)
+    idx = casadi.fmin(casadi.fmax(idx, 0), last)
+    # Rounding in the position can land an x within ulps of a knot one segment off
+    bounds = _table_rows(np.column_stack([breakpoints[:-1], breakpoints[1:]]), idx)
+    idx = idx - (child < bounds[:, 0]) * (idx > 0)
+    idx = idx + (child >= bounds[:, 1]) * (idx < last)
+    return idx, _table_rows(breakpoints[:-1], idx)

@@ -1,6 +1,7 @@
 #
 # Exception classes
 #
+from __future__ import annotations
 
 
 class DomainError(Exception):
@@ -28,8 +29,8 @@ class SolverError(Exception):
     Solver error: a solution to the model could not be found with the chosen settings
     """
 
-    def __init__(self, *args):
-        self.message = args[0]
+    def __init__(self, *args: str) -> None:
+        self.message: str = args[0]
 
 
 class SolverWarning(UserWarning):

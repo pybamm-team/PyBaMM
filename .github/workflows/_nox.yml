@@ -105,7 +105,7 @@ jobs:
           target: ${{ inputs.target }}
 
       - name: Install Linux system dependencies
-        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
+        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
         if: runner.os == 'Linux'
         with:
           packages: graphviz pandoc libosmesa6 libegl1
@@ -156,7 +156,7 @@ jobs:
           workspaces: packages/pybamm-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true

@@ -104,6 +104,11 @@ impl std::fmt::Debug for CompiledModel {
 }
 
 impl CompiledModel {
+    /// Share the immutable model with another consumer in this native module.
+    pub fn compiled_model(&self) -> Arc<core_model::CompiledModel> {
+        Arc::clone(&self.compiled)
+    }
+
     /// Run `body` against the artifact and a pooled [`core_model::Workspace`].
     ///
     /// The workspace returns to the pool only when `body` does, so no scratch state from an
@@ -184,7 +189,7 @@ impl CompiledModel {
         };
         Py::new(
             py,
-            CompiledFunction::from_shared(py, expr, self.graph.clone_ref(py), root, metadata)?,
+            CompiledFunction::from_shared(expr, self.graph.clone_ref(py), root, metadata),
         )
     }
 
@@ -260,23 +265,17 @@ impl CompiledModel {
                         variable_indices,
                     }
                 }),
+                outputs: &output_roots,
+                events: &event_roots,
+                upsampling: upsampling_root,
             };
-            let mut compiled = core_model::CompiledModel::new(
+            core_model::CompiledModel::new(
                 DagRef::new(&arena, rhs_root),
                 mass,
                 n,
                 input_width,
                 options,
-            )?;
-            let families = [
-                (ObservableKind::Outputs, output_roots.as_slice()),
-                (ObservableKind::Events, event_roots.as_slice()),
-                (ObservableKind::Upsampling, upsampling_root.as_slice()),
-            ];
-            for (kind, roots) in families {
-                compiled.set_observables(kind, &arena, roots)?;
-            }
-            Ok(compiled)
+            )
         })?;
         drop(arena);
         drop(g);
@@ -324,7 +323,7 @@ impl CompiledModel {
         upsampling_expr = None,
     ))]
     #[allow(clippy::too_many_arguments)] // PyO3 keyword args, all distinct concerns
-    fn from_expr(
+    pub(crate) fn from_expr(
         py: Python<'_>,
         graph: Py<ExprGraph>,
         expr: &Expr,

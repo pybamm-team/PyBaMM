@@ -128,6 +128,17 @@ ruff is configured inside the file `pre-commit-config.yaml`, allowing us to igno
 
 When you commit your changes they will be checked against ruff automatically (see [Pre-commit checks](#pre-commit-checks)).
 
+### Type checking
+
+`nox -s type-check` checks `packages/pybamm/src` with [Pyrefly](https://pyrefly.org), and fails if:
+
+- the code has a type error;
+- a package's type coverage falls below its floor in `packages/pybamm/type-coverage.json`.
+
+Fix errors in the code. Silence one only when the code is right and the types cannot say so, for example where a third-party stub is incomplete. Name the error, as in `# pyrefly: ignore[missing-attribute]`, and give the reason in a comment beside it; never use a bare `# pyrefly: ignore`.
+
+Type coverage is the share of parameters, return values and attributes annotated with a type other than `Any`. When your change raises a package's coverage, record it with `nox -s type-check -- --update-coverage`, which raises floors and never lowers them.
+
 ### Naming
 
 Naming is hard. In general, we aim for descriptive class, method, and argument names. Avoid abbreviations when possible without making names overly long, so `mean` is better than `mu`, but a class name like `MyClass` is fine.
@@ -450,7 +461,7 @@ And then visit the webpage served at `http://127.0.0.1:8000`. Each time a change
 
 Major PyBaMM features are showcased in [Jupyter notebooks](https://jupyter.org/) stored in the [docs/source/examples directory](https://github.com/pybamm-team/PyBaMM/tree/main/docs/source/examples). Which features are "major" is of course wholly subjective, so please discuss on GitHub first!
 
-All example notebooks should be listed in [docs/source/examples/index.rst](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/index.rst). Please follow the (naming and writing) style of existing notebooks where possible.
+List every example notebook in [docs/source/examples/gallery.toml](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/gallery.toml), as a `[[section.notebook]]` with its `path` and a one-line `summary`, under the section it belongs to. The docs build fails if a notebook is missing from that file or listed twice. Please follow the (naming and writing) style of existing notebooks where possible.
 
 All the notebooks are tested daily.
 

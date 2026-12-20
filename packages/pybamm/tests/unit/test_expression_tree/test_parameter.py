@@ -5,6 +5,7 @@
 import numbers
 import pickle
 
+import numpy as np
 import pytest
 import sympy
 
@@ -75,6 +76,13 @@ class TestFunctionParameter:
         func = pybamm.FunctionParameter("func", {"2a": 2 * a})
         assert isinstance(func.evaluate_for_shape(), numbers.Number)
 
+    def test_evaluate_for_shape_with_vector_input(self):
+        x = pybamm.InputParameter("x", expected_size=2)
+        func = pybamm.FunctionParameter("func", {"x": x})
+        result = func.evaluate_for_shape()
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (2, 1)
+
     def test_copy(self):
         a = pybamm.Parameter("a")
         func = pybamm.FunctionParameter("func", {"2a": 2 * a})
@@ -118,6 +126,17 @@ class TestFunctionParameter:
         x = pybamm.Scalar(1)
         assert myfun(x).print_name == "myfun"
         assert _myfun(x).print_name is None
+
+    def test_diff_without_print_name(self):
+        # A parameter with no print name stays without one when differentiated
+        t = pybamm.t
+        param = pybamm.FunctionParameter("my function", {"t": t}, print_name=None)
+        derivative = param.diff(t)
+        assert derivative.print_name is None
+        assert derivative.to_equation() == sympy.Symbol("my function'")
+
+        param.print_name = "f"
+        assert param.diff(t).print_name == "f'"
 
     def test_function_parameter_to_equation(self):
         func = pybamm.FunctionParameter("test", {"x": pybamm.Scalar(1)})

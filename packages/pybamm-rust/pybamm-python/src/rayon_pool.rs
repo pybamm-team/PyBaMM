@@ -1,8 +1,9 @@
-//! Process-wide rayon pools, keyed by thread count and shared by all solvers.
+//! Rayon pools keyed by thread count and shared by solvers in the same native module.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use pyo3::prelude::*;
+#[cfg(all(feature = "diffsol", feature = "module"))]
 use pyo3::types::PyDict;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -105,6 +106,7 @@ fn pool_for_with(
 }
 
 /// The cached pools as `{thread_count: pool identity}`, for tests.
+#[cfg(all(feature = "diffsol", feature = "module"))]
 #[pyfunction]
 #[pyo3(name = "_pool_ids")]
 pub fn pool_ids(py: Python<'_>) -> PyResult<Py<PyDict>> {

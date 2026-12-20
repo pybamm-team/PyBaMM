@@ -71,6 +71,9 @@ pub const fn algebraic_options(
             residual,
             variable_indices,
         }),
+        outputs: &[],
+        events: &[],
+        upsampling: None,
     }
 }
 
@@ -161,13 +164,48 @@ pub fn try_compile(
     n_states: usize,
     input_width: usize,
 ) -> Result<CompiledModel, CoreError> {
+    let options = CompiledModelOptions::default();
+    try_compile_with(arena, rhs, mass, n_states, input_width, options)
+}
+
+/// `CompiledModel::new` with `options`, for the rejection tests.
+pub fn try_compile_with(
+    arena: &Arena,
+    rhs: NodeId,
+    mass: CsrData,
+    n_states: usize,
+    input_width: usize,
+    options: CompiledModelOptions<'_>,
+) -> Result<CompiledModel, CoreError> {
     CompiledModel::new(
         DagRef::new(arena, rhs),
         mass,
         n_states,
         PackedWidth::new(input_width),
-        CompiledModelOptions::default(),
+        options,
     )
+}
+
+/// `options` whose only observables are `roots`, as `kind`.
+///
+/// # Panics
+/// If `kind` is the upsampling output and `roots` is not one root.
+pub fn observing(kind: ObservableKind, roots: &[NodeId]) -> CompiledModelOptions<'_> {
+    match (kind, roots) {
+        (ObservableKind::Outputs, outputs) => CompiledModelOptions {
+            outputs,
+            ..CompiledModelOptions::default()
+        },
+        (ObservableKind::Events, events) => CompiledModelOptions {
+            events,
+            ..CompiledModelOptions::default()
+        },
+        (ObservableKind::Upsampling, &[root]) => CompiledModelOptions {
+            upsampling: Some(root),
+            ..CompiledModelOptions::default()
+        },
+        (ObservableKind::Upsampling, _) => panic!("a model has one upsampling output"),
+    }
 }
 
 /// `f = k0 * y + k1 * y^2`, `H = k0 * y[0] + k1 * y[1]`, with sensitivities for k1 alone.
@@ -188,17 +226,12 @@ pub fn build_trailing_param_sens_model() -> (CompiledModel, [f64; 2]) {
     let out_right = arena.alloc(Node::Mul(k1, y1));
     let out_node = arena.alloc(Node::Add(out_left, out_right));
 
-    let mut model = compile_with_sens(
-        &arena,
-        rhs,
-        identity_mass_matrix(2),
-        2,
-        2,
-        &[ParamIdx::new(1)],
-    );
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[out_node])
-        .expect("a valid output");
+    let options = CompiledModelOptions {
+        sensitivities: &[ParamIdx::new(1)],
+        outputs: &[out_node],
+        ..CompiledModelOptions::default()
+    };
+    let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, 2, options);
     (model, [3.0, 4.0])
 }
 

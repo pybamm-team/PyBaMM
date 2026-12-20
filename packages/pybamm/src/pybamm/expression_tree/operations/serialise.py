@@ -72,6 +72,14 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         """Evaluate the symbolic expression (the child)"""
         return child
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return child
+
     def to_json(self):
         return {
             "name": self.name,
@@ -126,7 +134,12 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
                 child._print_name = (
                     f"pybamm.Interpolant([{x_arrays}], {y_array}, {input_vars}, "
                     f'name="{child.name}", interpolator="{child.interpolator}", '
-                    f"extrapolate={child.extrapolate})"
+                    f"extrapolate={child.extrapolate}"
+                    + (
+                        f", _num_derivatives={child._num_derivatives})"
+                        if child._num_derivatives
+                        else ")"
+                    )
                 )
             elif isinstance(child, pybamm.FunctionParameter):
                 # Replace FunctionParameter with a constructor call
@@ -213,6 +226,16 @@ class Serialise:
             "mass_matrix": encode(model.mass_matrix),
             "_solution_observable": model._solution_observable.name,
         }
+
+        if model.fixed_input_parameters:
+            required = {p.name for p in model.required_input_parameters}
+            optional = [
+                p for p in model.fixed_input_parameters if p.name not in required
+            ]
+            if optional:
+                model_json["optional_input_parameters"] = [
+                    encode(p) for p in sorted(optional, key=lambda p: p.name)
+                ]
 
         if isinstance(model, pybamm.BaseBatteryModel):
             from pybamm.models.full_battery_models.battery_model_options import (
@@ -336,6 +359,10 @@ class Serialise:
                 model_data["concatenated_initial_conditions"]
             ),
             "events": [self._decode_model_node(e) for e in model_data["events"]],
+            "optional_input_parameters": [
+                self._decode_model_node(p)
+                for p in model_data.get("optional_input_parameters", [])
+            ],
             "mass_matrix": self._decode_model_node(model_data["mass_matrix"]),
         }
 
@@ -394,12 +421,18 @@ class Serialise:
 
     @staticmethod
     def _import_dotted_class(dotted_path: str):
-        """Import ``module.ClassName`` and return the class."""
+        """Import ``module.ClassName`` and return it if it is a model class."""
         if "." not in dotted_path:
             raise ValueError(f"Expected 'module.ClassName' but got {dotted_path!r}")
         module_name, class_name = dotted_path.rsplit(".", 1)
         module = importlib.import_module(module_name)
-        return getattr(module, class_name)
+        cls = getattr(module, class_name)
+        # The path comes from the file and the result is called, so only allow models
+        if not (isinstance(cls, type) and issubclass(cls, pybamm.BaseModel)):
+            raise pybamm.InvalidModelJSONError(
+                f"{dotted_path!r} is not a subclass of pybamm.BaseModel"
+            )
+        return cls
 
     @staticmethod
     def _resolve_base_class(base_class: str, base_class_mro: list[str]):
@@ -419,7 +452,11 @@ class Serialise:
                     continue
                 try:
                     resolved = Serialise._import_dotted_class(ancestor)
-                except (ModuleNotFoundError, AttributeError):
+                except (
+                    ModuleNotFoundError,
+                    AttributeError,
+                    pybamm.InvalidModelJSONError,
+                ):
                     # ValueError is left to propagate: MRO entries are produced
                     # by ``serialise_custom_model`` and are always well-formed.
                     continue
@@ -937,12 +974,15 @@ class Serialise:
         """Deserialise a spatial method from either the kernel class_reference shape
         or the legacy {class, module} shape."""
         from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
             _resolve_class,
             normalise_legacy,
         )
 
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
+        if not issubclass(method_class, pybamm.SpatialMethod):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SpatialMethod")
         options = method_info.get("options") or {}
         # deprecated methods load without re-warning users who never chose them
         constructor = getattr(method_class, "_without_warning", method_class)
@@ -1278,6 +1318,8 @@ class Serialise:
         if node[TAG] != "type":
             return decode(node)
         submesh_class = _resolve_class(node["class"])
+        if not issubclass(submesh_class, pybamm.SubMesh):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SubMesh")
         if return_class_only:
             return submesh_class
         params = submesh_info.get("submesh_params") or {}
@@ -2314,10 +2356,14 @@ class Serialise:
         if solver_type is None:
             raise ValueError("Solver config must include a 'type' key.")
         solver_class = getattr(pybamm, solver_type, None)
-        if solver_class is None:
+        # The type comes from the config and is called, so only allow solvers
+        if not (
+            isinstance(solver_class, type)
+            and issubclass(solver_class, pybamm.BaseSolver)
+        ):
             raise ValueError(
                 f"Unknown solver type '{solver_type}'. "
-                "Must be a class available on the pybamm module."
+                "Must be a solver class available on the pybamm module."
             )
 
         if solver_type == "CompositeSolver":

@@ -4,17 +4,18 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import platformdirs
 
 import pybamm
 
 
-def check_env_opt_out():
+def check_env_opt_out() -> bool:
     return os.getenv("PYBAMM_DISABLE_TELEMETRY", "false").lower() != "false"
 
 
-def check_opt_out():
+def check_opt_out() -> bool:
     opt_out = check_env_opt_out()
     config = pybamm.config.read()
     if config:
@@ -22,7 +23,7 @@ def check_opt_out():
     return opt_out
 
 
-def is_running_tests():  # pragma: no cover
+def is_running_tests() -> bool:  # pragma: no cover
     """
     Detect if the code is being run as part of a test suite or building docs with Sphinx.
 
@@ -57,7 +58,7 @@ def is_running_tests():  # pragma: no cover
     return False
 
 
-def ask_user_opt_in(timeout=10):
+def ask_user_opt_in(timeout: float = 10) -> bool:
     """
     Ask the user if they want to opt in to telemetry.
 
@@ -81,7 +82,7 @@ def ask_user_opt_in(timeout=10):
         "For more information, see https://docs.pybamm.org/en/latest/source/user_guide/index.html#telemetry"
     )
 
-    def get_input():  # pragma: no cover
+    def get_input() -> None:  # pragma: no cover
         try:
             user_input = (
                 input("Do you want to enable telemetry? (Y/n): ").strip().lower()
@@ -97,7 +98,7 @@ def ask_user_opt_in(timeout=10):
             print("\nTimeout reached. Defaulting to not enabling telemetry.")
             return False
 
-        answer = []
+        answer: list[str] = []
         # Create and start input thread
         input_thread = threading.Thread(target=get_input)
         input_thread.daemon = True
@@ -120,7 +121,7 @@ def ask_user_opt_in(timeout=10):
             return False
 
 
-def generate():
+def generate() -> None:
     if is_running_tests() or check_opt_out():
         return
 
@@ -137,12 +138,13 @@ def generate():
         pybamm.telemetry.capture("user-opted-in")
 
 
-def read():
+# The config values are raw YAML and untyped until a caller reads a known key
+def read() -> dict[str, Any] | None:
     config_file = Path(platformdirs.user_config_dir("pybamm")) / "config.yml"
     return read_uuid_from_file(config_file)
 
 
-def write_uuid_to_file(config_file, opt_in):
+def write_uuid_to_file(config_file: Path, opt_in: bool) -> None:
     # Create the directory if it doesn't exist
     config_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -155,7 +157,8 @@ def write_uuid_to_file(config_file, opt_in):
             f.write(f"  uuid: {unique_id}\n")
 
 
-def read_uuid_from_file(config_file):
+def read_uuid_from_file(config_file: Path) -> dict[str, Any] | None:
+    """Read the telemetry configuration from ``config_file``."""
     # Check if the config file exists
     if not config_file.exists():
         return None
@@ -164,10 +167,10 @@ def read_uuid_from_file(config_file):
     with open(config_file) as f:
         content = f.read().strip()
 
-    # Extract the UUID using YAML parsing
-    try:
-        import yaml
+    import yaml
 
+    # Extract the UUID using YAML parsing; the loaded YAML is untyped
+    try:
         config = yaml.safe_load(content)
         return config["pybamm"]
     except (yaml.YAMLError, ValueError):

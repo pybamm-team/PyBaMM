@@ -3,6 +3,7 @@ import itertools
 import json
 import logging
 import os
+import pickle
 import re
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from scipy.interpolate import CubicHermiteSpline
 from scipy.sparse import csc_matrix
 
 import pybamm
+import pybamm.solvers.idaklu_solver as idaklu_solver_module
 from pybamm.solvers.rust_lowering import RustModelLowering
 from pybamm.solvers.variable_observer import NativeObserver
 from tests import (
@@ -1690,27 +1692,92 @@ class TestIDAKLUSolver:
         assert sol.variables_returned is True
 
     def test_with_sparse_output_variables_and_sensitivities(self):
-        # Construct a model and solve for all variables, then test
-        # the 'output_variables' option for each variable in turn, confirming
-        # equivalence
-        input_parameters = {  # Sensitivities dictionary
-            "Current function [A]": 0.222,
-            "Separator porosity": 0.3,
-        }
-
-        # electrolyte flux is sparse: structural zeros at the boundary edges
-        solver = pybamm.IDAKLUSolver(
-            output_variables=["Electrolyte flux [mol.m-2.s-1]"],
-        )
-        model = pybamm.lithium_ion.DFN()
-        params = model.default_parameter_values
+        # These outputs have structural zeros, so the solver returns fewer rows
+        # than entries; their sensitivities must match a full-state solve's
+        output_variables = [
+            "Negative particle flux [mol.m-2.s-1]",
+            "Gradient of electrolyte potential [V.m-1]",
+            "Voltage [V]",
+        ]
+        params = pybamm.ParameterValues("Chen2020")
         params.update({"Current function [A]": "[input]"})
-        sim = pybamm.Simulation(model, solver=solver, parameter_values=params)
-        with pytest.raises(
-            pybamm.SolverError,
-            match=r"Sensitivity of sparse variables not supported",
-        ):
-            sim.solve([0, 100], inputs=input_parameters, calculate_sensitivities=True)
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+        solutions = []
+        for solver_output_variables in (None, output_variables):
+            solver = pybamm.IDAKLUSolver(output_variables=solver_output_variables)
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPMe(),
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=solver,
+            )
+            solutions.append(
+                sim.solve(
+                    [0, 600],
+                    inputs={"Current function [A]": 5.0},
+                    calculate_sensitivities=True,
+                    t_interp=np.linspace(0, 600, 7),
+                )
+            )
+        full, outputs_only = solutions
+
+        for name in output_variables:
+            expected = full[name].sensitivities["Current function [A]"]
+            assert np.any(expected != 0)
+            np.testing.assert_allclose(
+                outputs_only[name].sensitivities["Current function [A]"],
+                expected,
+                rtol=1e-8,
+                atol=1e-14,
+            )
+
+    def test_sparse_discrete_sum_output_variable_joins_with_sensitivities(self):
+        # The gradient has structural zeros, which a product keeps, so the solver
+        # returns fewer rows than entries; the term at t = 300 must count once
+        name = "Gradient of electrolyte potential [V.m-1]"
+        data_times = np.linspace(0, 600, 7)
+        params = pybamm.ParameterValues("Chen2020")
+        params.update({"Current function [A]": "[input]"})
+        var_pts = {"x_n": 3, "x_s": 3, "x_p": 3, "r_n": 3, "r_p": 3}
+
+        def solve(t_eval, output_variables):
+            model = pybamm.lithium_ion.SPMe()
+            data = pybamm.DiscreteTimeData(
+                data_times, np.zeros_like(data_times), "data"
+            )
+            model.variables["Sum"] = pybamm.DiscreteTimeSum(
+                model.variables[name] * (1 + data)
+            )
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=params,
+                var_pts=var_pts,
+                solver=pybamm.IDAKLUSolver(output_variables=output_variables),
+            )
+            in_span = (data_times >= t_eval[0]) & (data_times <= t_eval[1])
+            return sim.solve(
+                t_eval,
+                inputs={"Current function [A]": 5.0},
+                calculate_sensitivities=True,
+                t_interp=data_times[in_span],
+            )
+
+        full, outputs_only = (
+            (solve([0, 300], output_variables) + solve([300, 600], output_variables))[
+                "Sum"
+            ]
+            for output_variables in (None, ["Sum"])
+        )
+
+        expected = full.sensitivities["Current function [A]"]
+        assert np.any(expected != 0)
+        np.testing.assert_allclose(outputs_only.entries, full.entries, rtol=1e-6)
+        np.testing.assert_allclose(
+            outputs_only.sensitivities["Current function [A]"],
+            expected,
+            rtol=1e-5,
+            atol=1e-10,
+        )
 
     @pytest.mark.parametrize("output_variables", [["zero"], ["zero", "u"]])
     def test_output_variable_with_no_structural_nonzeros(self, output_variables):
@@ -2421,6 +2488,11 @@ class TestIDAKLUSolver:
             assert solution.termination == "event: dy/dt > -0.5"
             np.testing.assert_allclose(
                 solution.t[-1], np.log(2 * rate) / rate, rtol=1e-6
+            )
+            np.testing.assert_allclose(
+                solution.t_event_sensitivities["k"],
+                (1 - np.log(2 * rate)) / rate**2,
+                rtol=1e-5,
             )
             # dy/dk = -t exp(-k t)
             t = solution.t
@@ -3417,6 +3489,112 @@ class TestIDAKLUSolver:
             atol=1e-4,
         )
 
+    def test_reduce_solution_keeps_sensitivities_at_the_kept_knots(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        sol = solver.solve(
+            decay_model, [0, 5], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        reduced = solver.reduce_solution(sol, hermite_reduction_factor=4.0)
+
+        assert len(reduced.t) < len(sol.t)
+        # The kept knots are original time points, so their sensitivities are too
+        rows = np.searchsorted(sol.t, reduced.t)
+        np.testing.assert_array_equal(sol.t[rows], reduced.t)
+        for key in ["a", "all"]:
+            np.testing.assert_array_equal(
+                reduced.sensitivities[key], sol.sensitivities[key][rows]
+            )
+        assert np.shares_memory(
+            reduced._all_sensitivities["a"][0], reduced._all_sensitivities["all"][0]
+        )
+        # u = exp(-a t), so du/da = -t u
+        np.testing.assert_allclose(
+            reduced["u"].sensitivities["a"],
+            -reduced.t * np.exp(-0.3 * reduced.t),
+            rtol=1e-5,
+            atol=1e-10,
+        )
+
+    @pytest.mark.parametrize("first_has_sensitivities", [True, False])
+    def test_reduce_solution_preserves_mismatch_and_endpoints(
+        self, decay_model, first_has_sensitivities
+    ):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        inputs = {"a": 0.3}
+        first, later = (
+            solver.solve(
+                decay_model, times, inputs=inputs, calculate_sensitivities=enabled
+            )
+            for times, enabled in [
+                ([0, 5], first_has_sensitivities),
+                ([5, 10], not first_has_sensitivities),
+            ]
+        )
+        joined = first + later
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        for sol in (
+            reduced,
+            reduced.copy(),
+            reduced + solver.solve(decay_model, [10, 11], inputs=inputs),
+        ):
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol.sensitivities
+            with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+                _ = sol["u"].sensitivities
+        assert reduced.first_state.sensitivity_names == first.sensitivity_names
+        assert reduced.last_state.sensitivity_names == later.sensitivity_names
+        np.testing.assert_allclose(reduced["u"](7.5), joined["u"](7.5), rtol=1e-4)
+        if not first_has_sensitivities:
+            restarted = solver.step(
+                reduced,
+                decay_model,
+                1.0,
+                inputs=inputs,
+                calculate_sensitivities=True,
+                save=False,
+            )
+            np.testing.assert_allclose(
+                restarted.last_state.sensitivities["a"],
+                -6 * np.exp(-0.3 * 6),
+                rtol=1e-5,
+            )
+
+    def test_reduce_solution_keeps_an_empty_segment(self, decay_model):
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        first, second = (
+            solver.solve(
+                decay_model,
+                [t0, t0 + 5],
+                inputs={"a": 0.3},
+                calculate_sensitivities=True,
+            )
+            for t0 in (0, 5)
+        )
+        # The last state repeats the end of the join, so its segment is emptied
+        joined = first + (first.last_state + second)
+        assert len(joined.all_ts[1]) == 0
+
+        reduced = solver.reduce_solution(joined, hermite_reduction_factor=4.0)
+
+        assert len(reduced.all_ts[1]) == 0
+        rows = np.searchsorted(joined.t, reduced.t)
+        np.testing.assert_array_equal(joined.t[rows], reduced.t)
+        np.testing.assert_array_equal(
+            reduced.sensitivities["all"], joined.sensitivities["all"][rows]
+        )
+
+    def test_sensitivities_share_one_buffer(self, decay_model):
+        sol = pybamm.IDAKLUSolver().solve(
+            decay_model, [0, 1], inputs={"a": 0.3}, calculate_sensitivities=True
+        )
+
+        all_sensitivities = sol._all_sensitivities["all"][0]
+        assert all_sensitivities.shape == (len(sol.t), 1)
+        assert np.shares_memory(sol._all_sensitivities["a"][0], all_sensitivities)
+
     def test_reduce_solution_vs_online(self):
         """Compare post-hoc reduce_solution with online knot reduction on a drive cycle.
 
@@ -4230,6 +4408,790 @@ class TestIDAKLUClosedFormSensitivities:
                     atol=1e-7,
                     err_msg=f"d{output}/d{name}",
                 )
+
+
+def _threshold_model(
+    *,
+    algebraic=False,
+    events=True,
+    reads_start_time=False,
+    absolute_rate=0,
+    elapsed_output=False,
+    flat_start=False,
+    switch=False,
+    rate_event=False,
+):
+    """Discretised ``dy/dt = -a c y``, ``y(0) = 2``, that stops when the watched
+    variable, ``y`` or the algebraic ``z = b y``, falls to ``thr``.
+
+    With ``reads_start_time`` the rate is ``a (1 + t - s)`` instead, where ``s``
+    is the experiment's "start time" input, or ``a (1 + max(t - s - 1/2, 0)^2)``,
+    flat at first, with ``flat_start``. With ``switch`` the rate gains ``a``
+    after the "t_switch" input, where IDAKLU restarts because the time depends
+    on an input. With ``rate_event`` the model also stops when the rate reaches
+    "rate_thr".
+    """
+    model = pybamm.BaseModel()
+    y = pybamm.Variable("y")
+    a = pybamm.InputParameter("a")
+    thr = pybamm.InputParameter("thr")
+    rate = a * pybamm.InputParameter("c")
+    if reads_start_time:
+        time_since_start = pybamm.t - pybamm.InputParameter("start time")
+        if flat_start:
+            time_since_start = pybamm.maximum(time_since_start - 0.5, 0) ** 2
+        rate = a * (1 + time_since_start)
+    if absolute_rate:
+        rate = rate + absolute_rate * pybamm.t
+    if switch:
+        rate = rate + a * (pybamm.t > pybamm.InputParameter("t_switch"))
+    model.rhs = {y: -rate * y}
+    model.initial_conditions = {y: 2.0}
+    model.variables = {
+        "y": y,
+        "int y": pybamm.ExplicitTimeIntegral(y, pybamm.Scalar(0.0)),
+        "Time [s]": pybamm.t,
+        "rate": rate,
+        "thr": thr,
+    }
+    if elapsed_output:
+        model.variables["elapsed"] = pybamm.t - pybamm.InputParameter("start time")
+    watched = y
+    if algebraic:
+        z = pybamm.Variable("z")
+        model.algebraic = {z: z - pybamm.InputParameter("b") * y}
+        model.initial_conditions[z] = 1.0
+        model.variables["z"] = z
+        watched = z
+    if events:
+        model.events = [pybamm.Event("threshold [experiment]", watched - thr)]
+    if rate_event:
+        model.events.append(
+            pybamm.Event(
+                "rate threshold [experiment]",
+                pybamm.InputParameter("rate_thr") - rate,
+            )
+        )
+    pybamm.Discretisation().process_model(model)
+    return model
+
+
+def _sensitivity(solution, variable, name):
+    return np.asarray(solution[variable].sensitivities[name]).ravel()
+
+
+class TestIDAKLUEventTimeSensitivities:
+    """``dt_event/dp`` and fixed-time sensitivities across moving step starts."""
+
+    a, thr, b, duration = 0.3, 0.5, 1.5, 2.0
+
+    def _solve(self, *, algebraic=False, output_variables=None, backend="casadi"):
+        model = _threshold_model(algebraic=algebraic)
+        model.convert_to_format = backend
+        inputs = {"a": self.a, "thr": self.thr, "c": 1.0}
+        if algebraic:
+            inputs["b"] = self.b
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables or []
+        )
+        names = sorted(set(inputs) - {"c"})
+        solution = solver.solve(
+            model, [0, 20], inputs=inputs, calculate_sensitivities=names
+        )
+        return solution, inputs, names
+
+    def _exact_event(self, algebraic):
+        b = self.b if algebraic else 1.0
+        t_event = np.log(2 * b / self.thr) / self.a
+        dt_event = {
+            "a": -t_event / self.a,
+            "thr": -1 / (self.a * self.thr),
+            "b": 1 / (self.a * b),
+        }
+        return b, t_event, dt_event
+
+    @pytest.mark.parametrize("algebraic", [False, True])
+    @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_event_time_and_last_state_are_total_derivatives(
+        self, algebraic, output_variables, backend
+    ):
+        solution, _, names = self._solve(
+            algebraic=algebraic, output_variables=output_variables, backend=backend
+        )
+        b, t_event, dt_event = self._exact_event(algebraic)
+        np.testing.assert_allclose(solution.t[-1], t_event, rtol=1e-8)
+
+        t_event_sensitivities = solution.t_event_sensitivities
+        for name in names:
+            np.testing.assert_allclose(
+                t_event_sensitivities[name], [dt_event[name]], rtol=1e-6
+            )
+        np.testing.assert_allclose(
+            t_event_sensitivities["all"],
+            [[dt_event[name] for name in names]],
+            rtol=1e-6,
+        )
+
+        # The final y is thr / b whatever a, so its total derivative ignores a
+        last_y = solution.last_state["y"].sensitivities
+        exact_y = {"a": 0.0, "thr": 1 / b, "b": -self.thr / b**2}
+        for name in names:
+            np.testing.assert_allclose(
+                last_y[name], [exact_y[name]], rtol=1e-6, atol=1e-8
+            )
+
+        # Rows stay partial derivatives at fixed time
+        t = solution.t
+        np.testing.assert_allclose(
+            _sensitivity(solution, "y", "a"),
+            -2 * t * np.exp(-self.a * t),
+            rtol=1e-5,
+            atol=1e-8,
+        )
+        np.testing.assert_allclose(_sensitivity(solution, "y", "thr"), 0.0, atol=1e-8)
+
+        # The integral up to the event gains f(t_e) dt_e/dp
+        integral = solution["int y"].sensitivities
+        exact_integral = {
+            "a": -(2 - self.thr / b) / self.a**2,
+            "thr": -1 / (self.a * b),
+            "b": self.thr / (self.a * b**2),
+        }
+        for name in names:
+            np.testing.assert_allclose(
+                integral[name], [exact_integral[name]], rtol=1e-4
+            )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_last_state_includes_explicit_time_dependence(self, backend):
+        solution, _, names = self._solve(backend=backend)
+        time = solution.last_state["Time [s]"].sensitivities
+        for name in names:
+            np.testing.assert_allclose(
+                time[name], solution.t_event_sensitivities[name], rtol=1e-12
+            )
+
+    def test_a_moving_time_reuses_its_chain_rule(self, monkeypatch):
+        last_state = self._solve()[0].last_state
+        expected = last_state["Time [s]"].sensitivities["all"].copy()
+        last_state._variables.clear()
+        chain_rule = pybamm.solvers.variable_observer._ChainRule
+        build = chain_rule._function
+        built = []
+
+        def counted_build(self, moving):
+            if moving not in self._functions:
+                built.append(moving)
+            return build(self, moving)
+
+        monkeypatch.setattr(chain_rule, "_function", counted_build)
+        sensitivities = last_state["Time [s]"].sensitivities["all"]
+
+        # The moving-time function and its map are kept from the first read
+        assert built == []
+        np.testing.assert_array_equal(sensitivities, expected)
+
+    def test_a_join_takes_its_last_segments_event_time_sensitivities(self):
+        later, inputs, _ = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        earlier = solver.solve(
+            _threshold_model(), [-1, 0], inputs=inputs, calculate_sensitivities=["a"]
+        )
+
+        joined = earlier + later
+
+        with pytest.raises(pybamm.SolverError, match=r"different parameters"):
+            _ = joined.sensitivities
+        np.testing.assert_array_equal(
+            joined.t_event_sensitivities["all"], later.t_event_sensitivities["all"]
+        )
+        assert later.first_state.t_event_sensitivities is None
+        assert later.first_state.copy().t_event_sensitivities is None
+
+    @pytest.mark.parametrize("algebraic", [False, True])
+    @pytest.mark.parametrize("output_variables", [None, ["y", "int y"]])
+    def test_step_after_event_has_fixed_time_sensitivities(
+        self, algebraic, output_variables
+    ):
+        solution, inputs, names = self._solve(
+            algebraic=algebraic, output_variables=output_variables
+        )
+        b, _, dt_event = self._exact_event(algebraic)
+        t_event = solution.t[-1]
+        # The next step decays twice as fast, so y' jumps at the moving t_e
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables or []
+        )
+        stepped = solver.step(
+            solution,
+            _threshold_model(algebraic=algebraic, events=False),
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+        )
+        after = stepped.t > solution.t[-1]
+        t = stepped.t[after]
+        y = self.thr / b * np.exp(-2 * self.a * (t - t_event))
+        exact = {"a": -2 * t * y, "thr": -y / self.thr, "b": y / b}
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+        # The end moves with the start, and the integral spans both moving ends
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.last_state["Time [s]"].sensitivities[name],
+                dt_event[name],
+                rtol=1e-6,
+            )
+        decay = (1 - np.exp(-2 * self.a * self.duration)) / (2 * self.a)
+        np.testing.assert_allclose(
+            stepped["int y"].sensitivities["thr"],
+            [(decay - 1 / self.a) / b],
+            rtol=1e-4,
+        )
+
+    def test_step_split_at_discontinuity_after_event(self):
+        solution, inputs, names = self._solve()
+        t_event = solution.t[-1]
+        _, _, dt_event = self._exact_event(algebraic=False)
+        # The rate steps from 2a to 3a at a fixed time inside the next step
+        t_switch = t_event + self.duration / 2
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False, switch=True),
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs=dict(inputs, c=2.0, t_switch=t_switch),
+            calculate_sensitivities=names,
+        )
+        assert len(stepped.sub_solutions) == 3
+        after = stepped.t > t_event
+        t = stepped.t[after]
+        decay_before = np.exp(-2 * self.a * (np.minimum(t, t_switch) - t_event))
+        decay_after = np.exp(-3 * self.a * np.maximum(t - t_switch, 0))
+        y = self.thr * decay_before * decay_after
+        exact = {
+            "a": np.where(t > t_switch, t_switch - 3 * t, -2 * t) * y,
+            "thr": -y / self.thr,
+        }
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+        # Only the step's end moves with its start, not the switch inside it
+        t_end = stepped.t[-1]
+        y_end = y[-1]
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.last_state["Time [s]"].sensitivities[name],
+                dt_event[name],
+                rtol=1e-6,
+            )
+            np.testing.assert_allclose(
+                stepped.last_state["y"].sensitivities[name],
+                [exact[name][-1] - 3 * self.a * y_end * dt_event[name]],
+                rtol=1e-6,
+            )
+        E1 = np.exp(-2 * self.a * (t_switch - t_event))
+        E2 = np.exp(-3 * self.a * (t_end - t_switch))
+        step_integral = self.thr * (
+            (1 - E1) / (2 * self.a) + E1 * (1 - E2) / (3 * self.a)
+        )
+        np.testing.assert_allclose(
+            stepped["int y"].sensitivities["thr"],
+            [-step_integral / self.thr - y_end / (self.a * self.thr)],
+            rtol=1e-4,
+        )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    @pytest.mark.parametrize("outputs", [None, ["y", "elapsed"]])
+    @pytest.mark.parametrize("relative", [True, False])
+    def test_absolute_time_with_a_moving_start(self, backend, outputs, relative):
+        solution, inputs, names = self._solve(backend=backend)
+        start = solution.t[-1]
+        model = _threshold_model(
+            events=False,
+            reads_start_time=relative,
+            absolute_rate=0.2,
+            elapsed_output=True,
+        )
+        model.convert_to_format = backend
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            model,
+            self.duration,
+            inputs={**inputs, "start time": start},
+            calculate_sensitivities=names,
+            save=False,
+        )
+        tau = step.t - start
+        # Integral of a*(1 + relative*(t-start)) + 0.2*t over the second step.
+        exponent = tau + relative * tau**2 / 2
+        y = self.thr * np.exp(-self.a * exponent - 0.1 * (step.t**2 - start**2))
+        start_rate = self.a * (1 + relative * tau) + 0.2 * start
+        assert step.sensitivity_names == names
+        for name in names:
+            dt = solution.t_event_sensitivities[name].item()
+            direct = -exponent if name == "a" else 1 / self.thr
+            np.testing.assert_allclose(
+                _sensitivity(step, "y", name),
+                y * (direct + start_rate * dt),
+                rtol=1e-6,
+                atol=1e-8,
+            )
+            np.testing.assert_allclose(
+                _sensitivity(step, "elapsed", name), -dt, rtol=1e-8
+            )
+
+    @pytest.mark.parametrize("outputs", [None, ["y"]])
+    def test_split_step_keeps_the_start_derivative(self, outputs):
+        solution, inputs, names = self._solve(output_variables=outputs)
+        start = solution.t[-1]
+        switch = start + self.duration / 2
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False, reads_start_time=True, switch=True),
+            self.duration,
+            inputs={**inputs, "start time": start, "t_switch": switch},
+            calculate_sensitivities=names,
+            save=False,
+        )
+        tau = step.t - start
+        exponent = tau + tau**2 / 2 + np.maximum(step.t - switch, 0)
+        y = self.thr * np.exp(-self.a * exponent)
+        np.testing.assert_allclose(
+            _sensitivity(step, "y", "a"), -y * (exponent + (1 + tau) * start), rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            _sensitivity(step, "y", "thr"), -tau * y / self.thr, rtol=1e-6, atol=1e-8
+        )
+
+    def test_step_with_fixed_end_time(self):
+        solution, inputs, names = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            end_time_fixed=True,
+        )
+        last = stepped.last_state
+        for name in names:
+            np.testing.assert_allclose(
+                last["y"].sensitivities[name],
+                _sensitivity(stepped, "y", name)[-1:],
+                rtol=1e-12,
+            )
+            np.testing.assert_allclose(
+                last["Time [s]"].sensitivities[name], 0.0, atol=1e-12
+            )
+
+    # A flat start has no start-time dependence near the step's first time
+    @pytest.mark.parametrize("flat_start", [False, True])
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_step_that_reads_its_start_time(self, flat_start, backend):
+        solution, inputs, names = self._solve(backend=backend)
+        # The solver's event time, which the closed forms below are relative to
+        t_event = solution.t[-1]
+        # The sensitivity has a kink even when the trajectory is smooth.
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, options={"sensitivity_error_control": True}
+        )
+        model = _threshold_model(
+            events=False, reads_start_time=True, flat_start=flat_start
+        )
+        model.convert_to_format = backend
+        stepped = solver.step(
+            solution,
+            model,
+            self.duration,
+            t_eval=np.linspace(0, self.duration, 11),
+            inputs={**inputs, "start time": solution.t[-1]},
+            calculate_sensitivities=names,
+        )
+        after = stepped.t > solution.t[-1]
+        tau = stepped.t[after] - t_event
+        # rate = a R(tau), with tau = t - s and y = thr exp(-a E(tau)), E' = R
+        if flat_start:
+            flat = np.maximum(tau - 0.5, 0)
+            exponent, rate, rate_slope = tau + flat**3 / 3, 1 + flat**2, 2 * flat
+        else:
+            exponent, rate, rate_slope = tau + tau**2 / 2, 1 + tau, 1.0
+        y = self.thr * np.exp(-self.a * exponent)
+        exact_y = {
+            "a": y * (-exponent - rate * t_event),
+            "thr": -(rate - 1) * y / self.thr,
+        }
+        # The rate reads t - s, and s moves with t_e
+        exact_rate = {"a": rate + rate_slope * t_event, "thr": rate_slope / self.thr}
+        for name in names:
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "y", name)[after],
+                exact_y[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+            np.testing.assert_allclose(
+                _sensitivity(stepped, "rate", name)[after],
+                exact_rate[name],
+                rtol=1e-6,
+                atol=1e-9,
+            )
+
+    def test_event_that_reads_the_moving_start_time(self):
+        solution, inputs, names = self._solve()
+        _, _, dt_start = self._exact_event(algebraic=False)
+        rate_thr = 2 * self.a
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        stepped = solver.step(
+            solution,
+            _threshold_model(events=False, reads_start_time=True, rate_event=True),
+            self.duration,
+            inputs={**inputs, "start time": solution.t[-1], "rate_thr": rate_thr},
+            calculate_sensitivities=names,
+        )
+        assert stepped.termination == "event: rate threshold [experiment]"
+        # a (1 + t - s) reaches rate_thr at t_e = s + rate_thr / a - 1
+        exact = {"a": dt_start["a"] - rate_thr / self.a**2, "thr": dt_start["thr"]}
+        for name in names:
+            np.testing.assert_allclose(
+                stepped.t_event_sensitivities[name], [exact[name]], rtol=1e-6
+            )
+
+    def test_time_sensitivities_survive_copy_join_and_pickle(self):
+        solution, inputs, names = self._solve()
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            save=False,
+        )
+        joined = solution + step
+        assert joined.t_event_sensitivities is None
+        np.testing.assert_array_equal(
+            joined.last_state["Time [s]"].sensitivities["all"],
+            step.last_state["Time [s]"].sensitivities["all"],
+        )
+
+        folded = pybamm.Solution.from_sub_solutions([solution, step])
+        np.testing.assert_allclose(
+            folded["int y"].sensitivities["all"],
+            joined["int y"].sensitivities["all"],
+            rtol=1e-12,
+        )
+
+        for copied in (
+            solution.copy(),
+            pickle.loads(pickle.dumps(solution)),
+            solution.last_state,
+            solution.last_state.last_state,
+        ):
+            np.testing.assert_array_equal(
+                copied.t_event_sensitivities["all"],
+                solution.t_event_sensitivities["all"],
+            )
+            np.testing.assert_allclose(
+                copied.last_state["y"].sensitivities["thr"], [1.0], rtol=1e-8
+            )
+
+        # The first state of a step is a total derivative along its moving start
+        first = step.first_state
+        np.testing.assert_allclose(first["y"].sensitivities["thr"], [1.0], rtol=1e-8)
+
+    def test_solution_without_event_has_no_event_time_sensitivities(self):
+        model = _threshold_model(events=False)
+        solution = pybamm.IDAKLUSolver().solve(
+            model,
+            [0, 1],
+            inputs={"a": self.a, "thr": self.thr, "c": 1.0},
+            calculate_sensitivities=["a"],
+        )
+        assert solution.t_event_sensitivities is None
+        assert solution._all_time_sensitivities is None
+
+    @pytest.mark.parametrize("output_variables", [None, ["y"]])
+    @pytest.mark.parametrize(
+        ("event_fn", "exact"),
+        [
+            # y' = -k y > -0.5 until y = 0.5 / k, at t_e = ln(2 k) / k
+            (
+                lambda y, z: -0.5 - y.diff(pybamm.t),
+                lambda k: ((1 - np.log(2 * k)) / k**2, -0.5 / k**2),
+            ),
+            # z' = -2 k y^2 > -0.5 until y = 0.5 / sqrt(k), at t_e = ln(2 sqrt(k)) / k
+            (
+                lambda y, z: -0.5 - z.diff(pybamm.t),
+                lambda k: (
+                    (0.5 - np.log(2 * np.sqrt(k))) / k**2,
+                    -0.25 / k**1.5,
+                ),
+            ),
+        ],
+    )
+    def test_event_on_state_derivatives(self, event_fn, exact, output_variables):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -k * y}
+        model.algebraic = {z: z - y**2}
+        model.initial_conditions = {y: 1, z: 1}
+        model.variables = {"y": y}
+        model.events = [pybamm.Event("derivative event", event_fn(y, z))]
+        pybamm.Discretisation().process_model(model)
+        rate = 1.5
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
+        )
+        solution = solver.solve(
+            model, [0, 5], inputs={"k": rate}, calculate_sensitivities=True
+        )
+
+        dt_event, dy_event = exact(rate)
+        assert solution.termination == "event: derivative event"
+        np.testing.assert_allclose(
+            solution.t_event_sensitivities["k"], [dt_event], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            solution.last_state["y"].sensitivities["k"], [dy_event], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize("backend", ["casadi", "rust"])
+    def test_event_with_explicit_time_in_the_algebraic_equation(self, backend):
+        model = pybamm.BaseModel()
+        model.convert_to_format = backend
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        k = pybamm.InputParameter("k")
+        model.rhs = {y: -0.3 * y * z}
+        model.algebraic = {z: z - 1.5 * y - k * pybamm.t**2}
+        model.initial_conditions = {y: 2, z: 3}
+        model.variables = {"y": y, "z": z}
+        model.events = [pybamm.Event("cutoff", y * z - 0.5)]
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+
+        def at_event(value):
+            sol = solver.solve(model, [0, 30], inputs={"k": value})
+            assert sol.termination == "event: cutoff"
+            return np.array([sol.t[-1], sol["y"](sol.t[-1]), sol["z"](sol.t[-1])])
+
+        delta = 1e-5
+        expected = (at_event(0.01 + delta) - at_event(0.01 - delta)) / (2 * delta)
+        sol = solver.solve(
+            model, [0, 30], inputs={"k": 0.01}, calculate_sensitivities=True
+        )
+        np.testing.assert_allclose(
+            sol.t_event_sensitivities["k"], expected[0], rtol=1e-4
+        )
+        for name, derivative in zip(["y", "z"], expected[1:], strict=True):
+            np.testing.assert_allclose(
+                sol.last_state[name].sensitivities["k"], derivative, rtol=1e-4
+            )
+
+    def test_event_time_sensitivities_are_read_only(self):
+        solution, _, _ = self._solve()
+        with pytest.raises(ValueError, match="read-only"):
+            solution.t_event_sensitivities["all"][0, 0] = 0.0
+
+    def test_nearly_tangent_event_preserves_a_large_finite_derivative(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        p = pybamm.InputParameter("p")
+        slope = 2.0**-30
+        model.rhs = {y: pybamm.Scalar(1)}
+        model.initial_conditions = {y: 0}
+        # y = t, so the root is p / slope despite cancellation in its derivative.
+        model.events = [
+            pybamm.Event("threshold", (y - pybamm.t) + p - slope * pybamm.t)
+        ]
+        solution = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+            model, [0, 2], inputs={"p": slope}, calculate_sensitivities=True
+        )
+        np.testing.assert_allclose(solution.t_event_sensitivities["p"], [1 / slope])
+        np.testing.assert_allclose(
+            solution.last_state.sensitivities["p"], [[1 / slope]]
+        )
+
+    @pytest.mark.parametrize("outputs", [None, ["y", "int y"]])
+    def test_a_tangent_event_marks_the_last_state_and_next_step_undefined(
+        self, monkeypatch, outputs
+    ):
+        # An event flat along the trajectory, as at a tangent, has no time derivative
+        build = idaklu_solver_module._time_sensitivity_functions
+
+        def flat_events(*args):
+            functions = build(*args)
+            events = functions.get("events")
+            if events is not None:
+                functions["events"] = lambda *values: [
+                    np.zeros(np.shape(value)) for value in events(*values)
+                ]
+            return functions
+
+        monkeypatch.setattr(
+            idaklu_solver_module, "_time_sensitivity_functions", flat_events
+        )
+        with pytest.warns(pybamm.SolverWarning, match="tangent to the trajectory"):
+            solution, inputs, names = self._solve(output_variables=outputs)
+        assert np.isnan(solution.t_event_sensitivities["all"]).all()
+        assert np.isnan(solution.last_state.sensitivities["all"]).all()
+        assert np.isnan(solution["int y"].sensitivities["all"]).all()
+        assert np.isfinite(solution["y"].sensitivities["all"]).all()
+
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12, output_variables=outputs)
+        step = solver.step(
+            solution,
+            _threshold_model(events=False),
+            self.duration,
+            inputs=dict(inputs, c=2.0),
+            calculate_sensitivities=names,
+            save=False,
+        )
+        assert np.isnan(step["y"].sensitivities["all"]).all()
+        assert np.isnan(step.last_state.sensitivities["all"]).all()
+        assert np.isfinite(step["y"](step.t)).all()
+
+    def test_an_undefined_input_leaves_the_others_moving(self, monkeypatch):
+        reference, _, names = self._solve()
+        # The event's derivative with respect to the first input is unbounded
+        build = idaklu_solver_module._time_sensitivity_functions
+
+        def unbounded_first_input(*args):
+            functions = build(*args)
+            events = functions["events"]
+
+            def derivatives(*values):
+                dg_dt, dg_dy, dg_dp, dg_dstart = (
+                    np.array(value) for value in events(*values)
+                )
+                dg_dp[:, 0] = np.inf
+                return dg_dt, dg_dy, dg_dp, dg_dstart
+
+            functions["events"] = derivatives
+            return functions
+
+        monkeypatch.setattr(
+            idaklu_solver_module, "_time_sensitivity_functions", unbounded_first_input
+        )
+        with pytest.warns(pybamm.SolverWarning, match=rf"to \['{names[0]}'\]"):
+            solution, _, _ = self._solve()
+
+        assert not np.isfinite(solution.t_event_sensitivities[names[0]]).any()
+        np.testing.assert_allclose(
+            solution.t_event_sensitivities[names[1]],
+            reference.t_event_sensitivities[names[1]],
+            rtol=1e-12,
+        )
+        np.testing.assert_allclose(
+            solution.last_state["y"].sensitivities[names[1]],
+            reference.last_state["y"].sensitivities[names[1]],
+            rtol=1e-12,
+        )
+        assert np.isnan(solution.last_state.sensitivities[names[0]]).all()
+        assert np.isfinite(solution.last_state.sensitivities[names[1]]).all()
+        monkeypatch.setattr(idaklu_solver_module, "_time_sensitivity_functions", build)
+        step = pybamm.IDAKLUSolver().step(
+            solution,
+            _threshold_model(events=False, switch=True),
+            self.duration,
+            inputs={
+                "a": self.a,
+                "c": 2.0,
+                "thr": self.thr,
+                "t_switch": solution.t[-1] + 1,
+            },
+            calculate_sensitivities=names,
+            save=False,
+        )
+        assert np.isnan(step["y"].sensitivities[names[0]]).all()
+        assert np.isfinite(step["y"].sensitivities[names[1]]).all()
+
+    def test_stop_at_a_step_time_moves_with_the_step_start(self):
+        # The first solve ends at t = 0.5 / k, and the step after it stops one
+        # second later, at its own time where dI/dt jumps from 0 to 5
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        current = pybamm.Variable("I")
+        k = pybamm.InputParameter("k")
+        stage = pybamm.InputParameter("stage")
+        cycle = pybamm.Interpolant(
+            np.array([0.0, 1.0, 2.0]),
+            np.array([0.0, 0.0, 5.0]),
+            pybamm.t - pybamm.InputParameter(pybamm.Simulation._START_TIME_INPUT),
+        )
+        model.rhs = {y: -k}
+        model.algebraic = {current: current - cycle}
+        model.initial_conditions = {y: 1, current: 0}
+        model.variables = {"y": y, "I": current}
+        model.events = [
+            pybamm.Event("y > 0.5 [experiment]", y - 0.5 + 10 * stage),
+            pybamm.Event("dI/dt < 1", 1 - current.diff(pybamm.t) + 10 * (1 - stage)),
+        ]
+        pybamm.Discretisation().process_model(model)
+        solver = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12)
+        rate = 2.0
+        inputs = {"k": rate, "stage": 0, pybamm.Simulation._START_TIME_INPUT: 0.0}
+        first = solver.solve(
+            model, [0, 5], inputs=inputs, calculate_sensitivities=["k"]
+        )
+
+        inputs.update(stage=1, **{pybamm.Simulation._START_TIME_INPUT: first.t[-1]})
+        step = solver.step(
+            first,
+            model,
+            2.0,
+            t_eval=np.array([0.0, 1.0, 2.0]),
+            inputs=inputs,
+            calculate_sensitivities=["k"],
+            save=False,
+        )
+
+        assert step.termination == "event: dI/dt < 1"
+        assert step.t[-1] == pytest.approx(0.5 / rate + 1)
+        np.testing.assert_allclose(
+            step.t_event_sensitivities["k"], [-0.5 / rate**2], rtol=1e-6
+        )
+
+    @pytest.mark.parametrize("output_variables", [None, ["I"]])
+    def test_event_violated_at_a_breakpoint_ends_at_its_fixed_time(
+        self, output_variables
+    ):
+        # q' + 1 < 0 once I jumps at the breakpoint t = 0.2, so the solve stops there
+        model = TestIDAKLUSolver._current_jump_model(
+            {"dq/dt > -1": lambda q, current: q.diff(pybamm.t) + 1},
+            jump=pybamm.InputParameter("jump"),
+        )
+        solver = pybamm.IDAKLUSolver(output_variables=output_variables)
+        solution = solver.solve(
+            model,
+            np.array([0, 0.2, 1]),
+            inputs={"jump": 1.5},
+            calculate_sensitivities=True,
+        )
+        assert solution.t[-1] == pytest.approx(0.2)
+        np.testing.assert_array_equal(solution.t_event_sensitivities["jump"], [0.0])
+        np.testing.assert_allclose(
+            solution.last_state["I"].sensitivities["jump"], [1.0], rtol=1e-6
+        )
 
 
 class TestIDAKLUAtol:

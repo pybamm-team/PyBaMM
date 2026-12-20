@@ -44,7 +44,7 @@ class CrackPropagation(BaseMechanics):
                 l_cr_av_dist = pybamm.Variable(
                     f"X-averaged {domain} {phase_name}particle crack length distribution [m]",
                     domains={
-                        "primary": f"{domain} particle size",
+                        "primary": f"{domain} {phase_name}particle size",
                         "secondary": "current collector",
                     },
                     scale=self.phase_param.l_cr_0,
@@ -65,7 +65,7 @@ class CrackPropagation(BaseMechanics):
                 l_cr_dist = pybamm.Variable(
                     f"{Domain} {phase_name}particle crack length distribution [m]",
                     domains={
-                        "primary": f"{domain} particle size",
+                        "primary": f"{domain} {phase_name}particle size",
                         "secondary": f"{domain} electrode",
                         "tertiary": "current collector",
                     },
@@ -158,7 +158,9 @@ class CrackPropagation(BaseMechanics):
                 l_cr = variables[
                     f"X-averaged {domain} {phase_name}particle crack length distribution [m]"
                 ]
-                l_cr_0 = pybamm.PrimaryBroadcast(l_cr_0, f"{domain} particle size")
+                l_cr_0 = pybamm.PrimaryBroadcast(
+                    l_cr_0, f"{domain} {phase_name}particle size"
+                )
             else:
                 l_cr = variables[
                     f"X-averaged {domain} {phase_name}particle crack length [m]"
@@ -169,7 +171,9 @@ class CrackPropagation(BaseMechanics):
                     f"{Domain} {phase_name}particle crack length distribution [m]"
                 ]
                 l_cr_0 = pybamm.PrimaryBroadcast(l_cr_0, f"{domain} electrode")
-                l_cr_0 = pybamm.PrimaryBroadcast(l_cr_0, f"{domain} particle size")
+                l_cr_0 = pybamm.PrimaryBroadcast(
+                    l_cr_0, f"{domain} {phase_name}particle size"
+                )
             else:
                 l_cr = variables[f"{Domain} {phase_name}particle crack length [m]"]
                 l_cr_0 = pybamm.PrimaryBroadcast(l_cr_0, f"{domain} electrode")

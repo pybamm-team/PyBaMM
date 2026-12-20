@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numbers
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -15,15 +16,27 @@ from pybamm.type_definitions import (
     Numeric,
 )
 
+if TYPE_CHECKING:  # pragma: no cover
+    from typing import TypeAlias
+
+    from pybamm.type_definitions import SympyExpression
+
+    # Each bound is a number or a symbol (the processed bounds of another variable)
+    Bounds: TypeAlias = tuple[Numeric | pybamm.Symbol, Numeric | pybamm.Symbol]
+
 
 def _process_bounds(
-    values: tuple[Numeric, Numeric] | None,
+    values: Bounds | None,
 ) -> tuple[pybamm.Symbol, pybamm.Symbol]:
     """Validate ``(lower, upper)`` bounds (default unbounded) and convert them to symbols."""
     if values is None:
         values = (-np.inf, np.inf)
 
-    if all(isinstance(b, numbers.Number) for b in values) and values[0] >= values[1]:
+    if (
+        isinstance(values[0], numbers.Number)
+        and isinstance(values[1], numbers.Number)
+        and values[0] >= values[1]
+    ):
         raise ValueError(
             f"Invalid bounds {values}. "
             + "Lower bound should be strictly less than upper bound."
@@ -76,6 +89,7 @@ class VariableBase(pybamm.Symbol):
     """
 
     __slots__ = ("_bounds", "_reference", "_scale")
+    print_name: str | None
 
     def __init__(
         self,
@@ -83,7 +97,7 @@ class VariableBase(pybamm.Symbol):
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-        bounds: tuple[Numeric, Numeric] | None = None,
+        bounds: Bounds | None = None,
         print_name: str | None = None,
         scale: Numeric | pybamm.Symbol | None = None,
         reference: Numeric | pybamm.Symbol | None = None,
@@ -109,18 +123,28 @@ class VariableBase(pybamm.Symbol):
     _leaf_fields = ("_scale", "_reference", "_bounds")
 
     @property
-    def bounds(self):
+    def bounds(self) -> tuple[pybamm.Symbol, pybamm.Symbol]:
         """Physical bounds on the variable."""
         return self._bounds
 
+    @property
+    def scale(self) -> pybamm.Symbol:
+        """The scale of the variable."""
+        return self._scale
+
+    @property
+    def reference(self) -> pybamm.Symbol:
+        """The reference value of the variable."""
+        return self._reference
+
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
         scale: Numeric | pybamm.Symbol | None = None,
         reference: Numeric | pybamm.Symbol | None = None,
-        bounds: tuple[Numeric, Numeric] | None = None,
-    ):
+        bounds: tuple[Numeric | pybamm.Symbol, Numeric | pybamm.Symbol] | None = None,
+    ) -> Self:
         """
         See :meth:`pybamm.Symbol.create_copy()`.
 
@@ -138,20 +162,20 @@ class VariableBase(pybamm.Symbol):
             reference=self.reference if reference is None else reference,
         )
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> pybamm.type_definitions.ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape_using_domain()`"""
         return pybamm.evaluate_for_shape_using_domain(self._domains)
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
         else:
-            return self.name
+            return sympy.Symbol(self.name)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -160,7 +184,7 @@ class VariableBase(pybamm.Symbol):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         children = snippet.get("children") or []
         if len(children) == 4:
             # Kernel-era shape: scale/reference/bounds carried as children.
@@ -228,7 +252,7 @@ class Variable(VariableBase):
 
     __slots__ = ()
 
-    def diff(self, variable: pybamm.Symbol):
+    def diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         if variable == self:
             return pybamm.Scalar(1)
         elif variable == pybamm.t:
