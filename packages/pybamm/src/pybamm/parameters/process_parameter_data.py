@@ -27,7 +27,7 @@ def _process_name(name, path, ext):
         _, name = os.path.split(filename)
 
     # Remove the extension from the name
-    return (filename, name.split(".")[0])
+    return (filename, name.removesuffix(ext))
 
 
 def process_1D_data(name, path=None):
