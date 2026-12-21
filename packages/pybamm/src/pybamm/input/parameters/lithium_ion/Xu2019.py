@@ -192,14 +192,11 @@ def electrolyte_conductivity_Valoen2005(c_e, T):
 # Call dict via a function to avoid errors when editing in place
 def get_parameter_values():
     """
-    Parameters for a Kokam SLPB78205130H half-cell, from the paper :footcite:t:`Xu2019`
-    and references therein. Anode is graphite MCMB 2528. Separator is Celgard 2325.
-    Cathode is lithium Cobalt Oxide. Electrolyte is LiPF6.
-
-    Parameters for a LiPF6 electrolyte are from the paper :footcite:t:`Valoen2005`
-
-    1C discharge from full
-    ^^^^^^^^^^^^^^^^^^^^^^
+    Parameters for a lithium-metal | NMC532 half-cell (a coin cell with a
+    lithium-metal counter electrode: Li foil 700 µm, Celgard 2325, 1 M LiPF6 in
+    EC:EMC 1:1), from the paper :footcite:t:`Xu2019` and references therein. The NMC
+    OCP is the polynomial from :footcite:t:`Mohtat2020`. Electrolyte parameters are
+    from :footcite:t:`Valoen2005`.
 
     SEI parameters are example parameters for SEI growth from the papers
     :footcite:t:`Ramadass2004`, :footcite:t:`Ploehn2004`,
