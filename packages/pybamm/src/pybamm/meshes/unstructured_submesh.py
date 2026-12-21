@@ -1019,19 +1019,14 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
 class UnstructuredCylinderMeshGenerator(MeshGenerator):
     """
-    Built-in generator that meshes an annular cylinder about the z axis.
+    Annular cylinder about the z axis, from an ``r`` (e.g. ``r_macro``) and a
+    ``z`` spatial variable, as an r-theta-z grid of planar-faced hexahedra.
 
-    The radial and axial spatial variables (leading name tokens ``r`` and
-    ``z``, e.g. ``r_macro`` and ``z``) set the inner and outer radius and the
-    height. The annulus is split into a structured r-theta-z grid of
-    straight-edged hexahedra, so every face is planar. Each ring is a regular
-    polygon scaled to enclose the same area as its circle, so the mesh volume
-    is exactly ``pi * (r_outer**2 - r_inner**2) * height``.
-
-    Vertices are Cartesian ``x``, ``y``, ``z`` and the submesh's coordinate
-    system is ``"cylindrical polar"``, so an ``r`` spatial variable evaluates
-    to the distance of each cell centroid from the z axis. Boundary faces are
-    tagged ``r_min``, ``r_max``, ``z_min`` and ``z_max``.
+    Each ring is a regular polygon with the area of its circle, so the volume is
+    exactly ``pi * (r_outer**2 - r_inner**2) * height``. Vertices are Cartesian;
+    the coordinate system is ``"cylindrical polar"``, so ``r`` evaluates to the
+    centroid distance from the axis. Boundaries are tagged ``r_min``,
+    ``r_max``, ``z_min`` and ``z_max``.
 
     Parameters
     ----------
