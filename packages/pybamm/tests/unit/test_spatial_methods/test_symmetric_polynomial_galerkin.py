@@ -126,6 +126,103 @@ class TestSymmetricPolynomialGalerkin:
             rtol=1e-12,
         )
 
+    @pytest.mark.parametrize(
+        "surface_flux",
+        [
+            pybamm.Scalar(0),
+            pybamm.Scalar(0.3),
+            pybamm.Vector([0.3, 0, -0.2], domain="negative electrode"),
+        ],
+    )
+    def test_flux_condition(self, surface_flux):
+        disc, mesh = get_discretisation()
+        c = get_variable()
+        flux = -pybamm.exp(c) * pybamm.grad(c)
+        divergence = pybamm.div(flux, no_simplification=True)
+        r = pybamm.SpatialVariable("r_n", domains=c.domains)
+        y = np.random.default_rng(0).uniform(size=mesh["negative particle"].npts * 3)
+        zero = pybamm.Scalar(0)
+
+        disc.bcs = {
+            c: {"left": (zero, "Neumann"), "right": (surface_flux, ("Flux", flux))}
+        }
+        np.testing.assert_allclose(
+            evaluate(disc, pybamm.Integral(divergence, r), c, y),
+            4 * np.pi * RADIUS**2 * np.ravel(surface_flux.evaluate() * np.ones((3, 1))),
+            rtol=1e-12,
+            atol=1e-11,
+        )
+        with_flux = evaluate(disc, divergence, c, y)
+
+        # the same condition written for the gradient
+        c_surf = pybamm.StateVector(
+            *[slice(i, i + 1) for i in range(5, 18, 6)], domain="negative electrode"
+        )
+        gradient = -surface_flux / pybamm.exp(c_surf)
+        disc = get_discretisation()[0]
+        disc.bcs = {c: {"left": (zero, "Neumann"), "right": (gradient, "Neumann")}}
+        np.testing.assert_allclose(
+            with_flux, evaluate(disc, divergence, c, y), rtol=1e-10, atol=1e-10
+        )
+
+    def test_flux_condition_only_changes_its_own_flux(self):
+        disc, mesh = get_discretisation()
+        c = get_variable()
+        flux = -pybamm.exp(c) * pybamm.grad(c)
+        other = pybamm.div(-pybamm.grad(c), no_simplification=True)
+        y = np.random.default_rng(0).uniform(size=mesh["negative particle"].npts * 3)
+        without_condition = evaluate(disc, other, c, y)
+        disc = get_discretisation()[0]
+        disc.bcs = {c: {"right": (pybamm.Scalar(5), ("Flux", flux))}}
+        np.testing.assert_array_equal(evaluate(disc, other, c, y), without_condition)
+
+    def test_model_with_flux_conditions(self):
+        # models can use the same conditions as with FiniteVolume
+        c = pybamm.Variable("c", domain="negative particle")
+        r = pybamm.SpatialVariable(
+            "r_n", domain="negative particle", coord_sys="spherical polar"
+        )
+        flux = -(1 + c**2) * pybamm.grad(c)
+        surface_flux = pybamm.InputParameter("J")
+        model = pybamm.BaseModel()
+        model.rhs = {c: -pybamm.div(flux, no_simplification=True)}
+        model.boundary_conditions = {
+            c: {
+                "left": (pybamm.Scalar(0), "Neumann"),
+                "right": (surface_flux, ("Flux", flux)),
+            }
+        }
+        model.initial_conditions = {c: pybamm.Scalar(1)}
+        model.variables = {
+            "Amount": pybamm.Integral(c, r),
+            "Surface value": pybamm.surf(c),
+        }
+        t = np.linspace(0, 1, 5)
+        solutions = []
+        for method, submesh, npts in [
+            (
+                pybamm.SymmetricPolynomialGalerkin(),
+                pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+                6,
+            ),
+            (pybamm.FiniteVolume(), pybamm.Uniform1DSubMesh, 200),
+        ]:
+            mesh = pybamm.Mesh(
+                {"negative particle": {r: {"min": 0, "max": 1}}},
+                {"negative particle": submesh},
+                {r: npts},
+            )
+            disc = pybamm.Discretisation(mesh, {"negative particle": method})
+            solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-8)
+            discretised = disc.process_model(model, inplace=False)
+            solutions.append(solver.solve(discretised, t, inputs={"J": 0.02}))
+        galerkin, finite_volume = solutions
+        amount = galerkin["Amount"](t)
+        np.testing.assert_allclose(amount, 4 / 3 * np.pi - 4 * np.pi * 0.02 * t)
+        np.testing.assert_allclose(
+            galerkin["Surface value"](t), finite_volume["Surface value"](t), rtol=1e-5
+        )
+
     def test_functions_of_the_state_are_evaluated_at_the_edges(self):
         disc, mesh = get_discretisation()
         submesh = mesh["negative particle"]
@@ -233,6 +330,10 @@ class TestSymmetricPolynomialGalerkin:
         with pytest.raises(pybamm.ModelError, match="zero flux at r = 0"):
             disc.process_symbol(pybamm.grad(c))
         disc.bcs = {c: {"left": (pybamm.Scalar(0), "Dirichlet")}}
+        with pytest.raises(pybamm.ModelError, match="zero flux at r = 0"):
+            disc.process_symbol(pybamm.grad(c))
+        flux = ("Flux", -pybamm.grad(c))
+        disc.bcs = {c: {"left": (pybamm.Scalar(1), flux)}}
         with pytest.raises(pybamm.ModelError, match="zero flux at r = 0"):
             disc.process_symbol(pybamm.grad(c))
         disc.bcs = {c: {"right": (pybamm.Scalar(0), "Robin")}}
