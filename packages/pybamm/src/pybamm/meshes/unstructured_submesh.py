@@ -1,5 +1,6 @@
 import hashlib
 import itertools
+import operator
 from enum import StrEnum
 
 import numpy as np
@@ -1038,13 +1039,13 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
     """
 
     def __init__(self, n_theta: int = 16, element_type: str | None = None) -> None:
-        if int(n_theta) != n_theta or n_theta < 3:
+        if not isinstance(n_theta, int | np.integer) or n_theta < 3:
             raise pybamm.GeometryError(
                 f"n_theta must be an integer of at least 3, not {n_theta!r}"
             )
         self.submesh_type = UnstructuredSubMesh
         self.submesh_params = {}
-        self.n_theta = int(n_theta)
+        self.n_theta = operator.index(n_theta)
         self._element_type = element_type
 
     def __repr__(self) -> str:
