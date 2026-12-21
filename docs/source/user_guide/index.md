@@ -1,97 +1,97 @@
 (user_guide)=
 
-# PyBaMM user guide
+# User guide
 
-This guide is an overview and explains the important features;
-details are found in [](api_docs).
+Install PyBaMM, run your first simulation, and learn how models, parameters, experiments
+and solvers fit together.
 
 ```{toctree}
----
-caption: Getting started
-maxdepth: 1
----
+:caption: Getting started
+:maxdepth: 1
+:hidden:
 
 installation/index
 getting_started
 ```
 
 ```{toctree}
----
-caption: Fundamentals and usage
-maxdepth: 2
----
-fundamentals/index
-fundamentals/battery_models
+:caption: Using PyBaMM
+:maxdepth: 1
+:hidden:
+
 fundamentals/public_api
+fundamentals/battery_models
+fundamentals/index
 ```
 
-```{toctree}
----
-caption: Contributing guide
-maxdepth: 1
----
-contributing
-../developer/rust_idaklu_build
-release
+````{grid} 1 2 2 2
+:gutter: 3
+
+```{grid-item-card} Installation
+:link: installation/index
+:link-type: doc
+:class-card: pybamm-card
+:shadow: none
+
+pip, uv or conda, the optional extras, and installing from source.
 ```
 
-# Example notebooks
+```{grid-item-card} Getting started
+:link: getting_started
+:link-type: doc
+:class-card: pybamm-card
+:shadow: none
 
-PyBaMM ships with example notebooks that demonstrate how to use it and reveal some of its
-functionalities and its inner workings. For more examples, see the [Examples](../examples/index.rst) section.
+Run a simulation, change its parameters and run an experiment, in a few lines each.
+```
+
+```{grid-item-card} Common tasks
+:link: fundamentals/public_api
+:link-type: doc
+:class-card: pybamm-card
+:shadow: none
+
+The call for each everyday task, from changing a parameter to saving the results.
+```
+
+```{grid-item-card} Battery models
+:link: fundamentals/battery_models
+:link-type: doc
+:class-card: pybamm-card
+:shadow: none
+
+Which model to use, and the options that add thermal effects, degradation and more.
+```
+
+```{grid-item-card} Fundamentals
+:link: fundamentals/index
+:link-type: doc
+:class-card: pybamm-card
+:shadow: none
+
+How PyBaMM turns a model into a solution, and where each stage lives.
+```
+
+```{grid-item-card} API reference
+:link: api_docs
+:link-type: ref
+:class-card: pybamm-card
+:shadow: none
+
+Every class and function in PyBaMM.
+```
+````
 
 ```{only} latex
 The notebooks are not included in PDF formats of the documentation. You may access them on PyBaMM's hosted
 documentation available at https://docs.pybamm.org/en/latest/source/examples/index.html
 ```
 
-```{nbgallery}
----
-caption: Getting Started
-maxdepth: 1
-glob:
----
-../examples/notebooks/getting_started/tutorial-1-how-to-run-a-model.ipynb
-../examples/notebooks/getting_started/tutorial-2-compare-models.ipynb
-../examples/notebooks/getting_started/tutorial-3-basic-plotting.ipynb
-../examples/notebooks/getting_started/tutorial-4-setting-parameter-values.ipynb
-../examples/notebooks/getting_started/tutorial-5-run-experiments.ipynb
-../examples/notebooks/getting_started/tutorial-6-managing-simulation-outputs.ipynb
-../examples/notebooks/getting_started/tutorial-7-model-options.ipynb
-../examples/notebooks/getting_started/tutorial-8-solver-options.ipynb
-../examples/notebooks/getting_started/tutorial-9-changing-the-mesh.ipynb
+```{examples-gallery} ../examples/gallery.toml
+:sections: getting-started
 ```
 
-```{nbgallery}
----
-caption: Creating Models
-maxdepth: 1
-glob:
----
-../examples/notebooks/creating_models/1-an-ode-model.ipynb
-../examples/notebooks/creating_models/2-a-pde-model.ipynb
-../examples/notebooks/creating_models/3-negative-particle-problem.ipynb
-../examples/notebooks/creating_models/4-comparing-full-and-reduced-order-models.ipynb
-../examples/notebooks/creating_models/5-half-cell-model.ipynb
-../examples/notebooks/creating_models/6-a-simple-SEI-model.ipynb
-```
-
-```{nbgallery}
----
-caption: Performance
-maxdepth: 1
-glob:
----
-../examples/notebooks/performance/01-simulation-pipeline.ipynb
-../examples/notebooks/performance/02-input-parameters.ipynb
-../examples/notebooks/performance/03-pybamm-solvers.ipynb
-../examples/notebooks/performance/04-interpolation-points.ipynb
-../examples/notebooks/performance/05-solver-tolerances.ipynb
-../examples/notebooks/performance/06-output-variables.ipynb
-../examples/notebooks/performance/07-multithreading.ipynb
-```
-
-# Telemetry
+## Telemetry
 
 PyBaMM optionally collects anonymous usage data to help improve the library. This telemetry is opt-in and can be easily disabled. Here's what you need to know:
 

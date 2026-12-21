@@ -267,13 +267,13 @@ class TestDiscretise:
         disc.y_slices = {var: [slice(53)], var_vec: [slice(53, 93)]}
         var_disc = disc.process_symbol(var)
         assert isinstance(var_disc, pybamm.StateVector)
-        assert var_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_disc.y_slices[0] == slice(0, 53)
 
         # variable dot
         var_dot = pybamm.VariableDot("var'")
         var_dot_disc = disc.process_symbol(var_dot)
         assert isinstance(var_dot_disc, pybamm.StateVectorDot)
-        assert var_dot_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_dot_disc.y_slices[0] == slice(0, 53)
 
         # the constant reference drops out of a time derivative
         var_ref = pybamm.Variable("var ref", scale=2, reference=3)
@@ -355,6 +355,54 @@ class TestDiscretise:
         sym = pybamm.Symbol("sym")
         with pytest.raises(NotImplementedError):
             disc.process_symbol(sym)
+
+    def test_process_variable_with_spatial_scale_and_reference(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        x = pybamm.SpatialVariable(
+            "x", domain=["negative electrode"], coord_sys="cartesian"
+        )
+        scale = pybamm.x_average(x)
+        variable = pybamm.Variable(
+            "variable",
+            domain=["negative electrode"],
+            scale=scale,
+            reference=2 * scale,
+        )
+        disc.set_variable_slices([variable])
+
+        discretised_variable = disc.process_symbol(variable)
+        values = np.ones((mesh["negative electrode"].npts, 1))
+
+        np.testing.assert_allclose(discretised_variable.evaluate(y=values), 0.5)
+
+    def test_process_concatenation_variable_with_spatial_scale_and_reference(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        whole_cell = ["negative electrode", "separator", "positive electrode"]
+        x = pybamm.SpatialVariable("x", domain=whole_cell, coord_sys="cartesian")
+        scale = pybamm.x_average(x)
+        variable = pybamm.concatenation(
+            *(
+                pybamm.Variable(f"variable {domain}", domain=domain, scale=scale)
+                for domain in whole_cell
+            )
+        )
+        model = pybamm.BaseModel()
+        model.rhs = {variable: -variable}
+        model.initial_conditions = {variable: 1}
+        model_disc = disc.process_model(model, inplace=False)
+
+        n = mesh[whole_cell].npts
+        values = np.ones((n, 1))
+        edges = mesh[whole_cell].edges
+        x_average = (edges[0] + edges[-1]) / 2
+        np.testing.assert_allclose(
+            disc.process_symbol(variable).evaluate(y=values), x_average
+        )
+        disc_scale, disc_reference = model_disc.state_scales[variable]
+        np.testing.assert_allclose(disc_scale.evaluate(), x_average)
+        np.testing.assert_allclose(disc_reference.evaluate(), 0)
 
     def test_process_complex_expression(self):
         var1 = pybamm.Variable("var1")
@@ -1063,6 +1111,12 @@ class TestDiscretise:
 
         conc = disc.concatenate(a, b, c)
         assert isinstance(conc, pybamm.NumpyConcatenation)
+
+    def test_numpy_concatenation_without_a_domain(self):
+        a, b = pybamm.InputParameter("a"), pybamm.InputParameter("b")
+        conc = pybamm.numpy_concatenation(a, 2 * b)
+        disc = get_discretisation_for_testing()
+        assert disc.process_symbol(conc) == conc
 
     def test_concatenation_of_scalars(self):
         whole_cell = ["negative electrode", "separator", "positive electrode"]

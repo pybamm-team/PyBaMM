@@ -4,7 +4,13 @@ Class to regularise sqrt and power operations in a PyBaMM expression tree.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any, Self
+
+import numpy as np
+
 import pybamm
+from pybamm.type_definitions import Numeric
 
 
 class RegulariseSqrtAndPower:
@@ -31,26 +37,72 @@ class RegulariseSqrtAndPower:
 
     __slots__ = ["scales", "symbol_to_name"]
 
+    scales: dict[pybamm.Symbol, pybamm.Symbol]
+    symbol_to_name: dict[pybamm.Symbol, str]
+
     def __init__(
         self,
-        scales: dict[pybamm.Symbol, pybamm.Symbol],
+        scales: Mapping[pybamm.Symbol, pybamm.Symbol | Numeric],
         inputs: dict[str, pybamm.Symbol],
-    ):
-        self.scales = scales
+    ) -> None:
+        # Numbers become Scalars, so that equal scales also hash equally
+        self.scales = {
+            symbol: pybamm.Scalar(scale)
+            if isinstance(scale, float | int | np.number)
+            else scale
+            for symbol, scale in scales.items()
+        }
         self.symbol_to_name = {symbol: name for name, symbol in inputs.items()}
+
+    # Equal by value, so that a FunctionParameter's id (which includes its
+    # post_processor) is the same for equally regularised parameters
+    def __eq__(self, other: object) -> bool:
+        return (
+            type(other) is type(self)
+            and self.scales == other.scales
+            and self.symbol_to_name == other.symbol_to_name
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                type(self),
+                frozenset(self.scales.items()),
+                frozenset(self.symbol_to_name.items()),
+            )
+        )
+
+    # Both travel in children: the input symbols, then each (symbol, scale) pair.
+    _serialise_derived_params = frozenset({"scales", "inputs"})
+
+    def to_json(self) -> dict[str, Any]:
+        pairs = [item for pair in self.scales.items() for item in pair]
+        return {
+            "input_names": list(self.symbol_to_name.values()),
+            "children": [*self.symbol_to_name, *pairs],
+        }
+
+    @classmethod
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
+        names = snippet["input_names"]
+        children = snippet["children"]
+        inputs = dict(zip(names, children[: len(names)], strict=True))
+        pairs = children[len(names) :]
+        scales = dict(zip(pairs[::2], pairs[1::2], strict=True))
+        return cls(scales, inputs)
 
     def __call__(
         self,
         symbol: pybamm.Symbol,
         inputs: dict[str, pybamm.Symbol] | None = None,
-        **kwargs,
+        **kwargs: object,
     ) -> pybamm.Symbol:
         """Apply regularisation to an expression tree."""
         if inputs is None:
             inputs = {}
 
         # Build resolved scales: processed_symbol -> processed_scale
-        resolved_scales = {}
+        resolved_scales: dict[pybamm.Symbol, pybamm.Symbol] = {}
 
         for original_symbol, scale_ref in self.scales.items():
             # Resolve the scale value through inputs if it's a known symbol
@@ -73,7 +125,9 @@ class RegulariseSqrtAndPower:
 
         return self._process(symbol, resolved_scales)
 
-    def _rebuild_expr(self, expr, inputs):
+    def _rebuild_expr(
+        self, expr: pybamm.Symbol, inputs: dict[str, pybamm.Symbol]
+    ) -> pybamm.Symbol | None:
         """Rebuild an expression using processed symbols."""
         # First check if this exact expression is in symbol_to_name
         # (e.g., maximum(minimum(c_s, c_max), 0.0) is stored as a whole)
@@ -90,7 +144,7 @@ class RegulariseSqrtAndPower:
             return None
 
         # Recursive rebuild for expressions with children
-        new_children = []
+        new_children: list[pybamm.Symbol] = []
         for child in expr.children:
             rebuilt = self._rebuild_expr(child, inputs)
             if rebuilt is None:
@@ -99,10 +153,14 @@ class RegulariseSqrtAndPower:
 
         return expr.create_copy(new_children=new_children)
 
-    def _process(self, sym, resolved_scales):
+    def _process(
+        self, sym: pybamm.Symbol, resolved_scales: dict[pybamm.Symbol, pybamm.Symbol]
+    ) -> pybamm.Symbol:
         """Replace Sqrt/Power with RegPower."""
 
-        def regularise(node, new_leaves):
+        def regularise(
+            node: pybamm.Symbol, new_leaves: tuple[pybamm.Symbol, ...]
+        ) -> pybamm.Symbol:
             if isinstance(node, pybamm.Sqrt | pybamm.Power):
                 base = new_leaves[0]
                 exponent = 0.5 if isinstance(node, pybamm.Sqrt) else new_leaves[1]
@@ -114,14 +172,16 @@ class RegulariseSqrtAndPower:
         return pybamm.tree_map(regularise, sym)
 
     @staticmethod
-    def _depends_on_state(expr):
+    def _depends_on_state(expr: pybamm.Symbol) -> bool:
         """Whether the expression depends on the state (or time)."""
         return any(
             isinstance(node, pybamm.VariableBase | pybamm.StateVectorBase | pybamm.Time)
             for node in expr.pre_order()
         )
 
-    def _get_scale(self, expr, resolved_scales):
+    def _get_scale(
+        self, expr: pybamm.Symbol, resolved_scales: dict[pybamm.Symbol, pybamm.Symbol]
+    ) -> pybamm.Symbol | None:
         """Get scale for an expression, defaulting to None.
 
         Only exact matches are used. For patterns like (c_max - c_s),

@@ -2,6 +2,8 @@
 # Tests for the symbolic differentiation methods
 #
 
+import math
+
 import numpy as np
 import pytest
 from numpy import testing
@@ -72,7 +74,21 @@ class TestSymbolicDifferentiation:
         func = (a % b) * (b**2)
         assert func.diff(b).evaluate(y=np.array([2])) == 0
         assert func.diff(b).evaluate(y=np.array([5])) == 30
-        assert func.diff(b).evaluate(y=np.array([-2])) == 12
+        assert func.diff(b).evaluate(y=np.array([-2])) == 0
+
+    @pytest.mark.parametrize(
+        ("left", "right"), [(7.0, 2.5), (-7.0, 2.5), (7.0, -2.5), (-7.0, -2.5)]
+    )
+    def test_diff_modulo_truncates_toward_zero(self, left, right):
+        divisor = pybamm.StateVector(slice(0, 1))
+        derivative = pybamm.Modulo(pybamm.Scalar(left), divisor).diff(divisor)
+        y = np.array([right])
+        step = 1e-6
+        finite_difference = (
+            math.fmod(left, right + step) - math.fmod(left, right - step)
+        ) / (2 * step)
+        assert derivative.evaluate(y=y) == pytest.approx(finite_difference)
+        assert derivative.evaluate(y=y) == pytest.approx(-math.trunc(left / right))
 
     def test_diff_maximum_minimum(self):
         a = pybamm.Scalar(1)

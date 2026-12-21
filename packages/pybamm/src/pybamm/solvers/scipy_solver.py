@@ -11,7 +11,7 @@ from pybamm.solvers.base_solver import stack_inputs
 
 
 class ScipySolver(pybamm.BaseSolver):
-    """Solve a discretised model, using scipy.integrate.solve_ivp.
+    """Solve a discretised model, using :func:`scipy.integrate.solve_ivp`.
 
     .. note::
         This solver is deprecated and will be removed in a future release. Use
@@ -20,13 +20,17 @@ class ScipySolver(pybamm.BaseSolver):
     Parameters
     ----------
     method : str, optional
-        The method to use in solve_ivp (default is "BDF")
+        The method to use in :func:`scipy.integrate.solve_ivp` (default is "BDF")
     rtol : float, optional
         The relative tolerance for the solver (default is 1e-6).
     atol : float, optional
         The absolute tolerance for the solver (default is 1e-6).
     extrap_tol : float, optional
-        The tolerance to assert whether extrapolation occurs or not (default is 0).
+        The tolerance for extrapolation, i.e. evaluating an interpolant outside the
+        range of its data. Extrapolation is reported when an input is more than
+        ``-extrap_tol`` beyond the range, so 0 reports any extrapolation and a
+        positive value also reports inputs within ``extrap_tol`` of the edge of the
+        range. Default is None, which uses -1e-10.
     on_extrapolation : str, optional
         What to do if the solver is extrapolating. Options are "warn", "error", or "ignore".
         Default is "warn".
@@ -51,7 +55,7 @@ class ScipySolver(pybamm.BaseSolver):
             "pybamm.ScipySolver is deprecated and will be removed in a future "
             "release. Use pybamm.IDAKLUSolver instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         super().__init__(
             method=method,
@@ -99,7 +103,7 @@ class ScipySolver(pybamm.BaseSolver):
         # Save inputs dictionary, and if necessary convert inputs to a stacked vector
         inputs_dict = inputs_dict or {}
         if model.uses_stacked_inputs:
-            inputs = stack_inputs(inputs_dict)
+            inputs = stack_inputs(inputs_dict, model.convert_to_format)
         else:
             inputs = inputs_dict
 
@@ -135,7 +139,7 @@ class ScipySolver(pybamm.BaseSolver):
 
             def event_wrapper(event):
                 def event_fn(t, y):
-                    return event(t, y, inputs)
+                    return np.asarray(event(t, y, inputs)).item()
 
                 event_fn.terminal = True
                 return event_fn

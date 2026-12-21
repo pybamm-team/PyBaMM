@@ -11,12 +11,23 @@ import contextlib
 import functools
 import importlib
 import inspect
+from collections.abc import Callable
+from typing import Any, Protocol, TypeAlias, runtime_checkable
 
 import numpy as np
 
 import pybamm  # safe at module top: kernel is imported lazily by serialise.py
 
 TAG = "$type"  # canonical key holding a dotted "module.ClassName" path
+
+# JSON nodes are dynamic by design: a codec writes arbitrary fields, and values keep
+# their wire shape until a codec or the leaf decoder validates them.
+Encode: TypeAlias = "Callable[[object], Any]"
+
+
+@runtime_checkable
+class _HasToJson(Protocol):
+    def to_json(self) -> dict[str, Any]: ...
 
 
 class SerialisationError(Exception):
@@ -40,15 +51,18 @@ def _resolve_class(path: str) -> type:
     return obj
 
 
-_FLOAT_SENTINELS = {float("inf"): "Infinity", float("-inf"): "-Infinity"}
-_FLOAT_SENTINELS_INV = {
+_FLOAT_SENTINELS: dict[float, str] = {
+    float("inf"): "Infinity",
+    float("-inf"): "-Infinity",
+}
+_FLOAT_SENTINELS_INV: dict[str, float] = {
     "Infinity": float("inf"),
     "-Infinity": float("-inf"),
     "NaN": float("nan"),
 }
 
 
-def _encode_float(value: float):
+def _encode_float(value: float) -> float | dict[str, str]:
     if np.isnan(value):
         return {TAG: "builtins.float", "value": "NaN"}
     if value in _FLOAT_SENTINELS:
@@ -56,11 +70,11 @@ def _encode_float(value: float):
     return value
 
 
-def _encode_ndarray(value: np.ndarray) -> dict:
+def _encode_ndarray(value: np.ndarray) -> dict[str, Any]:
     return {TAG: "numpy.ndarray", "data": value.tolist(), "dtype": str(value.dtype)}
 
 
-def _encode_slice(value: slice) -> dict:
+def _encode_slice(value: slice) -> dict[str, Any]:
     return {
         TAG: "builtins.slice",
         "start": value.start,
@@ -69,7 +83,7 @@ def _encode_slice(value: slice) -> dict:
     }
 
 
-def _decode_leaf(node):
+def _decode_leaf(node: Any) -> Any:
     """Decode a leaf node previously produced by an _encode_* helper.
 
     Accepts already-native floats unchanged.
@@ -91,16 +105,16 @@ def _decode_leaf(node):
     raise SerialisationError(f"Not a leaf node: {tag!r}")
 
 
-_LEAF_TAGS = frozenset(
+_LEAF_TAGS: frozenset[str] = frozenset(
     {"builtins.float", "numpy.ndarray", "builtins.slice", "builtins.tuple"}
 )
 
 
-def _encode_class_ref(cls: type) -> dict:
+def _encode_class_ref(cls: type) -> dict[str, str]:
     return {TAG: "type", "class": _class_path(cls)}
 
 
-def encode(obj):
+def encode(obj: object) -> Any:
     """Encode any serialisable object into a JSON-compatible structure.
 
     Raises SerialisationError for objects with no codec (safe-or-loud).
@@ -137,7 +151,7 @@ def encode(obj):
     )
 
 
-def decode(node):
+def decode(node: object) -> Any:
     """Inverse of :func:`encode`."""
     if node is None or isinstance(node, (bool, int, str, float)):
         return node
@@ -172,14 +186,14 @@ def decode(node):
     raise SerialisationError(f"Cannot decode value of type {type(node)}")
 
 
-def _missing_key_error(tag, err: KeyError) -> SerialisationError:
+def _missing_key_error(tag: str, err: KeyError) -> SerialisationError:
     """SerialisationError for a node missing a key its codec requires."""
     return SerialisationError(
         f"Cannot decode '{tag}': node is missing key {err.args[0]!r}"
     )
 
 
-def normalise_legacy(node: dict) -> dict:
+def normalise_legacy(node: dict[str, Any]) -> dict[str, Any]:
     """Map the three pre-kernel wire shapes onto the canonical tag.
 
     Read-only compatibility layer. Canonical nodes pass through untouched.
@@ -203,12 +217,16 @@ def normalise_legacy(node: dict) -> dict:
     return node
 
 
-_CHILD_PARAMS = frozenset({"child", "children", "child_input", "left", "right"})
-_SKIP_PARAMS = frozenset({"self", "domain", "domains", "auxiliary_domains"})
-_MISSING = object()
+_CHILD_PARAMS: frozenset[str] = frozenset(
+    {"child", "children", "child_input", "left", "right"}
+)
+_SKIP_PARAMS: frozenset[str] = frozenset(
+    {"self", "domain", "domains", "auxiliary_domains"}
+)
+_MISSING: object = object()
 
 
-def _read_attr(obj, name):
+def _read_attr(obj: object, name: str) -> object:
     for candidate in (name, f"_{name}"):
         if hasattr(obj, candidate):
             return getattr(obj, candidate)
@@ -222,13 +240,18 @@ class DefaultCodec:
     raises if a *required* parameter cannot be read from the instance.
     """
 
-    def to_json(self, obj, encode) -> dict:
-        node: dict = {}
+    def to_json(self, obj: object, encode: Encode) -> dict[str, Any]:
+        if not isinstance(obj, pybamm.Symbol):
+            raise SerialisationError(
+                f"DefaultCodec cannot serialise {type(obj).__qualname__}: "
+                "only Symbols use the introspection codec"
+            )
+        node: dict[str, Any] = {}
         node["domains"] = obj.domains
         sig = inspect.signature(type(obj).__init__)
         # Validate and collect non-child params first so that missing-required-param
         # errors surface before any encoding attempt (fail-fast, predictable order).
-        extra: dict = {}
+        extra: dict[str, object] = {}
         for name, param in sig.parameters.items():
             if name in _SKIP_PARAMS or name in _CHILD_PARAMS:
                 continue
@@ -254,7 +277,9 @@ class DefaultCodec:
             node[name] = encode(value)
         return node
 
-    def from_json(self, node, decode, cls):
+    def from_json(
+        self, node: dict[str, Any], decode: Callable[[Any], Any], cls: type
+    ) -> object:
         children = [decode(c) for c in node.get("children", [])]
         param_names = set(inspect.signature(cls.__init__).parameters)
         # Forward only real __init__ params; ignore bookkeeping/legacy extras
@@ -300,7 +325,7 @@ def _guarded_params(cls: type) -> tuple[tuple[str, bool], ...]:
     )
 
 
-def _is_structural(value) -> bool:
+def _is_structural(value: object) -> bool:
     """True if value is (or contains, at any nesting depth) a Symbol, so it
     travels through children and the hook need not emit it as a scalar field."""
     if isinstance(value, pybamm.Symbol):
@@ -312,7 +337,9 @@ def _is_structural(value) -> bool:
     return False
 
 
-def _assert_hook_covers_params(obj, node: dict, raw_children: list) -> None:
+def _assert_hook_covers_params(
+    obj: object, node: dict[str, Any], raw_children: list[object]
+) -> None:
     """Safe-or-loud guard for HookCodec -- closes the inherited-hook leak.
 
     Every non-child __init__ param of type(obj) must be emitted as a field,
@@ -359,9 +386,14 @@ class HookCodec:
     (de)serialise it itself in ``to_json``/``_from_json``.
     """
 
-    def to_json(self, obj, encode) -> dict:
+    def to_json(self, obj: object, encode: Encode) -> dict[str, Any]:
+        if not isinstance(obj, _HasToJson):
+            raise SerialisationError(
+                f"{type(obj).__qualname__} has no to_json hook to encode it"
+            )
         node = dict(obj.to_json())
         node.pop("id", None)  # identity is not part of the round-trip contract
+        raw_children: list[object] = []
         if "children" in node:  # hook supplied its own children
             raw_children = list(node["children"])
         elif getattr(obj, "children", None):  # else attach the node's children
@@ -375,7 +407,9 @@ class HookCodec:
         _assert_hook_covers_params(obj, node, raw_children)
         return node
 
-    def from_json(self, node, decode, cls):
+    def from_json(
+        self, node: dict[str, Any], decode: Callable[[Any], Any], cls: type
+    ) -> object:
         snippet = dict(node)
         snippet.pop(TAG, None)
         snippet["children"] = [decode(c) for c in node.get("children", [])]
@@ -389,7 +423,13 @@ _hook_codec = HookCodec()
 # the introspection-default home; Event/Mesh define hooks on the base; SubMesh has
 # none at the base -- its concrete subclasses do, and the no-hook guard in
 # _lookup_codec raises loudly if a subclass missing a hook is ever encoded.
-_KNOWN_BASES = (pybamm.Symbol, pybamm.Event, pybamm.Mesh, pybamm.SubMesh)
+_KNOWN_BASES = (
+    pybamm.Symbol,
+    pybamm.Event,
+    pybamm.Mesh,
+    pybamm.SubMesh,
+    pybamm.RegulariseSqrtAndPower,
+)
 
 
 def _overrides_hooks(cls: type) -> bool:
@@ -409,7 +449,7 @@ def _overrides_hooks(cls: type) -> bool:
     return True
 
 
-def _lookup_codec(cls: type):
+def _lookup_codec(cls: type) -> DefaultCodec | HookCodec | None:
     if not issubclass(cls, _KNOWN_BASES):
         return None
     if _overrides_hooks(cls):

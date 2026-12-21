@@ -2,8 +2,8 @@
 requires = [
     "hatchling>=1.32.0",
     "hatch-vcs>=0.5.0",
-    "maturin>=1.14.1,<2.0",
-    "packaging>=24.2",
+    "maturin>=1.16.0,<2.0",
+    "packaging>=26.4",
 ]
 build-backend = "hatchling.build"
 
@@ -32,10 +32,10 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.13.0,<0.14.0",
+    "pybammsolvers>=0.14.1,<0.15.0",
     "black",
     "numpy>=2.0.0",
-    "packaging>=24.2",
+    "packaging>=26.4",
     "scipy>=1.11.4,!=1.18.0", # 1.18.0 breaks pickling/deepcopy of interpolators, fixed in 1.18.1 (scipy#25489)
     "anytree>=2.8.0",
     "sympy>=1.12",
@@ -54,7 +54,7 @@ Changelog = "https://github.com/pybamm-team/PyBaMM/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # For example notebooks and scripts, which read data with pandas
-examples = ["jupyter", "pandas>=1.5.0"]
+examples = ["jupyter", "pandas>=3.1.2"]
 plot = [
     # Note: matplotlib is loaded for debug plots, but to ensure PyBaMM runs
     # on systems without an attached display, it should never be imported
@@ -64,6 +64,7 @@ plot = [
 cite = ["pybtex>=0.25.0"]
 # For diffsl export integration tests
 pydiffsol = ["pydiffsol>=0.6.2"]
+model-explorer = ["ai-edge-model-explorer>=0.2.0"]
 # Battery Parameter eXchange format
 bpx = ["bpx>=1.1.1,<1.2.0"]
 # Low-overhead progress bars
@@ -74,26 +75,24 @@ jax = ["jax>=0.7.0, <0.12.0; sys_platform != 'darwin' or platform_machine != 'x8
 vtk = ["vtk>=9.3.1; python_version < '3.15'", "pillow"]
 # Finite-element meshes: scikit-fem builds 2D and 3D meshes, meshio reads mesh files
 fem = ["scikit-fem>=12.0.2", "meshio>=5.3.0"]
-# Contains all optional dependencies, except for jax, and dev dependencies
+# The platform-specific JAX, pydiffsol and Model Explorer wheels are opt-in.
 all = ["pybamm[examples,plot,cite,bpx,tqdm,vtk,fem]"]
 
 [dependency-groups]
 docs = [
     "sphinx>=6",
-    "sphinx_rtd_theme>=0.5",
     "pydata-sphinx-theme",
     "sphinx_design",
     "sphinx-copybutton",
     "myst-parser",
-    "sphinx-inline-tabs",
     "sphinxcontrib-bibtex",
     "sphinx-autobuild",
     "sphinx-last-updated-by-git",
     "nbsphinx",
     "ipykernel",
     "ipywidgets",
-    "sphinx-gallery",
     "sphinx-docsearch",
+    "pillow",
 ]
 # Benchmark-only dependencies, kept out of dev so the Bencher image stays small
 bench = [
@@ -106,7 +105,7 @@ bench = [
     "memray; sys_platform != 'win32'",
     "pytest-memray>=1.7.0; sys_platform != 'win32'",
 ]
-typecheck = ["pyrefly>=1.4.0"]
+typecheck = ["pyrefly>=1.5.3", "scipy-stubs", "types-PyYAML"]
 dev = [
     # For working with pre-commit hooks
     "pre-commit",
@@ -128,6 +127,8 @@ dev = [
     "hatchling>=1.32.0",
     # `mypy.stubtest` of pybamm/rust/_core.pyi
     "mypy>=1.14",
+    # check_comment_slop.py's unit tests import it; pinned as in .pre-commit-config.yaml.
+    "comment-slop==0.3.0",
 ]
 
 [project.entry-points."pybamm_parameter_sets"]
@@ -158,7 +159,7 @@ DFN = "pybamm.models.full_battery_models.lithium_ion.dfn:DFN"
 SPMe = "pybamm.models.full_battery_models.lithium_ion.spme:SPMe"
 MPM = "pybamm.models.full_battery_models.lithium_ion.mpm:MPM"
 MSMR = "pybamm.models.full_battery_models.lithium_ion.msmr:MSMR"
-NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobian:NewmanTobias"
+NewmanTobias = "pybamm.models.full_battery_models.lithium_ion.newman_tobias:NewmanTobias"
 Yang2017 = "pybamm.models.full_battery_models.lithium_ion.Yang2017:Yang2017"
 
 [tool.hatch]
@@ -167,25 +168,15 @@ version.fallback-version = "0.0.0"
 build.targets.sdist.include = ["src/pybamm", "CITATION.cff"]
 build.hooks.vcs.version-file = "src/pybamm/_version.py"
 
-# Force-included directories ignore `exclude`: never point an entry at ../pybamm-rust.
-[tool.hatch.build.targets.sdist.force-include]
-"../pybamm-rust/Cargo.toml" = "pybamm-rust/Cargo.toml"
-"../pybamm-rust/Cargo.lock" = "pybamm-rust/Cargo.lock"
-"../pybamm-rust/pybamm-core/Cargo.toml" = "pybamm-rust/pybamm-core/Cargo.toml"
-"../pybamm-rust/pybamm-core/src" = "pybamm-rust/pybamm-core/src"
-# cargo requires every declared [[bench]] target, even for a lib-only build.
-"../pybamm-rust/pybamm-core/benches" = "pybamm-rust/pybamm-core/benches"
-"../pybamm-rust/pybamm-python/Cargo.toml" = "pybamm-rust/pybamm-python/Cargo.toml"
-"../pybamm-rust/pybamm-python/src" = "pybamm-rust/pybamm-python/src"
-
-# Runs hatch_build.py; `editable` is a version of the wheel target, so this covers it too.
-[tool.hatch.build.targets.wheel.hooks.custom]
+# Runs hatch_build.py for the sdist and the wheel, of which `editable` is a version.
+[tool.hatch.build.hooks.custom]
 
 # Replaces uv's default, so list every build input; keep globs out of Cargo's target/.
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "hatch_build.py" },
+    { file = "../pybamm-rust/pyproject.toml" },
     { file = "../pybamm-rust/Cargo.toml" },
     { file = "../pybamm-rust/Cargo.lock" },
     { file = "../pybamm-rust/pybamm-core/Cargo.toml" },
@@ -241,6 +232,9 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
     "ignore::RuntimeWarning",
+    # A DeprecationWarning attributed to pybamm is hidden from users: a stacklevel
+    # that stops inside pybamm, or a dependency's deprecation that pybamm triggers
+    'error::DeprecationWarning:pybamm(\.|$)',
 ]
 
 # Logging configuration
@@ -264,6 +258,9 @@ project-includes = ["src/pybamm"]
 python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
+# SymPy 1.14 ships no py.typed, so it is untyped (PEP 561) rather than wrongly typed;
+# remove once a SymPy release ships py.typed
+replace-imports-with-any = ["sympy", "sympy.*"]
 
 # Carried over from the mypy config this replaces
 [tool.pyrefly.errors]
@@ -278,3 +275,97 @@ errors = { missing-attribute = "ignore" }
 [[tool.pyrefly.sub-config]]
 matches = "src/pybamm/models/full_battery_models/base_battery_model.py"
 errors = { missing-attribute = "ignore" }
+
+# Locked packages: fully annotated and checked with the strict preset
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/util.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/logger.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/citations.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/settings.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/config.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/callbacks.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/telemetry.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+# Typed with the late package; listed before the strict entry, since the first match wins
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/serialise.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/diffsl.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"

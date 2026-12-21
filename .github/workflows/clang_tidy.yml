@@ -44,10 +44,13 @@ jobs:
         with:
           python-version: 3.13
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
+          # Unpruned per-PR uv caches (~300 MB each) evict the gating jobs' caches.
+          prune-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       # The editable build writes the compile_commands.json clang-tidy reads.
       - name: Build the solver from source
@@ -80,7 +83,7 @@ jobs:
                   |= (ltrimstr($root) | norm)' \
             > clang-tidy.sarif
 
-      - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: clang-tidy.sarif
           category: clang-tidy

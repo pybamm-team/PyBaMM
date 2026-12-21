@@ -42,7 +42,7 @@ PRINT_OPTIONS_OUTPUT = """\
 'dimensionality': 0 (possible: [0, 1, 2, 3])
 'electrolyte conductivity': 'default' (possible: ['default', 'full', 'leading order', 'composite', 'integrated'])
 'exchange-current density': 'single' (possible: ['single', 'current sigmoid'])
-'heat of mixing': 'false' (possible: ['false', 'true'])
+'heat of mixing': 'true' (possible: ['false', 'true'])
 'hydrolysis': 'false' (possible: ['false', 'true'])
 'intercalation kinetics': 'symmetric Butler-Volmer' (possible: ['symmetric Butler-Volmer', 'asymmetric Butler-Volmer', 'linear', 'Marcus', 'Marcus-Hush-Chidsey', 'coupled ion-electron transfer', 'MSMR'])
 'interface utilisation': 'full' (possible: ['full', 'constant', 'current-driven'])
@@ -140,14 +140,21 @@ class TestBaseBatteryModel:
             pybamm.Uniform1DSubMesh,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
-        assert issubclass(
+        assert isinstance(
             model.default_submesh_types["current collector"],
-            pybamm.ScikitUniform2DSubMesh,
+            pybamm.UnstructuredMeshGenerator,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert issubclass(
             model.default_submesh_types["current collector"],
             pybamm.SubMesh0D,
+        )
+        assert isinstance(
+            model.default_submesh_types["cell"],
+            pybamm.UnstructuredMeshGenerator,
+        )
+        model = pybamm.BaseBatteryModel(
+            {"dimensionality": 3, "cell geometry": "cylindrical"}
         )
         assert isinstance(
             model.default_submesh_types["cell"],
@@ -159,12 +166,12 @@ class TestBaseBatteryModel:
             "x_n": 20,
             "x_s": 20,
             "x_p": 20,
-            "r_n": 20,
-            "r_n_prim": 20,
-            "r_n_sec": 20,
-            "r_p": 20,
-            "r_p_prim": 20,
-            "r_p_sec": 20,
+            "r_n": 6,
+            "r_n_prim": 6,
+            "r_n_sec": 6,
+            "r_p": 6,
+            "r_p_prim": 6,
+            "r_p_sec": 6,
             "y": 10,
             "z": 10,
             "R_n": 30,
@@ -181,6 +188,9 @@ class TestBaseBatteryModel:
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
         assert var_pts == model.default_var_pts
 
+        model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
+        assert model.default_var_pts["x"] == 3
+
     def test_default_spatial_methods(self):
         model = pybamm.BaseBatteryModel({"dimensionality": 0})
         assert isinstance(
@@ -194,12 +204,19 @@ class TestBaseBatteryModel:
         model = pybamm.BaseBatteryModel({"dimensionality": 2})
         assert isinstance(
             model.default_spatial_methods["current collector"],
-            pybamm.ScikitFiniteElement,
+            pybamm.FiniteVolumeUnstructured,
         )
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert isinstance(
             model.default_spatial_methods["current collector"],
             pybamm.ZeroDimensionalSpatialMethod,
+        )
+        assert isinstance(
+            model.default_spatial_methods["cell"],
+            pybamm.FiniteVolumeUnstructured,
+        )
+        model = pybamm.BaseBatteryModel(
+            {"dimensionality": 3, "cell geometry": "cylindrical"}
         )
         assert isinstance(
             model.default_spatial_methods["cell"],
@@ -414,15 +431,6 @@ class TestBaseBatteryModel:
                     "dimensionality": 2,
                     "thermal": "x-lumped",
                     "working electrode": "positive",
-                }
-            )
-
-        # thermal heat of mixing
-        with pytest.raises(NotImplementedError, match=r"Heat of mixing"):
-            pybamm.BaseBatteryModel(
-                {
-                    "heat of mixing": "true",
-                    "particle size": "distribution",
                 }
             )
 
@@ -643,6 +651,44 @@ class TestBaseBatteryModel:
 
 
 class TestLegacyDependentDefaults:
+    def test_heat_of_mixing_default(self):
+        assert BatteryModelOptions({})["heat of mixing"] == "true"
+        msmr = {
+            "open-circuit potential": "MSMR",
+            "particle": "MSMR",
+            "intercalation kinetics": "MSMR",
+            "number of MSMR reactions": ("6", "4"),
+        }
+        assert BatteryModelOptions(msmr)["heat of mixing"] == "false"
+        msmr_positive = {
+            "open-circuit potential": ("single", "MSMR"),
+            "particle": ("Fickian diffusion", "MSMR"),
+            "intercalation kinetics": ("symmetric Butler-Volmer", "MSMR"),
+            "number of MSMR reactions": ("none", "4"),
+        }
+        assert BatteryModelOptions(msmr_positive)["heat of mixing"] == "false"
+        supplied = {**msmr, "heat of mixing": "true"}
+        assert BatteryModelOptions(supplied)["heat of mixing"] == "true"
+
+    @pytest.mark.parametrize(
+        ("options", "warns"),
+        [
+            ({"thermal": "lumped"}, True),
+            ({"calculate heat source for isothermal models": "true"}, True),
+            ({"thermal": "lumped", "heat of mixing": "true"}, False),
+            ({"thermal": "lumped", "heat of mixing": "false"}, False),
+            ({}, False),
+        ],
+    )
+    def test_heat_of_mixing_default_change_warning(self, caplog, options, warns):
+        pybamm.lithium_ion.SPM(options)
+        assert ("'heat of mixing' option now defaults" in caplog.text) == warns
+
+    def test_lead_acid_heat_of_mixing_off(self):
+        assert pybamm.lead_acid.LOQS().options["heat of mixing"] == "false"
+        with pytest.raises(pybamm.OptionError, match="heat of mixing"):
+            pybamm.lead_acid.LOQS({"heat of mixing": "true"})
+
     def test_shorthand_is_not_rewritten(self):
         options = BatteryModelOptions({"SEI": "constant"})
         assert options["SEI"] == "constant"
@@ -902,6 +948,54 @@ class TestElectrodeCompatibility:
             }
         )
 
+    @pytest.mark.parametrize(
+        ("option", "value", "lithium_metal_value"),
+        [
+            ("open-circuit potential", "current sigmoid", "single"),
+            ("open-circuit potential", "one-state hysteresis", "single"),
+            (
+                "open-circuit potential",
+                "one-state differential capacity hysteresis",
+                "single",
+            ),
+            (
+                "intercalation kinetics",
+                "coupled ion-electron transfer",
+                "symmetric Butler-Volmer",
+            ),
+        ],
+    )
+    def test_half_cell_intercalation_scalar(self, option, value, lithium_metal_value):
+        options = BatteryModelOptions({"working electrode": "positive", option: value})
+        assert options[option] == value
+        assert options.negative[option] == lithium_metal_value
+        assert options.positive[option] == value
+        # a full cell is unchanged
+        options = BatteryModelOptions({option: value})
+        assert options.negative[option] == value
+
+    def test_half_cell_lithium_metal_kinetics_still_apply(self):
+        options = BatteryModelOptions(
+            {"working electrode": "positive", "intercalation kinetics": "linear"}
+        )
+        assert options.negative["intercalation kinetics"] == "linear"
+
+    def test_half_cell_intercalation_on_lithium_metal(self):
+        with pytest.raises(
+            pybamm.OptionError,
+            match=r"Option 'intercalation kinetics' at negative is 'coupled "
+            r"ion-electron transfer', which needs an intercalation electrode",
+        ):
+            BatteryModelOptions(
+                {
+                    "working electrode": "positive",
+                    "intercalation kinetics": (
+                        "coupled ion-electron transfer",
+                        "coupled ion-electron transfer",
+                    ),
+                }
+            )
+
     def test_sei_on_cracks_requires_cracking_per_electrode(self):
         with pytest.raises(
             pybamm.OptionError,
@@ -971,7 +1065,6 @@ class TestElectrodeCompatibility:
     @pytest.mark.parametrize(
         ("options", "error", "match"),
         [
-            ({"heat of mixing": "true"}, NotImplementedError, "Heat of mixing"),
             ({"thermal": "x-full"}, NotImplementedError, "X-full thermal"),
         ],
     )
@@ -1085,16 +1178,16 @@ class TestOptions:
     )
     def test_renamed_hysteresis_ocp(self, ocp_option):
         # check old option is renamed to new option
-        assert (
-            BatteryModelOptions(
+        with pytest.warns(DeprecationWarning, match=r"removed in 27\.2") as record:
+            options = BatteryModelOptions(
                 {
                     "particle phases": ("2", "1"),
                     "surface form": "algebraic",
                     "open-circuit potential": ocp_option[0],
                 }
-            ).get("open-circuit potential")
-            == ocp_option[1]
-        )
+            )
+        assert options.get("open-circuit potential") == ocp_option[1]
+        assert all(warning.filename == __file__ for warning in record)
 
     def test_default_options_independent_of_possible_options_order(self):
         """Defaults should be set explicitly, not derived from possible_options[0]."""

@@ -28,7 +28,7 @@ class BaseModel(pybamm.BaseBatteryModel):
         built).
     """
 
-    fixed_options = {"particle shape": "no particles"}
+    fixed_options = {"particle shape": "no particles", "heat of mixing": "false"}
 
     def __init__(self, options=None, name="Unnamed lead-acid model", build=False):
         super().__init__(options, name)

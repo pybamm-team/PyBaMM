@@ -57,6 +57,7 @@ class LithiumIonParameters(BaseParameters):
         self.T_amb_av = self.therm.T_amb_av
         self.h_edge = self.therm.h_edge
         self.h_total = self.therm.h_total
+        self.R_core_surface = self.therm.R_core_surface
         self.rho_c_p_eff = self.therm.rho_c_p_eff
         self.lambda_eff = self.therm.lambda_eff
         self.cell_heat_capacity = self.therm.cell_heat_capacity
@@ -541,6 +542,11 @@ class ParticleLithiumIonParameters(BaseParameters):
         self.n_Li_init = eps_c_init_av * self.domain_param.L * main.A_cc
         self.Q_Li_init = self.n_Li_init * main.F / 3600
         self.Q_init = self.elec_loading * main.A_cc
+
+        # Area-weighted mean radius of a particle-size distribution
+        suffix = {"": "", "primary ": "_prim", "secondary ": "_sec"}[phase_name]
+        R_dist = getattr(pybamm.standard_spatial_vars, f"R_{domain[0]}{suffix}")
+        self.R_dist_mean = pybamm.size_average(R_dist)
 
         if self.options["particle shape"] == "spherical":
             self.a_typ = 3 * pybamm.xyz_average(self.epsilon_s) / self.R_typ

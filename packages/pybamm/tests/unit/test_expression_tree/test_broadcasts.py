@@ -277,6 +277,7 @@ class TestBroadcasts:
         assert broad_a.children[0].name == a.name
         assert broad_a.domain == ["negative electrode"]
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "primary to edges"
         assert not broad_a.broadcasts_to_nodes
         assert broad_a.reduce_one_dimension() == a
 
@@ -296,6 +297,7 @@ class TestBroadcasts:
             },
         )
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "secondary to edges"
         assert not broad_a.broadcasts_to_nodes
 
         # tertiary
@@ -318,6 +320,7 @@ class TestBroadcasts:
             },
         )
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "tertiary to edges"
         assert not broad_a.broadcasts_to_nodes
 
         # full
@@ -328,6 +331,7 @@ class TestBroadcasts:
         assert broad_a.domain == ["negative electrode"]
         assert broad_a.domains["secondary"] == ["current collector"]
         assert broad_a.evaluates_on_edges("primary")
+        assert broad_a.broadcast_type == "full to edges"
         assert not broad_a.broadcasts_to_nodes
         assert broad_a.reduce_one_dimension() == pybamm.PrimaryBroadcastToEdges(
             a, "current collector"
@@ -343,6 +347,38 @@ class TestBroadcasts:
         assert broad_a.reduce_one_dimension() == pybamm.FullBroadcastToEdges(
             a, "negative electrode", "current collector"
         )
+
+    def test_base_broadcast(self):
+        a = pybamm.Symbol("a")
+        domains = {"primary": ["negative electrode"]}
+        broad_a = pybamm.Broadcast(
+            a,
+            domains,
+            broadcast_domain="negative electrode",
+            broadcast_type="primary to nodes",
+        )
+        assert broad_a.broadcast_domain == ["negative electrode"]
+        assert broad_a.broadcasts_to_nodes
+        with pytest.raises(TypeError, match=r"broadcast_domain"):
+            pybamm.Broadcast(a, domains)
+
+    def test_base_broadcast_copy_and_diff(self):
+        a = pybamm.Symbol("a")
+        broad_a = pybamm.Broadcast(
+            a,
+            {"primary": ["negative electrode"]},
+            broadcast_domain="negative electrode",
+            broadcast_type="primary to nodes",
+        )
+        copied = broad_a.create_copy()
+        assert isinstance(copied, pybamm.Broadcast)
+        assert copied.broadcast_domain == ["negative electrode"]
+        assert copied.broadcast_type == "primary to nodes"
+        derivative = broad_a.diff(a)
+        assert isinstance(derivative, pybamm.Broadcast)
+        assert derivative.broadcast_domain == ["negative electrode"]
+        assert derivative.broadcast_type == "primary to nodes"
+        assert derivative.child == pybamm.Scalar(1)
 
     def test_to_equation(self):
         a = pybamm.PrimaryBroadcast(0, "test").to_equation()

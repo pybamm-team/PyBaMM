@@ -101,13 +101,13 @@ class SEIGrowth(BaseModel):
                 f"{Domain} electrode surface potential difference [V]"
             ]
 
-        # Look for current that contributes to the -IR drop
-        # If we can't find the interfacial current density from the main reaction, j,
-        # it's ok to fall back on the total interfacial current density, j_tot
-        # This should only happen when the interface submodel is "InverseButlerVolmer"
-        # or "InverseLinear" in which case j = j_tot (uniform) anyway
-        if f"{Domain} electrode interfacial current density [A.m-2]" in variables:
-            j = variables[f"{Domain} electrode interfacial current density [A.m-2]"]
+        # Composite phases must wait for their own current. Only single-phase
+        # inverse kinetics can use the electrode total for the film drop.
+        j_name = (
+            f"{Domain} electrode {self.phase_name}interfacial current density [A.m-2]"
+        )
+        if self.phase_name or j_name in variables:
+            j = variables[j_name]
         elif self.reaction_loc == "interface":
             j = variables["Lithium metal total interfacial current density [A.m-2]"]
         else:
@@ -207,9 +207,9 @@ class SEIGrowth(BaseModel):
             c_ec_av = pybamm.x_average(c_ec)
 
             if self.reaction == "SEI on cracks":
-                name = f"{Domain} EC concentration on cracks [mol.m-3]"
+                name = f"{Domain} {self.phase_name}EC concentration on cracks [mol.m-3]"
             else:
-                name = f"{Domain} EC surface concentration [mol.m-3]"
+                name = f"{Domain} {self.phase_name}EC surface concentration [mol.m-3]"
             variables.update({name: c_ec, f"X-averaged {name}": c_ec_av})
 
         # All SEI growth mechanisms assumed to have Arrhenius dependence
@@ -297,13 +297,15 @@ class SEIGrowth(BaseModel):
             c_sei = variables[
                 f"X-averaged {domain} {self.reaction_name}concentration [mol.m-3]"
             ]
-            c_sei_0 = L_sei_0 * self.phase_param.a_typ / V_bar_sei
-            c_sei_cr0 = self.phase_param.L_sei_cr0 * self.phase_param.a_typ / V_bar_sei
+            a_init = pybamm.x_average(self._get_initial_surface_area())
+            c_sei_0 = L_sei_0 * a_init / V_bar_sei
+            c_sei_cr0 = self.phase_param.L_sei_cr0 * a_init / V_bar_sei
         else:
             # c_sei is a bulk quantity [mol.m-3]
             c_sei = variables[f"{Domain} {self.reaction_name}concentration [mol.m-3]"]
-            c_sei_0 = L_sei_0 * self.phase_param.a_typ / V_bar_sei
-            c_sei_cr0 = self.phase_param.L_sei_cr0 * self.phase_param.a_typ / V_bar_sei
+            a_init = self._get_initial_surface_area()
+            c_sei_0 = L_sei_0 * a_init / V_bar_sei
+            c_sei_cr0 = self.phase_param.L_sei_cr0 * a_init / V_bar_sei
 
         if self.reaction == "SEI on cracks":
             self.initial_conditions = {c_sei: c_sei_cr0}

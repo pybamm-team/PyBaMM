@@ -7,7 +7,6 @@ from scipy.interpolate import CubicHermiteSpline
 
 import pybamm
 import tests
-from pybamm.solvers.processed_variable import ProcessedVariable0D
 
 _hermite_args = [True, False]
 
@@ -187,7 +186,7 @@ class TestProcessedVariable:
             ([0.9, 0.3], (2,)),
             (np.array([0.9, 0.3, 0.6]), (3,)),
             (np.array([0.0, 0.5, 1.0, 2.0]), (4,)),
-            (np.array([0.5, -0.5, 2.0]), (3,)),
+            (np.array([0.5, 2.0, 0.25]), (3,)),
         ],
     )
     def test_0D_call_interpolates_in_time(self, t_query, shape):
@@ -354,8 +353,11 @@ class TestProcessedVariable:
         )
 
         # test no sensitivity raises error
-        with pytest.raises(ValueError, match=r"Cannot compute sensitivities"):
-            print(processed_var.sensitivities)
+        with pytest.raises(
+            pybamm.SolverError,
+            match=r"Variable 'test' has no sensitivities because its solve did not",
+        ):
+            _ = processed_var.sensitivities
 
     def test_0D_call_at_repeated_solution_times(self):
         # A repeated time, e.g. at a step boundary, keeps both stored values
@@ -371,11 +373,10 @@ class TestProcessedVariable:
         for t in [None, t_sol, list(t_sol)]:
             np.testing.assert_array_equal(processed_var(t), y_sol[0])
 
-    def test_0D_call_fill_value_below_the_first_time(self):
-        # Only the first queried time must not be before the solution starts
+    def test_0D_call_fill_value_after_the_last_time(self):
         processed_var = self._build_0D_var()
-        values = processed_var(np.array([0.5, -0.5, 2.0]), fill_value=-1.0)
-        np.testing.assert_array_equal(values, [2.5, -1.0, -1.0])
+        values = processed_var(np.array([0.5, 2.0, 0.25]), fill_value=-1.0)
+        np.testing.assert_array_equal(values, [2.5, -1.0, 1.25])
 
     @pytest.mark.parametrize("hermite_interp", _hermite_args)
     def test_processed_variable_1D(self, hermite_interp):
@@ -1759,6 +1760,23 @@ class TestProcessedVariable:
 
         np.testing.assert_array_equal(computed_var.entries, t_sol * y_sol[0])
 
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_scalar_time_integral(self, convert_to_format):
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        y = pybamm.Variable("y")
+        model.rhs = {y: 0 * y}
+        model.initial_conditions = {y: 1}
+        model.variables["twice integral"] = 2 * pybamm.ExplicitTimeIntegral(
+            pybamm.Scalar(2), pybamm.Scalar(0)
+        )
+
+        solution = pybamm.IDAKLUSolver().solve(
+            model, [0, 2], t_interp=np.array([0.0, 1.0, 2.0])
+        )
+
+        np.testing.assert_allclose(solution["twice integral"](), [8.0])
+
     def test_as_computed_with_sensitivities(self):
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")
@@ -1927,9 +1945,13 @@ class TestProcessedVariable:
             model.variables["Electrolyte concentration [mol.m-3]"], pybamm.Scalar(0)
         )
         solution = pybamm.Simulation(model).solve([0, 600])
+        variable = solution[name]
 
-        with pytest.raises(NotImplementedError, match=r"spatially varying"):
-            solution[name].as_computed()
+        computed = variable.as_computed()
+
+        x = np.linspace(0, 1e-4, 5)
+        np.testing.assert_array_equal(computed(), variable())
+        np.testing.assert_allclose(computed(x=x), variable(x=x), rtol=1e-12)
 
     def test_processed_variable_unstructured_3d_pouch(self):
         from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D
@@ -2314,36 +2336,14 @@ class TestProcessedVariable:
         solution = pybamm.Solution(t_sol, y_sol, pybamm.BaseModel(), {})
         return var, to_casadi(var, y_sol), solution
 
-    @pytest.mark.parametrize(
-        "constructor",
-        [pybamm.ProcessedVariable, ProcessedVariable0D, pybamm.process_variable],
-    )
-    def test_base_variables_casadi_keyword_is_deprecated(self, constructor):
+    def test_base_variables_casadi_is_removed(self):
         var, var_casadi, solution = self._scalar_variable()
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            processed_var = constructor(
+        with pytest.raises(TypeError, match=r"base_variables_casadi"):
+            pybamm.ProcessedVariable(
                 "test", [var], base_variables_casadi=[var_casadi], solution=solution
             )
-        assert processed_var._observer.leaves == [var_casadi]
-
-    def test_base_variables_casadi_keyword_cannot_repeat_the_observer(self):
-        var, var_casadi, solution = self._scalar_variable()
-        with pytest.raises(TypeError, match=r"once"):
-            pybamm.ProcessedVariable(
-                "test",
-                [var],
-                [var_casadi],
-                base_variables_casadi=[var_casadi],
-                solution=solution,
-            )
-
-    def test_base_variables_casadi_attribute_is_deprecated(self):
-        var, var_casadi, solution = self._scalar_variable()
         processed_var = pybamm.process_variable("test", [var], [var_casadi], solution)
-        with pytest.warns(DeprecationWarning, match=r"base_variables_casadi"):
-            assert processed_var.base_variables_casadi == [var_casadi]
-        with pytest.raises(AttributeError):
-            processed_var.base_variables_casadi = [var_casadi]
+        assert not hasattr(processed_var, "base_variables_casadi")
 
 
 class TestProcessedVariableUnstructuredFVM:
@@ -2607,9 +2607,10 @@ class TestProcessedVariableUnstructuredFVM:
         outside = pv(0.5, x=np.array([-1.0]), y=np.array([0.5]), z=np.array([0.5]))
         assert np.isnan(outside).all()
 
-    def test_vector_field_via_solution_2d(self):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_via_solution_2d(self, convert_to_format):
         """Requesting a VectorField variable from a Solution goes through the
-        per-component casadi wiring and the unstructured vector-field PV."""
+        per-component wiring and the unstructured vector-field PV."""
         geometry, submesh, disc, var, _ = self._make_setup(dim=2, n=4)
         domain = "negative electrode"
 
@@ -2623,6 +2624,7 @@ class TestProcessedVariableUnstructuredFVM:
         model.variables = {"u": var, "flux": flux}
         model_disc = disc.process_model(model, inplace=False)
         model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
 
         centroid_x = submesh.cell_centroids[:, 0]
         t_sol = np.array([0.0, 1.0])
@@ -2637,6 +2639,10 @@ class TestProcessedVariableUnstructuredFVM:
         assert flux_pv.is_vector_field
         assert flux_pv.n_components == 2
         assert flux_pv.dimensions == 2
+        # A rust model reads each component natively
+        observer = {"casadi": "CasadiObserver", "rust": "NativeObserver"}
+        for component in flux_pv._component_vars:
+            assert type(component._observer).__name__ == observer[convert_to_format]
 
         # entries returns one array per component
         entries = flux_pv.entries
@@ -2655,6 +2661,30 @@ class TestProcessedVariableUnstructuredFVM:
         quick_plot = pybamm.QuickPlot(solution, ["u"])
         assert list(quick_plot._unstructured_grids[("u",)]) == ["x", "z"]
         pybamm.close_plots()
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_vector_field_with_time_integral_raises(self, convert_to_format):
+        geometry, _, disc, var, _ = self._make_setup(dim=2, n=4)
+        one = pybamm.PrimaryBroadcast(pybamm.Scalar(1), "negative electrode")
+        model = pybamm.BaseModel()
+        model.rhs = {var: pybamm.Scalar(0)}
+        model.initial_conditions = {var: pybamm.Scalar(0)}
+        model.variables = {
+            "u": var,
+            "flux": pybamm.VectorField(
+                2 * pybamm.ExplicitTimeIntegral(one, pybamm.Scalar(0)), one
+            ),
+        }
+        model_disc = disc.process_model(model, inplace=False)
+        model_disc._geometry = geometry
+        model_disc.convert_to_format = convert_to_format
+        t_sol = np.array([0.0, 1.0])
+        solution = pybamm.Solution(
+            t_sol, np.zeros((model_disc.len_rhs_and_alg, 2)), model_disc, {}
+        )
+
+        with pytest.raises(NotImplementedError, match=r"'flux'.*time integral"):
+            solution["flux"]
 
     def test_vector_field_3d(self):
         geometry, submesh, disc, _, _ = self._make_setup(dim=3, n=3)
@@ -2732,3 +2762,172 @@ class TestProcessedVariableUnstructuredFVM:
         assert np.isnan(in_hole).all()
         in_domain = pv(0.5, x=np.array([1 / 6]), z=np.array([1 / 6]))
         np.testing.assert_allclose(in_domain, 3.0, rtol=1e-10)
+
+
+class TestProcessedVariableSecondaryUnstructuredFVM:
+    def test_call(self):
+        pv = tests.get_secondary_unstructured_solution_for_testing()["field"]
+        assert isinstance(pv, pybamm.ProcessedVariableSecondaryUnstructuredFVM)
+        n_cells = pv.mesh.npts
+        assert pv(t=0.5).shape == (2, n_cells)
+        assert pv(t=[0.0, 1.0]).shape == (2, n_cells, 2)
+        result = pv(t=0.5, x=[0.0, 0.25, 1.0], y=[1.0], z=[0.5])
+        assert result.shape == (3, 1, 1)
+        np.testing.assert_allclose(result, 1.0)
+        assert np.isnan(pv(t=0.5, x=[2.0], y=[1.0], z=[0.5])).all()
+
+
+class TestTimesBetweenSubSolutions:
+    """Two solves of ``du/dt = -u / 2`` from ``u0`` joined; the first from u = 1."""
+
+    _ROUTES = ["hermite", "linear", "output_variables"]
+
+    @staticmethod
+    def _solve(t0, t1, u0, route, discrete_times=None):
+        """Also with "sum", u summed at ``discrete_times``, if they are given."""
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -0.5 * u}
+        model.initial_conditions = {u: pybamm.InputParameter("u0")}
+        model.variables = {"u": u}
+        if discrete_times is not None:
+            data = pybamm.DiscreteTimeData(
+                discrete_times, np.zeros_like(discrete_times), "data"
+            )
+            model.variables["sum"] = pybamm.DiscreteTimeSum(u + data)
+        output_variables = (
+            list(model.variables) if route == "output_variables" else None
+        )
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
+        )
+        # Hermite data is stored only without t_interp
+        t_interp = None if route == "hermite" else np.linspace(t0, t1, 101)
+        return solver.solve(model, [t0, t1], t_interp=t_interp, inputs={"u0": u0})
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_read_at_a_split_takes_the_segment_holding_it(self, route):
+        # The switch t > p splits the solve at p = 1, where v jumps by 1
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        switch = pybamm.t > pybamm.InputParameter("p")
+        model.rhs = {u: -0.5 * u + switch}
+        model.initial_conditions = {u: 1}
+        model.variables = {"v": u + switch}
+        output_variables = ["v"] if route == "output_variables" else None
+        solver = pybamm.IDAKLUSolver(
+            rtol=1e-10, atol=1e-12, output_variables=output_variables
+        )
+        t_interp = None if route == "hermite" else np.linspace(0, 2, 101)
+        solution = solver.solve(model, [0, 2], t_interp=t_interp, inputs={"p": 1.0})
+        v = solution["v"]
+        after = np.nextafter(1.0, np.inf)
+
+        tests.assert_sub_solutions_meet(solution)
+        np.testing.assert_allclose(v(1.0), np.exp(-0.5), rtol=1e-8)
+        np.testing.assert_allclose(v(after), np.exp(-0.5) + 1, rtol=1e-8)
+        later = np.array([1.25, 1.5])
+        np.testing.assert_array_equal(v(np.array([1.0, *later]))[1:], v(later))
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_time_in_a_longer_gap_has_no_value(self, route):
+        # As when save_at_cycles drops the cycles in between
+        solution = self._solve(0, 1, 1.0, route) + self._solve(3, 4, 1.0, route)
+        u = solution["u"]
+
+        values = u(np.array([3.5, 2.0, 0.5]))
+
+        assert np.isnan(values[1])
+        np.testing.assert_allclose(values[[0, 2]], np.exp(-0.25), rtol=1e-4)
+        assert np.isnan(u(2.0))
+
+    def test_a_solution_built_from_separate_time_arrays_has_a_gap(self):
+        first = self._solve(0, 1, 1.0, "linear")
+        later = self._solve(3, 4, 1.0, "linear")
+        solution = pybamm.Solution(
+            first.all_ts + later.all_ts,
+            first.all_ys + later.all_ys,
+            first.all_models + later.all_models,
+            first.all_inputs + later.all_inputs,
+        )
+
+        assert np.isnan(solution["u"](2.0))
+
+    def test_reducing_a_solution_preserves_gaps(self):
+        times = np.array([0.5, 2.0])
+        solution = self._solve(0, 1, 1.0, "hermite", times) + self._solve(
+            3, 4, 1.0, "hermite", times
+        )
+        reduced = pybamm.IDAKLUSolver().reduce_solution(solution)
+
+        assert np.isnan(reduced["u"](2.0))
+        with pytest.raises(pybamm.SolverError, match=r"fall in a gap"):
+            reduced["sum"]()
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_time_between_touching_solves_reads_between_their_stored_times(
+        self, route
+    ):
+        # The join drops the later solve's first time, 1, for repeating the earlier's
+        solution = self._solve(0, 1, 1.0, route) + self._solve(
+            1, 2, np.exp(-0.5), route
+        )
+        u = solution["u"]
+        t_after = solution.t[np.searchsorted(solution.t, 1.0, side="right")]
+        between = (1.0 + t_after) / 2
+
+        np.testing.assert_array_equal(solution._gaps, ())
+        assert 1.0 < between < t_after
+        np.testing.assert_allclose(u(between), (u(1.0) + u(t_after)) / 2, rtol=1e-12)
+        np.testing.assert_allclose(u(between), np.exp(-0.5 * between), rtol=1e-5)
+        np.testing.assert_allclose(
+            u(np.array([0.5, between, 1.5]))[1], u(between), rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    @pytest.mark.parametrize(
+        "times",
+        [[0.5, 2.0, 3.5], [2.0, 3.5], [0.5, 2.0]],
+        ids=["between terms", "before the only terms", "after the only terms"],
+    )
+    def test_a_discrete_time_in_a_longer_gap_raises(self, route, times):
+        times = np.array(times)
+        solution = self._solve(0, 1, 1.0, route, times) + self._solve(
+            3, 4, 1.0, route, times
+        )
+
+        with pytest.raises(pybamm.SolverError, match=r"fall in a gap"):
+            solution["sum"]()
+
+    @pytest.mark.parametrize("route", ["hermite", "linear"])
+    def test_a_discrete_sum_at_a_split_takes_the_segment_holding_it(self, route):
+        # The switch t > p splits the solve at t = 3, a discrete time; the segment
+        # ending there holds it, where the summand is still 0 before jumping to 1
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        z = pybamm.Variable("z")
+        model.rhs = {y: -y}
+        model.algebraic = {z: z - (pybamm.t > pybamm.InputParameter("p"))}
+        model.initial_conditions = {y: 1, z: 0}
+        times = np.array([1.0, 3.0, 4.0])
+        data = pybamm.DiscreteTimeData(times, np.zeros_like(times), "data")
+        model.variables = {"sum": pybamm.DiscreteTimeSum(z - data)}
+        pybamm.Discretisation().process_model(model)
+        # Hermite interpolation reads 4, which is not a solution time
+        t_interp = None if route == "hermite" else np.array([0, 1, 3, 4, 5])
+        solution = pybamm.IDAKLUSolver().solve(
+            model, [0, 5], t_interp=t_interp, inputs={"p": 3.0}
+        )
+
+        tests.assert_sub_solutions_meet(solution)
+        # z at t = 1, t = 3 and t = 4
+        np.testing.assert_allclose(solution["sum"](), [0 + 0 + 1], atol=1e-8)
+
+    @pytest.mark.parametrize("route", _ROUTES)
+    def test_a_time_before_the_start_is_rejected_in_any_order(self, route):
+        solution = self._solve(1, 2, 1.0, route)
+        for times in (0.5, np.array([1.5, 0.5]), np.array([0.5, 1.5])):
+            with pytest.raises(
+                ValueError, match=r"greater than or equal to the initial"
+            ):
+                solution["u"](times)

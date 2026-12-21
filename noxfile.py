@@ -105,7 +105,7 @@ def run_coverage(session):
     set_environment_variables(PYBAMM_ENV, session=session)
     # sys.monitoring core (Python 3.12+) slashes coverage tracing overhead.
     session.env["COVERAGE_CORE"] = "sysmon"
-    install_locked(session, extras=["all", "jax"], groups=["dev"])
+    install_locked(session, extras=["all", "jax", "model-explorer"], groups=["dev"])
     # Using plugin here since coverage runs unit tests on linux with latest python version.
     if "CI" in os.environ:
         session.install("pytest-github-actions-annotate-failures")
@@ -145,6 +145,15 @@ def run_doctests(session):
         "--doctest-plus",
         "packages/pybamm/src",
     )
+    # The docs' own code: a docs-only change runs this session, not the unit tests
+    session.run(
+        "python",
+        "-m",
+        "pytest",
+        "packages/pybamm/tests/unit/test_docs_conf.py",
+        "packages/pybamm/tests/unit/test_examples_gallery.py",
+        "packages/pybamm/tests/unit/test_check_docsearch_index.py",
+    )
 
 
 @nox.session(name="unit", default=True)
@@ -157,15 +166,22 @@ def run_unit(session):
 
 @nox.session(name="type-check", python="3.13", default=False)
 def run_type_check(session):
-    """Type check pybamm with Pyrefly."""
+    """Type check pybamm with Pyrefly, then check type coverage per package.
+
+    Pass ``--update-coverage`` to raise the coverage floors in
+    ``packages/pybamm/type-coverage.json`` to the current coverage.
+    """
     install_locked(session, extras=["all", "jax"], groups=["typecheck"])
+    update = "--update-coverage" in session.posargs
+    pyrefly_args = [arg for arg in session.posargs if arg != "--update-coverage"]
     session.run(
         "pyrefly",
         "check",
         "--config",
         "packages/pybamm/pyproject.toml",
-        *session.posargs,
+        *pyrefly_args,
     )
+    session.run("python", "scripts/type_coverage.py", *(["--update"] if update else []))
 
 
 @nox.session(name="memory", default=False)
@@ -270,7 +286,18 @@ def _run_example_notebooks(session: nox.Session, *paths: Path) -> None:
     set_environment_variables(PYBAMM_ENV, session=session)
     install_locked(session, extras=["all", "jax"], groups=["dev"])
     defaults = [] if selected else [str(path) for path in paths]
-    session.run("pytest", "--nbmake", *session.posargs, *defaults, external=True)
+    # The repo-root pytest config has no -nauto, so ask for workers here; -v keeps
+    # a line per notebook in the log, which xdist's progress dots would drop
+    session.run(
+        "pytest",
+        "--nbmake",
+        "-n",
+        "auto",
+        "-v",
+        *session.posargs,
+        *defaults,
+        external=True,
+    )
 
 
 @nox.session(name="scripts", default=False)

@@ -4,24 +4,20 @@
 from __future__ import annotations
 
 import numbers
-import warnings
-from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Self, cast
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import csr_matrix, issparse
+from scipy.sparse import csr_matrix
 
 import pybamm
-from pybamm.expression_tree.legacy_mutation import (
-    _warn_mutation,
-    legacy_property,
-    upgrade_pickled_state,
-)
 from pybamm.expression_tree.printing.print_name import prettify_print_name
-from pybamm.util import import_optional_dependency
+from pybamm.util import import_optional_dependency, is_sparse
 
 if TYPE_CHECKING:  # pragma: no cover
+    from typing import Literal
+
     import casadi
 
     from pybamm.type_definitions import (
@@ -30,18 +26,20 @@ if TYPE_CHECKING:  # pragma: no cover
         ChildValue,
         DomainsType,
         DomainType,
+        RustSymbols,
+        SympyExpression,
     )
 
 DOMAIN_LEVELS = ["primary", "secondary", "tertiary", "quaternary"]
 
 
-def _immutable(self, *args, **kwargs):
+def _immutable(self: object, *args: Any, **kwargs: Any) -> None:
     raise TypeError(
         "Symbol domains are immutable; build a new symbol with `with_domains`"
     )
 
 
-class _ImmutableSequence(tuple):
+class _ImmutableSequence(tuple[Any, ...]):
     """
     A tuple that compares equal to, concatenates with and prints like a list.
     Being a tuple, no method (including those of ``list``) can edit it in place;
@@ -52,47 +50,53 @@ class _ImmutableSequence(tuple):
     __slots__ = ()
     _immutable_message = "This sequence is immutable"
 
-    def _immutable(self, *args, **kwargs):
+    def _immutable(self: Self, *args: Any, **kwargs: Any) -> None:
         raise TypeError(self._immutable_message)
 
     __setitem__ = __delitem__ = __iadd__ = __imul__ = _immutable
     append = extend = insert = pop = remove = clear = sort = reverse = _immutable
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         if isinstance(other, list):
             other = tuple(other)
         return tuple.__eq__(self, other)
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         if isinstance(other, list):
             other = tuple(other)
         return tuple.__ne__(self, other)
 
     __hash__ = tuple.__hash__
 
-    def __add__(self, other):
-        if isinstance(other, list | tuple):
+    # Returns a list, as adding to Symbol.children did when it was a list
+    # pyrefly: ignore[bad-override]
+    def __add__(self, other: list[Any] | tuple[Any, ...]) -> list[Any]:
+        if isinstance(other, (list, tuple)):
             return [*self, *other]
         return NotImplemented
 
-    def __radd__(self, other):
+    def __radd__(self, other: list[Any]) -> list[Any]:
         if isinstance(other, list):
             return [*other, *self]
         return NotImplemented
 
-    def __mul__(self, count):
+    # Returns a list, as multiplying Symbol.children did when it was a list
+    # pyrefly: ignore[bad-override]
+    def __mul__(self, count: int) -> list[Any]:
         return list(self) * count
 
+    # Returns a list, as right-multiplying children did when it was a list
+    # pyrefly: ignore[bad-override]
     __rmul__ = __mul__
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return repr(list(self))
 
-    def copy(self) -> list:
+    def copy(self) -> list[Any]:
         """A mutable plain-list copy."""
         return list(self)
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Self], tuple[tuple[Any, ...]]]:
         return (type(self), (tuple(self),))
 
 
@@ -115,7 +119,7 @@ class SymbolChildren(_ImmutableSequence):
     )
 
 
-class Domains(dict):
+class Domains(dict[str, "DomainNames"]):
     """
     The domains of a symbol: an immutable, pre-hashed mapping from domain level to
     an immutable list of domain names. Instances are interned, so every symbol
@@ -124,7 +128,7 @@ class Domains(dict):
 
     __slots__ = ("_hash", "_interned")
 
-    def __init__(self, mapping):
+    def __init__(self, mapping: dict[str, Sequence[str]]) -> None:
         super().__init__(
             (level, DomainNames(names))
             for level, names in _canonical_domain_items(mapping)
@@ -132,21 +136,22 @@ class Domains(dict):
         self._hash = hash(tuple((level, tuple(names)) for level, names in self.items()))
         self._interned = False
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return self._hash
 
-    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = _immutable
-    update = __ior__ = _immutable
+    # Editing is unsupported; the mismatched signature is deliberate
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = _immutable  # pyrefly: ignore[bad-override]
+    update = __ior__ = _immutable  # pyrefly: ignore[bad-override]
 
     def copy(self) -> dict[str, DomainNames]:
         """A mutable plain-dict copy."""
         return dict(self)
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[dict[str, DomainNames]]]:
         return (_intern_domains, (dict(self),))
 
 
-class ReadOnlyDomains(dict):
+class ReadOnlyDomains(dict[str, "DomainNames"]):
     """
     A read-only copy of a symbol's domains, as returned by
     :attr:`Symbol.domains`. Editing it raises ``TypeError``; it never shares
@@ -154,18 +159,19 @@ class ReadOnlyDomains(dict):
     """
 
     __slots__ = ()
-    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = _immutable
-    update = __ior__ = _immutable
+    # Editing is unsupported; the mismatched signature is deliberate
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = _immutable  # pyrefly: ignore[bad-override]
+    update = __ior__ = _immutable  # pyrefly: ignore[bad-override]
 
     def copy(self) -> dict[str, DomainNames]:
         """A mutable plain-dict copy."""
         return dict(self)
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[Any, tuple[dict[str, DomainNames]]]:
         return (ReadOnlyDomains, (dict(self),))
 
 
-_INTERNED_DOMAINS: dict[tuple, Domains] = {}
+_INTERNED_DOMAINS: dict[tuple[Any, ...], Domains] = {}
 
 
 def _canonical_domain_items(
@@ -199,7 +205,7 @@ _EMPTY_DOMAINS: Domains = _intern_domains({k: [] for k in DOMAIN_LEVELS})
 EMPTY_DOMAINS: ReadOnlyDomains = ReadOnlyDomains(_EMPTY_DOMAINS)
 
 # raw domains input (as given to a constructor) -> validated, interned domains
-_VALIDATED_DOMAINS: dict[tuple, Domains] = {}
+_VALIDATED_DOMAINS: dict[tuple[Any, ...], Domains] = {}
 
 
 def _domain_list(domain: str | Sequence[str]) -> list[str]:
@@ -207,7 +213,7 @@ def _domain_list(domain: str | Sequence[str]) -> list[str]:
     return [domain] if isinstance(domain, str) else list(domain)
 
 
-def domain_size(domain: list[str] | str):
+def domain_size(domain: Sequence[str] | str) -> int:
     """
     Get the domain size.
 
@@ -236,33 +242,39 @@ def domain_size(domain: list[str] | str):
     return size
 
 
-def create_object_of_size(size: int, typ="vector"):
+def create_object_of_size(
+    size: int, typ: Literal["vector", "matrix"] = "vector"
+) -> npt.NDArray[np.float64]:
     """Return object, consisting of NaNs, of the right shape."""
     if typ == "vector":
         return np.nan * np.ones((size, 1))
     elif typ == "matrix":
         return np.nan * np.ones((size, size))
+    raise pybamm.ShapeError(f"Expected 'vector' or 'matrix', got {typ!r}")
 
 
-def evaluate_for_shape_using_domain(domains: dict[str, list[str] | str], typ="vector"):
+def evaluate_for_shape_using_domain(
+    domains: Mapping[str, Sequence[str]] | Sequence[str] | str,
+    typ: Literal["vector", "matrix"] = "vector",
+) -> npt.NDArray[np.float64]:
     """
     Return a vector of the appropriate shape, based on the domains.
     Domain 'sizes' can clash, but are unlikely to, and won't cause failures if they do.
     """
-    if isinstance(domains, dict):
+    if isinstance(domains, Mapping):
         _domain_sizes = int(np.prod([domain_size(dom) for dom in domains.values()]))
     else:
         _domain_sizes = domain_size(domains)
     return create_object_of_size(_domain_sizes, typ)
 
 
-def is_constant(symbol: Symbol):
+def is_constant(symbol: Symbol) -> bool:
     if isinstance(symbol, Symbol):
         return symbol.is_constant()
     return isinstance(symbol, numbers.Number)
 
 
-def is_scalar_x(expr: Symbol, x: int):
+def is_scalar_x(expr: Symbol, x: int) -> bool:
     """
     Utility function to test if an expression evaluates to a constant scalar value
     """
@@ -273,28 +285,28 @@ def is_scalar_x(expr: Symbol, x: int):
         return False
 
 
-def is_scalar_zero(expr: Symbol):
+def is_scalar_zero(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant scalar zero
     """
     return is_scalar_x(expr, 0)
 
 
-def is_scalar_one(expr: Symbol):
+def is_scalar_one(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant scalar one
     """
     return is_scalar_x(expr, 1)
 
 
-def is_scalar_minus_one(expr: Symbol):
+def is_scalar_minus_one(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant scalar minus one
     """
     return is_scalar_x(expr, -1)
 
 
-def is_matrix_x(expr: Symbol, x: int):
+def is_matrix_x(expr: Symbol, x: int) -> bool:
     """
     Utility function to test if an expression evaluates to a constant matrix value
     """
@@ -303,42 +315,45 @@ def is_matrix_x(expr: Symbol, x: int):
 
     if is_constant(expr):
         result = expr.evaluate_ignoring_errors(t=None)
-        return (
-            issparse(result)
-            and (
-                (x == 0 and np.prod(len(result.__dict__["data"])) == 0)
-                or (
-                    len(result.__dict__["data"]) == np.prod(result.shape)
-                    and np.all(result.__dict__["data"] == x)
+        return bool(
+            (
+                is_sparse(result)
+                and (
+                    (x == 0 and np.prod(len(result.__dict__["data"])) == 0)
+                    or (
+                        len(result.__dict__["data"]) == np.prod(result.shape)
+                        and np.all(result.__dict__["data"] == x)
+                    )
                 )
             )
-        ) or (isinstance(result, np.ndarray) and np.all(result == x))
+            or (isinstance(result, np.ndarray) and np.all(result == x))
+        )
     else:
         return False
 
 
-def is_matrix_zero(expr: Symbol):
+def is_matrix_zero(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant matrix zero
     """
     return is_matrix_x(expr, 0)
 
 
-def is_matrix_one(expr: Symbol):
+def is_matrix_one(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant matrix one
     """
     return is_matrix_x(expr, 1)
 
 
-def is_matrix_minus_one(expr: Symbol):
+def is_matrix_minus_one(expr: Symbol) -> bool:
     """
     Utility function to test if an expression evaluates to a constant matrix minus one
     """
     return is_matrix_x(expr, -1)
 
 
-def simplify_if_constant(symbol: pybamm.Symbol):
+def simplify_if_constant(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """
     Utility function to simplify an expression tree if it evaluates to a constant
     scalar, vector or matrix. Also handles TensorField by simplifying each component.
@@ -367,7 +382,7 @@ def simplify_if_constant(symbol: pybamm.Symbol):
                 # type-narrow for Scalar
                 new_result = cast(float, result)
                 return pybamm.Scalar(new_result)
-            elif isinstance(result, np.ndarray) or issparse(result):
+            elif isinstance(result, np.ndarray) or is_sparse(result):
                 if result.ndim == 1 or result.shape[1] == 1:
                     return pybamm.Vector(result, domains=symbol._domains)
                 else:
@@ -379,9 +394,62 @@ def simplify_if_constant(symbol: pybamm.Symbol):
     return symbol
 
 
+# attributes stored under a different slot name before symbols were slotted
+_RENAMED_PICKLED_FIELDS = {
+    "mesh": "_mesh",
+    "secondary_mesh": "_secondary_mesh",
+    "tertiary_mesh": "_tertiary_mesh",
+    "bounds": "_bounds",
+}
+
+
+def _upgrade_pickled_state(cls: type, state: dict[str, Any]) -> dict[str, Any]:
+    """Convert the ``__dict__`` of a symbol pickled before symbols were slotted
+    into the current slot state of ``cls``."""
+    leaf_fields, state_fields, _ = pybamm.expression_tree.tree_util.layout(cls)
+    slots = {*leaf_fields, *state_fields}
+    state = {
+        _RENAMED_PICKLED_FIELDS.get(key, key): value for key, value in state.items()
+    }
+    upgraded = dict.fromkeys(slots)
+    upgraded.update((key, value) for key, value in state.items() if key in slots)
+    upgraded["_domains"] = Symbol._normalise_domains(state["_domains"])
+    if upgraded.get("_raw_print_name") is None:
+        upgraded["_raw_print_name"] = state.get("_print_name")
+    return upgraded
+
+
 class Symbol:
     """
     Base node class for the expression tree.
+
+    Every equation is a tree of symbols. The leaves hold values or unknowns, such
+    as :class:`pybamm.Scalar`, :class:`pybamm.Parameter`, :class:`pybamm.Variable`
+    and :class:`pybamm.StateVector`, and every other node is an operator or a
+    function acting on its :attr:`children`. A tree is symbolic: it is only turned
+    into numbers by :meth:`evaluate`.
+
+    Trees are built by combining symbols with Python operators, each of which
+    returns a new symbol:
+
+    - ``+``, ``-``, ``*``, ``/``, ``**``, ``%``, ``@`` (matrix multiplication),
+      unary ``-`` and ``abs`` give the matching arithmetic node. Numbers on either
+      side are converted to :class:`pybamm.Scalar`, except for ``%``, which needs
+      the symbol on the left.
+    - ``<``, ``<=``, ``>`` and ``>=`` give a Heaviside step function, which is 1
+      where the comparison holds and 0 elsewhere.
+    - Comparisons and ``abs`` are exact by default. If
+      ``pybamm.settings.heaviside_smoothing`` or ``pybamm.settings.abs_smoothing``
+      is set to a number, they return a smooth approximation instead.
+    - ``==`` is not symbolic: it returns True if the two trees are the same.
+
+    A symbol has no truth value, so it cannot be used in ``if``, ``and``, ``or``,
+    ``max`` or ``min``. Use :func:`pybamm.maximum` and :func:`pybamm.minimum`
+    instead.
+
+    The `expression tree notebook
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/expression_tree/expression-tree.ipynb>`_
+    gives a longer introduction.
 
     Parameters
     ----------
@@ -406,6 +474,21 @@ class Symbol:
         'domain' and 'auxiliary_domains', or just 'domains', should be provided
         (not both). In future, the 'domain' and 'auxiliary_domains' arguments may be
         deprecated.
+
+    Examples
+    --------
+    >>> y = pybamm.StateVector(slice(0, 1))
+    >>> expression = 4 * y + 1
+    >>> print(expression)
+    1.0 + 4.0 * y[0:1]
+    >>> type(expression).__name__
+    'Addition'
+    >>> [type(child).__name__ for child in expression.children]
+    ['Scalar', 'Multiplication']
+    >>> expression.evaluate(y=np.array([2.0]))
+    array([[9.]])
+    >>> expression == 4 * y + 1
+    True
     """
 
     __slots__ = (
@@ -433,36 +516,36 @@ class Symbol:
         domain: DomainType = None,
         auxiliary_domains: AuxiliaryDomainType = None,
         domains: DomainsType = None,
-    ):
+    ) -> None:
         super().__init__()
         # The id is computed lazily, once, on first use
-        self._id = None
-        self._cached_shape = None
-        self._cached_size = None
-        self._saved_evaluate_for_shape = None
-        self._cached_is_constant = None
-        self._saved_evaluates_on_edges = None
+        self._id: int | None = None
+        self._cached_shape: tuple[int, ...] | None = None
+        self._cached_size: int | None = None
+        self._saved_evaluate_for_shape: ChildValue | None = None
+        self._cached_is_constant: bool | None = None
+        self._saved_evaluates_on_edges: dict[str, bool | str] | None = None
         # pinned by 2D finite volumes for single-direction edge evaluations
-        self._edges_direction = None
-        self._print_name = None
-        self._raw_print_name = None
+        self._edges_direction: bool | str | None = None
+        self._print_name: str | None = None
+        self._raw_print_name: str | None = None
         # meshes are attached by the discretisation for the processed variables
-        self._mesh = None
-        self._secondary_mesh = None
-        self._tertiary_mesh = None
+        self._mesh: pybamm.SubMesh | None = None
+        self._secondary_mesh: pybamm.SubMesh | None = None
+        self._tertiary_mesh: pybamm.SubMesh | None = None
 
         if not isinstance(name, str):
             raise TypeError(f"{name} must be of type str")
-        self._name = name
+        self._name: str = name
 
         if children is None:
             children = []
 
-        self._children = (
+        self._children: SymbolChildren = (
             children if type(children) is SymbolChildren else SymbolChildren(children)
         )
 
-        self._domains = self._normalise_domains(
+        self._domains: Domains = self._normalise_domains(
             self._read_domain_or_domains(domain, auxiliary_domains, domains)
         )
 
@@ -474,7 +557,7 @@ class Symbol:
             self.test_shape()
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """
         Reconstructs a Symbol instance during deserialisation of a JSON file.
 
@@ -501,7 +584,7 @@ class Symbol:
     # raw arrays whose string form is hashed instead). Subclasses extend this.
     _id_excluded_fields: tuple[str, ...] = ()
     # The fix every Rust conversion error suggests
-    _RUST_FALLBACK_HINT = (
+    _RUST_FALLBACK_HINT: str = (
         "Use a CasADi-backed model (set `model.convert_to_format = 'casadi'`) instead."
     )
 
@@ -512,46 +595,17 @@ class Symbol:
         return pybamm.expression_tree.tree_util.leaves_of(self)
 
     @property
-    def name(self):
+    def name(self) -> str:
         """name of the node."""
         return self._name
-
-    @name.setter
-    def name(self, value: str):
-        _warn_mutation("name", "Construct a new symbol with the desired name.")
-        if not isinstance(value, str):
-            raise TypeError(f"{value} must be of type str")
-        object.__setattr__(self, "_name", value)
 
     @property
     def domains(self) -> ReadOnlyDomains:
         """A read-only copy of the domains of this node."""
         return ReadOnlyDomains(self._domains)
 
-    @domains.setter
-    def domains(self, domains):
-        _warn_mutation("domains", "Use symbol = symbol.with_domains(domains).")
-        object.__setattr__(self, "_domains", self._normalise_domains(domains))
-
-    def copy_domains(self, symbol: Symbol) -> None:
-        """Copy domains in place (deprecated)."""
-        _warn_mutation("copy_domains", "Use symbol = symbol.with_domains(other).")
-        object.__setattr__(self, "_domains", symbol._domains)
-
-    def clear_domains(self) -> None:
-        """Clear domains in place (deprecated)."""
-        _warn_mutation("clear_domains", "Use symbol = symbol.without_domains().")
-        object.__setattr__(self, "_domains", _EMPTY_DOMAINS)
-
-    def set_id(self) -> None:
-        """Recompute identity after a legacy update (deprecated)."""
-        _warn_mutation(
-            "set_id", "Build a new symbol; its ID is computed automatically."
-        )
-        self._id = self._compute_id()
-
     @staticmethod
-    def _normalise_domains(domains: dict) -> Domains:
+    def _normalise_domains(domains: Mapping[str, Any]) -> Domains:
         """Validate a domains dict, fill in the missing levels and intern it. Each
         distinct input is validated once."""
         if type(domains) is Domains:
@@ -575,7 +629,7 @@ class Symbol:
         return validated
 
     @staticmethod
-    def _validate_domains(domains: dict) -> Domains:
+    def _validate_domains(domains: Mapping[str, Any]) -> Domains:
         # Turn dictionary into appropriate form
         if domains == {"primary": []}:
             return _EMPTY_DOMAINS
@@ -606,7 +660,7 @@ class Symbol:
         return _intern_domains(domains)
 
     @property
-    def domain(self):
+    def domain(self) -> DomainNames:
         """
         list of applicable domains.
 
@@ -617,46 +671,42 @@ class Symbol:
         return self._domains["primary"]
 
     @domain.setter
-    def domain(self, domain):
+    def domain(self, domain: DomainType) -> None:
         raise NotImplementedError(
             "Cannot set domain directly, use domains={'primary': domain} instead"
         )
 
     @property
-    def auxiliary_domains(self):
-        """Returns auxiliary domains."""
-        raise NotImplementedError(
-            "symbol.auxiliary_domains has been deprecated, use symbol.domains instead"
-        )
-
-    @property
-    def secondary_domain(self):
+    def secondary_domain(self) -> DomainNames:
         """Helper function to get the secondary domain of a symbol."""
         return self._domains["secondary"]
 
     @property
-    def tertiary_domain(self):
+    def tertiary_domain(self) -> DomainNames:
         """Helper function to get the tertiary domain of a symbol."""
         return self._domains["tertiary"]
 
     @property
-    def quaternary_domain(self):
+    def quaternary_domain(self) -> DomainNames:
         """Helper function to get the quaternary domain of a symbol."""
         return self._domains["quaternary"]
 
-    mesh = legacy_property(
-        "_mesh",
-        "Use symbol = symbol.with_mesh(...).",
-        doc="Mesh of the primary domain, attached by the discretisation (else None).",
-    )
-    secondary_mesh = legacy_property(
-        "_secondary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
-    tertiary_mesh = legacy_property(
-        "_tertiary_mesh", "Use symbol = symbol.with_mesh(...)."
-    )
+    @property
+    def mesh(self) -> pybamm.SubMesh | None:
+        """Mesh of the primary domain, attached by the discretisation (else None)."""
+        return self._mesh
 
-    def _replace(self, **changes) -> Self:
+    @property
+    def secondary_mesh(self) -> pybamm.SubMesh | None:
+        """Mesh of the secondary domain, attached by the discretisation."""
+        return self._secondary_mesh
+
+    @property
+    def tertiary_mesh(self) -> pybamm.SubMesh | None:
+        """Mesh of the tertiary domain, attached by the discretisation."""
+        return self._tertiary_mesh
+
+    def _replace(self, **changes: Any) -> Self:
         """
         Build a new symbol of the same class from this symbol's state with some
         fields changed, via the same state protocol pickling uses. The result has
@@ -667,7 +717,9 @@ class Symbol:
         treedef.state.update(changes)
         return cast(Self, tree_util.tree_unflatten(treedef, leaves))
 
-    def with_domains(self, domains: Symbol | dict[str, list[str] | str]) -> Self:
+    def with_domains(
+        self, domains: Symbol | Mapping[str, Sequence[str] | str] | Domains
+    ) -> Self:
         """
         Return a copy of this symbol carrying the validated domains.
 
@@ -711,7 +763,7 @@ class Symbol:
     def with_meshes(
         self,
         mesh: pybamm.Mesh,
-        domains: dict[str, list[str]] | Domains | None = None,
+        domains: Mapping[str, Sequence[str]] | Domains | None = None,
     ) -> Self:
         """
         Return a copy carrying the meshes of ``domains`` (default: own domains),
@@ -732,12 +784,14 @@ class Symbol:
             return self
         return self._replace(**meshes)
 
-    def get_children_domains(self, children: Sequence[Symbol]) -> dict:
+    def get_children_domains(self, children: Sequence[Symbol]) -> dict[str, Any]:
         """Combine domains from children, at all levels."""
         domains = self._combine_children_domains(children)
         return ReadOnlyDomains(domains) if type(domains) is Domains else domains
 
-    def _combine_children_domains(self, children: Sequence[Symbol]):
+    def _combine_children_domains(
+        self, children: Sequence[Symbol]
+    ) -> Domains | dict[str, Any]:
         """:meth:`get_children_domains`, returning the interned domains as-is."""
         # fast path: every child with a domain shares the same (interned) domains
         shared = None
@@ -754,7 +808,7 @@ class Symbol:
             return _EMPTY_DOMAINS
         if shared is not False:
             return shared
-        domains: dict = {}
+        domains: dict[str, Any] = {}
         for child in children:
             for level in child._domains:
                 if child._domains[level] == []:
@@ -778,7 +832,7 @@ class Symbol:
         domain: DomainType,
         auxiliary_domains: AuxiliaryDomainType,
         domains: DomainsType,
-    ) -> dict:
+    ) -> Mapping[str, Any]:
         """Combine ``domain`` and ``auxiliary_domains``, or check ``domains``."""
         result = self._read_domain_or_domains(domain, auxiliary_domains, domains)
         return ReadOnlyDomains(result) if type(result) is Domains else result
@@ -788,7 +842,7 @@ class Symbol:
         domain: DomainType,
         auxiliary_domains: AuxiliaryDomainType,
         domains: DomainsType,
-    ):
+    ) -> Mapping[str, Any]:
         """:meth:`read_domain_or_domains`, returning the interned domains as-is."""
         if domains is None:
             if domain is None and not auxiliary_domains:
@@ -845,32 +899,38 @@ class Symbol:
         # self is the stack's last node, so the loop has just set its id
         return cast(int, self._id)
 
-    scale = legacy_property(
-        "_scale",
-        "Use symbol = symbol.create_copy(scale=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
-    reference = legacy_property(
-        "_reference",
-        "Use symbol = symbol.create_copy(reference=value).",
-        convert=lambda value: pybamm.convert_to_symbol(value),
-    )
+    @property
+    def scale(self) -> Symbol:
+        """The scale of the symbol; only variables store one."""
+        # Custom subclasses may store this slot without overriding the property
+        try:
+            return self.__getattribute__("_scale")
+        except AttributeError:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'scale'"
+            ) from None
 
-    def __eq__(self, other):
-        if isinstance(other, numbers.Number):
-            return self == pybamm.Scalar(other)
-        elif isinstance(other, self.__class__):
-            return self.id == other.id
-        else:
-            return False
+    @property
+    def reference(self) -> Symbol:
+        """The reference value of the symbol; only variables store one."""
+        # Custom subclasses may store this slot without overriding the property
+        try:
+            return self.__getattribute__("_reference")
+        except AttributeError:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'reference'"
+            ) from None
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, self.__class__) and self.id == other.id
 
     __hash__ = id.fget
 
-    def __getstate__(self):
+    def __getstate__(self) -> dict[str, Any]:
         leaf_fields, state_fields, _ = pybamm.expression_tree.tree_util.layout(
             type(self)
         )
-        state = {}
+        state: dict[str, Any] = {}
         for slot in (*leaf_fields, *state_fields):
             try:
                 state[slot] = getattr(self, slot)
@@ -881,9 +941,9 @@ class Symbol:
             state.update(instance_dict)
         return state
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         if "_orphans" in state:  # pickled before symbols were slotted
-            state = upgrade_pickled_state(type(self), state)
+            state = _upgrade_pickled_state(type(self), state)
         # string hashes are randomised per process, so a pickled id is stale here
         for key, value in state.items():
             object.__setattr__(self, key, value)
@@ -896,7 +956,7 @@ class Symbol:
 
     orphans = children
 
-    def render(self):  # pragma: no cover
+    def render(self) -> None:  # pragma: no cover
         """
         Print out a visual representation of the tree (this node and its children)
         """
@@ -907,7 +967,7 @@ class Symbol:
             else:
                 print(f"{pre}{node.name}")
 
-    def visualise(self, filename: str):
+    def visualise(self, filename: str) -> None:
         """
         Produces a .png file of the tree (this node and its children) with the
         name filename
@@ -926,15 +986,16 @@ class Symbol:
 
         new_node, _counter = self.relabel_tree(self, 0)
 
+        def node_label(node: Any) -> str:
+            return f'label="{node.label}"'
+
         try:
-            DotExporter(
-                new_node, nodeattrfunc=lambda node: f'label="{node.label}"'
-            ).to_picture(filename)
+            DotExporter(new_node, nodeattrfunc=node_label).to_picture(filename)
         except FileNotFoundError:  # pragma: no cover
             # raise error but only through logger so that test passes
             pybamm.logger.error("Please install graphviz>=2.42.2 to use dot exporter")
 
-    def relabel_tree(self, symbol: Symbol, counter: int):
+    def relabel_tree(self, symbol: Symbol, counter: int) -> tuple[Any, int]:
         """
         Finds all children of a symbol and assigns them a new id so that they can be
         visualised properly using the graphviz output
@@ -967,9 +1028,16 @@ class Symbol:
 
         return new_node, counter
 
-    def pre_order(self):
+    def pre_order(self, unique: bool = False) -> Iterator[Symbol]:
         """
         returns an iterable that steps through the tree in pre-order fashion.
+
+        Parameters
+        ----------
+        unique : bool, optional
+            Whether to yield each node object once, skipping its repeat occurrences
+            and their subtrees (default False). Nodes come in the order of their
+            first occurrence.
 
         Examples
         --------
@@ -983,91 +1051,99 @@ class Symbol:
         b
         """
         stack = [self]
+        seen: set[int] = set()
         while stack:
             node = stack.pop()
+            if unique:
+                # By identity: a repeated object's subtree has already been yielded
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
             yield node
             stack.extend(reversed(node._children))
 
-    def post_order(self, filter=None):
+    def post_order(
+        self, filter: Callable[[Symbol], bool] | None = None
+    ) -> Iterator[Symbol]:
         """
         returns an iterable that steps through the tree in post-order fashion.
         """
         anytree = import_optional_dependency("anytree")
         return anytree.PostOrderIter(self, filter_=filter)
 
-    def __str__(self):
+    def __str__(self) -> str:
         """return a string representation of the node and its children."""
         return self._name
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """returns the string `__class__(id, name, children, domain)`"""
         return f"{self.__class__.__name__!s}({hex(self.id)}, {self._name!s}, children={[str(child) for child in self._children]!s}, domains={ ({k: v for k, v in self._domains.items() if v})!s})"
 
-    def __add__(self, other: ChildSymbol) -> pybamm.Addition:
+    def __add__(self, other: ChildSymbol) -> Symbol:
         """return an :class:`Addition` object."""
         return pybamm.add(self, other)
 
-    def __radd__(self, other: ChildSymbol) -> pybamm.Addition:
+    def __radd__(self, other: ChildSymbol) -> Symbol:
         """return an :class:`Addition` object."""
         return pybamm.add(other, self)
 
-    def __sub__(self, other: ChildSymbol) -> pybamm.Subtraction:
+    def __sub__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Subtraction` object."""
         return pybamm.subtract(self, other)
 
-    def __rsub__(self, other: ChildSymbol) -> pybamm.Subtraction:
+    def __rsub__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Subtraction` object."""
         return pybamm.subtract(other, self)
 
-    def __mul__(self, other: ChildSymbol) -> pybamm.Multiplication:
+    def __mul__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Multiplication` object."""
         return pybamm.multiply(self, other)
 
-    def __rmul__(self, other: ChildSymbol) -> pybamm.Multiplication:
+    def __rmul__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Multiplication` object."""
         return pybamm.multiply(other, self)
 
-    def __matmul__(self, other: ChildSymbol) -> pybamm.MatrixMultiplication:
+    def __matmul__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`MatrixMultiplication` object."""
         return pybamm.matmul(self, other)
 
-    def __rmatmul__(self, other: ChildSymbol) -> pybamm.MatrixMultiplication:
+    def __rmatmul__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`MatrixMultiplication` object."""
         return pybamm.matmul(other, self)
 
-    def __truediv__(self, other: ChildSymbol) -> pybamm.Division:
+    def __truediv__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Division` object."""
         return pybamm.divide(self, other)
 
-    def __rtruediv__(self, other: ChildSymbol) -> pybamm.Division:
+    def __rtruediv__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Division` object."""
         return pybamm.divide(other, self)
 
-    def __pow__(self, other: ChildSymbol) -> pybamm.Power:
+    def __pow__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Power` object."""
         return pybamm.simplified_power(self, other)
 
-    def __rpow__(self, other: Symbol) -> pybamm.Power:
+    def __rpow__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`Power` object."""
         return pybamm.simplified_power(other, self)
 
-    def __lt__(self, other: Symbol | float) -> pybamm.NotEqualHeaviside:
+    def __lt__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`NotEqualHeaviside` object, or a smooth approximation."""
         return pybamm.expression_tree.binary_operators._heaviside(self, other, False)
 
-    def __le__(self, other: Symbol) -> pybamm.EqualHeaviside:
+    def __le__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`EqualHeaviside` object, or a smooth approximation."""
         return pybamm.expression_tree.binary_operators._heaviside(self, other, True)
 
-    def __gt__(self, other: Symbol) -> pybamm.NotEqualHeaviside:
+    def __gt__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`NotEqualHeaviside` object, or a smooth approximation."""
         return pybamm.expression_tree.binary_operators._heaviside(other, self, False)
 
-    def __ge__(self, other: Symbol) -> pybamm.EqualHeaviside:
+    def __ge__(self, other: ChildSymbol) -> Symbol:
         """return a :class:`EqualHeaviside` object, or a smooth approximation."""
         return pybamm.expression_tree.binary_operators._heaviside(other, self, True)
 
-    def __neg__(self) -> pybamm.Symbol:
+    def __neg__(self) -> Symbol:
         """return a :class:`Negate` object."""
         if isinstance(self, pybamm.Negate):
             # Double negative is a positive
@@ -1086,7 +1162,7 @@ class Symbol:
         else:
             return pybamm.simplify_if_constant(pybamm.Negate(self))
 
-    def __abs__(self) -> pybamm.AbsoluteValue:
+    def __abs__(self) -> Symbol:
         """return an :class:`AbsoluteValue` object, or a smooth approximation."""
         if isinstance(self, pybamm.AbsoluteValue):
             # No need to apply abs a second time
@@ -1106,11 +1182,11 @@ class Symbol:
                 out = pybamm.smooth_absolute_value(self, k)
             return pybamm.simplify_if_constant(out)
 
-    def __mod__(self, other: Symbol) -> pybamm.Modulo:
-        """return an :class:`Modulo` object."""
+    def __mod__(self, other: ChildSymbol) -> Symbol:
+        """return an :class:`Modulo` object, truncating toward zero like C's ``fmod``."""
         return pybamm.simplify_if_constant(pybamm.Modulo(self, other))
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         raise NotImplementedError(
             "Boolean operator not defined for Symbols. You might be seeing this message because you are trying to "
             "specify an if statement based on the value of a symbol, e.g."
@@ -1122,14 +1198,24 @@ class Symbol:
             "\ny = 1 * (x < 0) + 2 * (x >= 0)"
         )
 
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+    def __array_ufunc__(
+        self, ufunc: np.ufunc, method: str, *inputs: object, **kwargs: object
+    ) -> Symbol | bool:
         """
         If a numpy ufunc is applied to a symbol, call the corresponding pybamm function
         instead.
         """
+        # NumPy wraps a scalar on the left of == or != in a zero-dimensional array.
+        if method == "__call__" and not kwargs and ufunc in (np.equal, np.not_equal):
+            left, right = inputs
+            other = right if left is self else left
+            if isinstance(other, np.ndarray) and other.ndim == 0:
+                other = other.item()
+            if isinstance(other, numbers.Number):
+                return self == other if ufunc is np.equal else self != other
         return getattr(pybamm, ufunc.__name__)(*inputs, **kwargs)
 
-    def diff(self, variable: Symbol):
+    def diff(self, variable: Symbol) -> Symbol:
         """
         Differentiate a symbol with respect to a variable. For any symbol that can be
         differentiated, return `1` if differentiating with respect to yourself,
@@ -1153,7 +1239,7 @@ class Symbol:
         else:
             return pybamm.Scalar(0)
 
-    def _diff(self, variable):
+    def _diff(self, variable: Symbol) -> Symbol:
         """
         Default behaviour for differentiation, overriden by Binary and Unary Operators
         """
@@ -1163,8 +1249,8 @@ class Symbol:
         self,
         variable: pybamm.Symbol,
         known_jacs: dict[pybamm.Symbol, pybamm.Symbol] | None = None,
-        clear_domain=True,
-    ):
+        clear_domain: bool = True,
+    ) -> Symbol:
         """
         Differentiate a symbol with respect to a (slice of) a StateVector
         or StateVectorDot.
@@ -1178,7 +1264,7 @@ class Symbol:
             )
         return jac.jac(self, variable)
 
-    def _jac(self, variable):
+    def _jac(self, variable: Symbol) -> Symbol:
         """
         Default behaviour for jacobian, will raise a ``NotImplementedError``
         if this member function has not been defined for the node.
@@ -1190,8 +1276,8 @@ class Symbol:
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """
         evaluate expression tree.
 
@@ -1222,7 +1308,7 @@ class Symbol:
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
+        inputs: dict[str, Any] | str | None = None,
     ) -> ChildValue:
         """Evaluate expression tree (wrapper to allow using dict of known values).
 
@@ -1245,7 +1331,7 @@ class Symbol:
         """
         return self._base_evaluate(t, y, y_dot, inputs)
 
-    def evaluate_for_shape(self):
+    def evaluate_for_shape(self) -> ChildValue:
         """
         Evaluate expression tree to find its shape.
 
@@ -1257,11 +1343,11 @@ class Symbol:
             self._saved_evaluate_for_shape = self._evaluate_for_shape()
         return self._saved_evaluate_for_shape
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`Symbol.evaluate_for_shape`"""
         return self.evaluate()
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """
         returns true if evaluating the expression is not dependent on `t` or `y`
         or `inputs`
@@ -1273,7 +1359,7 @@ class Symbol:
         # Default behaviour is False
         return False
 
-    def evaluate_ignoring_errors(self, t: float | None = 0):
+    def evaluate_ignoring_errors(self, t: float | None = 0) -> ChildValue | None:
         """
         Evaluates the expression. If a node exists in the tree that cannot be evaluated
         as a scalar or vector (e.g. Time, Parameter, Variable, StateVector), then None
@@ -1310,7 +1396,7 @@ class Symbol:
             ) from error  # pragma: no cover
         return result
 
-    def evaluates_to_number(self):
+    def evaluates_to_number(self) -> bool:
         """
         Returns True if evaluating the expression returns a number.
         Returns False otherwise, including if NotImplementedError or TyperError
@@ -1323,7 +1409,7 @@ class Symbol:
         """
         return self.shape_for_testing == ()
 
-    def evaluates_to_constant_number(self):
+    def evaluates_to_constant_number(self) -> bool:
         return self.evaluates_to_number() and self.is_constant()
 
     def evaluates_on_edges(self, dimension: str) -> bool | str:
@@ -1348,20 +1434,21 @@ class Symbol:
         """
         if dimension == "primary" and self._edges_direction is not None:
             return self._edges_direction
-        memo = self._saved_evaluates_on_edges
+        memo: dict[str, bool | str] | None = self._saved_evaluates_on_edges
         if memo is None:
-            memo = self._saved_evaluates_on_edges = {}
+            memo = {}
+            self._saved_evaluates_on_edges = memo
         if dimension not in memo:
             memo[dimension] = self._evaluates_on_edges(dimension)
         return memo[dimension]
 
-    def _evaluates_on_edges(self, dimension):
+    def _evaluates_on_edges(self, dimension: str) -> bool | str:
         # Default behaviour: return False
         return False
 
     def has_symbol_of_classes(
         self, symbol_classes: tuple[type[Symbol], ...] | type[Symbol]
-    ):
+    ) -> bool:
         """
         Returns True if equation has a term of the class(es) `symbol_class`.
 
@@ -1370,15 +1457,17 @@ class Symbol:
         symbol_classes : pybamm class or iterable of classes
             The classes to test the symbol against
         """
-        return any(isinstance(symbol, symbol_classes) for symbol in self.pre_order())
+        return any(
+            isinstance(node, symbol_classes) for node in self.pre_order(unique=True)
+        )
 
     def to_casadi(
         self,
-        t: casadi.MX | None = None,
+        t: casadi.MX | float | None = None,
         y: casadi.MX | None = None,
         y_dot: casadi.MX | None = None,
-        inputs: dict | None = None,
-        casadi_symbols: dict | None = None,
+        inputs: dict[str, Any] | None = None,
+        casadi_symbols: dict[Symbol, casadi.MX] | None = None,
     ) -> casadi.MX:
         """
         Convert the expression tree to a CasADi expression tree.
@@ -1419,7 +1508,14 @@ class Symbol:
 
         return self._to_casadi_inner(t, y, y_dot, inputs, casadi_symbols)
 
-    def _to_casadi_inner(self, t, y, y_dot, inputs: dict, casadi_symbols: dict):
+    def _to_casadi_inner(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[Symbol, casadi.MX],
+    ) -> casadi.MX:
         """
         Wrapper around _to_casadi with fixed types for inputs and casadi_symbols.
         """
@@ -1432,12 +1528,12 @@ class Symbol:
 
     def _to_casadi(
         self,
-        t,
-        y,
-        y_dot,
-        inputs: dict,
-        casadi_symbols: dict,
-    ):
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[Symbol, casadi.MX],
+    ) -> casadi.MX:
         """
         Internal conversion hook. Override in subclasses to implement CasADi
         conversion. Called by :meth:`to_casadi` after cache lookup.
@@ -1448,7 +1544,12 @@ class Symbol:
         )
 
     def _children_to_casadi(
-        self, t, y, y_dot, inputs, casadi_symbols: dict
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[Symbol, casadi.MX],
     ) -> list[casadi.MX]:
         """
         Convert all children to CasADi by calling :meth:`to_casadi` on each,
@@ -1463,7 +1564,7 @@ class Symbol:
         ]
 
     def to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict | None = None
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols | None = None
     ) -> pybamm.rust.Expr:
         """
         Allocate this expression into a Rust expression graph.
@@ -1485,7 +1586,7 @@ class Symbol:
         return self._to_rust_inner(graph, rust_symbols)
 
     def _to_rust_inner(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         cached = rust_symbols.get(self.id, None)
         if cached is not None:
@@ -1495,7 +1596,7 @@ class Symbol:
         return result
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         raise NotImplementedError(
             f"Cannot convert symbol of type '{type(self).__name__}' to the Rust "
@@ -1503,7 +1604,7 @@ class Symbol:
         )
 
     def _to_rust_matmul_left(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         """
         Allocate this expression as the left operand of a matrix product.
@@ -1514,7 +1615,7 @@ class Symbol:
         return self._to_rust_inner(graph, rust_symbols)
 
     def _children_to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> list[pybamm.rust.Expr]:
         return [child._to_rust_inner(graph, rust_symbols) for child in self.children]
 
@@ -1532,7 +1633,7 @@ class Symbol:
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> Symbol:
         """
         Make a new copy of a symbol, to avoid Tree corruption errors while bypassing
         copy.deepcopy(), which is slow.
@@ -1550,31 +1651,17 @@ class Symbol:
         children = self._children_for_copying(new_children)
         return self.__class__(self.name, children, domains=self._domains)
 
-    def new_copy(
-        self,
-        new_children: list[Symbol] | None = None,
-        perform_simplifications: bool = True,
-    ):
-        """Deprecated alias for :meth:`create_copy`."""
-        warnings.warn(
-            "The 'new_copy' function for expression tree symbols is deprecated, use "
-            "'create_copy' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.create_copy(new_children, perform_simplifications)
-
     @property
-    def size(self):
+    def size(self) -> int:
         """
         Size of an object, found by evaluating it with appropriate t and y
         """
         if self._cached_size is None:
-            self._cached_size = np.prod(self.shape)
+            self._cached_size = int(np.prod(self.shape))
         return self._cached_size
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, ...]:
         """
         Shape of an object, found by evaluating it with appropriate t and y.
         """
@@ -1582,7 +1669,7 @@ class Symbol:
             self._cached_shape = self._compute_shape()
         return self._cached_shape
 
-    def _compute_shape(self):
+    def _compute_shape(self) -> tuple[int, ...]:
         # Default behaviour is to try to evaluate the object directly
         # Try with some large y, to avoid having to unpack (slow)
         try:
@@ -1592,44 +1679,51 @@ class Symbol:
         except ValueError:
             unpacker = pybamm.SymbolUnpacker(pybamm.StateVector)
             state_vectors_in_node = unpacker.unpack_symbol(self)
-            min_y_size = max(max(x.last_point for x in state_vectors_in_node), 1)
+            min_y_size = max(
+                max(
+                    x.last_point
+                    for x in state_vectors_in_node
+                    if isinstance(x, pybamm.StateVector)
+                ),
+                1,
+            )
             # Pick a y that won't cause RuntimeWarnings
             y = np.nan * np.ones((min_y_size, 1))
             evaluated_self = self.evaluate(0, y, y, inputs="shape test")
 
-        # Return shape of evaluated object
-        if isinstance(evaluated_self, numbers.Number):
+        # Return shape of evaluated object; float is a Number, listed for the checker
+        if isinstance(evaluated_self, float | numbers.Number):
             return ()
         else:
             return evaluated_self.shape
 
     @property
-    def size_for_testing(self):
+    def size_for_testing(self) -> int | np.number:
         """Size of an object, based on shape for testing."""
         return np.prod(self.shape_for_testing)
 
     @property
-    def shape_for_testing(self):
+    def shape_for_testing(self) -> tuple[int, ...]:
         """
         Shape of an object for cases where it cannot be evaluated directly. If a symbol
         cannot be evaluated directly (e.g. it is a `Variable` or `Parameter`), it is
         instead given an arbitrary domain-dependent shape.
         """
         evaluated_self = self.evaluate_for_shape()
-        if isinstance(evaluated_self, numbers.Number):
+        if isinstance(evaluated_self, float | numbers.Number):
             return ()
         else:
             return evaluated_self.shape
 
     @property
-    def ndim_for_testing(self):
+    def ndim_for_testing(self) -> int:
         """
         Number of dimensions of an object,
         found by evaluating it with appropriate t and y
         """
         return len(self.shape_for_testing)
 
-    def test_shape(self):
+    def test_shape(self) -> None:
         """
         Check that the discretised self has a pybamm `shape`, i.e. can be evaluated.
 
@@ -1644,25 +1738,29 @@ class Symbol:
             raise pybamm.ShapeError(f"Cannot find shape (original error: {e})") from e
 
     @property
-    def print_name(self):
+    def print_name(self) -> str | None:
         return self._print_name
 
     @print_name.setter
-    def print_name(self, name):
+    def print_name(self, name: str | None) -> None:
         self._raw_print_name = name
         self._print_name = prettify_print_name(name)
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         import sympy
 
         return sympy.Symbol(str(self.name))
 
-    def to_json(self):
+    def _sympy_operand(self) -> SympyExpression:
+        """Return the SymPy value used in arithmetic expressions."""
+        return self.to_equation()
+
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a Symbol object into JSON.
         """
 
-        json_dict = {
+        json_dict: dict[str, Any] = {
             "name": self.name,
             "domains": self.domains,
         }
@@ -1670,7 +1768,7 @@ class Symbol:
         return json_dict
 
 
-def convert_to_symbol(value) -> Symbol:
+def convert_to_symbol(value: ChildSymbol) -> Symbol:
     """
     Convert a value to a pybamm.Symbol.
 

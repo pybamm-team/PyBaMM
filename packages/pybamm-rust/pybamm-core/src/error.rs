@@ -26,6 +26,30 @@ pub enum CoreError {
     #[error("InterpolantNd: expected {axes} children (one per axis), got {children}")]
     InterpolantNdArity { axes: usize, children: usize },
 
+    #[error("t_eval must not be empty")]
+    EmptyTimePoints,
+
+    /// The evaluation time grid decreased at some point.
+    #[error("t_eval must increase monotonically, but t_eval[{index}] = {got} follows {previous}")]
+    UnsortedTimePoints {
+        index: usize,
+        got: f64,
+        previous: f64,
+    },
+
+    /// The evaluation time grid held a NaN or an infinity.
+    #[error("t_eval must be finite, but t_eval[{index}] = {got}")]
+    NonFiniteTimePoint { index: usize, got: f64 },
+
+    #[error("y0 has length {got} but the model has {expected} states")]
+    Y0Length { got: usize, expected: usize },
+
+    #[error("inputs has length {got} but the model expects {expected} packed parameter value(s)")]
+    InputsLength { got: usize, expected: usize },
+
+    #[error("atol has length {got} but the model has {expected} states")]
+    AtolLength { got: usize, expected: usize },
+
     /// A sensitivity index names no registered input parameter.
     #[error(
         "sensitivity index {index} names no input parameter; the model registers {n_registered}"
@@ -49,8 +73,10 @@ pub enum CoreError {
     #[error("n_states={declared} exceeds the largest state count a tape can index, {max}")]
     StateCountTooLarge { declared: usize, max: u32 },
 
-    /// A model expression read `y_dot`; a compiled model supplies only `t`, `y` and inputs.
-    #[error("the expression reads y_dot (a StateVectorDot), which a compiled model never supplies")]
+    /// A model expression other than an event read `y_dot`, which only events are given.
+    #[error(
+        "the expression reads y_dot (a StateVectorDot), which a compiled model gives only to its events"
+    )]
     StateDotRead,
 
     /// The residual's length differed from the declared state count.
@@ -136,12 +162,6 @@ pub enum CoreError {
     #[error("input parameter index {index} leaves no room below u32::MAX")]
     ParamIndexRange { index: usize },
 
-    /// An observable's graph puts a parameter the model registered at another packed slot.
-    #[error(
-        "input parameter index {index} sits at another packed slot in the observables' graph than in the model's"
-    )]
-    ObservableParamSlot { index: usize },
-
     #[error("algebraic variable index {index} is out of range for n_states={n_states}")]
     AlgebraicVariableIndex { index: usize, n_states: usize },
 
@@ -162,6 +182,57 @@ pub enum CoreError {
     )]
     AlgebraicBlockNotSquare { rows: usize, columns: usize },
 
+    #[error("no sensitivity parameters were requested when the model was compiled")]
+    NoSensitivityParams,
+
+    #[error("no output variables were registered when the model was compiled")]
+    NoOutputVariables,
+
+    #[error(
+        "y0_sens has length {got} but must be empty or {expected} (n_states x n_sens_params, column-major)"
+    )]
+    Y0SensLength { got: usize, expected: usize },
+
+    #[error("sens_atol_factor must be finite and > 0, got {got}")]
+    SensAtolFactor { got: f64 },
+
+    /// A solver option held a value diffsol would accept and then misbehave on.
+    #[error("solver option {name} must be {requirement}, got {got}")]
+    SolverOption {
+        name: &'static str,
+        requirement: &'static str,
+        got: f64,
+    },
+
+    /// A tolerance that is non-finite, negative, or zero in both `rtol` and `atol`.
+    #[error(
+        "{name}{} = {got} is not a valid tolerance: rtol and atol must be finite and >= 0, and not both zero",
+        .index.map_or_else(String::new, |i| format!("[{i}]"))
+    )]
+    Tolerance {
+        name: &'static str,
+        index: Option<usize>,
+        got: f64,
+    },
+
+    /// The solve's interrupt asked it to stop before it finished.
+    #[error("the solve was interrupted")]
+    Interrupted,
+
+    /// The integrator or its linear algebra panicked; the message is the panic's own.
+    #[error("the solver panicked: {0}")]
+    SolverPanic(String),
+
+    /// The mass matrix held a non-zero in the row or column of a state whose diagonal is zero.
+    #[error(
+        "the mass matrix's diagonal is zero at state {state} but its row or column is not; the diffsol solver needs M zero outside the states with a non-zero diagonal"
+    )]
+    MassNotSemiExplicit { state: usize },
+
+    /// An event read `y_dot`, which diffsol's root function is not given.
+    #[error("an event reads y_dot (a StateVectorDot), which the diffsol solver does not supply")]
+    EventStateDotRead,
+
     #[error("invalid CSR matrix: {0}")]
     Csr(String),
 
@@ -170,4 +241,8 @@ pub enum CoreError {
 
     #[error("invalid interpolant: {0}")]
     Interpolant(String),
+
+    #[cfg(feature = "diffsol")]
+    #[error(transparent)]
+    Diffsol(#[from] diffsol::DiffsolError),
 }

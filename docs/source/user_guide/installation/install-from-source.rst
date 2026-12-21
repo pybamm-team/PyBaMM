@@ -50,21 +50,25 @@ To install PyBaMM, you will need:
 
 You can install the above with
 
-.. tab:: Ubuntu/Debian
+.. tab-set::
 
-	.. code:: bash
+   .. tab-item:: Ubuntu/Debian
+      :sync: linux
 
-		sudo apt install python3.X python3.X-dev libopenblas-dev gcc gfortran graphviz cmake make pandoc
-		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+      .. code:: bash
 
-	Where ``X`` is the version sub-number. Rust comes from rustup because the
-	distribution's ``cargo`` package may be older than 1.89.
+         sudo apt install python3.X python3.X-dev libopenblas-dev gcc gfortran graphviz cmake make pandoc
+         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-.. tab:: MacOS
+      Where ``X`` is the version sub-number. Rust comes from rustup because the
+      distribution's ``cargo`` package may be older than 1.89.
 
-	.. code:: bash
+   .. tab-item:: MacOS
+      :sync: macos
 
-		brew install python openblas gcc gfortran graphviz libomp cmake pandoc rust
+      .. code:: bash
+
+         brew install python openblas gcc gfortran graphviz libomp cmake pandoc rust
 
 .. note::
 
@@ -75,17 +79,21 @@ You can install the above with
 Finally, we recommend using `Nox <https://nox.thea.codes/en/stable/>`_ for running tests.
 You can install it with
 
-.. tab:: uv
+.. tab-set::
 
-   .. code:: bash
+   .. tab-item:: uv
+      :sync: uv
 
-      uv tool install nox
+      .. code:: bash
 
-.. tab:: pip
+         uv tool install nox
 
-   .. code:: bash
+   .. tab-item:: pip
+      :sync: pip
 
-      python3.X -m pip install --user nox
+      .. code:: bash
+
+         python3.X -m pip install --user nox
 
 Note that running ``nox`` will create new virtual environments for you to use, so you do not need to create one yourself.
 
@@ -134,17 +142,21 @@ PyBaMM installed in editable mode, all optional dependencies, and development to
 
 You can now activate the environment with
 
-.. tab:: GNU/Linux and MacOS (bash)
+.. tab-set::
 
-	.. code:: bash
+   .. tab-item:: GNU/Linux and MacOS (bash)
+      :sync: unix
 
-		source .venv/bin/activate
+      .. code:: bash
 
-.. tab:: Windows
+         source .venv/bin/activate
 
-	.. code:: bash
+   .. tab-item:: Windows
+      :sync: windows
 
-		.venv\Scripts\activate.bat
+      .. code:: bat
+
+         .venv\Scripts\activate.bat
 
 and run the tests to check your installation.
 
@@ -164,17 +176,21 @@ It comes ready with PyBaMM and some useful development tools like `pre-commit <h
 
 You can now activate the environment with
 
-.. tab:: GNU/Linux and MacOS (bash)
+.. tab-set::
 
-	.. code:: bash
+   .. tab-item:: GNU/Linux and MacOS (bash)
+      :sync: unix
 
-		source venv/bin/activate
+      .. code:: bash
 
-.. tab:: Windows
+         source venv/bin/activate
 
-	.. code:: bash
+   .. tab-item:: Windows
+      :sync: windows
 
-		venv\Scripts\activate.bat
+      .. code:: bat
+
+         venv\Scripts\activate.bat
 
 and run the tests to check your installation.
 
