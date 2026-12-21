@@ -52,7 +52,7 @@ def plot_3d_cross_section(
     use_offset : bool, optional
         Parameter to control color bar format to use scientific notation (default: False).
     show_mesh : bool, optional
-        Whether to overlay the calculated FEM mesh slice on the plot.
+        Whether to overlay the calculated mesh slice on the plot.
     mesh_color : str, optional
         Color of the mesh lines.
     mesh_alpha : float, optional
@@ -231,11 +231,6 @@ def plot_3d_cross_section(
 
     slice_coord_val = None
     if geometry == "cylindrical":
-        if unstructured:
-            raise NotImplementedError(
-                "Cylindrical cross-sections need a scikit-fem mesh; unstructured "
-                "meshes are only plotted for pouch geometry."
-            )
         r_coords = np.sqrt(nodes[:, 0] ** 2 + nodes[:, 1] ** 2)
         r_min, r_max = np.min(r_coords), np.max(r_coords)
 
@@ -245,8 +240,18 @@ def plot_3d_cross_section(
             theta_grid = np.linspace(0, 2 * np.pi, n_pts)
             R_mesh, Theta_mesh = np.meshgrid(r_grid, theta_grid)
             X_eval, Y_eval = R_mesh * np.cos(Theta_mesh), R_mesh * np.sin(Theta_mesh)
-            Z_eval = np.full_like(X_eval, slice_coord_val)
-            data = var_obj(t=t, x=X_eval, y=Y_eval, z=Z_eval)
+            if unstructured:
+                from scipy.interpolate import RegularGridInterpolator
+
+                # evaluate on a Cartesian grid, then resample it at the polar points
+                xy_grid = np.linspace(-r_max, r_max, n_pts)
+                values = plane_values(xy_grid, xy_grid, 2, slice_coord_val)
+                data = RegularGridInterpolator(
+                    (xy_grid, xy_grid), values, bounds_error=False
+                )((Y_eval, X_eval))
+            else:
+                Z_eval = np.full_like(X_eval, slice_coord_val)
+                data = var_obj(t=t, x=X_eval, y=Y_eval, z=Z_eval)
             pcm = ax.contourf(
                 Theta_mesh, R_mesh, data, levels=levels, cmap=cmap, **kwargs
             )
@@ -258,9 +263,10 @@ def plot_3d_cross_section(
             r_grid = np.linspace(r_min, r_max, n_pts)
             z_grid = np.linspace(z_min, z_max, n_pts)
             R_mesh, Z_mesh = np.meshgrid(r_grid, z_grid)
-            X_eval, Y_eval = R_mesh, np.zeros_like(R_mesh)
-            Z_eval = Z_mesh
-            data = var_obj(t=t, x=X_eval, y=Y_eval, z=Z_eval)
+            if unstructured:
+                data = plane_values(r_grid, z_grid, 1, slice_coord_val)
+            else:
+                data = var_obj(t=t, x=R_mesh, y=np.zeros_like(R_mesh), z=Z_mesh)
             pcm = ax.contourf(R_mesh, Z_mesh, data, levels=levels, cmap=cmap, **kwargs)
             x_label, y_label = "Radius r [m]", "Height z [m]"
             plot_title = f"T(r,z) Cross-Section, {title_suffix}"
