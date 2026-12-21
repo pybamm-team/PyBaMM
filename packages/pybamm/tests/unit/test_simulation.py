@@ -91,6 +91,62 @@ class TestSimulation:
         q = sol["Discharge capacity [A.h]"].data
         np.testing.assert_allclose(q, trapezoid(I, t) / 3600, rtol=1e-7, atol=1e-6)
 
+    def test_solve_remove_independent_variables_state_dependent_integrand(self):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        q = pybamm.Variable("q")
+        model.rhs = {x: -x, q: x}
+        model.initial_conditions = {x: 1, q: 0}
+        model.variables = {"x": x, "q": q, "q alias": q}
+        sim = pybamm.Simulation(
+            model,
+            discretisation_kwargs={"remove_independent_variables_from_rhs": True},
+        )
+        t_interp = np.linspace(0, 2, 201)
+        sol = sim.solve([0, 2], t_interp=t_interp)
+
+        assert len(sim.built_model.rhs) == 1
+        for name in ["q", "q alias"]:
+            np.testing.assert_allclose(sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3)
+
+    def test_solve_remove_independent_variables_alias_with_parameter_scale(self):
+        model = pybamm.BaseModel()
+        x = pybamm.Variable("x")
+        q = pybamm.Variable(
+            "q",
+            scale=pybamm.Parameter("q scale"),
+            reference=pybamm.Parameter("q reference"),
+        )
+        model.rhs = {x: -x, q: x}
+        model.initial_conditions = {x: 1, q: 0}
+        model.variables = {"x": x, "q": q, "q alias": q}
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=pybamm.ParameterValues({"q scale": 3, "q reference": 0.2}),
+            discretisation_kwargs={"remove_independent_variables_from_rhs": True},
+        )
+        sol = sim.solve([0, 2], t_interp=np.linspace(0, 2, 201))
+
+        assert len(sim.built_model.rhs) == 1
+        for name in ["q", "q alias"]:
+            np.testing.assert_allclose(sol[name].entries[-1], 1 - np.exp(-2), rtol=1e-3)
+
+    def test_solve_remove_independent_variables_from_rhs_hold_step(self):
+        experiment = pybamm.Experiment(["Hold at 4.1V for 10 minutes"])
+        solutions = []
+        for remove in [False, True]:
+            sim = pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                experiment=experiment,
+                discretisation_kwargs={"remove_independent_variables_from_rhs": remove},
+            )
+            solutions.append(sim.solve(calc_esoh=False))
+
+        name = "Discharge capacity [A.h]"
+        np.testing.assert_allclose(
+            solutions[1][name](600), solutions[0][name](600), rtol=1e-4
+        )
+
     def test_solve_non_battery_model(self):
         model = pybamm.BaseModel()
         v = pybamm.Variable("v")
