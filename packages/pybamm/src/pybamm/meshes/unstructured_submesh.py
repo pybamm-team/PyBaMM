@@ -1043,8 +1043,7 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
             raise pybamm.GeometryError(
                 f"n_theta must be an integer of at least 3, not {n_theta!r}"
             )
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
+        super().__init__(UnstructuredSubMesh)
         self.n_theta = operator.index(n_theta)
         self._element_type = element_type
 
