@@ -341,6 +341,8 @@ class TestBinaryOperators:
         assert (b > 3).evaluate(y=np.array([4])).dtype == np.float64
         assert (-(b > 3)).evaluate(y=np.array([4])) == -1
         assert ((b > 3) - (b <= 3)).evaluate(y=np.array([4])) == 1
+        # adding numpy bools is a logical or, which would give True here
+        assert ((b > 1) + (b > 2)).evaluate(y=np.array([3])) == 2
         np.testing.assert_allclose(
             pybamm.sin(b <= 3).evaluate(y=np.array([0])), np.sin(1.0)
         )
