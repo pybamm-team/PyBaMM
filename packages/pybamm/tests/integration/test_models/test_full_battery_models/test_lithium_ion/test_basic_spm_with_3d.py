@@ -69,6 +69,96 @@ class TestBasicSPMWith3DThermal:
             rise = _final_rise_along(solution, centroids, axis)
             assert 0.5 * ambient_rise < rise < ambient_rise
 
+    @staticmethod
+    def _cylinder_parameters(heat_transfer_coefficients):
+        parameter_values = pybamm.ParameterValues("NCA_Kim2011")
+        parameter_values.update(
+            {"Inner cell radius [m]": 0.005, "Outer cell radius [m]": 0.018}
+            | {
+                f"{face} heat transfer coefficient [W.m-2.K-1]": value
+                for face, value in heat_transfer_coefficients.items()
+            }
+        )
+        return parameter_values
+
+    def test_spm_3d_finite_volume_spatially_varying_ambient_cylinder(self):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            options={"cell geometry": "cylindrical", "dimensionality": 3}
+        )
+        parameter_values = self._cylinder_parameters(
+            dict.fromkeys(
+                ("Inner radius", "Outer radius", "Bottom face", "Top face"), 1000
+            )
+        )
+        r_inner, r_outer = 0.005, 0.018
+
+        def ambient_temperature(r, z, t):
+            return 298.15 + 20 * (r - r_inner) / (r_outer - r_inner)
+
+        parameter_values.update({"Ambient temperature [K]": ambient_temperature})
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=parameter_values,
+            experiment=pybamm.Experiment(["Rest for 30 minutes"]),
+        )
+        solution = sim.solve()
+        assert isinstance(sim.mesh["cell"], pybamm.UnstructuredSubMesh)
+
+        # The ambient depends on radius only, so the field is axisymmetric and
+        # the outer wall ends warmer than the inner one
+        temperature = solution["Cell temperature [K]"]
+        t_end = solution.t[-1]
+        height = parameter_values["Electrode height [m]"]
+
+        def at(radius, angle):
+            x, y = radius * np.cos(angle), radius * np.sin(angle)
+            return float(np.squeeze(temperature(t_end, x=x, y=y, z=height / 2)))
+
+        for radius in (0.007, 0.016):
+            values = [at(radius, angle) for angle in (0.3, 2.0, 4.1)]
+            np.testing.assert_allclose(values, values[0], atol=0.05)
+        assert at(0.016, 0.3) - at(0.007, 0.3) > 1
+
+    def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_cylinder(self):
+        options = {"cell geometry": "cylindrical", "dimensionality": 3}
+        finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+        finite_element = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
+
+        # Cool only the outer wall and the top
+        parameter_values = self._cylinder_parameters(
+            {"Inner radius": 0, "Bottom face": 0, "Outer radius": 100, "Top face": 100}
+        )
+        experiment = pybamm.Experiment(["Discharge at 3C until 2.8V"])
+
+        finite_volume_sim = pybamm.Simulation(
+            finite_volume, parameter_values=parameter_values, experiment=experiment
+        )
+        finite_volume_sim.solve()
+        assert isinstance(finite_volume_sim.mesh["cell"], pybamm.UnstructuredSubMesh)
+        finite_element_sim = pybamm.Simulation(
+            finite_element,
+            parameter_values=parameter_values,
+            experiment=experiment,
+            submesh_types=finite_element.default_submesh_types
+            | {"cell": pybamm.ScikitFemGenerator3D("cylinder", h=0.01)},
+            spatial_methods=finite_element.default_spatial_methods
+            | {"cell": pybamm.ScikitFiniteElement3D()},
+            var_pts=finite_element.default_var_pts | {"r_macro": None, "z": None},
+        )
+        finite_element_sim.solve()
+
+        ambient = parameter_values["Ambient temperature [K]"]
+        summaries = []
+        for sim in (finite_volume_sim, finite_element_sim):
+            solution = sim.solution
+            t_end = solution.t[-1]
+            temperature = solution["Volume-averaged cell temperature [K]"]
+            summaries.append((t_end, temperature(t_end) - ambient))
+        (fv_t_end, fv_rise), (fe_t_end, fe_rise) = summaries
+
+        np.testing.assert_allclose(fv_t_end, fe_t_end, rtol=0.01)
+        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.1)
+
     def test_spm_3d_vs_lumped_pouch(self):
         models = {
             "Lumped": pybamm.lithium_ion.SPM(options={"thermal": "lumped"}),
@@ -168,9 +258,8 @@ class TestBasicSPMWith3DThermal:
             "x_p": 20,
             "r_n": 30,
             "r_p": 30,
-            "r_macro": None,
-            "y": None,
-            "z": None,
+            "r_macro": 3,
+            "z": 5,
         }
 
         all_solutions = {}

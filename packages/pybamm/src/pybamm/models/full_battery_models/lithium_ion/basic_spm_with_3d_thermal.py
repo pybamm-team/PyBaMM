@@ -8,9 +8,12 @@ class Basic3DThermalSPM(BaseModel):
     :footcite:t:`Marquis2019`, with temperature on a separate 3D cell domain.
 
     The whole model is written in one class; use :class:`pybamm.lithium_ion.SPM`
-    for general use. With the default :class:`pybamm.ScikitFiniteElement3D` method,
-    the cooling condition averages ``T`` and the ambient temperature over each face;
-    use :class:`pybamm.FiniteVolumeUnstructured` to resolve them across the face.
+    for general use. The cell domain defaults to
+    :class:`pybamm.FiniteVolumeUnstructured`, on a box mesh for pouch cells and an
+    annular mesh (:class:`pybamm.UnstructuredCylinderMeshGenerator`) for
+    cylindrical cells; the cooling condition then resolves ``T`` and the ambient
+    temperature across each face. :class:`pybamm.ScikitFiniteElement3D` averages
+    them over each face instead.
 
     Parameters
     ----------
