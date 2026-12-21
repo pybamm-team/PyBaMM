@@ -1037,7 +1037,7 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
         hexahedron into 6 tetrahedra.
     """
 
-    def __init__(self, n_theta=16, element_type=None):
+    def __init__(self, n_theta: int = 16, element_type: str | None = None) -> None:
         if int(n_theta) != n_theta or n_theta < 3:
             raise pybamm.GeometryError(
                 f"n_theta must be an integer of at least 3, not {n_theta!r}"
@@ -1047,7 +1047,7 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
         self.n_theta = int(n_theta)
         self._element_type = element_type
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "Generator for an annular-cylinder UnstructuredSubMesh"
 
     def generator_params(self) -> dict:
@@ -1061,7 +1061,7 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
         """
         return {"n_theta": self.n_theta, "element_type": self._element_type}
 
-    def __call__(self, lims, npts):
+    def __call__(self, lims: dict, npts: dict) -> UnstructuredSubMesh:
         spatial_vars, spatial_lims = UnstructuredMeshGenerator._parse_lims(lims)
         tokens = _axis_names(spatial_vars)
         if sorted(tokens) != ["r", "z"]:
@@ -1997,7 +1997,9 @@ def _hex_grid(x_edges, y_edges, z_edges):
     return nodes, elements
 
 
-def _annulus_hex_grid(r_edges, n_theta, z_edges):
+def _annulus_hex_grid(
+    r_edges: np.ndarray, n_theta: int, z_edges: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Hexahedral grid of an annulus about the z axis.
 
@@ -2030,7 +2032,7 @@ def _annulus_hex_grid(r_edges, n_theta, z_edges):
         )
     )
 
-    def node(i, j, k):
+    def node(i: np.ndarray, j: np.ndarray, k: np.ndarray) -> np.ndarray:
         return (i * n_theta + j % n_theta) * (nz + 1) + k
 
     elements = np.column_stack(
@@ -2048,7 +2050,7 @@ def _annulus_hex_grid(r_edges, n_theta, z_edges):
     return nodes, elements
 
 
-def _tag_cylinder_boundaries(submesh):
+def _tag_cylinder_boundaries(submesh: UnstructuredSubMesh) -> None:
     """Tag the boundary faces of an annular cylinder about the z axis.
 
     End faces (normal along z) become ``z_min``/``z_max``; the rest are on the
