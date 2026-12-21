@@ -2008,6 +2008,15 @@ def _annulus_hex_grid(
     area ``pi r**2``. Vertex ordering per hex follows :func:`_hex_grid` with
     (r, theta, z) in place of (x, y, z).
 
+    Parameters
+    ----------
+    r_edges : numpy.ndarray
+        Radii of the ring edges, increasing.
+    n_theta : int
+        Number of cells around the circumference.
+    z_edges : numpy.ndarray
+        Heights of the layer edges, increasing.
+
     Returns
     -------
     nodes : (n_nodes, 3)
@@ -2051,7 +2060,8 @@ def _annulus_hex_grid(
 
 
 def _tag_cylinder_boundaries(submesh: UnstructuredSubMesh) -> None:
-    """Tag the boundary faces of an annular cylinder about the z axis.
+    """
+    Tag the boundary faces of an annular cylinder about the z axis.
 
     End faces (normal along z) become ``z_min``/``z_max``; the rest are on the
     inner (``r_min``, normal towards the axis) or outer (``r_max``) wall.
