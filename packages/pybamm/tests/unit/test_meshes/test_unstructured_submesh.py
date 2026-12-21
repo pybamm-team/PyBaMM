@@ -6,9 +6,11 @@ import pytest
 import pybamm
 from pybamm.meshes.unstructured_submesh import (
     TaggedSubMeshGenerator,
+    UnstructuredCylinderMeshGenerator,
     UnstructuredMeshGenerator,
     UnstructuredSubMesh,
     UserSuppliedUnstructuredMesh,
+    _check_hexahedra_planar,
     _group_rows,
     _hex_grid,
     _hex_to_tet,
@@ -792,6 +794,116 @@ class TestUnstructuredMeshGenerator:
         tabs = {"negative": {"y_centre": 0.5, "z_centre": 0.5, "width": 0.1}}
         with pytest.raises(pybamm.GeometryError, match="negative tab centre"):
             self._current_collector(tabs, 4)
+
+
+class TestUnstructuredCylinderMeshGenerator:
+    R_INNER, R_OUTER, HEIGHT = 0.005, 0.018, 0.065
+
+    @classmethod
+    def _lims(cls, r_inner=None):
+        r = pybamm.SpatialVariable(
+            "r_macro", domain="cell", coord_sys="cylindrical polar"
+        )
+        z = pybamm.SpatialVariable("z", domain="cell")
+        r_inner = cls.R_INNER if r_inner is None else r_inner
+        return {
+            r: {"min": r_inner, "max": cls.R_OUTER},
+            z: {"min": 0.0, "max": cls.HEIGHT},
+        }
+
+    def _mesh(self, **kwargs):
+        return UnstructuredCylinderMeshGenerator(**kwargs)(
+            self._lims(), {"r_macro": 3, "z": 4}
+        )
+
+    @pytest.mark.parametrize(
+        ("element_type", "cells_per_hex"), [(None, 1), ("tetrahedron", 6)]
+    )
+    def test_volume_and_end_areas_are_exact(self, element_type, cells_per_hex):
+        mesh = self._mesh(n_theta=8, element_type=element_type)
+        assert mesh.npts == 3 * 8 * 4 * cells_per_hex
+        annulus_area = np.pi * (self.R_OUTER**2 - self.R_INNER**2)
+        np.testing.assert_allclose(
+            mesh.cell_volumes.sum(), annulus_area * self.HEIGHT, rtol=1e-12
+        )
+        for side in ("z_min", "z_max"):
+            np.testing.assert_allclose(
+                mesh.face_areas[mesh.boundary_faces[side]].sum(),
+                annulus_area,
+                rtol=1e-12,
+            )
+
+    def test_hexahedra_are_planar(self):
+        mesh = self._mesh()
+        assert mesh.element_type == "hexahedron"
+        _check_hexahedra_planar(mesh.vertices, mesh.elements)
+
+    def test_boundary_tags(self):
+        mesh = self._mesh(n_theta=12)
+        assert set(mesh.boundary_faces) == {"r_min", "r_max", "z_min", "z_max"}
+        tagged = np.concatenate(list(mesh.boundary_faces.values()))
+        np.testing.assert_array_equal(
+            np.sort(tagged), np.arange(mesh._boundary_face_start, len(mesh.faces))
+        )
+        assert len(mesh.boundary_faces["r_min"]) == 12 * 4
+        assert len(mesh.boundary_faces["z_max"]) == 3 * 12
+        for side, sign in [("r_min", -1), ("r_max", 1)]:
+            faces = mesh.boundary_faces[side]
+            normals = mesh.face_normals[faces]
+            centroids = mesh.face_centroids[faces]
+            radial = np.sum(normals[:, :2] * centroids[:, :2], axis=1)
+            assert np.all(sign * radial > 0)
+            np.testing.assert_allclose(normals[:, 2], 0, atol=1e-12)
+        np.testing.assert_allclose(
+            mesh.face_centroids[mesh.boundary_faces["z_min"], 2], 0, atol=1e-15
+        )
+
+    def test_cell_radius_within_limits(self):
+        mesh = self._mesh()
+        assert mesh.coord_sys == "cylindrical polar"
+        assert mesh.axis_names == ["x", "y", "z"]
+        radius = np.hypot(mesh.cell_centroids[:, 0], mesh.cell_centroids[:, 1])
+        assert radius.min() > self.R_INNER
+        assert radius.max() < self.R_OUTER
+
+    def test_mesh_integration(self):
+        geometry = {"cell": self._lims()}
+        mesh = pybamm.Mesh(
+            geometry,
+            {"cell": UnstructuredCylinderMeshGenerator()},
+            {"r_macro": 2, "z": 3},
+        )
+        assert mesh["cell"].npts == 2 * 16 * 3
+
+    def test_generator_params(self):
+        generator = UnstructuredCylinderMeshGenerator(
+            n_theta=10, element_type="tetrahedron"
+        )
+        assert generator.generator_params() == {
+            "n_theta": 10,
+            "element_type": "tetrahedron",
+        }
+        assert "cylinder" in repr(generator)
+
+    @pytest.mark.parametrize("n_theta", [2, 4.5])
+    def test_bad_n_theta_raises(self, n_theta):
+        with pytest.raises(pybamm.GeometryError, match=r"n_theta"):
+            UnstructuredCylinderMeshGenerator(n_theta=n_theta)
+
+    def test_bad_inputs_raise(self):
+        generator = UnstructuredCylinderMeshGenerator()
+        npts = {"r_macro": 2, "z": 2}
+        x = pybamm.SpatialVariable("x", domain="cell")
+        z = pybamm.SpatialVariable("z", domain="cell")
+        box = {x: {"min": 0, "max": 1}, z: {"min": 0, "max": 1}}
+        with pytest.raises(pybamm.GeometryError, match=r"one radial"):
+            generator(box, {"x": 2, "z": 2})
+        with pytest.raises(pybamm.GeometryError, match=r"number of cells"):
+            generator(self._lims(), {"r_macro": None, "z": 2})
+        with pytest.raises(pybamm.GeometryError, match=r"inner radius"):
+            generator(self._lims(r_inner=0.0), npts)
+        with pytest.raises(pybamm.GeometryError, match=r"element_type"):
+            UnstructuredCylinderMeshGenerator(element_type="quad")(self._lims(), npts)
 
 
 # ======================================================================

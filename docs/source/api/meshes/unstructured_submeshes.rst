@@ -7,6 +7,9 @@ Unstructured Sub Meshes
 .. autoclass:: pybamm.UnstructuredMeshGenerator
     :members:
 
+.. autoclass:: pybamm.UnstructuredCylinderMeshGenerator
+    :members:
+
 .. autoclass:: pybamm.UserSuppliedUnstructuredMesh
     :members:
 

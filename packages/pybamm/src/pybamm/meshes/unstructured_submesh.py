@@ -22,6 +22,11 @@ _HEX_FACE_PLANARITY_TOLERANCE = 1e-6
 # quad faces with |diag1 x diag2| below this fraction of the squared face size
 # have zero area (collapsed, e.g. repeated nodes)
 _HEX_FACE_DEGENERACY_TOLERANCE = 1e-12
+# Kuhn split of a hexahedron into 6 tetrahedra: one per monotone vertex path
+# 0 -> 6, stepping +x/+y/+z in each of the 6 possible orders
+_KUHN_TETS = np.array(
+    [(0, 1, 2, 6), (0, 1, 5, 6), (0, 3, 2, 6), (0, 3, 7, 6), (0, 4, 5, 6), (0, 4, 7, 6)]
+)
 
 
 class ElementType(StrEnum):
@@ -67,7 +72,9 @@ class UnstructuredSubMesh(SubMesh):
         For 2D: 3 (triangles) or 4 (quads).
         For 3D: 4 (tetrahedra) or 8 (hexahedra).
     coord_sys : str, optional
-        Coordinate system, default ``"cartesian"``.
+        Coordinate system, default ``"cartesian"``. Vertices are always
+        Cartesian; ``"cylindrical polar"`` marks a 3D mesh about the z axis,
+        whose ``r`` spatial variable is the distance from that axis.
     boundary_faces : dict[str, numpy.ndarray] or None, optional
         Maps boundary name to face indices.  If ``None``, no boundary
         tags are assigned: tags must come from the mesh source (the
@@ -1010,6 +1017,95 @@ class UnstructuredMeshGenerator(MeshGenerator):
         return submesh
 
 
+class UnstructuredCylinderMeshGenerator(MeshGenerator):
+    """
+    Built-in generator that meshes an annular cylinder about the z axis.
+
+    The radial and axial spatial variables (leading name tokens ``r`` and
+    ``z``, e.g. ``r_macro`` and ``z``) set the inner and outer radius and the
+    height. The annulus is split into a structured r-theta-z grid of
+    straight-edged hexahedra, so every face is planar. Each ring is a regular
+    polygon scaled to enclose the same area as its circle, so the mesh volume
+    is exactly ``pi * (r_outer**2 - r_inner**2) * height``.
+
+    Vertices are Cartesian ``x``, ``y``, ``z`` and the submesh's coordinate
+    system is ``"cylindrical polar"``, so an ``r`` spatial variable evaluates
+    to the distance of each cell centroid from the z axis. Boundary faces are
+    tagged ``r_min``, ``r_max``, ``z_min`` and ``z_max``.
+
+    Parameters
+    ----------
+    n_theta : int, optional
+        Number of cells around the circumference, default 16.
+    element_type : str, optional
+        ``"hexahedron"`` (default) or ``"tetrahedron"``, which splits each
+        hexahedron into 6 tetrahedra.
+    """
+
+    def __init__(self, n_theta=16, element_type=None):
+        if int(n_theta) != n_theta or n_theta < 3:
+            raise pybamm.GeometryError(
+                f"n_theta must be an integer of at least 3, not {n_theta!r}"
+            )
+        self.submesh_type = UnstructuredSubMesh
+        self.submesh_params = {}
+        self.n_theta = int(n_theta)
+        self._element_type = element_type
+
+    def __repr__(self):
+        return "Generator for an annular-cylinder UnstructuredSubMesh"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        Returns
+        -------
+        dict
+            The number of circumferential cells and the element type.
+        """
+        return {"n_theta": self.n_theta, "element_type": self._element_type}
+
+    def __call__(self, lims, npts):
+        spatial_vars, spatial_lims = UnstructuredMeshGenerator._parse_lims(lims)
+        tokens = _axis_names(spatial_vars)
+        if sorted(tokens) != ["r", "z"]:
+            raise pybamm.GeometryError(
+                "UnstructuredCylinderMeshGenerator needs one radial ('r...') and "
+                f"one axial ('z...') spatial variable, got {tokens}."
+            )
+        var_r, var_z = (spatial_vars[tokens.index(name)] for name in ("r", "z"))
+        lim_r, lim_z = (spatial_lims[tokens.index(name)] for name in ("r", "z"))
+        for var in (var_r, var_z):
+            if npts.get(var.name) is None:
+                raise pybamm.GeometryError(
+                    "UnstructuredCylinderMeshGenerator needs a number of cells "
+                    f"for '{var.name}', got None."
+                )
+        r_edges = np.linspace(lim_r["min"], lim_r["max"], npts[var_r.name] + 1)
+        z_edges = np.linspace(lim_z["min"], lim_z["max"], npts[var_z.name] + 1)
+        if r_edges[0] <= 0:
+            raise pybamm.GeometryError(
+                "UnstructuredCylinderMeshGenerator meshes annuli only: the inner "
+                f"radius must be positive, got {r_edges[0]}."
+            )
+
+        nodes, elements = _annulus_hex_grid(r_edges, self.n_theta, z_edges)
+        etype = self._element_type or ElementType.HEXAHEDRON
+        if etype == ElementType.TETRAHEDRON:
+            elements = elements[:, _KUHN_TETS].reshape(-1, 4)
+        elif etype != ElementType.HEXAHEDRON:
+            raise pybamm.GeometryError(f"Unsupported 3D element_type: {etype!r}")
+        submesh = UnstructuredSubMesh(
+            nodes,
+            elements,
+            coord_sys="cylindrical polar",
+            axis_names=["x", "y", "z"],
+        )
+        _tag_cylinder_boundaries(submesh)
+        return submesh
+
+
 class UserSuppliedUnstructuredMesh(MeshGenerator):
     """
     Load an unstructured mesh from an external file via *meshio*.
@@ -1906,6 +2002,79 @@ def _hex_grid(x_edges, y_edges, z_edges):
     return nodes, elements
 
 
+def _annulus_hex_grid(r_edges, n_theta, z_edges):
+    """
+    Hexahedral grid of an annulus about the z axis.
+
+    Each ring of radius ``r`` is a regular ``n_theta``-gon of circumradius
+    ``r * sqrt(2 pi / (n_theta sin(2 pi / n_theta)))``, which encloses the
+    area ``pi r**2``. Vertex ordering per hex follows :func:`_hex_grid` with
+    (r, theta, z) in place of (x, y, z).
+
+    Returns
+    -------
+    nodes : (n_nodes, 3)
+    elements : (n_cells, 8)
+    """
+    nr = len(r_edges) - 1
+    nz = len(z_edges) - 1
+    dtheta = 2 * np.pi / n_theta
+    scale = np.sqrt(dtheta / np.sin(dtheta))
+
+    rr, tt, zz = np.meshgrid(
+        scale * np.asarray(r_edges), dtheta * np.arange(n_theta), z_edges, indexing="ij"
+    )
+    nodes = np.column_stack(
+        [(rr * np.cos(tt)).ravel(), (rr * np.sin(tt)).ravel(), zz.ravel()]
+    )
+
+    i, j, k = (
+        grid.ravel()
+        for grid in np.meshgrid(
+            np.arange(nr), np.arange(n_theta), np.arange(nz), indexing="ij"
+        )
+    )
+
+    def node(i, j, k):
+        return (i * n_theta + j % n_theta) * (nz + 1) + k
+
+    elements = np.column_stack(
+        [
+            node(i, j, k),
+            node(i + 1, j, k),
+            node(i + 1, j + 1, k),
+            node(i, j + 1, k),
+            node(i, j, k + 1),
+            node(i + 1, j, k + 1),
+            node(i + 1, j + 1, k + 1),
+            node(i, j + 1, k + 1),
+        ]
+    )
+    return nodes, elements
+
+
+def _tag_cylinder_boundaries(submesh):
+    """Tag the boundary faces of an annular cylinder about the z axis.
+
+    End faces (normal along z) become ``z_min``/``z_max``; the rest are on the
+    inner (``r_min``, normal towards the axis) or outer (``r_max``) wall.
+    """
+    start = submesh._boundary_face_start
+    normals = submesh.face_normals[start:]
+    centroids = submesh.face_centroids[start:]
+    axial = np.abs(normals[:, 2]) > 0.5
+    inward = np.sum(normals[:, :2] * centroids[:, :2], axis=1) < 0
+    buckets = {
+        "r_min": ~axial & inward,
+        "r_max": ~axial & ~inward,
+        "z_min": axial & (normals[:, 2] < 0),
+        "z_max": axial & (normals[:, 2] > 0),
+    }
+    submesh.boundary_faces = {
+        name: np.nonzero(mask)[0] + start for name, mask in buckets.items()
+    }
+
+
 def _hex_to_tet(x_edges, y_edges, z_edges):
     """
     Tetrahedralise a rectangular prism defined by edge arrays.
@@ -1936,18 +2105,7 @@ def _hex_to_tet(x_edges, y_edges, z_edges):
     #   2 = (i+1, j+1, k  )   6 = (i+1, j+1, k+1)
     #   3 = (i,   j+1, k  )   7 = (i,   j+1, k+1)
     #
-    # One tet per monotone path 0 -> 6, stepping +x/+y/+z in each of the
-    # 6 possible orders (xyz, xzy, yxz, yzx, zxy, zyx).
-    kuhn_tets = np.array(
-        [
-            (0, 1, 2, 6),
-            (0, 1, 5, 6),
-            (0, 3, 2, 6),
-            (0, 3, 7, 6),
-            (0, 4, 5, 6),
-            (0, 4, 7, 6),
-        ]
-    )
+    # One tet per monotone path 0 -> 6 (see _KUHN_TETS).
 
     i, j, k = (
         grid.ravel()
@@ -1961,7 +2119,7 @@ def _hex_to_tet(x_edges, y_edges, z_edges):
     hex_verts = np.column_stack(
         [n0, n0 + p, n0 + p + q, n0 + q, n0 + 1, n0 + p + 1, n0 + p + q + 1, n0 + q + 1]
     )
-    elements = hex_verts[:, kuhn_tets].reshape(-1, 4)
+    elements = hex_verts[:, _KUHN_TETS].reshape(-1, 4)
 
     return nodes, elements
 
