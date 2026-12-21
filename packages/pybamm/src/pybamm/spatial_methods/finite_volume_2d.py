@@ -43,9 +43,19 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             "Use pybamm.FiniteVolumeUnstructured instead; see "
             "https://github.com/pybamm-team/PyBaMM/issues/5938.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         super().__init__(options)
+
+    @classmethod
+    def _without_warning(cls, options=None):
+        """Construct an instance without emitting the deprecation warning."""
+        # A subclass's own constructor must run, so it warns like any other use
+        if cls is not FiniteVolume2D:
+            return cls(options=options)
+        instance = cls.__new__(cls)
+        super(FiniteVolume2D, instance).__init__(options)
+        return instance
 
     @staticmethod
     def _edge_direction(symbol):

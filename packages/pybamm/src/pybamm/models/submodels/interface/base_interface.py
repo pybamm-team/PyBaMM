@@ -238,19 +238,10 @@ class BaseInterface(pybamm.BaseSubModel):
 
     def _get_average_total_interfacial_current_density(self, variables):
         """
-        Method to obtain the average total interfacial current density.
+        Average total interfacial current density of the whole electrode.
 
-        Note: for lithium-ion models this is only exact if all the particles have
-        the same radius. For the current set of models implemeted in pybamm,
-        having the radius as a function of through-cell distance only makes sense
-        for the DFN model. In the DFN, the correct average interfacial current density
-        is computed in 'base_kinetics.py' by averaging the actual interfacial current
-        density. The approximation here is only used to get the approximate constant
-        additional resistance term for the "average" SEI film resistance model
-        (if using), where only negligible errors will be introduced.
-
-        For "leading-order" and "composite" submodels (as used in the SPM and SPMe)
-        there is only a single particle radius, so this method returns correct result.
+        Exact only if all the particles have the same radius. With multiple phases it
+        is averaged over their combined surface area.
         """
         domain = self.domain
         i_boundary_cc = variables["Current collector current density [A.m-2]"]
@@ -262,10 +253,15 @@ class BaseInterface(pybamm.BaseSubModel):
             j_total_average = i_boundary_cc
             a_j_total_average = i_boundary_cc
         else:
-            a_av = variables[
-                f"X-averaged {domain} electrode {self.phase_name}"
-                "surface area to volume ratio [m-1]"
-            ]
+            phases = self.options.phases[domain]
+            phase_names = [f"{phase} " for phase in phases] if len(phases) > 1 else [""]
+            a_av = sum(
+                variables[
+                    f"X-averaged {domain} electrode {phase_name}"
+                    "surface area to volume ratio [m-1]"
+                ]
+                for phase_name in phase_names
+            )
             sgn = 1 if self.domain == "negative" else -1
 
             a_j_total_average = sgn * i_boundary_cc / (self.domain_param.L)
@@ -350,7 +346,7 @@ class BaseInterface(pybamm.BaseSubModel):
 
         # Size average. For j0 variables that depend on particle size, see
         # "_get_standard_size_distribution_exchange_current_variables"
-        if j0.domain in [["negative particle size"], ["positive particle size"]]:
+        if j0.domain and j0.domain[0].endswith("particle size"):
             j0 = pybamm.size_average(j0)
         # Average, and broadcast if necessary
         j0_av = pybamm.x_average(j0)
@@ -390,7 +386,7 @@ class BaseInterface(pybamm.BaseSubModel):
         a_j = a * j
         a_j_av = pybamm.x_average(a_j)
 
-        if reaction_name == "SEI on cracks ":
+        if self.reaction == "SEI on cracks":
             roughness = variables[f"{Domain} {phase_name}electrode roughness ratio"] - 1
             roughness_av = (
                 variables[f"X-averaged {domain} {phase_name}electrode roughness ratio"]

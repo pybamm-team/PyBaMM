@@ -71,7 +71,7 @@ class TestUnsatisfied:
 
 class TestInstalledMetadata:
     def test_the_fem_extra_reaches_scikit_fem(self, monkeypatch):
-        """The zoo's own extra, through PyBaMM's, as `pip` installs them."""
+        """PyBaMM's own extra, as `pip` installs it."""
         real_version = _dependencies.version
 
         def version(name):
@@ -80,7 +80,5 @@ class TestInstalledMetadata:
             return real_version(name)
 
         monkeypatch.setattr(_dependencies, "version", version)
-        missing = _dependencies.unsatisfied(
-            "pybamm-model-zoo", ["zoo-multilayer-3d-thermal"]
-        )
+        missing = _dependencies.unsatisfied("pybamm", ["fem"])
         assert [item.split(">")[0] for item in missing] == ["scikit-fem"]

@@ -68,7 +68,7 @@ class TestVectorFieldAndMagnitude:
         with pytest.raises(ValueError, match=r"must either"):
             vf_evaluates_on_edges.evaluates_on_edges("primary")
 
-        assert component_lr.new_copy([vector_field]) == component_lr
+        assert component_lr.create_copy([vector_field]) == component_lr
 
     def test_magnitude_is_deprecated(self, mesh_2d):
         mesh = mesh_2d
@@ -175,3 +175,40 @@ class TestVectorFieldAndMagnitude:
 
         disc_neg = disc.process_symbol(-vector_field)
         assert disc_neg.disc_state_vector is marker
+
+    def test_tensor_field_slicing_returns_lists(self):
+        components = [pybamm.Scalar(1), pybamm.Scalar(2), pybamm.Scalar(3)]
+        tensor_field = pybamm.TensorField(components)
+        vector_field = pybamm.VectorField(*components)
+        for field in (tensor_field, vector_field):
+            sliced = field[:2]
+            assert isinstance(sliced, list)
+            assert [component.evaluate() for component in sliced] == [1.0, 2.0]
+            assert field[1].evaluate() == 2.0
+            assert field[(1,)].evaluate() == 2.0
+            assert field[-1].evaluate() == 3.0
+
+        rank2 = pybamm.TensorField(
+            [
+                [pybamm.Scalar(1), pybamm.Scalar(2)],
+                [pybamm.Scalar(3), pybamm.Scalar(4)],
+            ]
+        )
+        assert isinstance(rank2[0], list)
+        assert [component.evaluate() for component in rank2[0]] == [1.0, 2.0]
+        assert rank2[0, 1].evaluate() == 2.0
+
+    def test_tensor_field_indexing_uses_components(self):
+        class ReversedTensorField(pybamm.TensorField):
+            @property
+            def components(self):
+                return list(reversed(self._children))
+
+        field = ReversedTensorField(
+            [pybamm.Scalar(1), pybamm.Scalar(2), pybamm.Scalar(3)]
+        )
+        sliced = field[:2]
+        assert isinstance(sliced, list)
+        assert [component.evaluate() for component in sliced] == [3.0, 2.0]
+        assert field[0].evaluate() == 3.0
+        assert field[(1,)].evaluate() == 2.0

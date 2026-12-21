@@ -1,8 +1,10 @@
 #
 # Tests for the Unary Operator classes
 #
+import casadi
 import numpy as np
 import pytest
+import scipy.sparse
 import sympy
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -160,6 +162,22 @@ class TestUnaryOperators:
         }
 
         assert pybamm.sign(c) == pybamm.Sign._from_json(sign_json)
+
+    @pytest.mark.parametrize(
+        "sparse_format",
+        [
+            scipy.sparse.lil_matrix,
+            scipy.sparse.dok_matrix,
+            scipy.sparse.lil_array,
+            scipy.sparse.dok_array,
+        ],
+    )
+    def test_sign_of_a_sparse_format_without_sign(self, sparse_format):
+        entries = np.array([[-2.0, 0.0], [0.0, 3.0]])
+        child = sparse_format(entries)
+        result = pybamm.Sign(pybamm.Scalar(0))._unary_evaluate(child)
+        assert isinstance(result, scipy.sparse.csr_matrix)
+        np.testing.assert_array_equal(result.toarray(), np.sign(entries))
 
     @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
     @given(
@@ -440,6 +458,8 @@ class TestUnaryOperators:
             pybamm.Integral(a, x)
         with pytest.raises(TypeError, match=r"integration_variable must be"):
             pybamm.Integral(a, y)
+        with pytest.raises(TypeError, match=r"integration_variable must not be empty"):
+            pybamm.Integral(a, [])
         with pytest.raises(
             NotImplementedError,
             match=r"Indefinite integral only implemented w.r.t. one variable",
@@ -516,7 +536,7 @@ class TestUnaryOperators:
         a = pybamm.Symbol("a", domain="test domain")
         symbol = pybamm.UpwindDownwind2D(a, "upwind", "upwind")
         assert isinstance(symbol, pybamm.UpwindDownwind2D)
-        assert symbol.new_copy([a]) == symbol
+        assert symbol.create_copy([a]) == symbol
 
     def test_diff(self):
         a = pybamm.StateVector(slice(0, 1))
@@ -753,6 +773,25 @@ class TestUnaryOperators:
         # Test AbsoluteValue
         assert pybamm.AbsoluteValue(-value).to_equation() == value
 
+        # Test Sign
+        assert pybamm.Sign(a).to_equation() == sympy.sign(sympy.Symbol("a"))
+
+        # Test Floor
+        assert pybamm.Floor(a).to_equation() == sympy.floor(sympy.Symbol("a"))
+
+        # Test Ceiling
+        assert pybamm.Ceiling(a).to_equation() == sympy.ceiling(sympy.Symbol("a"))
+
+        # Test Transpose
+        assert pybamm.Transpose(a).to_equation() == sympy.transpose(sympy.Symbol("a"))
+        vector = pybamm.Vector([1, 2])
+        assert pybamm.Transpose(vector).to_equation() == sympy.transpose(
+            sympy.Array([[1.0], [2.0]])
+        )
+
+        # Test Index
+        assert pybamm.Index(vector, 1).to_equation() == sympy.Array([[2.0]])
+
         # Test Gradient
         assert pybamm.Gradient(a).to_equation() == sympy_Gradient("a")
 
@@ -912,3 +951,45 @@ class TestUnaryOperators:
         assert expr.to_json() == expr_json
 
         assert pybamm.ExplicitTimeIntegral._from_json(expr_json) == expr
+
+    def test_backend_hooks_raise_by_default(self):
+        operator = pybamm.UnaryOperator("test", pybamm.Scalar(1))
+        with pytest.raises(NotImplementedError, match=r"implement _casadi_evaluate"):
+            operator._casadi_evaluate(casadi.MX.sym("a"))
+        with pytest.raises(NotImplementedError, match=r"implement _sympy_operator"):
+            operator._sympy_operator(sympy.Symbol("a"))
+
+    def test_transpose_evaluates_a_scalar(self):
+        # An input is a Python float, which has no ``.T``
+        transpose = pybamm.Transpose(pybamm.InputParameter("a"))
+        np.testing.assert_array_equal(
+            transpose.evaluate(inputs={"a": 2.0}), np.array(2.0)
+        )
+        np.testing.assert_array_equal(
+            pybamm.Transpose(pybamm.Vector([1, 2])).evaluate(), np.array([[1.0, 2.0]])
+        )
+
+    def test_index_evaluates_a_scalar(self):
+        # A number has a single entry, so an Index of one is a one-entry array
+        index = pybamm.Index(pybamm.InputParameter("a"), 0)
+        np.testing.assert_array_equal(index.evaluate(inputs={"a": 2.0}), [2.0])
+        assert index.shape_for_testing == (1,)
+        assert pybamm.Index(pybamm.Scalar(2), 0).to_equation() == sympy.Array([2.0])
+        assert index.to_equation() == sympy.Array([sympy.Symbol("a")])
+        np.testing.assert_array_equal(
+            pybamm.EvaluatorPython(index)(inputs={"a": 2.0}), [2.0]
+        )
+
+    def test_index_input_jacobian(self):
+        state = pybamm.StateVector(slice(0, 3))
+        scalar = pybamm.InputParameter("a")
+        vector = pybamm.InputParameter("b", expected_size=3)
+        for child, index, rows in [
+            (scalar, 0, 1),
+            (vector, slice(1, 3), 2),
+            (pybamm.Equality(state, 1), 0, 1),
+        ]:
+            jac = pybamm.Index(child, index).jac(state)
+            np.testing.assert_array_equal(jac.evaluate().toarray(), np.zeros((rows, 3)))
+        selected = pybamm.Index(state + scalar, 1).jac(state)
+        np.testing.assert_array_equal(selected.evaluate().toarray(), [[0, 1, 0]])

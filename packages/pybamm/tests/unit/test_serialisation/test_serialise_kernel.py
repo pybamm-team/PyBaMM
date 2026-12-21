@@ -106,6 +106,34 @@ class _Renamed(pybamm.Symbol):
         self._cfg = mode  # stored under a name that is neither mode nor _mode
 
 
+def test_default_codec_rejects_non_symbol():
+    with pytest.raises(
+        sk.SerialisationError, match="DefaultCodec cannot serialise int"
+    ):
+        sk.DefaultCodec().to_json(3, sk.encode)
+
+
+def test_hook_codec_rejects_object_without_hook():
+    with pytest.raises(
+        sk.SerialisationError, match="int has no to_json hook to encode it"
+    ):
+        sk.HookCodec().to_json(3, sk.encode)
+
+
+def test_lookup_codec_raises_for_known_base_missing_hooks():
+    with pytest.raises(
+        sk.SerialisationError, match="SubMesh is registered as serialisable"
+    ):
+        sk._lookup_codec(pybamm.SubMesh)
+
+    class _HalfHooked(pybamm.SubMesh):
+        def to_json(self):
+            return {}
+
+    with pytest.raises(sk.SerialisationError, match="missing _from_json"):
+        sk._lookup_codec(_HalfHooked)
+
+
 def test_default_codec_captures_clean_param():
     codec = sk.DefaultCodec()
     obj = _Clean(pybamm.Scalar(1.0), mode="z")

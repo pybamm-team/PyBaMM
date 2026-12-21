@@ -56,9 +56,9 @@ whose job never reported, not a pass.
 
 | Model | Results | Last passing |
 | --- | --- | --- |
-| dual_continuum | `26.10.1.0`: pass, `26.10.1.1`: pass, `26.11.0.0`: pass, `main`: pass | 26.11.0.0 |
-| linearised_spm | `26.10.1.0`: pass, `26.10.1.1`: pass, `26.11.0.0`: pass, `main`: pass | 26.11.0.0 |
-| multilayer_3d_thermal | `26.10.1.0`: pass, `26.10.1.1`: pass, `26.11.0.0`: pass, `main`: pass | 26.11.0.0 |
+| dual_continuum | `26.10.1.0`: pass, `26.11.0.0`: pass, `26.11.0.1`: pass, `main`: pass | 26.11.0.1 |
+| linearised_spm | `26.10.1.0`: pass, `26.11.0.0`: pass, `26.11.0.1`: pass, `main`: pass | 26.11.0.1 |
+| multilayer_3d_thermal | `26.10.1.0`: pass, `26.11.0.0`: pass, `26.11.0.1`: pass, `main`: pass | 26.11.0.1 |
 
 ```{toctree}
 :hidden:

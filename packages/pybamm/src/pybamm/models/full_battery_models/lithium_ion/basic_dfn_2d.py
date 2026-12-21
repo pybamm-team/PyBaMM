@@ -425,9 +425,9 @@ class BasicDFN2D(BaseModel):
     @property
     def default_spatial_methods(self):
         return {
-            "negative electrode": pybamm.FiniteVolume2D(),
-            "separator": pybamm.FiniteVolume2D(),
-            "positive electrode": pybamm.FiniteVolume2D(),
+            "negative electrode": pybamm.FiniteVolume2D._without_warning(),
+            "separator": pybamm.FiniteVolume2D._without_warning(),
+            "positive electrode": pybamm.FiniteVolume2D._without_warning(),
             "positive particle": pybamm.FiniteVolume(),
             "negative particle": pybamm.FiniteVolume(),
             "current collector": pybamm.ZeroDimensionalSpatialMethod(),

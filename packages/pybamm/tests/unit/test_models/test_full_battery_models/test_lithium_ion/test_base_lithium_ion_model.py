@@ -3,6 +3,7 @@
 #
 import contextlib
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -152,3 +153,69 @@ class TestBaseLithiumIonModel:
         assert isinstance(
             model.submodels["negative secondary sei on cracks"], pybamm.sei.SEIGrowth
         )
+
+    def test_composite_total_lithium_plating(self):
+        pv = pybamm.ParameterValues("Bonkile2024")
+        pv.update(
+            {"Ambient temperature [K]": 268.15, "Initial temperature [K]": 268.15}
+        )
+        model = pybamm.lithium_ion.SPM(
+            {"particle phases": ("2", "1"), "lithium plating": "irreversible"}
+        )
+        assert (
+            model.submodels["negative total lithium plating"].options == model.options
+        )
+        experiment = pybamm.Experiment(
+            ["Discharge at 1C for 100 seconds", "Charge at 1C for 100 seconds"]
+        )
+        sol = pybamm.Simulation(
+            model, parameter_values=pv, experiment=experiment
+        ).solve()
+        t_end = sol.t[-1]
+        p1 = sol["Loss of lithium to negative primary lithium plating [mol]"](t_end)
+        p2 = sol["Loss of lithium to negative secondary lithium plating [mol]"](t_end)
+        total = sol["Loss of lithium to negative lithium plating [mol]"](t_end)
+        assert p2 > 0
+        np.testing.assert_allclose(total, p1 + p2, rtol=1e-12)
+
+    def test_composite_sei_on_cracks_roughness_factor(self):
+        pv = pybamm.ParameterValues("Bonkile2024")
+        options = {
+            "particle phases": ("2", "1"),
+            "SEI": "solvent-diffusion limited",
+            "SEI on cracks": "true",
+            "particle mechanics": ("swelling and cracking", "swelling only"),
+        }
+        model = pybamm.lithium_ion.SPM(options)
+        experiment = pybamm.Experiment(["Discharge at 1C for 120 seconds"])
+        sol = pybamm.Simulation(
+            model, parameter_values=pv, experiment=experiment
+        ).solve()
+        t_end = sol.t[-1]
+        for phase in ("primary", "secondary"):
+            a = sol[f"Negative electrode {phase} surface area to volume ratio [m-1]"](
+                t_end
+            )
+            j = sol[
+                f"Negative electrode {phase} SEI on cracks interfacial current density [A.m-2]"
+            ](t_end)
+            vol = sol[
+                f"Negative electrode {phase} SEI on cracks volumetric interfacial current density [A.m-3]"
+            ](t_end)
+            roughness = sol[f"Negative {phase} electrode roughness ratio"](t_end)
+            assert np.all(roughness > 1.001)
+            np.testing.assert_allclose(vol, a * j * (roughness - 1), rtol=1e-12)
+
+    def test_composite_crack_propagation_size_distribution(self):
+        model = pybamm.lithium_ion.SPM(
+            {
+                "particle phases": ("2", "1"),
+                "particle size": "distribution",
+                "particle mechanics": "swelling and cracking",
+            }
+        )
+        for phase in ("primary", "secondary"):
+            var = model.variables[
+                f"X-averaged negative {phase} particle crack length distribution [m]"
+            ]
+            assert var.domain == [f"negative {phase} particle size"]

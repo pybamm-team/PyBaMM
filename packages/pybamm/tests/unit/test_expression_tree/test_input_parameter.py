@@ -44,6 +44,31 @@ class TestInputParameter:
         np.testing.assert_equal(a.evaluate_for_shape(), np.nan * np.ones((10, 1)))
         assert a.evaluate_for_shape().shape == (10, 1)
 
+    def test_jac(self):
+        y = pybamm.StateVector(slice(0, 3))
+        a = pybamm.InputParameter("a")
+
+        jac = a.jac(y)
+        assert jac.shape == ()
+        assert jac.evaluate() == 0
+
+        jac = (y + a).jac(y)
+        np.testing.assert_array_equal(
+            jac.evaluate(y=np.array([1.0, 2.0, 3.0]), inputs={"a": 2.0}).toarray(),
+            np.eye(3),
+        )
+
+        b = pybamm.InputParameter("b", expected_size=3)
+        jac = b.jac(y)
+        assert jac.shape == (3, 3)
+        np.testing.assert_array_equal(
+            jac.evaluate(
+                y=np.array([1.0, 2.0, 3.0]),
+                inputs={"b": np.array([1.0, 2.0, 3.0])},
+            ).toarray(),
+            np.zeros((3, 3)),
+        )
+
     def test_errors(self):
         a = pybamm.InputParameter("a")
         with pytest.raises(TypeError):

@@ -8,6 +8,7 @@ the forward chain rule for sensitivities.
 from __future__ import annotations
 
 import bisect
+import numbers
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -37,12 +38,83 @@ class SegmentSelector:
     ----------
     all_ts : list of numpy.ndarray
         Per-sub-solution time arrays, successively increasing.
+    gaps : sequence of (float, float), optional
+        The ``(end, start)`` of each gap between sub-solutions, where the solution
+        has no value. If None, the default, any time between two sub-solutions is
+        in a gap.
     """
 
-    def __init__(self, all_ts: Sequence[npt.NDArray[np.float64]]):
-        self.indices = np.where([ti.size > 0 for ti in all_ts])[0]
+    def __init__(
+        self,
+        all_ts: Sequence[npt.NDArray[np.float64]],
+        gaps: Sequence[tuple[float, float]] | None = None,
+    ):
+        self.indices = np.where([np.size(ti) > 0 for ti in all_ts])[0]
         self._starts = [all_ts[int(idx)][0] for idx in self.indices]
         self._ends = [all_ts[int(idx)][-1] for idx in self.indices]
+        self._gaps = None if gaps is None else np.reshape(gaps, (-1, 2)).astype(float)
+
+    def in_gaps(self, t: npt.ArrayLike) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie in a gap between sub-solutions.
+
+        Parameters
+        ----------
+        t : array-like
+            Query times, of any shape.
+
+        Returns
+        -------
+        numpy.ndarray of bool or None
+            Which times lie in a gap, where the solution has no value, or None if
+            none do.
+        """
+        if len(self._starts) < 2:
+            return None
+        t = np.asarray(t, dtype=float)
+        in_gap = self._between(t) if self._gaps is None else self._in_given_gaps(t)
+        return in_gap if in_gap.any() else None
+
+    def between_touching(self, t: npt.ArrayLike) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie between two sub-solutions that touch.
+
+        Such a time is after the earlier's last time and before the later's first,
+        as when a join drops the later's first time for repeating the earlier's
+        last.
+
+        Parameters
+        ----------
+        t : array-like
+            Query times, of any shape.
+
+        Returns
+        -------
+        numpy.ndarray of bool or None
+            Which times lie between touching sub-solutions, or None if none do.
+        """
+        if len(self._starts) < 2 or self._gaps is None:
+            return None
+        t = np.asarray(t, dtype=float)
+        between = self._between(t) & ~self._in_given_gaps(t)
+        return between if between.any() else None
+
+    def _between(self, t):
+        """Which of ``t`` lie after one sub-solution's last time and before the
+        next's first."""
+        starts = np.asarray(self._starts, dtype=float)
+        ends = np.asarray(self._ends, dtype=float)
+        # The segment that starts last at or before each time
+        segment = np.searchsorted(starts, t, side="right") - 1
+        between = (segment >= 0) & (segment < len(starts) - 1)
+        return between & (t > ends[np.where(between, segment, 0)])
+
+    def _in_given_gaps(self, t):
+        """Which of ``t`` lie in one of the given gaps."""
+        if not len(self._gaps):
+            return np.zeros(np.shape(t), dtype=bool)
+        gap_ends, gap_starts = self._gaps.T
+        # The gap that opens last before each time
+        gap = np.searchsorted(gap_ends, t) - 1
+        return (gap >= 0) & (t < gap_starts[np.maximum(gap, 0)])
 
     def select(
         self, t: npt.NDArray[np.float64], full_range: bool
@@ -68,25 +140,68 @@ class SegmentSelector:
         return self.indices[_find_ts_indices(self._starts, self._ends, t)]
 
 
+def fill_gaps(
+    values: npt.NDArray[np.float64],
+    in_gap: npt.NDArray[np.bool_] | None,
+    fill_value: float | str,
+) -> npt.NDArray[np.float64]:
+    """Set the values at times in a gap between sub-solutions, which have none.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Interpolated values, time last (or at a single time).
+    in_gap : numpy.ndarray of bool or None
+        Which times lie in a gap (see :meth:`SegmentSelector.in_gaps`), or
+        None if none do.
+    fill_value : float or str
+        The value to set; NaN if it is not a number (e.g. ``"extrapolate"``).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``values``, modified in place.
+    """
+    if in_gap is None:
+        return values
+    if not isinstance(fill_value, numbers.Number):
+        fill_value = np.nan
+    if in_gap.ndim == 0:
+        values[...] = fill_value
+    else:
+        values[..., in_gap] = fill_value
+    return values
+
+
 class VariableObserver(ABC):
     """How one variable's leaves are evaluated over a solution's segments.
 
     Implementations read only these attributes of the ``variable`` handed to
-    them: ``all_ts``, ``all_ys``, ``all_yps``, ``all_inputs``,
+    them: ``all_ts``, ``_gaps``, ``all_ys``, ``all_yps``, ``all_inputs``,
     ``all_inputs_stacked``, ``t_pts``, ``hermite_interpolation``,
-    ``time_integral``, ``base_variables``, ``sensitivity_names``,
-    ``all_solution_sensitivities``, ``_name`` and ``_shape``.
+    ``sensitivity_names``, ``all_solution_sensitivities``,
+    ``all_time_sensitivities``, ``point_time_sensitivities``, ``_name``,
+    ``_leaf_expressions`` and ``_leaf_shape``.
     """
 
-    #: Derived caches: built on demand, never pickled (see __getstate__).
+    #: Caches, built on demand or shared with a model, never pickled (see
+    #: __getstate__).
     _selector: SegmentSelector | None = None
     _selector_ts = None
+    _selector_gaps = None
     _serialised = None
+    _chain_rules = None
 
     def __getstate__(self):
         """The observer's state without its derived caches, rebuilt on demand."""
         state = self.__dict__.copy()
-        for key in ("_selector", "_selector_ts", "_serialised"):
+        for key in (
+            "_selector",
+            "_selector_ts",
+            "_selector_gaps",
+            "_serialised",
+            "_chain_rules",
+        ):
             state.pop(key, None)
         return state
 
@@ -109,19 +224,46 @@ class VariableObserver(ABC):
 
         See :meth:`SegmentSelector.select`.
         """
+        return self._segment_selector(variable).select(t, full_range)
+
+    def in_gaps(
+        self, variable: pybamm.ProcessedVariable, t: npt.ArrayLike
+    ) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie in a gap between ``variable``'s sub-solutions.
+
+        See :meth:`SegmentSelector.in_gaps`.
+        """
+        return self._segment_selector(variable).in_gaps(t)
+
+    def between_touching(
+        self, variable: pybamm.ProcessedVariable, t: npt.ArrayLike
+    ) -> npt.NDArray[np.bool_] | None:
+        """Which of ``t`` lie between two of ``variable``'s sub-solutions that touch.
+
+        See :meth:`SegmentSelector.between_touching`.
+        """
+        return self._segment_selector(variable).between_touching(t)
+
+    def _segment_selector(self, variable) -> SegmentSelector:
+        """Reuse the selector for the same time arrays and gap records."""
         # An observer can be shared across solutions, so key on their time arrays
         selector = self._selector
-        if selector is None or self._selector_ts is not variable.all_ts:
-            selector = SegmentSelector(variable.all_ts)
+        if (
+            selector is None
+            or self._selector_ts is not variable.all_ts
+            or self._selector_gaps is not variable._gaps
+        ):
+            selector = SegmentSelector(variable.all_ts, variable._gaps)
             self._selector = selector
             self._selector_ts = variable.all_ts
-        return selector.select(t, full_range)
+            self._selector_gaps = variable._gaps
+        return selector
 
     @abstractmethod
     def observe_raw(
         self, variable: pybamm.ProcessedVariable
     ) -> npt.NDArray[np.float64]:
-        """Evaluate on the solution's own time points, shaped by ``_shape``."""
+        """Evaluate on the solution's own time points, shaped by ``_leaf_shape``."""
 
     @abstractmethod
     def observe_hermite(
@@ -133,7 +275,7 @@ class VariableObserver(ABC):
     def sensitivities(
         self, variable: pybamm.ProcessedVariable
     ) -> dict[str, npt.NDArray[np.float64]]:
-        """``{"all": (N, n_p), param: (N,)}`` forward sensitivities of the variable."""
+        """``{"all": (N, n_p), param: (N,)}`` forward sensitivities of the leaves."""
 
 
 class CasadiObserver(VariableObserver):
@@ -143,10 +285,16 @@ class CasadiObserver(VariableObserver):
     ----------
     leaves : list of :class:`casadi.Function`
         One function per sub-solution, evaluating ``(t, y, p_stacked)``.
+    chain_rules : list of dict, optional
+        One store per sub-solution, such as its model's
+        :attr:`~pybamm.solvers.observation.ObserverCache.chain_rules`, that keeps
+        the chain-rule functions built for its sensitivities for later reads. By
+        default they are kept for one read.
     """
 
-    def __init__(self, leaves: list):
+    def __init__(self, leaves: list, chain_rules: list[dict] | None = None):
         self._leaves = leaves
+        self._chain_rules = chain_rules
 
     @property
     def leaves(self) -> list:
@@ -201,87 +349,311 @@ class CasadiObserver(VariableObserver):
             variable, t, full_range=True
         )
         return idaklu.observe(
-            ts, ys, inputs, funcs, is_f_contiguous, variable._shape(t)
+            ts, ys, inputs, funcs, is_f_contiguous, variable._leaf_shape(t)
         )
 
     def observe_hermite(self, variable, t):
         pybamm.logger.debug("Observing and Hermite interpolating the variable")
         ts, ys, yps, funcs, inputs, _ = self._setup(variable, t, full_range=False)
         return idaklu.observe_hermite_interp(
-            t, ts, ys, yps, inputs, funcs, variable._shape(t)
+            t, ts, ys, yps, inputs, funcs, variable._leaf_shape(t)
         )
 
     def sensitivities(self, variable):
+        return self._symbolic_sensitivities(variable, self._chain_rules)
+
+    @staticmethod
+    def _symbolic_sensitivities(variable, stores):
+        """Apply the chain rule including any explicit time dependence."""
         sensitivity_names = variable.sensitivity_names
+        all_dy_dp = variable.all_solution_sensitivities.get("all", [])
+        if len(all_dy_dp) != len(variable.all_ts):
+            raise pybamm.SolverError(
+                f"Cannot compute the sensitivities of {variable._name!r}: the "
+                f"solution has state sensitivities for {len(all_dy_dp)} of its "
+                f"{len(variable.all_ts)} segments."
+            )
+        # One chain-rule function per distinct leaf and input layout, as
+        # experiment steps and repeated solves that share a model repeat them
+        if stores is None or len(stores) != len(variable.all_ts):
+            stores = [{}] * len(variable.all_ts)
+        # A first or last state moves in time, so its total sensitivity includes the
+        # variable's explicit time derivative
+        point_dt_dp = _by_name(
+            getattr(variable, "point_time_sensitivities", None), sensitivity_names
+        )
+        segments = getattr(variable, "all_time_sensitivities", None) or [None] * len(
+            variable.all_ts
+        )
         all_S_var = []
-        for ts, ys, inputs, base_variable, dy_dp in zip(
+        for ts, ys, inputs, expression, dy_dp, store, segment in zip(
             variable.all_ts,
             variable.all_ys,
             variable.all_inputs,
-            variable.base_variables,
-            variable.all_solution_sensitivities["all"],
+            variable._leaf_expressions,
+            all_dy_dp,
+            stores,
+            segments,
             strict=True,
         ):
-            sensitivity_inputs = {
-                name: inputs[name] for name in sensitivity_names if name in inputs
-            }
-            sensitivity_inputs_stacked = casadi.vertcat(
-                *[sensitivity_inputs[name] for name in sensitivity_names]
+            missing = [name for name in sensitivity_names if name not in inputs]
+            if missing:
+                raise pybamm.SolverError(
+                    f"Cannot compute the sensitivities of {variable._name!r}: a "
+                    f"segment of the solution has no input values for {missing}."
+                )
+            sensitivity_values = [
+                np.asarray(inputs[name], dtype=float).reshape(-1)
+                for name in sensitivity_names
+            ]
+            other_names = [name for name in inputs if name not in sensitivity_names]
+            other_values = [
+                np.asarray(inputs[name], dtype=float).reshape(-1)
+                for name in other_names
+            ]
+            n_times, n_states = len(ts), ys.shape[0]
+            n_params = sum(value.size for value in sensitivity_values)
+            dy_dp = np.asarray(dy_dp)
+            if dy_dp.shape != (n_times * n_states, n_params):
+                raise pybamm.SolverError(
+                    f"Cannot compute the sensitivities of {variable._name!r}: a "
+                    f"segment's state sensitivities have shape {dy_dp.shape}, but "
+                    f"its {n_times} times, {n_states} states and {n_params} "
+                    f"sensitivity parameters need {(n_times * n_states, n_params)}."
+                )
+            if n_times == 0:
+                continue
+
+            sensitivity_inputs = dict(
+                zip(sensitivity_names, sensitivity_values, strict=True)
+            )
+            other_inputs = dict(zip(other_names, other_values, strict=True))
+            key = (
+                id(expression),
+                n_states,
+                tuple((name, value.size) for name, value in sensitivity_inputs.items()),
+                tuple((name, value.size) for name, value in other_inputs.items()),
+            )
+            entry = store.get(key)
+            if entry is None:
+                # Holding the expression keeps its id from being reused while stored
+                entry = (
+                    expression,
+                    _ChainRule(expression, n_states, sensitivity_inputs, other_inputs),
+                )
+                store[key] = entry
+            start_dt_dp = _by_name(segment, sensitivity_names, index=2)
+            time_rates = None
+            if point_dt_dp is not None or start_dt_dp is not None:
+                no_rate = np.zeros(len(sensitivity_names))
+                time_rates = np.column_stack(
+                    [
+                        no_rate if point_dt_dp is None else point_dt_dp,
+                        no_rate if start_dt_dp is None else start_dt_dp,
+                    ]
+                )
+            all_S_var.append(
+                entry[1].evaluate(
+                    ts,
+                    ys,
+                    np.concatenate([np.zeros(0), *sensitivity_values]),
+                    np.concatenate([np.zeros(0), *other_values]),
+                    dy_dp,
+                    time_rates,
+                )
             )
 
-            t_casadi = casadi.MX.sym("t")
-            y_casadi = casadi.MX.sym("y", ys.shape[0])
-            p_casadi = {
-                name: casadi.MX.sym(name, value.shape[0])
-                for name, value in sensitivity_inputs.items()
-            }
-
-            p_casadi_stacked = casadi.vertcat(*[p for p in p_casadi.values()])
-
-            # Symbolic for the sensitivity inputs only; the others keep their values
-            inputs_for_casadi = {**inputs, **p_casadi}
-
-            var_casadi = base_variable.to_casadi(
-                t_casadi, y_casadi, inputs=inputs_for_casadi
-            )
-            dvar_dy = casadi.jacobian(var_casadi, y_casadi)
-            dvar_dp = casadi.jacobian(var_casadi, p_casadi_stacked)
-
-            dvar_dy_func = casadi.Function(
-                "dvar_dy", [t_casadi, y_casadi, p_casadi_stacked], [dvar_dy]
-            )
-            dvar_dp_func = casadi.Function(
-                "dvar_dp", [t_casadi, y_casadi, p_casadi_stacked], [dvar_dp]
-            )
-            dvar_dy_eval = casadi.diagcat(
-                *[
-                    dvar_dy_func(t, ys[:, idx], sensitivity_inputs_stacked)
-                    for idx, t in enumerate(ts)
-                ]
-            )
-            dvar_dp_eval = casadi.vertcat(
-                *[
-                    dvar_dp_func(t, ys[:, idx], sensitivity_inputs_stacked)
-                    for idx, t in enumerate(ts)
-                ]
-            )
-
-            S_var = dvar_dy_eval @ dy_dp + dvar_dp_eval
-
-            all_S_var.append(S_var)
-
-        S_var = np.vstack(all_S_var)
-        if variable.time_integral is not None:
-            # The value sums over every segment at once, so its sensitivity must too
-            S_var = variable.time_integral.postfix_sensitivities(
-                variable._name,
-                self.observe_raw(variable),
-                variable.t_pts,
-                variable.all_inputs[0],
-                sensitivity_names,
-                S_var,
-            )
+        if all_S_var:
+            S_var = np.vstack(all_S_var)
+        else:
+            S_var = np.zeros((0, len(sensitivity_names)))
         return pack_sensitivity_dict(S_var, sensitivity_names)
+
+
+class _ChainRule:
+    """A variable's forward sensitivities over many times, by the chain rule.
+
+    At each time, the sensitivity to parameter ``k`` is ``dvar/dy @ dy/dp_k +
+    dvar/dp @ e_k``, a pair of directional derivatives. A variable read at moving
+    times, as a first or last state, or in a step whose start time moves, adds
+    ``dvar/dt dt/dp_k + dvar/ds ds/dp_k`` for its time ``t`` and the step's
+    "start time" input ``s``. They are evaluated over blocks of times at once,
+    reading the state and its sensitivities in place. The mapped functions are
+    kept, so later evaluations reuse them.
+
+    Parameters
+    ----------
+    base_variable : :class:`pybamm.Symbol`
+        The variable's discretised expression.
+    n_states : int
+        The length of the state vector.
+    sensitivity_inputs : dict
+        The inputs to differentiate with respect to, in column order; only their
+        sizes are used.
+    other_inputs : dict
+        The remaining inputs; only their sizes are used.
+    """
+
+    #: Larger maps cost more to build. For DFN voltage, 64 points kept the first
+    #: evaluation fast with similar cached timings to 256 and 1024 points.
+    block_size = 64
+
+    def __init__(
+        self,
+        base_variable: pybamm.Symbol,
+        n_states: int,
+        sensitivity_inputs: dict[str, npt.NDArray[np.float64]],
+        other_inputs: dict[str, npt.NDArray[np.float64]],
+    ):
+        self._base_variable = base_variable
+        self._n_states = n_states
+        self._input_sizes = (
+            {name: value.size for name, value in sensitivity_inputs.items()},
+            {name: value.size for name, value in other_inputs.items()},
+        )
+        self._functions: dict[bool, casadi.Function] = {}
+        self._maps: dict[tuple[bool, int], casadi.Function] = {}
+
+    def _function(self, moving: bool) -> casadi.Function:
+        """The chain rule at one time, with the moving-time terms if ``moving``,
+        built on first use."""
+        function = self._functions.get(moving)
+        if function is not None:
+            return function
+        sensitivity_sizes, other_sizes = self._input_sizes
+        t = casadi.MX.sym("t")
+        y = casadi.MX.sym("y", self._n_states)
+        symbols = {
+            name: casadi.MX.sym(name, size)
+            for name, size in {**sensitivity_sizes, **other_sizes}.items()
+        }
+        p_sensitivity = casadi.vertcat(*[symbols[name] for name in sensitivity_sizes])
+        p_other = casadi.vertcat(*[symbols[name] for name in other_sizes])
+        dy_dp = casadi.MX.sym("dy_dp", self._n_states)
+        direction = casadi.MX.sym("direction", p_sensitivity.shape[0])
+        var = self._base_variable.to_casadi(t, y, inputs=symbols)
+        total = casadi.jtimes(var, y, dy_dp) + casadi.jtimes(
+            var, p_sensitivity, direction
+        )
+        arguments = [t, y, p_sensitivity, p_other, dy_dp, direction]
+        if moving:
+            # How the time and the step's start time move along the direction
+            rates = casadi.MX.sym("rates", 2)
+            total = total + casadi.jtimes(var, t, rates[0])
+            start_name = pybamm.Simulation._START_TIME_INPUT
+            if start_name in other_sizes:
+                total = total + casadi.jtimes(var, symbols[start_name], rates[1])
+            arguments.append(rates)
+        function = casadi.Function("chain_rule", arguments, [casadi.densify(total)])
+        try:
+            function = function.expand()
+        except RuntimeError as error:
+            # Some leaves, like interpolants, have no SX form
+            if "'eval_sx' not defined for" not in str(error):
+                raise  # pragma: no cover
+        self._functions[moving] = function
+        return function
+
+    def _mapped(self, n_times: int, moving: bool) -> casadi.Function:
+        """The function mapped over ``n_times`` times, built on first use."""
+        mapped = self._maps.get((moving, n_times))
+        if mapped is None:
+            # The parameters, direction and rates are shared by all times
+            shared = [2, 3, 5, 6] if moving else [2, 3, 5]
+            mapped = self._function(moving).map(
+                "chain_rule", "serial", n_times, shared, []
+            )
+            if not mapped.sparsity_out(0).is_dense():
+                # A map over one time drops an all-zero output's nonzeros, which
+                # would leave that block of the result unwritten
+                arguments = mapped.mx_in()
+                mapped = casadi.Function(
+                    "chain_rule", arguments, [casadi.densify(mapped(*arguments))]
+                )
+            self._maps[moving, n_times] = mapped
+        return mapped
+
+    def _blocks(self, n_times: int):
+        """Spans ``(start, stop)`` covering ``n_times`` times, in order.
+
+        Full blocks come first, then halving powers of two, so evaluating any
+        number of times builds at most ``log2(block_size) + 1`` maps.
+        """
+        start, size = 0, self.block_size
+        while start < n_times:
+            while start + size > n_times:
+                size //= 2
+            yield start, start + size
+            start += size
+
+    def evaluate(
+        self,
+        ts: npt.NDArray[np.float64],
+        ys: npt.NDArray[np.float64],
+        p_sensitivity: npt.NDArray[np.float64],
+        p_other: npt.NDArray[np.float64],
+        dy_dp: npt.NDArray[np.float64],
+        time_rates: npt.NDArray[np.float64] | None = None,
+    ) -> npt.NDArray[np.float64]:
+        """The sensitivities of the variable at each of ``ts``.
+
+        Parameters
+        ----------
+        ts : numpy.ndarray
+            The times, of shape ``(n_t,)``.
+        ys : numpy.ndarray
+            The states at each time, of shape ``(n_states, n_t)``.
+        p_sensitivity, p_other : numpy.ndarray
+            The stacked input values.
+        dy_dp : numpy.ndarray
+            The state sensitivities, of shape ``(n_t * n_states, n_params)`` with
+            time outer.
+        time_rates : numpy.ndarray, optional
+            How the variable's time and its step's start time move with each
+            parameter, of shape ``(n_params, 2)``; None if neither moves.
+
+        Returns
+        -------
+        numpy.ndarray
+            Of shape ``(n_t * var_len, n_params)``, time outer.
+        """
+        moving = time_rates is not None
+        function = self._function(moving)
+        n_params, var_len = function.numel_in(5), function.numel_out(0)
+        n_times, n_states = len(ts), self._n_states
+        # Column-major, as CasADi reads them: each time's states are contiguous
+        ts = np.ascontiguousarray(ts, dtype=float)
+        ys = np.asfortranarray(ys, dtype=float).reshape(-1, order="F")
+        p_sensitivity = np.ascontiguousarray(p_sensitivity, dtype=float)
+        p_other = np.ascontiguousarray(p_other, dtype=float)
+        directions = np.eye(n_params)
+        if moving:
+            time_rates = np.ascontiguousarray(time_rates, dtype=float)
+        S_var = np.empty((n_times * var_len, n_params), order="F")
+        # Buffers are per call, so concurrent calls never share their memory. Any,
+        # as casadi's stubs miss that SWIG takes a buffer and its size as one argument
+        buffers: dict[int, Any] = {}
+        for k in range(n_params):
+            dy_dp_k = np.ascontiguousarray(dy_dp[:, k], dtype=float)
+            S_var_k = S_var[:, k]
+            for start, stop in self._blocks(n_times):
+                if stop - start not in buffers:
+                    mapped = self._mapped(stop - start, moving)
+                    buffers[stop - start] = mapped.buffer()
+                buffer, run = buffers[stop - start]
+                buffer.set_arg(0, memoryview(ts[start:stop]))
+                buffer.set_arg(1, memoryview(ys[start * n_states : stop * n_states]))
+                buffer.set_arg(2, memoryview(p_sensitivity))
+                buffer.set_arg(3, memoryview(p_other))
+                buffer.set_arg(
+                    4, memoryview(dy_dp_k[start * n_states : stop * n_states])
+                )
+                buffer.set_arg(5, memoryview(directions[k]))
+                if moving:
+                    buffer.set_arg(6, memoryview(time_rates[k]))
+                buffer.set_res(0, memoryview(S_var_k[start * var_len : stop * var_len]))
+                run()
+        return S_var
 
 
 class NativeObserver(VariableObserver):
@@ -295,20 +667,15 @@ class NativeObserver(VariableObserver):
     placeholder_states : sequence of int, optional
         Each segment's state count for an outputs-only solve, which stores no
         states; None when the states are real.
-    post_sum_leaf : :class:`pybamm.rust.CompiledFunction`, optional
-        The tape of a time integral's post-sum expression, which its
-        sensitivities need.
     """
 
     def __init__(
         self,
         leaves: list[NativeLeaf | list[CompiledFunction]],
         placeholder_states: Sequence[int] | None = None,
-        post_sum_leaf: CompiledFunction | None = None,
     ) -> None:
         self._leaves = leaves
         self._placeholder_states = placeholder_states
-        self._post_sum_leaf = post_sum_leaf
 
     @property
     def leaves(self) -> list[NativeLeaf | list[CompiledFunction]]:
@@ -357,7 +724,7 @@ class NativeObserver(VariableObserver):
             np.asarray(leaf.eval_trajectory(t_i, y_i, inp_i))
             for leaf, t_i, y_i, inp_i in zip(leaves, ts, ys, inputs, strict=True)
         ]
-        return np.concatenate(cols, axis=1).reshape(variable._shape(t), order="F")
+        return np.concatenate(cols, axis=1).reshape(variable._leaf_shape(t), order="F")
 
     def observe_hermite(
         self, variable: pybamm.ProcessedVariable, t: npt.NDArray[np.float64]
@@ -396,12 +763,20 @@ class NativeObserver(VariableObserver):
                     )
                 )
             i = j
-        return np.concatenate(cols, axis=1).reshape(variable._shape(t), order="F")
+        return np.concatenate(cols, axis=1).reshape(variable._leaf_shape(t), order="F")
 
     def sensitivities(
         self, variable: pybamm.ProcessedVariable
     ) -> dict[str, npt.NDArray[np.float64]]:
         sensitivity_names = variable.sensitivity_names
+        # The native forward sweep has no direction for time or a moving step start.
+        point = getattr(variable, "point_time_sensitivities", None)
+        times = getattr(variable, "all_time_sensitivities", None) or ()
+        if point is not None or any(
+            _by_name(segment, sensitivity_names, index=2) is not None
+            for segment in times
+        ):
+            return CasadiObserver._symbolic_sensitivities(variable, self._chain_rules)
         # A vector field's observer is read per component, so each leaf is one tape
         leaves = cast("list[NativeLeaf]", self._leaves)
         all_ys = self._states(variable, range(len(leaves)))
@@ -413,18 +788,6 @@ class NativeObserver(VariableObserver):
             zip(leaves, variable.all_ts, all_ys, variable.all_inputs, strict=True)
         )
         sensitivities = _native_sensitivities(segments, all_dy_dp, sensitivity_names)
-        if variable.time_integral is not None:
-            # The value sums over every segment at once, so its sensitivity must too
-            sensitivities = _native_postfix_sensitivities(
-                variable.time_integral,
-                variable._name,
-                variable.t_pts,
-                self.observe_raw(variable),
-                sensitivities,
-                variable.all_inputs[0],
-                sensitivity_names,
-                self._post_sum_leaf,
-            )
         return pack_sensitivity_dict(sensitivities, sensitivity_names)
 
 
@@ -667,40 +1030,6 @@ def _native_sensitivities(
     )
 
 
-def _native_postfix_sensitivities(
-    time_integral: pybamm.ProcessedVariableTimeIntegral,
-    var_name: str,
-    t_pts: npt.NDArray[np.float64],
-    entries: npt.NDArray[np.float64],
-    sensitivities: npt.NDArray[np.float64],
-    inputs: Mapping[str, Any],
-    sensitivity_names: Sequence[str],
-    post_sum_leaf: CompiledFunction | None,
-) -> npt.NDArray[np.float64]:
-    """Sensitivities ``(n_integral, n_p)`` of a time integral's value, natively."""
-    time_integral.check_discrete_times(var_name, t_pts)
-
-    # The initial condition is a constant, so it adds nothing to a sensitivity
-    integral_sensitivities = time_integral.sum_over_time(sensitivities, t_pts)
-    if time_integral.post_sum_node is None:
-        return integral_sensitivities
-    # A post-sum node is always compiled into a tape alongside it
-    post_sum_leaf = cast("CompiledFunction", post_sum_leaf)
-
-    integral = np.ascontiguousarray(
-        time_integral.postfix_sum(entries, t_pts), dtype=np.float64
-    ).ravel()
-    p_stacked = post_sum_leaf.pack(inputs)
-    dpost_dy = post_sum_leaf.jacobian("y")(0.0, integral, p_stacked).toarray()
-    dpost_dp_all = post_sum_leaf.jacobian("p")(0.0, integral, p_stacked).toarray()
-    input_names = list(post_sum_leaf.input_names)
-    dpost_dp = np.zeros((dpost_dy.shape[0], len(sensitivity_names)))
-    for k, name in enumerate(sensitivity_names):
-        if name in input_names:
-            dpost_dp[:, k] = dpost_dp_all[:, input_names.index(name)]
-    return dpost_dy @ integral_sensitivities + dpost_dp
-
-
 def _chain_rule_sensitivities(
     cf: NativeLeaf,
     ts: npt.NDArray[np.float64],
@@ -746,6 +1075,82 @@ def _sweep_sensitivities(
         # (out_len, n_t) -> time-outer / output-inner flat column
         sensitivities[:, k] = np.asarray(col).T.reshape(-1)
     return sensitivities
+
+
+def _by_name(
+    values: dict | None, names: Sequence[str], index: int | None = None
+) -> npt.NDArray[np.float64] | None:
+    """One entry per name from ``{name: value}``, or None if all are zero.
+
+    Parameters
+    ----------
+    values : dict or None
+        A scalar, or an array to take ``index`` from, per name.
+    names : list of str
+        Parameter names, in column order; a missing name gives zero.
+    index : int, optional
+        The entry of each value to take.
+
+    Returns
+    -------
+    numpy.ndarray or None
+    """
+    if values is None:
+        return None
+    column = np.array(
+        [
+            float(np.ravel(values[name])[index or 0]) if name in values else 0.0
+            for name in names
+        ]
+    )
+    return column if np.any(column) else None
+
+
+def time_integral_boundary_sensitivities(
+    variable: pybamm.ProcessedVariable,
+    integrand: npt.NDArray[np.float64],
+    sensitivity_names: Sequence[str],
+) -> npt.NDArray[np.float64] | None:
+    """Sensitivity of a time integral to its segments' moving first and last times.
+
+    A segment from ``t_a(p)`` to ``t_b(p)`` contributes
+    ``f(t_b) dt_b/dp - f(t_a) dt_a/dp``, which adds up to the integrand's jumps at
+    the moving transitions between segments and its values at the moving ends.
+
+    Parameters
+    ----------
+    variable : :class:`pybamm.ProcessedVariable`
+        The time integral, with ``all_ts`` and ``all_time_sensitivities``.
+    integrand : numpy.ndarray
+        The integrand at every solution time, time-major: ``(n_t, ...)``.
+    sensitivity_names : list of str
+        Parameter names, in column order.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        ``(n_entries, n_p)``, with one row per entry of the integrand at one time,
+        or None if no segment time moves.
+    """
+    segments = getattr(variable, "all_time_sensitivities", None)
+    if segments is None or all(segment is None for segment in segments):
+        return None
+    integrand = np.asarray(integrand)
+    integrand = integrand.reshape(integrand.shape[0], -1)
+    total = np.zeros((integrand.shape[1], len(sensitivity_names)))
+    first_index = 0
+    for ts, segment in zip(variable.all_ts, segments, strict=True):
+        last_index = first_index + len(ts) - 1
+        if len(ts) > 0 and segment is not None:
+            bounds = np.array(
+                [segment.get(name, np.zeros(3)) for name in sensitivity_names]
+            ).T
+            total = total + (
+                np.outer(integrand[last_index], bounds[1])
+                - np.outer(integrand[first_index], bounds[0])
+            )
+        first_index = last_index + 1
+    return total
 
 
 def pack_sensitivity_dict(

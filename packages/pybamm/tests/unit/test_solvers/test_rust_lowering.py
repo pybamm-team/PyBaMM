@@ -52,6 +52,45 @@ class TestOutputLengths:
         with pytest.raises(pybamm.SolverError, match=r"'field' is a tensor field"):
             lowering.compile_model(output_variables=["field"])
 
+    def test_idaklu_and_diffsol_agree_on_output_lengths(self):
+        t_eval = np.linspace(0, 100, 5)
+
+        idaklu = pybamm.IDAKLUSolver(output_variables=_OUTPUTS)
+        idaklu.solve(_built_model(), t_eval)
+
+        diffsol = pybamm.DiffsolSolver(output_variables=_OUTPUTS)
+        diffsol.solve(_built_model(), t_eval)
+
+        assert idaklu._setup["output_assembly"]._rows == diffsol._output_assembly._rows
+
+
+class TestLocalBindings:
+    @pytest.mark.parametrize("version", [None, -1, 1])
+    def test_mismatched_graph_fails_before_construction(self, version):
+        attributes = {} if version is None else {"LOWERING_API_VERSION": version}
+        graph_type = type("IncompatibleGraph", (), attributes)
+        with pytest.raises(pybamm.ModelError, match="Incompatible Rust lowering API"):
+            RustModelLowering(_built_model(), [], graph_type=graph_type)
+
+    def test_explicit_input_layout(self):
+        model = pybamm.BaseModel()
+        y = pybamm.Variable("y")
+        pair = pybamm.InputParameter("pair", expected_size=2)
+        model.rhs = {y: -pybamm.Index(pair, 0) * y}
+        model.initial_conditions = {y: pybamm.InputParameter("initial")}
+        model = pybamm.Discretisation().process_model(model)
+
+        for names, expected, parameters in [
+            (["initial", "pair"], [("initial", 1), ("pair", 2)], [3.0, 2.0, 1.0]),
+            (["pair", "initial"], [("pair", 2), ("initial", 1)], [2.0, 1.0, 3.0]),
+        ]:
+            lowering = RustModelLowering(model, names)
+            assert list(lowering.input_widths.items()) == expected
+            assert lowering.graph.input_index(expected[0][0]) == 0
+            initial = lowering.function(model.concatenated_initial_conditions, "ic")
+            np.testing.assert_array_equal(initial(0.0, [0.0], parameters), [3.0])
+        assert RustModelLowering.current(model) is None
+
 
 class TestInputRegistration:
     def test_graph_input_order_follows_the_inputs_dict(self):
@@ -113,9 +152,7 @@ class TestCompileModel:
         compiled = RustModelLowering.of(model, {}).compile_model()
 
         assert compiled.n_states == 0
-        np.testing.assert_allclose(
-            compiled.events[0](3.0, np.array([]), np.array([])), [2.0]
-        )
+        np.testing.assert_allclose(compiled.events[0](3.0, [], []), [2.0])
 
     def test_a_failed_compile_keeps_the_previous_one(self):
         model = _built_model()
@@ -212,7 +249,7 @@ class TestModelViews:
 
     @pytest.mark.parametrize(
         "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        [pybamm.IDAKLUSolver, pybamm.DiffsolSolver, pybamm.ScipySolver],
     )
     def test_every_solver_views_the_compiled_model(self, solver_class):
         """An unbound events slot would silently skip the event-violation check."""
@@ -224,6 +261,16 @@ class TestModelViews:
 
         assert model.rhs_eval._cf is compiled.rhs
         assert len(model.terminate_events_eval) == len(events)
+
+    @pytest.mark.parametrize(
+        "solver_class", [pybamm.IDAKLUSolver, pybamm.DiffsolSolver]
+    )
+    def test_a_dae_compiles_its_algebraic_block_for_every_solver(self, solver_class):
+        model = _built_model(options={"surface form": "algebraic"})
+
+        compiled = _set_up(model, solver_class())
+
+        assert compiled.n_algebraic == model.len_alg > 0
 
 
 class TestSetUpFailures:
@@ -269,7 +316,7 @@ class TestSetUpFailures:
 class TestOneGraphPerModel:
     @pytest.mark.parametrize(
         "solver_class",
-        [pybamm.IDAKLUSolver, pybamm.ScipySolver],
+        [pybamm.IDAKLUSolver, pybamm.DiffsolSolver, pybamm.ScipySolver],
     )
     def test_set_up_compiles_on_the_model_s_graph(self, solver_class):
         model = _built_model()
@@ -324,8 +371,9 @@ class TestOneGraphPerModel:
         "make_solver",
         [
             lambda: pybamm.IDAKLUSolver(options={"calc_ic": False}),
+            lambda: pybamm.DiffsolSolver(calc_ic=False),
         ],
-        ids=["IDAKLUSolver"],
+        ids=["IDAKLUSolver", "DiffsolSolver"],
     )
     def test_the_newton_root_solver_reuses_the_compiled_model(
         self, monkeypatch, make_solver

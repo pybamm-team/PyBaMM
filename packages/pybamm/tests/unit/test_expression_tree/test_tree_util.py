@@ -6,6 +6,7 @@ import pytest
 from hypothesis import given, settings
 
 import pybamm
+from pybamm.expression_tree.tree_util import TreeDef
 from tests.strategies.symbols import symbols
 
 
@@ -90,6 +91,17 @@ class TestTreeUtil:
         with pytest.raises(ValueError, match=r"expects 2 leaves, got 1"):
             pybamm.tree_unflatten(treedef, leaves[:1])
         assert "Multiplication" in repr(treedef)
+
+    def test_unflatten_without_sequence_container_raises(self):
+        treedef = TreeDef(
+            pybamm.Scalar,
+            0,
+            list,
+            (("value", "seq", 1, None),),
+            {},
+        )
+        with pytest.raises(ValueError, match="has no container for sequence field"):
+            pybamm.tree_unflatten(treedef, (pybamm.Scalar(1),))
 
     def test_aliases_follow_children(self):
         a, b = pybamm.Scalar(1), pybamm.Scalar(2)
