@@ -23,11 +23,6 @@ _HEX_FACE_PLANARITY_TOLERANCE = 1e-6
 # quad faces with |diag1 x diag2| below this fraction of the squared face size
 # have zero area (collapsed, e.g. repeated nodes)
 _HEX_FACE_DEGENERACY_TOLERANCE = 1e-12
-# Kuhn split of a hexahedron into 6 tetrahedra: one per monotone vertex path
-# 0 -> 6, stepping +x/+y/+z in each of the 6 possible orders
-_KUHN_TETS = np.array(
-    [(0, 1, 2, 6), (0, 1, 5, 6), (0, 3, 2, 6), (0, 3, 7, 6), (0, 4, 5, 6), (0, 4, 7, 6)]
-)
 
 
 class ElementType(StrEnum):
@@ -1024,7 +1019,9 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
     ``z`` spatial variable, as an r-theta-z grid of planar-faced hexahedra.
 
     Each ring is a regular polygon with the area of its circle, so the volume is
-    exactly ``pi * (r_outer**2 - r_inner**2) * height``. Vertices are Cartesian;
+    exactly ``pi * (r_outer**2 - r_inner**2) * height``; only the volume is
+    exact, as the polygonal walls are larger than the circles (by 0.65% at
+    ``n_theta=16``, falling as ``1 / n_theta**2``). Vertices are Cartesian;
     the coordinate system is ``"cylindrical polar"``, so ``r`` evaluates to the
     centroid distance from the axis. Boundaries are tagged ``r_min``,
     ``r_max``, ``z_min`` and ``z_max``.
@@ -1033,19 +1030,15 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
     ----------
     n_theta : int, optional
         Number of cells around the circumference, default 16.
-    element_type : str, optional
-        ``"hexahedron"`` (default) or ``"tetrahedron"``, which splits each
-        hexahedron into 6 tetrahedra.
     """
 
-    def __init__(self, n_theta: int = 16, element_type: str | None = None) -> None:
+    def __init__(self, n_theta: int = 16) -> None:
         if not isinstance(n_theta, int | np.integer) or n_theta < 3:
             raise pybamm.GeometryError(
                 f"n_theta must be an integer of at least 3, not {n_theta!r}"
             )
         super().__init__(UnstructuredSubMesh)
         self.n_theta = operator.index(n_theta)
-        self._element_type = element_type
 
     def __repr__(self) -> str:
         return "Generator for an annular-cylinder UnstructuredSubMesh"
@@ -1057,9 +1050,9 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
         Returns
         -------
         dict
-            The number of circumferential cells and the element type.
+            The number of circumferential cells.
         """
-        return {"n_theta": self.n_theta, "element_type": self._element_type}
+        return {"n_theta": self.n_theta}
 
     def __call__(self, lims: dict, npts: dict) -> UnstructuredSubMesh:
         spatial_vars, spatial_lims = UnstructuredMeshGenerator._parse_lims(lims)
@@ -1086,11 +1079,6 @@ class UnstructuredCylinderMeshGenerator(MeshGenerator):
             )
 
         nodes, elements = _annulus_hex_grid(r_edges, self.n_theta, z_edges)
-        etype = self._element_type or ElementType.HEXAHEDRON
-        if etype == ElementType.TETRAHEDRON:
-            elements = elements[:, _KUHN_TETS].reshape(-1, 4)
-        elif etype != ElementType.HEXAHEDRON:
-            raise pybamm.GeometryError(f"Unsupported 3D element_type: {etype!r}")
         submesh = UnstructuredSubMesh(
             nodes,
             elements,
@@ -2112,7 +2100,18 @@ def _hex_to_tet(x_edges, y_edges, z_edges):
     #   2 = (i+1, j+1, k  )   6 = (i+1, j+1, k+1)
     #   3 = (i,   j+1, k  )   7 = (i,   j+1, k+1)
     #
-    # One tet per monotone path 0 -> 6 (see _KUHN_TETS).
+    # One tet per monotone path 0 -> 6, stepping +x/+y/+z in each of the
+    # 6 possible orders (xyz, xzy, yxz, yzx, zxy, zyx).
+    kuhn_tets = np.array(
+        [
+            (0, 1, 2, 6),
+            (0, 1, 5, 6),
+            (0, 3, 2, 6),
+            (0, 3, 7, 6),
+            (0, 4, 5, 6),
+            (0, 4, 7, 6),
+        ]
+    )
 
     i, j, k = (
         grid.ravel()
@@ -2126,7 +2125,7 @@ def _hex_to_tet(x_edges, y_edges, z_edges):
     hex_verts = np.column_stack(
         [n0, n0 + p, n0 + p + q, n0 + q, n0 + 1, n0 + p + 1, n0 + p + q + 1, n0 + q + 1]
     )
-    elements = hex_verts[:, _KUHN_TETS].reshape(-1, 4)
+    elements = hex_verts[:, kuhn_tets].reshape(-1, 4)
 
     return nodes, elements
 

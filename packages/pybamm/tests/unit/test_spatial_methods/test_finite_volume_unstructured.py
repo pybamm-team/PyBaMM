@@ -1226,14 +1226,14 @@ class TestCylinderMesh:
     R_INNER, R_OUTER = 0.5, 2.0
 
     @classmethod
-    def _mesh(cls, n_r=4, n_theta=16, element_type=None):
+    def _mesh(cls, n_r=4, n_theta=16):
         r = pybamm.SpatialVariable("r_macro", domain="test")
         z = pybamm.SpatialVariable("z", domain="test")
         lims = {
             r: {"min": cls.R_INNER, "max": cls.R_OUTER},
             z: {"min": 0.0, "max": 1.0},
         }
-        generator = pybamm.UnstructuredCylinderMeshGenerator(n_theta, element_type)
+        generator = pybamm.UnstructuredCylinderMeshGenerator(n_theta)
         return generator(lims, {"r_macro": n_r, "z": 2})
 
     def test_spatial_variable_r_is_radius(self):
@@ -1266,8 +1266,7 @@ class TestCylinderMesh:
             mesh.cell_centroids[:, 0],
         )
 
-    @pytest.mark.parametrize("element_type", [None, "tetrahedron"])
-    def test_steady_radial_conduction(self, element_type):
+    def test_steady_radial_conduction(self):
         """-laplacian(u) = 1 with u(R_OUTER) = 0 and no flux elsewhere has the
         exact solution (R_OUTER^2 - r^2) / 4 + R_INNER^2 / 2 * log(r / R_OUTER);
         the error falls as the rings get finer.
@@ -1281,7 +1280,7 @@ class TestCylinderMesh:
 
         errors = []
         for n_r, n_theta in [(4, 16), (8, 32)]:
-            mesh = self._mesh(n_r, n_theta, element_type)
+            mesh = self._mesh(n_r, n_theta)
             method = _method_with_mesh(mesh)
             zero = pybamm.Scalar(0)
             bcs = {

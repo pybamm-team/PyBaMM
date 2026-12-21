@@ -816,12 +816,9 @@ class TestUnstructuredCylinderMeshGenerator:
             self._lims(), {"r_macro": 3, "z": 4}
         )
 
-    @pytest.mark.parametrize(
-        ("element_type", "cells_per_hex"), [(None, 1), ("tetrahedron", 6)]
-    )
-    def test_volume_and_end_areas_are_exact(self, element_type, cells_per_hex):
-        mesh = self._mesh(n_theta=8, element_type=element_type)
-        assert mesh.npts == 3 * 8 * 4 * cells_per_hex
+    def test_volume_and_end_areas_are_exact(self):
+        mesh = self._mesh(n_theta=8)
+        assert mesh.npts == 3 * 8 * 4
         annulus_area = np.pi * (self.R_OUTER**2 - self.R_INNER**2)
         np.testing.assert_allclose(
             mesh.cell_volumes.sum(), annulus_area * self.HEIGHT, rtol=1e-12
@@ -876,13 +873,8 @@ class TestUnstructuredCylinderMeshGenerator:
         assert mesh["cell"].npts == 2 * 16 * 3
 
     def test_generator_params(self):
-        generator = UnstructuredCylinderMeshGenerator(
-            n_theta=10, element_type="tetrahedron"
-        )
-        assert generator.generator_params() == {
-            "n_theta": 10,
-            "element_type": "tetrahedron",
-        }
+        generator = UnstructuredCylinderMeshGenerator(n_theta=10)
+        assert generator.generator_params() == {"n_theta": 10}
         assert "cylinder" in repr(generator)
 
     @pytest.mark.parametrize("n_theta", [2, 4.5])
@@ -902,8 +894,6 @@ class TestUnstructuredCylinderMeshGenerator:
             generator(self._lims(), {"r_macro": None, "z": 2})
         with pytest.raises(pybamm.GeometryError, match=r"inner radius"):
             generator(self._lims(r_inner=0.0), npts)
-        with pytest.raises(pybamm.GeometryError, match=r"element_type"):
-            UnstructuredCylinderMeshGenerator(element_type="quad")(self._lims(), npts)
 
 
 # ======================================================================
