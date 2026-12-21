@@ -73,7 +73,7 @@ class OCVHysteresisElement(pybamm.BaseSubModel):
 
         i_sign = pybamm.sign(-current)
         signed_h = 1 - i_sign * h
-        gamma = 0.5 * (1 - i_sign) * gamma_charge + 0.5 * (1 + i_sign) * gamma_discharge
+        gamma = 0.5 * (1 + i_sign) * gamma_charge + 0.5 * (1 - i_sign) * gamma_discharge
 
         dhdt = gamma * (-current) / cell_capacity / 3600 * signed_h
         self.rhs[soc] = -current / cell_capacity / 3600

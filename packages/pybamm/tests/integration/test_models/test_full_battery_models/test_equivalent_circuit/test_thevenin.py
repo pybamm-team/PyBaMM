@@ -45,6 +45,37 @@ class TestThevenin:
         modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
         modeltest.test_all()
 
+    def test_ocv_hysteresis_unequal_decay_rates(self):
+        # h must decay at the charge rate on charge and at the discharge rate on
+        # discharge: h(t) = s + (h0 - s) * exp(-gamma * |I| * t / (3600 * Q))
+        model = pybamm.equivalent_circuit.Thevenin(
+            options={"open-circuit voltage": "one-state hysteresis"}
+        )
+        parameter_values = model.default_parameter_values
+        ocv_function = parameter_values["Open-circuit voltage [V]"]
+        parameter_values.update(
+            {
+                "Hysteresis decay rate charge": 50,
+                "Hysteresis decay rate discharge": 2,
+                "Open-circuit voltage charge [V]": ocv_function,
+                "Open-circuit voltage discharge [V]": ocv_function,
+                "Initial hysteresis state": 0,
+                "Initial SoC": 0.5,
+            },
+            check_already_exists=False,
+        )
+        capacity = parameter_values["Cell capacity [A.h]"]
+        t_eval = np.linspace(0, 600, 61)
+        for current, gamma in [(20, 2), (-20, 50)]:
+            parameter_values["Current function [A]"] = current
+            sim = pybamm.Simulation(model, parameter_values=parameter_values)
+            h = sim.solve(t_eval)["Hysteresis state"](t_eval)
+            s = np.sign(-current)
+            h_expected = s - s * np.exp(
+                -gamma * abs(current) * t_eval / (3600 * capacity)
+            )
+            np.testing.assert_allclose(h, h_expected, rtol=1e-4, atol=1e-4)
+
     def test_diffusion(self):
         model = pybamm.equivalent_circuit.Thevenin(
             options={"diffusion element": "true"}
