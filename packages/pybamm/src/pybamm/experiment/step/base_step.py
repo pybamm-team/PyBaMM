@@ -688,8 +688,13 @@ def _check_function_of_time(value):
             "Input function must have only 1 positional argument for time"
         ) from None
 
+    # Functions written with pybamm operators, such as pybamm.sin, return a
+    # Symbol, which numpy cannot test for finiteness
+    if isinstance(value_t0, pybamm.Symbol):
+        value_t0 = value_t0.evaluate()
+
     # Check if the value at t0 is feasible
-    if not (np.isfinite(value_t0) and np.isscalar(value_t0)):
+    if not (np.isscalar(value_t0) and np.isfinite(value_t0)):
         raise ValueError(f"Input function must return a real number output at t = {t0}")
 
 
