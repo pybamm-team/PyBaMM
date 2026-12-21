@@ -185,7 +185,9 @@ class TestPlot3DCrossSection:
             variable="Cell temperature [K]",
             t=None,
         )
-        assert ax is not None
+        # the radial axis stays within the cell's 5-18 mm radii
+        r_low, r_high = ax.get_ylim()
+        assert 0.005 <= r_low < r_high <= 0.018
 
     def test_plot_3d_cross_section_cylindrical_rz(self, cylindrical_3d_solution):
         ax = pybamm.plot_3d_cross_section(

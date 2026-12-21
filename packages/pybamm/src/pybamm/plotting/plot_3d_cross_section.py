@@ -233,6 +233,13 @@ def plot_3d_cross_section(
     if geometry == "cylindrical":
         r_coords = np.sqrt(nodes[:, 0] ** 2 + nodes[:, 1] ** 2)
         r_min, r_max = np.min(r_coords), np.max(r_coords)
+        if unstructured:
+            # polygonal walls: stay outside the inner ring's corners and inside
+            # the outer wall's flat faces, so every point lies in the mesh
+            boundary = slice(mesh._boundary_face_start, None)
+            centres = mesh.face_centroids[boundary, :2]
+            outward = np.sum(mesh.face_normals[boundary, :2] * centres, axis=1) > 0
+            r_max = np.min(np.hypot(*centres[outward].T))
 
         if plane == "xy":
             slice_coord_val = z_min + (z_max - z_min) * position
@@ -249,6 +256,14 @@ def plot_3d_cross_section(
                 data = RegularGridInterpolator(
                     (xy_grid, xy_grid), values, bounds_error=False
                 )((Y_eval, X_eval))
+                gaps = np.isnan(data)
+                if gaps.any():
+                    from scipy.interpolate import NearestNDInterpolator
+
+                    nearest = NearestNDInterpolator(mesh.cell_centroids, var_obj(t=t))
+                    data[gaps] = nearest(
+                        X_eval[gaps], Y_eval[gaps], np.full(gaps.sum(), slice_coord_val)
+                    )
             else:
                 Z_eval = np.full_like(X_eval, slice_coord_val)
                 data = var_obj(t=t, x=X_eval, y=Y_eval, z=Z_eval)
