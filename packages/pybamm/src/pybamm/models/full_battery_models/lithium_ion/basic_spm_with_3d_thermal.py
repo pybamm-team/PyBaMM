@@ -259,25 +259,37 @@ class Basic3DThermalSPM(BaseModel):
 
     def set_thermal_bcs(self, T):
         geometry_type = self.options.get("cell geometry", "pouch")
+        param = self.param
+        T_amb = param.T_amb
+        t = pybamm.t
         if geometry_type == "pouch":
-            # Reuse the spatial variables created in __init__
-            T_amb = self.param.T_amb(self.y_cell, self.z_cell, pybamm.t)
-            face_params = {
-                "x_min": self.param.h_edge_x_min,
-                "x_max": self.param.h_edge_x_max,
-                "y_min": self.param.h_edge_y_min,
-                "y_max": self.param.h_edge_y_max,
-                "z_min": self.param.h_edge_z_min,
-                "z_max": self.param.h_edge_z_max,
+            x, y, z = self.x_cell, self.y_cell, self.z_cell
+            # face: (h, ambient on the face's plane, coordinate, wall position)
+            faces = {
+                "x_min": (param.h_edge_x_min, T_amb(y, z, t), x, 0),
+                "x_max": (param.h_edge_x_max, T_amb(y, z, t), x, param.L_x),
+                "y_min": (param.h_edge_y_min, T_amb(0, z, t), y, 0),
+                "y_max": (param.h_edge_y_max, T_amb(param.L_y, z, t), y, param.L_y),
+                "z_min": (param.h_edge_z_min, T_amb(y, 0, t), z, 0),
+                "z_max": (param.h_edge_z_max, T_amb(y, param.L_z, t), z, param.L_z),
             }
         elif geometry_type == "cylindrical":
-            # Reuse the spatial variables created in __init__
-            T_amb = self.param.T_amb(self.r_cell, self.z_cell, pybamm.t)
-            face_params = {
-                "r_min": self.param.h_edge_radial_min,
-                "r_max": self.param.h_edge_radial_max,
-                "z_min": self.param.h_edge_z_min,
-                "z_max": self.param.h_edge_z_max,
+            r, z = self.r_cell, self.z_cell
+            faces = {
+                "r_min": (
+                    param.h_edge_radial_min,
+                    T_amb(param.r_inner, z, t),
+                    r,
+                    param.r_inner,
+                ),
+                "r_max": (
+                    param.h_edge_radial_max,
+                    T_amb(param.r_outer, z, t),
+                    r,
+                    param.r_outer,
+                ),
+                "z_min": (param.h_edge_z_min, T_amb(r, 0, t), z, 0),
+                "z_max": (param.h_edge_z_max, T_amb(r, param.L_z, t), z, param.L_z),
             }
         else:
             raise ValueError(
@@ -287,13 +299,16 @@ class Basic3DThermalSPM(BaseModel):
 
         self.boundary_conditions[T] = {}
 
-        for face, h_coeff in face_params.items():
-            # Evaluate T and lambda_eff at the boundary
+        for face, (h_coeff, T_amb_face, coordinate, wall) in faces.items():
+            # On finite volumes a boundary value is the value at the boundary cell's
+            # centre; scikit-fem's lies on the face, where this distance is zero
+            distance = abs(pybamm.boundary_value(coordinate, face) - wall)
             T_boundary = pybamm.boundary_value(T, face)
-            lambda_eff_boundary = pybamm.boundary_value(self.param.lambda_eff(T), face)
-            # T_amb varies over the cell; take it on the face to match T_boundary
-            T_amb_boundary = pybamm.boundary_value(T_amb, face)
-            q_face = -h_coeff * (T_boundary - T_amb_boundary)
+            lambda_eff_boundary = pybamm.boundary_value(param.lambda_eff(T), face)
+            T_amb_boundary = pybamm.boundary_value(T_amb_face, face)
+            # Convection in series with conduction from the centre to the face
+            h_eff = h_coeff / (1 + h_coeff * distance / lambda_eff_boundary)
+            q_face = -h_eff * (T_boundary - T_amb_boundary)
             self.boundary_conditions[T][face] = (
                 q_face / lambda_eff_boundary,
                 "Neumann",

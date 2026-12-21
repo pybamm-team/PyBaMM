@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import pybamm
 
@@ -119,6 +120,38 @@ class TestBasicSPMWith3DThermal:
             np.testing.assert_allclose(values, values[0], atol=0.05)
         assert at(0.016, 0.3) - at(0.007, 0.3) > 1
 
+    @pytest.mark.parametrize(
+        ("cooled_wall", "wall_ambient"),
+        [("Outer radius", 318.15), ("Inner radius", 298.15)],
+    )
+    def test_spm_3d_cylinder_wall_sees_its_own_ambient(self, cooled_wall, wall_ambient):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            options={"cell geometry": "cylindrical", "dimensionality": 3}
+        )
+        parameter_values = self._cylinder_parameters(
+            dict.fromkeys(
+                ("Inner radius", "Outer radius", "Bottom face", "Top face"), 0
+            )
+            | {cooled_wall: 1000}
+        )
+        r_inner, r_outer = 0.005, 0.018
+
+        def ambient_temperature(r, z, t):
+            return 298.15 + 20 * (r - r_inner) / (r_outer - r_inner)
+
+        parameter_values.update({"Ambient temperature [K]": ambient_temperature})
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=parameter_values,
+            experiment=pybamm.Experiment(["Rest for 30 minutes"]),
+        )
+        solution = sim.solve()
+
+        # With one wall cooled and no heating, the cell settles at that wall's ambient
+        np.testing.assert_allclose(
+            solution["Cell temperature [K]"](solution.t[-1]), wall_ambient, atol=1e-3
+        )
+
     def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_cylinder(self):
         options = {"cell geometry": "cylindrical", "dimensionality": 3}
         finite_volume = pybamm.lithium_ion.Basic3DThermalSPM(options=options)
@@ -157,7 +190,8 @@ class TestBasicSPMWith3DThermal:
         (fv_t_end, fv_rise), (fe_t_end, fe_rise) = summaries
 
         np.testing.assert_allclose(fv_t_end, fe_t_end, rtol=0.01)
-        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.1)
+        # Both are mesh-converged to within 1%; they differ by ~5% between methods
+        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.08)
 
     def test_spm_3d_vs_lumped_pouch(self):
         models = {
