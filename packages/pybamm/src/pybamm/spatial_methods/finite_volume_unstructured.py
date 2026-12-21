@@ -454,7 +454,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     def spatial_variable(self, symbol):
         """Return a vector of cell-centroid coordinates for ``symbol``'s
         direction (or its leading name token, e.g. ``x_n`` -> ``x``), tiled
-        over auxiliary domains. On a ``"cylindrical polar"`` mesh an ``r``
+        over auxiliary domains. On a 3D ``"cylindrical polar"`` mesh an ``r``
         token gives the centroid distance from the z axis.  Raises
         :class:`pybamm.DomainError` rather than guessing when neither
         identifies a coordinate."""
@@ -466,6 +466,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             getattr(symbol, "direction", None) is None
             and symbol.name.split("_")[0] == "r"
             and symbol_mesh.coord_sys == "cylindrical polar"
+            and dim == 3
         ):
             centroids = symbol_mesh.cell_centroids
             radius = np.hypot(centroids[:, 0], centroids[:, 1])

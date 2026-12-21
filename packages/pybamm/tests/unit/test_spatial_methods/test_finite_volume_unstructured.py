@@ -1253,6 +1253,19 @@ class TestCylinderMesh:
                 np.tile(expected, aux.npts),
             )
 
+    def test_spatial_variable_r_on_2d_cylindrical_mesh_is_a_column(self):
+        r = pybamm.SpatialVariable("r_macro", domain="test")
+        z = pybamm.SpatialVariable("z", domain="test")
+        mesh = pybamm.UnstructuredMeshGenerator(coord_sys="cylindrical polar")(
+            {r: {"min": 1.0, "max": 2.0}, z: {"min": 0.0, "max": 1.0}},
+            {"r_macro": 3, "z": 3},
+        )
+        method = _method_with_mesh(mesh)
+        np.testing.assert_allclose(
+            method.spatial_variable(r).evaluate().reshape(-1),
+            mesh.cell_centroids[:, 0],
+        )
+
     @pytest.mark.parametrize("element_type", [None, "tetrahedron"])
     def test_steady_radial_conduction(self, element_type):
         """-laplacian(u) = 1 with u(R_OUTER) = 0 and no flux elsewhere has the
