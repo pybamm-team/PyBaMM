@@ -11,23 +11,41 @@ import pickle
 import sys
 import timeit
 import weakref
+from collections.abc import Iterable
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, Self, overload
+
+from scipy.sparse import sparray, spmatrix
 
 import pybamm
 
+if TYPE_CHECKING:
+    # TypeIs is in typing from Python 3.13; annotations here are never evaluated
+    from typing import TypeIs
 
-def root_dir():
+    from pybamm.type_definitions import Numeric, SparseMatrix
+
+
+def _is_number(value: Numeric | TimerTime) -> TypeIs[Numeric]:
+    """Return whether ``value`` is a number."""
+    return isinstance(value, numbers.Number)
+
+
+def root_dir() -> str:
     """return the root directory of the PyBaMM install directory"""
     return str(pathlib.Path(pybamm.__path__[0]).parent.parent)
 
 
-class FuzzyDict(dict):
+# Values are parameter, variable and option values of many different types
+# Values range from model variables to solution data and options, so are untyped
+class FuzzyDict(dict[str, Any]):
     """
     A dictionary that suggests the closest keys when a key is not found.
 
     Items are read and set with square brackets, like a dictionary.
     """
 
-    def get_best_matches(self, key):
+    def get_best_matches(self, key: str) -> list[str]:
         """
         Get the keys that best match a key.
 
@@ -43,7 +61,7 @@ class FuzzyDict(dict):
         """
         return difflib.get_close_matches(key, list(self.keys()), n=3, cutoff=0.5)
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: str) -> Any:
         """
         Get the value for a key.
 
@@ -107,7 +125,7 @@ class FuzzyDict(dict):
 
     def _find_matches(
         self, search_key: str, known_keys: list[str], min_similarity: float = 0.4
-    ):
+    ) -> tuple[list[str], list[str]]:
         """
         Helper method to find exact and partial matches for a given search key.
 
@@ -122,8 +140,8 @@ class FuzzyDict(dict):
             Default is 0.4
         """
         search_key = search_key.lower()
-        exact_matches = []
-        partial_matches = []
+        exact_matches: list[str] = []
+        partial_matches: list[str] = []
 
         for key in known_keys:
             key_lower = key.lower()
@@ -147,7 +165,7 @@ class FuzzyDict(dict):
         keys: str | list[str],
         print_values: bool = False,
         min_similarity: float = 0.4,
-    ):
+    ) -> None:
         """
         Search dictionary for keys containing all terms in ``keys``.
         If ``print_values`` is True, both the keys and values will be printed.
@@ -166,7 +184,7 @@ class FuzzyDict(dict):
             Default is 0.4
         """
 
-        if not isinstance(keys, str | list) or not all(
+        if not isinstance(keys, (str, list)) or not all(
             isinstance(k, str) for k in keys
         ):
             msg = f"'keys' must be a string or a list of strings, got {type(keys)}"
@@ -232,7 +250,7 @@ class FuzzyDict(dict):
                 else:
                     print(f"No matches found for '{original_key}'")
 
-    def copy(self):
+    def copy(self) -> FuzzyDict:
         """
         Return a shallow copy of the FuzzyDict.
 
@@ -256,16 +274,16 @@ class Timer:
         print(timer.time())
     """
 
-    def __init__(self):
-        self._start = timeit.default_timer()
+    def __init__(self) -> None:
+        self._start: float = timeit.default_timer()
 
-    def reset(self):
+    def reset(self) -> None:
         """
         Resets this timer's start time.
         """
         self._start = timeit.default_timer()
 
-    def time(self):
+    def time(self) -> TimerTime:
         """
         Returns the time (float, in seconds) since this timer was created,
         or since :meth:`reset` was last called.
@@ -274,11 +292,11 @@ class Timer:
 
 
 class TimerTime:
-    def __init__(self, value):
+    def __init__(self, value: float) -> None:
         """A string whose value prints in human-readable form"""
-        self.value = value
+        self.value: float = value
 
-    def __str__(self):
+    def __str__(self) -> str:
         """
         Formats a (non-integer) number of seconds, returns a string like
         "5 weeks, 3 days, 1 hour, 4 minutes, 9 seconds", or "0.0019 seconds".
@@ -303,52 +321,61 @@ class TimerTime:
         output.append("1 second" if time == 1 else str(time) + " seconds")
         return ", ".join(output)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"pybamm.TimerTime({self.value})"
 
-    def __add__(self, other):
-        if isinstance(other, numbers.Number):
+    def __add__(self, other: Numeric | TimerTime) -> TimerTime:
+        if _is_number(other):
             return TimerTime(self.value + other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value + other.value)
+        return NotImplemented
 
-    def __radd__(self, other):
+    def __radd__(self, other: Numeric | TimerTime) -> TimerTime:
         return self.__add__(other)
 
-    def __sub__(self, other):
-        if isinstance(other, numbers.Number):
+    def __sub__(self, other: Numeric | TimerTime) -> TimerTime:
+        if _is_number(other):
             return TimerTime(self.value - other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value - other.value)
+        return NotImplemented
 
-    def __rsub__(self, other):
-        if isinstance(other, numbers.Number):
+    def __rsub__(self, other: Numeric) -> TimerTime:
+        if _is_number(other):
             return TimerTime(other - self.value)
+        return NotImplemented
 
-    def __mul__(self, other):
-        if isinstance(other, numbers.Number):
+    def __mul__(self, other: Numeric | TimerTime) -> TimerTime:
+        if _is_number(other):
             return TimerTime(self.value * other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value * other.value)
+        return NotImplemented
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Numeric | TimerTime) -> TimerTime:
         return self.__mul__(other)
 
-    def __truediv__(self, other):
-        if isinstance(other, numbers.Number):
+    def __truediv__(self, other: Numeric | TimerTime) -> TimerTime:
+        if _is_number(other):
             return TimerTime(self.value / other)
-        else:
+        if isinstance(other, TimerTime):
             return TimerTime(self.value / other.value)
+        return NotImplemented
 
-    def __rtruediv__(self, other):
-        if isinstance(other, numbers.Number):
+    def __rtruediv__(self, other: Numeric) -> TimerTime:
+        if _is_number(other):
             return TimerTime(other / self.value)
+        return NotImplemented
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TimerTime):
+            return NotImplemented
         return self.value == other.value
 
 
-def load(filename):
+# An unpickled object can be anything, so it is untyped at this boundary
+def load(filename: str | os.PathLike[str]) -> Any:
     """
     Load a saved object. Only load files you trust: unpickling can run code.
 
@@ -371,13 +398,15 @@ def load(filename):
     with open(filename, "rb") as f:
         unpickler = _Unpickler(f)
         obj = unpickler.load()
-    stand_ins = [weakref.ref(cls) for cls in unpickler.stand_ins.values()]
+    stand_ins = [
+        (origin, weakref.ref(cls)) for origin, cls in unpickler.stand_ins.items()
+    ]
     # Its memo holds every stand-in until it is gone
     del unpickler
     if stand_ins:
         # Classes are in reference cycles, so only a collection frees them
         gc.collect()
-        kept = sorted(cls.origin for ref in stand_ins if (cls := ref()) is not None)
+        kept = sorted(origin for origin, ref in stand_ins if ref() is not None)
         if kept:
             packages = sorted({origin.partition(".")[0] for origin in kept})
             raise ImportError(
@@ -394,11 +423,12 @@ class _Unpickler(pickle.Unpickler):
     :class:`_DroppedObject`, made from a stand-in class kept in ``stand_ins``.
     """
 
-    def __init__(self, file):
+    def __init__(self, file: BinaryIO) -> None:
         super().__init__(file)
         self.stand_ins: dict[str, type[_DroppedObject]] = {}
 
-    def find_class(self, module, name):
+    def find_class(self, module: str, name: str) -> Any:
+        # Unpickled classes are arbitrary, so they are untyped at this boundary
         try:
             return super().find_class(module, name)
         except (ImportError, AttributeError):
@@ -425,24 +455,24 @@ class _DroppedObject:
 
     origin: str | None = None
 
-    def __new__(cls, *args, **kwargs):
+    def __new__(cls, *args: object, **kwargs: object) -> Self:
         return super().__new__(cls)
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: object, **kwargs: object) -> None:
         pass
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: object) -> None:
         pass
 
-    def __setitem__(self, key, value):
+    def __setitem__(self, key: object, value: object) -> None:
         pass
 
     # Unpickling fills a list subclass through extend whenever it exists
-    def extend(self, items):
+    def extend(self, items: Iterable[object]) -> None:
         pass
 
 
-def get_parameters_filepath(path):
+def get_parameters_filepath(path: str | os.PathLike[str]) -> str | os.PathLike[str]:
     """Returns path if it exists in current working dir,
     otherwise get it from package dir"""
     if os.path.exists(path):
@@ -451,7 +481,7 @@ def get_parameters_filepath(path):
         return os.path.join(pybamm.__path__[0], path)
 
 
-def has_jax():
+def has_jax() -> bool:
     """
     Check if jax and jaxlib are installed with the correct versions
 
@@ -466,7 +496,7 @@ def has_jax():
     )
 
 
-def user_stacklevel():
+def user_stacklevel() -> int:
     """
     Stack level of the first frame outside PyBaMM, relative to the caller.
 
@@ -486,7 +516,7 @@ def user_stacklevel():
     return level
 
 
-def is_macos_intel():
+def is_macos_intel() -> bool:
     """Check if running on macOS with an Intel (x86_64) processor."""
     import platform
     import sys
@@ -494,7 +524,7 @@ def is_macos_intel():
     return sys.platform == "darwin" and platform.machine() == "x86_64"
 
 
-def raise_jax_not_found():
+def raise_jax_not_found() -> NoReturn:
     """Raise an appropriate error when JAX is not available."""
     if is_macos_intel():
         raise ModuleNotFoundError(
@@ -508,7 +538,26 @@ def raise_jax_not_found():
     )
 
 
-def is_constant_and_can_evaluate(symbol):
+def is_sparse(value: object) -> TypeIs[SparseMatrix]:
+    """
+    Return whether ``value`` is a SciPy sparse array or matrix.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    bool
+        True if ``value`` is a SciPy sparse array or matrix.
+    """
+    # Every SciPy sparse format is one of these; checking the public classes keeps
+    # this working if SciPy renames its private base class
+    return isinstance(value, sparray | spmatrix)
+
+
+def is_constant_and_can_evaluate(symbol: pybamm.Symbol) -> bool:
     """
     Returns True if symbol is constant and evaluation does not raise any errors.
     Returns False otherwise.
@@ -524,7 +573,18 @@ def is_constant_and_can_evaluate(symbol):
         return False
 
 
-def import_optional_dependency(module_name, attribute=None):
+@overload
+def import_optional_dependency(
+    module_name: str, attribute: None = None
+) -> ModuleType: ...
+
+
+@overload
+def import_optional_dependency(module_name: str, attribute: str) -> Any: ...
+
+
+def import_optional_dependency(module_name: str, attribute: str | None = None) -> Any:
+    # An imported attribute is untyped: optional dependencies have no stubs
     err_msg = f"Optional dependency {module_name} is not available. See https://docs.pybamm.org/en/latest/source/user_guide/installation/index.html#optional-dependencies for more details."
     try:
         module = importlib.import_module(module_name)
@@ -544,7 +604,7 @@ def import_optional_dependency(module_name, attribute=None):
         raise ModuleNotFoundError(err_msg) from error
 
 
-def _is_flux_boundary_condition(bc_type):
+def _is_flux_boundary_condition(bc_type: object) -> bool:
     """
     Check if a boundary condition is a flux boundary condition.
     Returns True if bc_type is a tuple of the form ("Flux", pybamm.Symbol), False otherwise.

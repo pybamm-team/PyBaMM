@@ -6,6 +6,7 @@
 //! The module supports free-threaded Python: every class is frozen, and the state a call
 //! mutates sits behind a lock that waits detached from the interpreter.
 
+#[cfg(feature = "module")]
 use pyo3::prelude::*;
 
 mod arrays;
@@ -17,16 +18,34 @@ mod expr;
 mod function_metadata;
 mod jacobian;
 mod model;
-#[cfg(feature = "diffsol")]
+#[cfg(feature = "parallel")]
 mod rayon_pool;
 mod release;
 mod scratch_pool;
-#[cfg(feature = "diffsol")]
+#[cfg(feature = "parallel")]
 mod signal_watch;
-#[cfg(feature = "diffsol")]
+#[cfg(all(feature = "diffsol", feature = "module"))]
 mod solver;
 
+/// Components for native modules that build their own expression graphs. A module
+/// must compile its own model. Classes from a separately loaded extension are distinct.
+pub mod bindings {
+    pub use crate::arrays::{IndexVector, RealMatrix, RealVector};
+    pub use crate::compiled_function::CompiledFunction;
+    pub use crate::dag_view::DagView;
+    pub use crate::errors::{IntegrationError, InvalidInputError, UnsupportedExpressionError};
+    pub use crate::expr::{Expr, ExprGraph};
+    pub use crate::jacobian::CompiledJacobian;
+    pub use crate::model::CompiledModel;
+    #[cfg(feature = "parallel")]
+    pub use crate::rayon_pool::pool_for;
+    #[cfg(feature = "parallel")]
+    pub use crate::signal_watch::{Polling, SignalWatch};
+    pub use pybamm_core;
+}
+
 /// The `pybamm.rust._core` extension module.
+#[cfg(feature = "module")]
 #[pymodule(gil_used = false)]
 mod _core {
     #[pymodule_export]

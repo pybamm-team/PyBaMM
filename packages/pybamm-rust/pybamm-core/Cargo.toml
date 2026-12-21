@@ -33,6 +33,7 @@ criterion = { version = "0.8", features = ["html_reports"] }
 proptest = "1"
 
 [features]
+unstable-codegen = []
 default = ["diffsol"]
 serialize = ["dep:serde", "dep:bincode"]
 diffsol = ["dep:diffsol", "dep:faer", "dep:rayon"]

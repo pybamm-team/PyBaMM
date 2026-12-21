@@ -11,6 +11,7 @@ import numpy as np
 import pybamm
 
 from .util import (
+    _check_stoichiometry_limits,
     get_equilibrium_direction,
     get_initial_ocp,
     get_lithiation_delithiation,
@@ -482,7 +483,10 @@ class ElectrodeSOHSolver:
         try:
             sol = self._solve_full(inputs, ics, direction)
         except pybamm.SolverError:
-            # just in case solving one by one works better
+            # A known cell capacity couples the two SOC endpoints.
+            if self.known_value == "cell capacity":
+                self._check_esoh_feasible(inputs)
+                raise
             try:
                 sol = self._solve_split(inputs, ics, direction)
             except pybamm.SolverError:
@@ -607,10 +611,11 @@ class ElectrodeSOHSolver:
         sim = self._get_electrode_soh_sims_full(direction)
         sim.build()
         sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        sol = sim.solve([0], inputs=inputs)
-        return sol
+        return self._check_solution(sim.solve([0], inputs=inputs))
 
     def _solve_split(self, inputs, ics, direction):
+        # Copy, so the 100% SOC solution is not left in the caller's inputs
+        inputs = {**inputs}
         x100_sim, x0_sim = self._get_electrode_soh_sims_split(direction)
         x100_sim.build()
         x100_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
@@ -623,21 +628,28 @@ class ElectrodeSOHSolver:
             inputs["y_100"] = x100_sol["y_100"].data[0]
         x0_sim.build()
         x0_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        x0_sol = x0_sim.solve([0], inputs=inputs)
+        return self._check_solution(x0_sim.solve([0], inputs=inputs))
 
-        return x0_sol
+    @staticmethod
+    def _check_solution(sol):
+        """Return the solution if its stoichiometries are physical."""
+        # OCPs extrapolate, so an infeasible problem can have a root outside [0, 1]
+        _check_stoichiometry_limits(
+            {name: sol[name].data[0] for name in ["x_0", "x_100", "y_0", "y_100"]}
+        )
+        return sol
 
     def _get_lims(self, inputs):
         """
         Get stoichiometry limits based on Q_Li, Q_n, and Q_p
         """
-        Q_p = inputs["Q_p"]
-        Q_n = inputs["Q_n"]
+        Q_p = np.asarray(inputs["Q_p"]).item()
+        Q_n = np.asarray(inputs["Q_n"]).item()
 
         x0_min, x100_max, y100_min, y0_max = self.lims_ocp
 
         if self.known_value == "cyclable lithium capacity":
-            Q_Li = inputs["Q_Li"]
+            Q_Li = np.asarray(inputs["Q_Li"]).item()
             Q_Li_min = Q_n * x0_min + Q_p * y100_min
             Q_Li_max = Q_n * x100_max + Q_p * y0_max
             if not Q_Li_min <= Q_Li <= Q_Li_max:
@@ -658,7 +670,7 @@ class ElectrodeSOHSolver:
             y100_min = max(y100_min_from_x100_max, y100_min)
             y0_max = min(y0_max_from_x0_min, y0_max)
         elif self.known_value == "cell capacity":
-            Q = inputs["Q"]
+            Q = np.asarray(inputs["Q"]).item()
             Q_max = min(Q_n * (x100_max - x0_min), Q_p * (y0_max - y100_min))
             if Q > Q_max:
                 raise ValueError(
@@ -684,13 +696,11 @@ class ElectrodeSOHSolver:
         x0_min, x100_max, y100_min, y0_max = self._get_lims(inputs)
 
         # Parameterize the OCP functions
+        self.V_max, self.V_min = (
+            np.asarray(self.parameter_values.evaluate(ocv, inputs=inputs)).item()
+            for ocv in (self.param.ocp_soc_100, self.param.ocp_soc_0)
+        )
         if self.OCV_function is None:
-            self.V_max = self.parameter_values.evaluate(
-                self.param.ocp_soc_100, inputs=inputs
-            )
-            self.V_min = self.parameter_values.evaluate(
-                self.param.ocp_soc_0, inputs=inputs
-            )
             if self.options["open-circuit potential"] == "MSMR":
                 # will solve for potentials at the sto limits, so no need
                 # to store a function

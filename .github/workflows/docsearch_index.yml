@@ -1,0 +1,57 @@
+# Algolia's crawler fills the docs search index outside any build, so nothing else notices
+# when it stops. This opens an issue once the index falls behind the latest release.
+name: DocSearch index
+
+on:
+  schedule:
+    # Mondays, 05:00 UTC — after the model zoo status run.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Compare the index with the latest release
+        id: check
+        shell: bash
+        run: |
+          uv run --no-project --python 3.13 .github/scripts/check_docsearch_index.py \
+            | tee "$RUNNER_TEMP/report.md"
+
+      # Comment on the open report if there is one, so a stale index files one issue.
+      - name: Report a stale index as an issue
+        if: failure() && steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The docs search index is behind the latest release
+        run: |
+          report="$RUNNER_TEMP/report.md"
+          if [ ! -s "$report" ]; then
+            echo "The check stopped before it could write a report." > "$report"
+          fi
+          printf '\nSee the [workflow run](%s).\n' "$RUN_URL" >> "$report"
+          # The search matches words anywhere in a title, so keep only the exact title
+          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" \
+            --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$report"
+          else
+            gh issue create --title "$TITLE" --body-file "$report"
+          fi

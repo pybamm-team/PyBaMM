@@ -1565,7 +1565,7 @@ def _equation_to_diffeq(
             # Pre-compute the inner exponent (a-1)/2 at code-gen time when possible,
             a_child = equation.children[1]
             if isinstance(a_child, pybamm.Scalar):
-                a_val = float(a_child.evaluate())
+                a_val = float(a_child.value)
                 inner_exp = f"{(a_val - 1) / 2:.{float_precision}g}"
             else:
                 inner_exp = f"({a} - 1) / 2"

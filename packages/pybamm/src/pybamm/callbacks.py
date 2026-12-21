@@ -1,24 +1,36 @@
+from __future__ import annotations
+
 import inspect
 import logging
 import os
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 import numpy as np
 
 import pybamm
 from pybamm.logger import LOG_FORMATTER
 
+if TYPE_CHECKING:
+    from pybamm.logger import PyBaMMLogger
 
-def setup_callbacks(callbacks):
-    callbacks = callbacks or []
-    if not isinstance(callbacks, list):
-        callbacks = [callbacks]
+# The progress log dictionaries assembled by the simulation
+Logs: TypeAlias = dict[str, Any]
+
+
+def setup_callbacks(
+    callbacks: Callback | list[Callback] | None,
+) -> CallbackList:
+    callback_list = callbacks or []
+    if not isinstance(callback_list, list):
+        callback_list = [callback_list]
 
     # Check if there is a logging callback already, if not add the default one
-    has_logging_callback = any(isinstance(cb, LoggingCallback) for cb in callbacks)
+    has_logging_callback = any(isinstance(cb, LoggingCallback) for cb in callback_list)
     if not has_logging_callback:
-        callbacks.append(LoggingCallback())
+        callback_list.append(LoggingCallback())
 
-    return CallbackList(callbacks)
+    return CallbackList(callback_list)
 
 
 class Callback:
@@ -37,37 +49,37 @@ class Callback:
     change in future releases.
     """
 
-    def on_experiment_start(self, logs):  # pragma: no cover
+    def on_experiment_start(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the start of an experiment simulation.
         """
 
-    def on_cycle_start(self, logs):  # pragma: no cover
+    def on_cycle_start(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the start of each cycle in an experiment simulation.
         """
 
-    def on_step_start(self, logs):  # pragma: no cover
+    def on_step_start(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the start of each step in an experiment simulation.
         """
 
-    def on_step_end(self, logs):  # pragma: no cover
+    def on_step_end(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the end of each step in an experiment simulation.
         """
 
-    def on_cycle_end(self, logs):  # pragma: no cover
+    def on_cycle_end(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the end of each cycle in an experiment simulation.
         """
 
-    def on_experiment_end(self, logs):  # pragma: no cover
+    def on_experiment_end(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called at the end of an experiment simulation.
         """
 
-    def on_experiment_error(self, logs):  # pragma: no cover
+    def on_experiment_error(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called when a SolverError occurs during an experiment simulation.
 
@@ -75,12 +87,12 @@ class Callback:
         running batch simulations in the cloud.
         """
 
-    def on_experiment_infeasible_time(self, logs):  # pragma: no cover
+    def on_experiment_infeasible_time(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called when an experiment simulation is infeasible due to reaching maximum time.
         """
 
-    def on_experiment_infeasible_event(self, logs):  # pragma: no cover
+    def on_experiment_infeasible_event(self, logs: Logs) -> None:  # pragma: no cover
         """
         Called when an experiment simulation is infeasible due to an event.
         """
@@ -100,22 +112,24 @@ class CallbackList(Callback):
     to be more explicit with the for loop.
     """
 
-    def __init__(self, callbacks):
-        self.callbacks = callbacks
+    def __init__(self, callbacks: list[Callback]) -> None:
+        self.callbacks: list[Callback] = callbacks
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.callbacks)
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: int) -> Callback:
         return self.callbacks[index]
 
 
-def callback_loop_decorator(func):
+def callback_loop_decorator(
+    func: Callable[..., object],
+) -> Callable[..., None]:
     """
     A decorator to call the function on every callback in `self.callbacks`
     """
 
-    def wrapper(self, *args, **kwargs):
+    def wrapper(self: CallbackList, *args: object, **kwargs: object) -> None:
         for callback in self.callbacks:
             # call the function on the callback
             getattr(callback, func.__name__)(*args, **kwargs)
@@ -123,11 +137,14 @@ def callback_loop_decorator(func):
     return wrapper
 
 
-# inspect.getmembers finds all the methods in the Callback class
-for name, func in inspect.getmembers(CallbackList, inspect.isfunction):
-    if name.startswith("on_"):
-        # Replaces each function with the decorated version
-        setattr(CallbackList, name, callback_loop_decorator(func))
+def _loop_callback_methods() -> None:
+    """Make each ``on_*`` method of CallbackList call it on every callback."""
+    for name, func in inspect.getmembers(CallbackList, inspect.isfunction):
+        if name.startswith("on_"):
+            setattr(CallbackList, name, callback_loop_decorator(func))
+
+
+_loop_callback_methods()
 
 ########################################################################################
 
@@ -135,7 +152,7 @@ for name, func in inspect.getmembers(CallbackList, inspect.isfunction):
 class _ClosingFileHandler(logging.FileHandler):
     """File handler that holds the file open only while writing a record."""
 
-    def emit(self, record):
+    def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
         self.close()
 
@@ -150,15 +167,19 @@ class LoggingCallback(Callback):
         Where to send the log output. If None, uses pybamm's logger.
     """
 
-    def __init__(self, logfile=None):
-        self.logfile = logfile
+    def __init__(self, logfile: str | os.PathLike[str] | None = None) -> None:
+        self.logfile: str | os.PathLike[str] | None = logfile
+        self.logger: PyBaMMLogger
         if logfile is None:
             # Use pybamm's logger, which prints to command line
             self.logger = pybamm.logger
         else:
             # One logger per file, so callbacks never share or duplicate handlers
             path = os.path.abspath(logfile)
-            self.logger = logging.getLogger(f"{__name__}.LoggingCallback[{path}]")
+            self.logger = cast(
+                "PyBaMMLogger",
+                logging.getLogger(f"{__name__}.LoggingCallback[{path}]"),
+            )
             if not self.logger.handlers:
                 handler = _ClosingFileHandler(path, delay=True)
                 handler.setFormatter(LOG_FORMATTER)
@@ -166,20 +187,20 @@ class LoggingCallback(Callback):
             # Users can override this level, which starts at the pybamm logger's
             self.logger.setLevel(pybamm.logger.level)
 
-    def on_experiment_start(self, logs):
+    def on_experiment_start(self, logs: Logs) -> None:
         if self.logfile is not None:
             with open(self.logfile, "w") as f:
                 f.write("")
         self.logger.info("Start running experiment")
 
-    def on_cycle_start(self, logs):
+    def on_cycle_start(self, logs: Logs) -> None:
         cycle_num, num_cycles = logs["cycle number"]
         total_time = logs["elapsed time"]
         self.logger.notice(
             f"Cycle {cycle_num}/{num_cycles} ({total_time} elapsed) " + "-" * 20
         )
 
-    def on_step_start(self, logs):
+    def on_step_start(self, logs: Logs) -> None:
         cycle_num, num_cycles = logs["cycle number"]
         step_num, cycle_length = logs["step number"]
         operating_conditions = logs["step operating conditions"]
@@ -188,7 +209,7 @@ class LoggingCallback(Callback):
             f"{operating_conditions}"
         )
 
-    def on_step_end(self, logs):
+    def on_step_end(self, logs: Logs) -> None:
         time_stop = logs["stopping conditions"]["time"]
         if time_stop is not None:
             time_now = logs["experiment time"]
@@ -202,7 +223,7 @@ class LoggingCallback(Callback):
                     f"has reached stopping time ({time_stop:.3f} s)."
                 )
 
-    def on_cycle_end(self, logs):
+    def on_cycle_end(self, logs: Logs) -> None:
         cap_stop = logs["stopping conditions"].get("capacity")
         if cap_stop is not None:
             cap_now = logs["summary variables"]["Capacity [A.h]"]
@@ -232,15 +253,15 @@ class LoggingCallback(Callback):
                     f"is below stopping voltage ({voltage_stop[0]:.3f} V)."
                 )
 
-    def on_experiment_end(self, logs):
+    def on_experiment_end(self, logs: Logs) -> None:
         elapsed_time = logs["elapsed time"]
         self.logger.notice(f"Finish experiment simulation, took {elapsed_time}")
 
-    def on_experiment_error(self, logs):
+    def on_experiment_error(self, logs: Logs) -> None:
         error = logs["error"]
         pybamm.logger.error(f"Simulation error: {error}")
 
-    def on_experiment_infeasible_time(self, logs):
+    def on_experiment_infeasible_time(self, logs: Logs) -> None:
         duration = logs["step duration"]
         cycle_num = logs["cycle number"][0]
         step_num = logs["step number"][0]
@@ -252,7 +273,7 @@ class LoggingCallback(Callback):
             "Please specify a duration in the step instructions."
         )
 
-    def on_experiment_infeasible_event(self, logs):
+    def on_experiment_infeasible_event(self, logs: Logs) -> None:
         termination = logs["termination"]
         cycle_num = logs["cycle number"][0]
         step_num = logs["step number"][0]

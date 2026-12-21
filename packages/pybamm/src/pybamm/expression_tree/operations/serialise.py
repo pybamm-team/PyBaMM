@@ -72,6 +72,14 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         """Evaluate the symbolic expression (the child)"""
         return child
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return child
+
     def to_json(self):
         return {
             "name": self.name,
@@ -966,12 +974,15 @@ class Serialise:
         """Deserialise a spatial method from either the kernel class_reference shape
         or the legacy {class, module} shape."""
         from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
             _resolve_class,
             normalise_legacy,
         )
 
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
+        if not issubclass(method_class, pybamm.SpatialMethod):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SpatialMethod")
         options = method_info.get("options") or {}
         # deprecated methods load without re-warning users who never chose them
         constructor = getattr(method_class, "_without_warning", method_class)
@@ -1307,6 +1318,8 @@ class Serialise:
         if node[TAG] != "type":
             return decode(node)
         submesh_class = _resolve_class(node["class"])
+        if not issubclass(submesh_class, pybamm.SubMesh):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SubMesh")
         if return_class_only:
             return submesh_class
         params = submesh_info.get("submesh_params") or {}
