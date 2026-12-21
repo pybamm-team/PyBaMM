@@ -1,13 +1,14 @@
 import numpy as np
-from scipy.sparse import coo_matrix, csr_matrix, eye, issparse, kron, vstack
+from scipy.sparse import coo_matrix, csr_matrix, eye, kron, vstack
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.util import is_sparse
 
 
 def _as_canonical_csr(block) -> csr_matrix:
     """Convert ``block`` to a canonical CSR matrix with at least float64 precision."""
-    if issparse(block):
+    if is_sparse(block):
         # Promote integer/float32 inputs to float64 while preserving complex dtypes
         out_dtype = np.result_type(np.float64, block.dtype)
         csr = block.tocsr()
