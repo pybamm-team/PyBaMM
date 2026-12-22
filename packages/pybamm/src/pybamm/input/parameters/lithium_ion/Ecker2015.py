@@ -475,6 +475,9 @@ def get_parameter_values():
     Parameters for a Kokam SLPB 75106100 cell, from the papers :footcite:t:`Ecker2015i`
     and :footcite:t:`Ecker2015ii`
 
+    Dimensions and nominal capacity are for one electrode pair; the 7.5 A.h cell
+    stacks 48, so divide whole-cell currents by 48.
+
     The tab placement parameters are taken from measurements in :footcite:t:`Hales2019`
 
     The thermal material properties are for a 5 Ah power pouch cell by Kokam. The data
