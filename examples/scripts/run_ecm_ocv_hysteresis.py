@@ -11,7 +11,7 @@ parameter_values = model.default_parameter_values
 # as the discharge branch (constant offset, for testing only)
 ocv_function = parameter_values["Open-circuit voltage [V]"]
 ocv_expression = ocv_function(
-    pybamm.Variable("Cell Temperature [degC]"), pybamm.Variable("SoC")
+    pybamm.Variable("Cell temperature [degC]"), pybamm.Variable("SoC")
 )
 soc_points = ocv_expression.x[0]
 ocv_values = ocv_expression.y
@@ -29,7 +29,6 @@ parameter_values.update(
         "Open-circuit voltage charge [V]": ocv_function,
         "Open-circuit voltage discharge [V]": ocv_dch_function,
     },
-    check_already_exists=False,
 )
 
 experiment = pybamm.Experiment(

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import pybamm
 import tests
@@ -25,7 +26,7 @@ class TestThevenin:
 
         ocv_function = parameter_values["Open-circuit voltage [V]"]
         ocv_expression = ocv_function(
-            pybamm.Variable("Cell Temperature [degC]"), pybamm.Variable("SoC")
+            pybamm.Variable("Cell temperature [degC]"), pybamm.Variable("SoC")
         )
         soc_points = ocv_expression.x[0]
         ocv_values = ocv_expression.y
@@ -62,7 +63,6 @@ class TestThevenin:
                 "Initial hysteresis state": 0,
                 "Initial SoC": 0.5,
             },
-            check_already_exists=False,
         )
         capacity = parameter_values["Cell capacity [A.h]"]
         t_eval = np.linspace(0, 600, 61)
@@ -75,6 +75,28 @@ class TestThevenin:
                 -gamma * abs(current) * t_eval / (3600 * capacity)
             )
             np.testing.assert_allclose(h, h_expected, rtol=1e-4, atol=1e-4)
+
+    def test_ocv_hysteresis_initial_voltage(self):
+        # A simulation started from a voltage must start at that OCV
+        model = pybamm.equivalent_circuit.Thevenin(
+            options={"open-circuit voltage": "one-state hysteresis"}
+        )
+        parameter_values = model.default_parameter_values
+        ocv_function = parameter_values["Open-circuit voltage [V]"]
+        parameter_values.update(
+            {
+                "Hysteresis decay rate charge": 10,
+                "Hysteresis decay rate discharge": 10,
+                "Open-circuit voltage charge [V]": ocv_function,
+                "Open-circuit voltage discharge [V]": lambda T_cell, soc: (
+                    ocv_function(T_cell, soc) - 0.15
+                ),
+                "Initial hysteresis state": 0,
+            },
+        )
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        solution = sim.solve([0, 1], initial_soc="3.6 V")
+        assert solution["Open-circuit voltage [V]"](0) == pytest.approx(3.6, abs=1e-5)
 
     def test_diffusion(self):
         model = pybamm.equivalent_circuit.Thevenin(

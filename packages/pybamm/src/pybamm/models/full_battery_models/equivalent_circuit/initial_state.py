@@ -3,6 +3,21 @@ import numpy as np
 import pybamm
 
 
+def _initial_ocv(param, soc, options=None):
+    """
+    OCV at the initial temperature. With the "one-state hysteresis" OCV option,
+    it is blended between the charge and discharge branches at the initial
+    hysteresis state.
+    """
+    T_init = param.initial_T_cell
+    if (options or {}).get("open-circuit voltage") == "one-state hysteresis":
+        h = param.initial_h
+        return 0.5 * (1 + h) * param.ocv(T_init, soc, "charge") + 0.5 * (
+            1 - h
+        ) * param.ocv(T_init, soc, "discharge")
+    return param.ocv(T_init, soc)
+
+
 def set_initial_state(
     initial_value,
     parameter_values,
@@ -56,9 +71,8 @@ def set_initial_state(
 
         # Solve simple model for initial soc based on target voltage
         soc_model = pybamm.BaseModel()
-        T_cell = pybamm.Variable("Cell temperature [degC]")
         soc = pybamm.Variable("soc")
-        soc_model.algebraic[soc] = param.ocv(T_cell, soc) - V_init
+        soc_model.algebraic[soc] = _initial_ocv(param, soc, options) - V_init
 
         # initial guess for soc linearly interpolates between 0 and 1
         # based on V linearly interpolating between V_max and V_min
