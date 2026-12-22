@@ -108,6 +108,30 @@ class TestThevenin:
         modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
         modeltest.test_all()
 
+    def test_diffusion_with_ocv_hysteresis(self):
+        model = pybamm.equivalent_circuit.Thevenin(
+            options={
+                "open-circuit voltage": "one-state hysteresis",
+                "diffusion element": "true",
+            }
+        )
+        parameter_values = model.default_parameter_values
+        ocv_function = parameter_values["Open-circuit voltage [V]"]
+        parameter_values.update(
+            {
+                "Diffusion time constant [s]": 580,
+                "Hysteresis decay rate charge": 10,
+                "Hysteresis decay rate discharge": 10,
+                "Open-circuit voltage charge [V]": ocv_function,
+                "Open-circuit voltage discharge [V]": lambda T_cell, soc: (
+                    ocv_function(T_cell, soc) - 0.3 * (1 - soc)
+                ),
+                "Initial hysteresis state": 0,
+            },
+        )
+        modeltest = tests.StandardModelTest(model, parameter_values=parameter_values)
+        modeltest.test_all()
+
     def test_diffusion_overpotential_is_a_loss(self):
         model = pybamm.equivalent_circuit.Thevenin(
             options={"diffusion element": "true"}
