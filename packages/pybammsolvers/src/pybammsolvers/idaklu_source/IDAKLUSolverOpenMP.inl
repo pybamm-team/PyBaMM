@@ -36,8 +36,8 @@ IDAKLUSolverOpenMP<ExprSet>::IDAKLUSolverOpenMP(
   setup_opts(setup_input),
   solver_opts(solver_input)
 {
-  // Construction code moved to Initialize() which is called from the
-  // (child) IDAKLUSolver_* class constructors.
+  // The rest is in Initialize(), which can throw: only a constructed solver
+  // frees its SUNDIALS memory
   DEBUG("IDAKLUSolverOpenMP:IDAKLUSolverOpenMP");
   auto atol = atol_np.unchecked<1>();
 
@@ -90,12 +90,6 @@ IDAKLUSolverOpenMP<ExprSet>::IDAKLUSolverOpenMP(
   void *user_data = functions.get();
   IDASetUserData(ida_mem, user_data);
   functions->ida_mem = ida_mem;
-
-  // Specify preconditioner type
-  precon_type = SUN_PREC_NONE;
-  if (this->setup_opts.preconditioner != "none") {
-    precon_type = SUN_PREC_LEFT;
-  }
 
   // The default is to solve a DAE for generality. This may be changed
   // to an ODE during the Initialize() call
@@ -250,13 +244,29 @@ void IDAKLUSolverOpenMP<ExprSet>::SetMatrix() {
 }
 
 template <class ExprSet>
-void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
-  // Call after setting the solver
-
-  // attach the linear solver
-  if (LS == nullptr) {
-    throw std::invalid_argument("Linear solver not set");
+SUNLinearSolver IDAKLUSolverOpenMP<ExprSet>::MakeLinearSolver() {
+  const std::string &name = setup_opts.linear_solver;
+  DEBUG("\tsetting " << name << " linear solver");
+  if (name == "SUNLinSol_Dense") return SUNLinSol_Dense(yy, J, sunctx);
+  if (name == "SUNLinSol_Band") return SUNLinSol_Band(yy, J, sunctx);
+  if (name == "SUNLinSol_KLU") {
+    SUNLinearSolver klu = SUNLinSol_KLU(yy, J, sunctx);
+    configure_klu(klu, setup_opts.klu_pivot_tolerance);
+    return klu;
   }
+
+  const int pretype = setup_opts.preconditioner == "none" ? SUN_PREC_NONE : SUN_PREC_LEFT;
+  const int max_iterations = setup_opts.linsol_max_iterations;
+  if (name == "SUNLinSol_SPBCGS") return SUNLinSol_SPBCGS(yy, pretype, max_iterations, sunctx);
+  if (name == "SUNLinSol_SPFGMR") return SUNLinSol_SPFGMR(yy, pretype, max_iterations, sunctx);
+  if (name == "SUNLinSol_SPGMR") return SUNLinSol_SPGMR(yy, pretype, max_iterations, sunctx);
+  if (name == "SUNLinSol_SPTFQMR") return SUNLinSol_SPTFQMR(yy, pretype, max_iterations, sunctx);
+  throw std::invalid_argument("Unsupported solver requested");
+}
+
+template <class ExprSet>
+void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
+  LS = MakeLinearSolver();
   CheckErrors(IDASetLinearSolver(ida_mem, LS, J), "IDASetLinearSolver");
 
   if (setup_opts.preconditioner != "none") {

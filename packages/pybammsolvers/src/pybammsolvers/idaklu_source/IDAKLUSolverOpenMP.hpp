@@ -41,10 +41,7 @@ struct PendingStats {
 };
 
 /**
- * @brief Abstract solver class based on OpenMP vectors
- *
- * An abstract class that implements a solution based on OpenMP
- * vectors but needs to be provided with a suitable linear solver.
+ * @brief Solver class based on OpenMP vectors
  *
  * This class broadly implements the following skeleton workflow:
  * (https://sundials.readthedocs.io/en/latest/ida/Usage/index.html)
@@ -80,7 +77,6 @@ public:
   int const number_of_parameters;
   int const number_of_events;
   int number_of_timesteps;
-  int precon_type;
   N_Vector yy, yyp, y_cache, yp_cache, avtol;  // y, y', their caches, and absolute tolerance
   N_Vector *yyS;
   N_Vector *yypS;
@@ -289,6 +285,11 @@ public:
    * @brief Concrete implementation of initialization method
    */
   void Initialize() override;
+
+  /**
+   * @brief Create the linear solver that setup_opts names
+   */
+  SUNLinearSolver MakeLinearSolver();
 
   /**
    * @brief Allocate memory for OpenMP vectors

@@ -9,7 +9,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
 
-#include "idaklu_source/idaklu_solver.hpp"
+#include "idaklu_source/IDAKLUSolverOpenMP.hpp"
 #include "idaklu_source/observe.hpp"
 #include "idaklu_source/IDAKLUSolverGroup.hpp"
 #include "idaklu_source/IdakluJax.hpp"
@@ -175,26 +175,11 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       upsampling_fcn,
       events_read_yp
     );
-    solvers.emplace_back(
-      std::unique_ptr<IDAKLUSolver>(
-        create_idaklu_solver(
-          std::move(functions),
-          number_of_parameters,
-          jac_times_cjmass_colptrs,
-          jac_times_cjmass_rowvals,
-          jac_times_cjmass_nnz,
-          jac_bandwidth_lower,
-          jac_bandwidth_upper,
-          number_of_events,
-          rhs_alg_id,
-          atol_np,
-          rel_tol,
-          inputs_length,
-          solver_opts,
-          setup_opts
-        )
-      )
-    );
+    solvers.push_back(std::make_unique<IDAKLUSolverOpenMP<CasadiFunctions>>(
+      atol_np, rel_tol, rhs_alg_id, number_of_parameters, number_of_events,
+      jac_times_cjmass_nnz, jac_bandwidth_lower, jac_bandwidth_upper,
+      std::move(functions), setup_opts, solver_opts));
+    solvers.back()->Initialize();
   }
 
   return new IDAKLUSolverGroup(
@@ -254,32 +239,17 @@ IDAKLUSolverGroup *create_rust_solver_group(
         }
 
         // Read before `functions` moves into the solver.
-        const np_array_int colptrs(
-            static_cast<py::ssize_t>(functions->jac_times_cjmass_colptrs.size()),
-            functions->jac_times_cjmass_colptrs.data());
-        const np_array_int rowvals(
-            static_cast<py::ssize_t>(functions->jac_times_cjmass_rowvals.size()),
-            functions->jac_times_cjmass_rowvals.data());
         const np_array ids(static_cast<py::ssize_t>(n_states), functions->state_ids().data());
         const int nnz = functions->number_of_nnz;
         const int bandwidth_lower = functions->jac_bandwidth_lower;
         const int bandwidth_upper = functions->jac_bandwidth_upper;
         const int n_events = functions->number_of_events;
 
-        solvers.emplace_back(
-            std::unique_ptr<IDAKLUSolver>(
-                create_idaklu_solver(
-                    std::move(functions),
-                    n_sens_params,
-                    colptrs, rowvals, nnz,
-                    bandwidth_lower, bandwidth_upper,
-                    n_events,
-                    ids, atol_np, rel_tol,
-                    n_inputs,
-                    solver_opts, setup_opts
-                )
-            )
-        );
+        solvers.push_back(std::make_unique<IDAKLUSolverOpenMP<RustFunctions>>(
+            atol_np, rel_tol, ids, n_sens_params, n_events,
+            nnz, bandwidth_lower, bandwidth_upper,
+            std::move(functions), setup_opts, solver_opts));
+        solvers.back()->Initialize();
     }
 
     return new IDAKLUSolverGroup(
