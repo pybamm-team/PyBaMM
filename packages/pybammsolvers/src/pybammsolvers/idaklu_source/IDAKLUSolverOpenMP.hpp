@@ -454,13 +454,13 @@ public:
 
   /**
    * @brief Linear-solve helper for FULL-mode Newton IC.
-   * Refills the IDA-owned Jacobian J at cj=1 via jacobian_eval, then runs
-   * SUNLinSolSetup / SUNLinSolSolve on the IDA-owned LS. No extra storage.
+   * Refills the IDA-owned Jacobian J via jacobian_eval, then runs SUNLinSolSetup /
+   * SUNLinSolSolve on the IDA-owned LS. No extra storage.
    * Safe because IC is always followed by IDAReInit, which forces IDA to
    * re-run its own lsetup on the next step.
    */
   int SolveICLinearSystem(
-    N_Vector yy_ptr, N_Vector yyp_ptr,
+    sunrealtype t, N_Vector yy_ptr, N_Vector yyp_ptr,
     const sunrealtype* y_in, sunrealtype* res, sunrealtype* delta);
 
   /**

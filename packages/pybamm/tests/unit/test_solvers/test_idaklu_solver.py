@@ -6357,3 +6357,34 @@ class TestIDAKLUSensitivityInitialConditions:
         # The singular factorisation leaves the next solve's sub-block working
         assert len(failures) == 1
         assert solve()[1] == failures
+
+
+@pytest.mark.usefixtures("model_format")
+class TestIDAKLUFullNewtonInitialConditions:
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"newton_mode": "full"},
+            {"newton_mode": "full", "linear_solver": "SUNLinSol_Dense"},
+            {"newton_mode": "full", "linear_solver": "SUNLinSol_Band"},
+        ],
+    )
+    def test_newton_converges_on_the_full_system(self, options, caplog):
+        jacobian = {"SUNLinSol_Dense": "dense", "SUNLinSol_Band": "banded"}
+        jacobian = jacobian.get(options.get("linear_solver"), "sparse")
+        model = pybamm.lithium_ion.DFN()
+        z = pybamm.Variable("z")
+        model.algebraic[z] = pybamm.t * z - 1  # singular at t = 0
+        model.initial_conditions[z] = pybamm.Scalar(0)
+        solver = pybamm.IDAKLUSolver(options={**options, "jacobian": jacobian})
+        sim = pybamm.Simulation(model, solver=solver)
+        with caplog.at_level(logging.DEBUG, logger="pybamm.logger"):
+            pybamm.set_logging_level("DEBUG")
+            try:
+                sim.solve([1, 10])
+            finally:
+                pybamm.set_logging_level("WARNING")
+        # Not on an algebraic sub-block, which would need a solver of its own
+        assert f"n_alg = {sim.built_model.len_rhs_and_alg}" in caplog.text
+        assert "Newton converged" in caplog.text
+        assert "Newton FAILED" not in caplog.text

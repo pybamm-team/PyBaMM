@@ -8,13 +8,16 @@
 
 // ────────────────────── Newton-IC linear-solve helper ──────────────────────
 
+// Large enough for dF/dy - cj M to hold the differential states, which are given
+constexpr sunrealtype IC_CJ = SUN_RCONST(1e30);
+
 template <class ExprSet>
 int IDAKLUSolverOpenMP<ExprSet>::SolveICLinearSystem(
-    N_Vector yy_ptr, N_Vector yyp_ptr,
+    sunrealtype t, N_Vector yy_ptr, N_Vector yyp_ptr,
     const sunrealtype* y_in, sunrealtype* res, sunrealtype* delta) {
 
-  // Reuses IDA's direct LS and J (refilled at cj=1), with no extra allocation;
-  // BuildAlgebraicSolver leaves iterative LSs to IDACalcIC instead
+  // Reuses IDA's direct LS and J, with no extra allocation; BuildAlgebraicSolver
+  // leaves iterative LSs to IDACalcIC instead
   auto& fs = *this->alg_state_->full;
 
   sunrealtype* yy_data = NV_DATA(yy_ptr);
@@ -25,10 +28,11 @@ int IDAKLUSolverOpenMP<ExprSet>::SolveICLinearSystem(
   std::memcpy(res_data, res, number_of_states * sizeof(sunrealtype));
 
   if (J != nullptr) {
+    SUNMatZero(J);  // As IDA does: a band factorisation fills entries outside the pattern
     // jacobian_eval ignores tempv1/2/3 in the casadi path; pass y_cache
     // since the signature requires valid N_Vectors.
     int flag = jacobian_eval<ExprSet>(
-      SUN_RCONST(0.0), SUN_RCONST(1.0), yy_ptr, yyp_ptr, fs.res_nvec, J,
+      t, IC_CJ, yy_ptr, yyp_ptr, fs.res_nvec, J,
       functions.get(), y_cache, y_cache, y_cache);
     if (flag != 0) return 1;
   }
@@ -146,7 +150,7 @@ public:
 
   int solve_linear(sunrealtype t, const sunrealtype* y,
                    sunrealtype* res, sunrealtype* delta) override {
-    return solver_.SolveICLinearSystem(yy_, yyp_, y, res, delta);
+    return solver_.SolveICLinearSystem(t, yy_, yyp_, y, res, delta);
   }
 
 private:
