@@ -2707,9 +2707,10 @@ class TestProcessModelConcatenationZStack:
         np.testing.assert_allclose(rhs, 0.0, atol=1e-10)
 
     @staticmethod
-    def _box_discretisation(boxes, element_type="quad"):
-        """Meshes (3 cells per unit length) for ``{name: (x_min, x_max,
-        z_min, z_max)}`` boxes, discretised with FiniteVolumeUnstructured."""
+    def _box_discretisation(boxes, element_type="quad", z_cells=None):
+        """Meshes (3 cells per unit length, or ``z_cells[name]`` in z) for
+        ``{name: (x_min, x_max, z_min, z_max)}`` boxes, discretised with
+        FiniteVolumeUnstructured."""
         gen = pybamm.meshes.unstructured_submesh.UnstructuredMeshGenerator(
             element_type=element_type
         )
@@ -2722,7 +2723,7 @@ class TestProcessModelConcatenationZStack:
                 z: {"min": z_min, "max": z_max},
             }
             points[x] = 3 * (x_max - x_min)
-            points[z] = 3 * (z_max - z_min)
+            points[z] = (z_cells or {}).get(name, 3 * (z_max - z_min))
         mesh = pybamm.Mesh(geometry, dict.fromkeys(boxes, gen), points)
         disc = pybamm.Discretisation(
             mesh, {name: FiniteVolumeUnstructured() for name in boxes}
@@ -2817,6 +2818,31 @@ class TestProcessModelConcatenationZStack:
         assert len(set(from_a.values())) > 1
         for height, value in from_a.items():
             assert value == pytest.approx(from_b[height], rel=1e-10)
+
+    def test_unpaired_stack_neighbors_raise(self):
+        """Three x-stacked boxes where the last has a finer grid in z, so
+        its faces do not match: the mesh pairs only the first two, and
+        discretising the concatenation raises instead of decoupling the
+        third."""
+        mesh, disc = self._box_discretisation(
+            {"a": (0, 1, 0, 1), "b": (1, 2, 0, 1), "c": (2, 3, 0, 1)},
+            z_cells={"c": 4},
+        )
+        assert "b" in mesh["a"].interface_data
+        assert "c" not in mesh["b"].interface_data
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"'b' and 'c' share a face"
+        ):
+            self._child_laplacian_residual(mesh, disc, ["a", "b", "c"], 3)
+
+    def test_corner_touching_children_are_not_stack_neighbors(self):
+        """A lid over the second box only touches the first at a corner, on
+        the plane of its "right" faces; that is not a missing interface."""
+        boxes = {"a": (0, 1, 0, 1), "b": (1, 2, 0, 1), "lid": (1, 2, 1, 2)}
+        mesh, disc = self._box_discretisation(boxes)
+        assert "lid" not in mesh["a"].interface_data
+        rhs = self._child_laplacian_residual(mesh, disc, list(boxes), 2)
+        assert np.isfinite(rhs).all()
 
     def test_stack_interface_gradient_permuted_per_auxiliary_point(self):
         """With a secondary domain the internal gradient holds one block per
