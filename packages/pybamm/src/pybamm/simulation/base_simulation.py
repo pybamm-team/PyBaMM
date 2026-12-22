@@ -310,8 +310,14 @@ class BaseSimulation:
                     # The initial SoC only depends on inputs through the OCV
                     names = set()
                     if is_voltage:
+                        from pybamm.models.full_battery_models.equivalent_circuit.initial_state import (
+                            _initial_ocv,
+                        )
+
                         soc = pybamm.InputParameter("Initial SoC")
-                        ocv = pv.process_symbol(param.ocv(soc))
+                        ocv = pv.process_symbol(
+                            _initial_ocv(param, soc, self._model.options)
+                        )
                         names = {
                             node.name
                             for node in ocv.pre_order()
