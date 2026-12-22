@@ -37,6 +37,10 @@ class Full(BaseElectrolyteDiffusion):
         return self.x_average_state and self.options["surface form"] != "false"
 
     @property
+    def _is_half_cell(self) -> bool:
+        return self.options.whole_cell_domains[0] == "separator"
+
+    @property
     def _electrode_domains(self):
         return [
             domain
@@ -156,7 +160,10 @@ class Full(BaseElectrolyteDiffusion):
         sum_s_a_j.print_name = "aj"
         source_terms = sum_s_a_j / self.param.F
 
-        self.rhs = {eps_c_e: -pybamm.div(N_e) + source_terms - c_e * div_Vbox}
+        # Keep N_e intact in half cells so that the flux condition finds it
+        div_N_e = pybamm.div(N_e, no_simplification=self._is_half_cell)
+
+        self.rhs = {eps_c_e: -div_N_e + source_terms - c_e * div_Vbox}
 
     def set_algebraic(self, variables):
         if not self._c_e_av_is_state:
@@ -193,37 +200,18 @@ class Full(BaseElectrolyteDiffusion):
     def set_boundary_conditions(self, variables):
         c_e = variables["Electrolyte concentration [mol.m-3]"]
         c_e_conc = variables["Electrolyte concentration concatenation [mol.m-3]"]
-        T = variables["Cell temperature [K]"]
-        tor = variables["Electrolyte transport efficiency"]
+        N_e = variables["Electrolyte flux [mol.m-2.s-1]"]
         i_boundary_cc = variables["Current collector current density [A.m-2]"]
 
-        def flux_bc(side):
-            # returns the flux at a separator/electrode interface
-            # assuming v_box = 0 for now
-            return (
-                pybamm.boundary_value(
-                    -(1 - self.param.t_plus(c_e, T))
-                    / (tor * self.param.D_e(c_e, T) * self.param.F),
-                    side,
-                )
-                * i_boundary_cc
-            )
-
-        if self.options.whole_cell_domains[0] == "negative electrode":
-            # left bc at anode/current collector interface
-            lbc = pybamm.Scalar(0)
-        elif self.options.whole_cell_domains[0] == "separator":
-            # left bc at anode/separator interface
-            lbc = flux_bc("left")
-        if self.options.whole_cell_domains[-1] == "positive electrode":
-            # right bc at cathode/current collector interface
-            rbc = pybamm.Scalar(0)
-        # elif self.options.whole_cell_domains[-1] == "separator":
-        #     # right bc at separator/cathode interface
-        #     rbc = flux_bc("right")
+        if self._is_half_cell:
+            # Lithium ions carry all the current at the lithium metal interface
+            lbc = (i_boundary_cc / self.param.F, ("Flux", N_e))
+        else:
+            lbc = (pybamm.Scalar(0), "Neumann")
+        rbc = (pybamm.Scalar(0), "Neumann")
 
         # add boundary conditions to both forms of the concentration
         self.boundary_conditions = {
-            c_e: {"left": (lbc, "Neumann"), "right": (rbc, "Neumann")},
-            c_e_conc: {"left": (lbc, "Neumann"), "right": (rbc, "Neumann")},
+            c_e: {"left": lbc, "right": rbc},
+            c_e_conc: {"left": lbc, "right": rbc},
         }
