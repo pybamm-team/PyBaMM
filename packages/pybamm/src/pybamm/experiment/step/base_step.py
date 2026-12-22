@@ -786,7 +786,9 @@ def _convert_electric(value_string):
     else:
         # All other cases e.g. 4 A, 2.5 V, 1.5 Ohm
         unit = get_unit_from(value_string)
-        value = float(value_string[: -len(unit)])
+        # Slice by length, so a value with no units ("4.2") keeps its number and
+        # reaches the units check below
+        value = float(value_string[: len(value_string) - len(unit)])
         # Catch milli- prefix
         if unit.startswith("m"):
             unit = unit[1:]
@@ -820,6 +822,11 @@ def _parse_termination(term_str, value):
         remaining = term_str[1:].strip()
     remaining = remaining.replace(" ", "")
     typ, val = _convert_electric(remaining)
+    if typ not in ("current", "voltage", "C-rate"):
+        raise ValueError(
+            f"A termination must be a voltage, current or C-rate, e.g. '4.2 V', "
+            f"'50 mA' or 'C/50', not a {typ} ('{term_str}')."
+        )
     if (
         isinstance(value, pybamm.Symbol) and _check_input_params(value)
     ) and operator is None:
