@@ -938,8 +938,10 @@ class Simulation(BaseSimulation):
 
         for (previous_model, next_model), mapper in self.model_state_mappers.items():
             ordered_compile_inputs = {
-                name: inputs.get(name, 0)
-                for name in sorted(ip.name for ip in previous_model.input_parameters)
+                ip.name: inputs.get(ip.name, np.zeros(ip.size))
+                for ip in sorted(
+                    previous_model.input_parameters, key=lambda ip: ip.name
+                )
             }
             vars_for_processing = pybamm.BaseSolver._get_vars_for_processing(
                 previous_model, ordered_compile_inputs
