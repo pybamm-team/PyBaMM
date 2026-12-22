@@ -65,7 +65,7 @@ if(NOT WIN32 AND NOT DEFINED VCPKG_ROOT_DIR AND NOT DEFINED ENV{CONDA_BUILD})
         if(_idaklu_rc)
             message(FATAL_ERROR
                 "install_KLU_Sundials.py failed (exit ${_idaklu_rc}); "
-                "check that make, cmake, and a C/Fortran compiler are installed.")
+                "check that make, cmake, and a C compiler are installed.")
         endif()
     endif()
 endif()
