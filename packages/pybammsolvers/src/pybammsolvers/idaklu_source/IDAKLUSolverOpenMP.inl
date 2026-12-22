@@ -249,6 +249,7 @@ SUNLinearSolver IDAKLUSolverOpenMP<ExprSet>::MakeLinearSolver() {
   DEBUG("\tsetting " << name << " linear solver");
   if (name == "SUNLinSol_Dense") return SUNLinSol_Dense(yy, J, sunctx);
   if (name == "SUNLinSol_Band") return SUNLinSol_Band(yy, J, sunctx);
+  if (name == "block") return SUNLinSol_Block(functions.get(), sunctx);
   if (name == "SUNLinSol_KLU") {
     SUNLinearSolver klu = SUNLinSol_KLU(yy, J, sunctx);
     configure_klu(klu, setup_opts.klu_pivot_tolerance);
@@ -269,7 +270,12 @@ void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
   LS = MakeLinearSolver();
   CheckErrors(IDASetLinearSolver(ida_mem, LS, J), "IDASetLinearSolver");
 
-  if (setup_opts.preconditioner != "none") {
+  if (setup_opts.preconditioner == "block") {
+    DEBUG("\tsetting block preconditioner");
+    CheckErrors(IDASetPreconditioner(
+      ida_mem, guarded_precon_setup<ExprSet>, guarded_precon_solve<ExprSet>),
+      "IDASetPreconditioner");
+  } else if (setup_opts.preconditioner != "none") {
     DEBUG("\tsetting IDADDB preconditioner");
     // setup preconditioner
     CheckErrors(IDABBDPrecInit(
@@ -1616,7 +1622,7 @@ PendingStats IDAKLUSolverOpenMP<ExprSet>::GetStats() {
   }
   // Without IDABBDPrecInit, IDA's preconditioner data is the user data, which
   // this call would misread as the BBD preconditioner's.
-  if (setup_opts.preconditioner != "none") {
+  if (setup_opts.preconditioner == "BBDP") {
     CheckErrors(IDABBDPrecGetNumGfnEvals(ida_mem, &stats.ngevalsBBDP), "IDABBDPrecGetNumGfnEvals");
   }
 

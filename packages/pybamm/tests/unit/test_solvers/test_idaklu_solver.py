@@ -1,3 +1,4 @@
+import functools
 import io
 import itertools
 import json
@@ -5434,11 +5435,10 @@ class TestIDAKLUSolverStatistics:
         assert reduced.solver_statistics == solution.solver_statistics
 
     @pytest.mark.parametrize(
-        ("preconditioner", "uses_preconditioner"), [("none", False), ("BBDP", True)]
+        ("preconditioner", "uses_bbdp"),
+        [("none", False), ("BBDP", True), ("block", False)],
     )
-    def test_iterative_linear_solver_statistics(
-        self, preconditioner, uses_preconditioner
-    ):
+    def test_iterative_linear_solver_statistics(self, preconditioner, uses_bbdp):
         model = pybamm.BaseModel()
         u = pybamm.Variable("u")
         v = pybamm.Variable("v")
@@ -5469,7 +5469,7 @@ class TestIDAKLUSolverStatistics:
         evaluations = re.search(
             r"residual function in preconditioner = (-?\d+)", printed.getvalue()
         )
-        if uses_preconditioner:
+        if uses_bbdp:
             assert int(evaluations[1]) > 0
         else:
             assert int(evaluations[1]) == 0
@@ -5911,20 +5911,22 @@ class TestIDAKLUNonFiniteResiduals:
 @pytest.mark.usefixtures("model_format")
 class TestIDAKLUFullNewtonIterativeLinearSolver:
     """``newton_mode="full"`` with an iterative linear solver, which IDA must
-    set up before its linear solver can be driven."""
+    set up before its linear solver can be driven, or the block one."""
 
     @pytest.mark.parametrize("calculate_sensitivities", [False, True])
     @pytest.mark.parametrize(
-        ("jacobian", "preconditioner"),
+        ("linear_solver", "jacobian", "preconditioner"),
         [
-            ("sparse", "BBDP"),
-            ("sparse", "none"),
-            ("matrix-free", "BBDP"),
-            ("matrix-free", "none"),
+            ("SUNLinSol_SPGMR", "sparse", "BBDP"),
+            ("SUNLinSol_SPGMR", "sparse", "none"),
+            ("SUNLinSol_SPGMR", "sparse", "block"),
+            ("SUNLinSol_SPGMR", "matrix-free", "BBDP"),
+            ("SUNLinSol_SPGMR", "matrix-free", "none"),
+            ("block", "sparse", "block"),
         ],
     )
     def test_initial_conditions_and_solution(
-        self, jacobian, preconditioner, calculate_sensitivities
+        self, linear_solver, jacobian, preconditioner, calculate_sensitivities
     ):
         a, b = 2.0, 3.0
         solver = pybamm.IDAKLUSolver(
@@ -5932,7 +5934,7 @@ class TestIDAKLUFullNewtonIterativeLinearSolver:
             atol=1e-10,
             options={
                 "newton_mode": "full",
-                "linear_solver": "SUNLinSol_SPGMR",
+                "linear_solver": linear_solver,
                 "jacobian": jacobian,
                 "preconditioner": preconditioner,
             },
@@ -6359,11 +6361,139 @@ class TestIDAKLUSensitivityInitialConditions:
         assert solve()[1] == failures
 
 
+_BLOCK_OPTIONS = {"linear_solver": "block"}
+_SPGMR_BLOCK_OPTIONS = {"linear_solver": "SUNLinSol_SPGMR", "preconditioner": "block"}
+_PARTICLES_ELIMINATED = {
+    "Negative particle concentration [mol.m-3]": pybamm.preconditioners.LU(stage=0),
+    "Positive particle concentration [mol.m-3]": pybamm.preconditioners.LU(stage=0),
+}
+_CCCV = [
+    "Discharge at 1C until 3.0 V",
+    "Rest for 10 minutes",
+    "Charge at 1C until 4.1 V",
+    "Hold at 4.1 V until C/50",
+]
+
+
+def _dfn(options=None, preconditioner=None, **kwargs):
+    return pybamm.Simulation(
+        pybamm.lithium_ion.DFN(),
+        solver=pybamm.IDAKLUSolver(options=options),
+        preconditioner=preconditioner,
+        **kwargs,
+    )
+
+
+def _assert_voltages_match(solution, reference, times, atol=1e-3):
+    np.testing.assert_allclose(
+        solution["Voltage [V]"](times),
+        reference["Voltage [V]"](times),
+        rtol=0,
+        atol=atol,
+    )
+
+
+@functools.cache
+def _cccv_reference():
+    return _dfn(experiment=pybamm.Experiment(_CCCV)).solve()
+
+
+class TestIDAKLUBlockPreconditioner:
+    @pytest.mark.usefixtures("model_format")
+    @pytest.mark.parametrize(
+        "options",
+        [
+            _BLOCK_OPTIONS,
+            _SPGMR_BLOCK_OPTIONS,
+            {"linear_solver": "SUNLinSol_SPFGMR", "preconditioner": "block"},
+            {"linear_solver": "SUNLinSol_SPBCGS", "preconditioner": "block"},
+            {"linear_solver": "SUNLinSol_SPTFQMR", "preconditioner": "block"},
+        ],
+    )
+    def test_dfn_matches_klu(self, options):
+        solution = _dfn(options, _PARTICLES_ELIMINATED).solve([0, 3600])
+        reference = _dfn().solve([0, 3600])
+        _assert_voltages_match(solution, reference, np.linspace(0, 3600, 50))
+
+    @pytest.mark.parametrize(
+        ("options", "preconditioner"),
+        [
+            (_BLOCK_OPTIONS, {}),
+            (_BLOCK_OPTIONS, _PARTICLES_ELIMINATED),
+            (
+                _BLOCK_OPTIONS,
+                {
+                    "Negative particle concentration [mol.m-3]": (
+                        pybamm.preconditioners.LU(stage=0)
+                    ),
+                    "Positive particle concentration [mol.m-3]": (
+                        pybamm.preconditioners.LU(stage=1)
+                    ),
+                },
+            ),
+            (_SPGMR_BLOCK_OPTIONS, {}),
+            (_SPGMR_BLOCK_OPTIONS, _PARTICLES_ELIMINATED),
+            (
+                _SPGMR_BLOCK_OPTIONS,
+                {
+                    **_PARTICLES_ELIMINATED,
+                    "Electrolyte potential [V]": pybamm.preconditioners.ILU(fill=1),
+                },
+            ),
+        ],
+    )
+    def test_cccv(self, options, preconditioner):
+        reference = _cccv_reference()
+        experiment = pybamm.Experiment(_CCCV)
+        solution = _dfn(options, preconditioner, experiment=experiment).solve()
+        assert len(solution.cycles) == len(_CCCV)
+        # The C/50 end of the hold is sensitive to the step history
+        np.testing.assert_allclose(solution.t[-1], reference.t[-1], rtol=5e-3)
+        # Away from the steep end of discharge, which moves with the step history
+        times = np.concatenate(
+            [np.linspace(0, 3000, 40), np.linspace(4500, reference.t[-1] - 100, 40)]
+        )
+        atol = 1e-3 if options is _BLOCK_OPTIONS else 2e-3
+        _assert_voltages_match(solution, reference, times, atol=atol)
+
+    @pytest.mark.parametrize("num_threads", [1, 2])
+    def test_several_inputs(self, num_threads):
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update({"Electrode height [m]": "[input]"})
+        inputs = [{"Electrode height [m]": height} for height in [0.065, 0.08]]
+        options = {**_SPGMR_BLOCK_OPTIONS, "num_threads": num_threads}
+        solutions, references = (
+            _dfn(*args, parameter_values=parameter_values).solve(
+                [0, 3600], inputs=inputs
+            )
+            for args in [(options, _PARTICLES_ELIMINATED), ()]
+        )
+        for solution, reference in zip(solutions, references, strict=True):
+            _assert_voltages_match(solution, reference, np.linspace(0, 3600, 50))
+
+    def test_model_saved_by_an_older_version(self):
+        def solve(model):
+            solver = pybamm.IDAKLUSolver(options=_SPGMR_BLOCK_OPTIONS)
+            return solver.solve(model, [0, 1], inputs={"a": 0.5, "b": 1}).y
+
+        model = _inconsistent_dae_model()
+        reference = solve(model)
+        del model.preconditioner
+        np.testing.assert_array_equal(solve(model), reference)
+
+    def test_linear_solver_needs_exact_preconditioner(self):
+        ilu = {"Electrolyte potential [V]": pybamm.preconditioners.ILU()}
+        with pytest.raises(pybamm.SolverError, match=r"must be exact"):
+            _dfn(_BLOCK_OPTIONS, ilu).solve([0, 10])
+
+
 @pytest.mark.usefixtures("model_format")
 class TestIDAKLUFullNewtonInitialConditions:
     @pytest.mark.parametrize(
         "options",
         [
+            _BLOCK_OPTIONS,
+            _SPGMR_BLOCK_OPTIONS,
             {"newton_mode": "full"},
             {"newton_mode": "full", "linear_solver": "SUNLinSol_Dense"},
             {"newton_mode": "full", "linear_solver": "SUNLinSol_Band"},

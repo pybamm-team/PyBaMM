@@ -16,9 +16,9 @@ int IDAKLUSolverOpenMP<ExprSet>::SolveICLinearSystem(
     sunrealtype t, N_Vector yy_ptr, N_Vector yyp_ptr,
     const sunrealtype* y_in, sunrealtype* res, sunrealtype* delta) {
 
-  // Reuses IDA's direct LS and J, with no extra allocation; BuildAlgebraicSolver
-  // leaves iterative LSs to IDACalcIC instead
   auto& fs = *this->alg_state_->full;
+  fs.t = t;
+  SUNLinearSolver solver = fs.LS ? fs.LS : LS;
 
   sunrealtype* yy_data = NV_DATA(yy_ptr);
   std::memcpy(yy_data, y_in, number_of_states * sizeof(sunrealtype));
@@ -37,15 +37,50 @@ int IDAKLUSolverOpenMP<ExprSet>::SolveICLinearSystem(
     if (flag != 0) return 1;
   }
 
-  int flag = SUNLinSolSetup(LS, J);
-  std::memcpy(delta_data, res, number_of_states * sizeof(sunrealtype));
-  if (flag == 0) {
-    flag = SUNLinSolSolve(LS, J, fs.delta_nvec, fs.res_nvec, SUN_RCONST(0.0));
+  sunrealtype tol = SUN_RCONST(0.0);
+  if (fs.LS) {
+    // Weigh the error as Newton does, to solve within its step tolerance
+    N_VAbs(yy_ptr, y_cache);
+    N_VLinearSum(rtol, y_cache, SUN_RCONST(1.0), avtol, y_cache);
+    N_VInv(y_cache, y_cache);
+    tol = solver_opts.newton_step_tol * std::sqrt(number_of_states);
   }
 
-  if (flag != 0) return 1;
+  int flag = SUNLinSolSetup(solver, J);
+  N_VConst(SUN_RCONST(0.0), fs.delta_nvec);  // An iterative solver's guess
+  if (flag == 0) {
+    flag = SUNLinSolSolve(solver, J, fs.delta_nvec, fs.res_nvec, tol);
+  }
+
+  // At its iteration limit, an iterative solver still has a useful step
+  if (flag != 0 && flag != SUNLS_RES_REDUCED) return 1;
   std::memcpy(delta, delta_data, number_of_states * sizeof(sunrealtype));
   return 0;
+}
+
+template <class ExprSet>
+SUNLinearSolver IDAKLUSolverOpenMP<ExprSet>::MakeICIterativeSolver() {
+  SUNLinearSolver solver = MakeLinearSolver();
+  SUNLinSolSetScalingVectors(solver, y_cache, y_cache);
+  SUNLinSolSetATimes(solver, this, [](void* self, N_Vector v, N_Vector z) {
+    auto& s = *static_cast<IDAKLUSolverOpenMP*>(self);
+    return guarded_jtimes_eval<ExprSet>(
+      s.alg_state_->full->t, s.yy, s.yyp, nullptr, v, z, IC_CJ, s.functions.get(), nullptr, nullptr);
+  });
+  SUNLinSolSetPreconditioner(
+    solver, this,
+    [](void* self) {
+      auto& s = *static_cast<IDAKLUSolverOpenMP*>(self);
+      return guarded_precon_setup<ExprSet>(
+        s.alg_state_->full->t, s.yy, s.yyp, nullptr, IC_CJ, s.functions.get());
+    },
+    [](void* self, N_Vector r, N_Vector z, sunrealtype tol, int) {
+      auto& s = *static_cast<IDAKLUSolverOpenMP*>(self);
+      return guarded_precon_solve<ExprSet>(
+        s.alg_state_->full->t, s.yy, s.yyp, nullptr, r, z, IC_CJ, tol, s.functions.get());
+    });
+  SUNLinSolInitialize(solver);
+  return solver;
 }
 
 // ────────────────────── NonlinearSystem implementations ──────────────────────
@@ -223,9 +258,10 @@ void IDAKLUSolverOpenMP<ExprSet>::BuildAlgebraicSolver(const sunrealtype* id_val
   auto* funcs = functions.get();
   bool has_alg_fns = (funcs->alg_res->nnz_out() > 0 && funcs->alg_jac->nnz_out() > 0);
 
-  // FULL mode is not built for an iterative solver, whose ATimes reads IDA's unset
-  // ycur, nor without calc_ic, where IDACalcIC solves its sensitivities regardless
-  if (!has_alg_fns && (setup_opts.using_iterative_solver || !solver_opts.calc_ic)) {
+  // FULL mode is not built for an iterative solver without the block preconditioner,
+  // nor without calc_ic, where IDACalcIC solves its sensitivities regardless
+  const bool iterative = setup_opts.using_iterative_solver;
+  if (!has_alg_fns && ((iterative && !funcs->preconditioner) || !solver_opts.calc_ic)) {
     return;
   }
 
@@ -294,6 +330,8 @@ void IDAKLUSolverOpenMP<ExprSet>::BuildAlgebraicSolver(const sunrealtype* id_val
 
     as.full = std::make_unique<FullSystemResources>();
     auto& fs = *as.full;
+    // IDA's own iterative solver reads its ycur and cj, which are unset here
+    if (iterative) fs.LS = MakeICIterativeSolver();
     fs.res_nvec = N_VNew_Serial(number_of_states, sunctx);
     fs.delta_nvec = N_VNew_Serial(number_of_states, sunctx);
 

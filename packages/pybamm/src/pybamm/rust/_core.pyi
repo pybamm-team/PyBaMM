@@ -18,6 +18,7 @@ from scipy.sparse import csc_matrix
 from typing_extensions import CapsuleType
 
 __all__ = [
+    "BlockAnalysis",
     "CompiledFunction",
     "CompiledJacobian",
     "CompiledModel",
@@ -819,6 +820,22 @@ class PreparedSolver:
         y0_sens: _RealMatrix | None = None,
     ) -> list[SolveOutcome | Exception]:
         """Solve one row per set; a failed set yields its exception, unraised."""
+
+@final
+class BlockAnalysis:
+    """A preconditioner's stages analysed against the iteration matrix's CSC pattern."""
+
+    def __new__(
+        cls,
+        stages: Sequence[Mapping[str, object]],
+        indptr: _IndexVector,
+        indices: _IndexVector,
+    ) -> BlockAnalysis: ...
+    @property
+    def exact(self) -> bool: ...
+    def preconditioner(self) -> CapsuleType:
+        """A new preconditioner for one solver, in a ``pybamm.rust.preconditioner``
+        capsule."""
 
 def default_solver_options() -> _SolverOptions:
     """diffsol's integrator defaults, with IDAKLU's step budget for diffsol's 5000."""

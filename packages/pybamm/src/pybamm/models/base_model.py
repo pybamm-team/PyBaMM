@@ -120,6 +120,7 @@ class BaseModel:
             "default_var_pts",
             "default_submesh_types",
             "default_spatial_methods",
+            "default_preconditioner",
         ):
             override = cls.__dict__.get(name)
             if isinstance(override, property):
@@ -129,6 +130,7 @@ class BaseModel:
     # functions, pybamm.EvaluatorPython/EvaluatorJax or RustEvaluators, by convert_to_format.
     len_rhs: int
     len_alg: int
+    preconditioner: list[dict[str, Any]] | None = None
     schema_version: str
     calculate_sensitivities: list[str]
     y0_list: list[Any]
@@ -255,6 +257,7 @@ class BaseModel:
         instance.bounds = properties["bounds"]
         instance.events = properties["events"]
         instance.mass_matrix = properties["mass_matrix"]
+        instance.preconditioner = properties.get("preconditioner")
         instance._variables_processed = dict(properties.get("_variables_processed", {}))
 
         def assign_meshes_to_variables(variables_dict, mesh):
@@ -842,6 +845,16 @@ class BaseModel:
     def default_var_pts(self):
         """Returns a dictionary of the default variable points for the model, which is empty by default."""
         return getattr(self, "_default_var_pts", None) or {}
+
+    @property
+    def default_preconditioner(self) -> dict[str, pybamm.preconditioners.BlockSolver]:
+        """
+        Returns a dictionary of the default block solvers of the preconditioner
+        (:class:`pybamm.preconditioners.BlockSolver`), keyed by state variable
+        name, which is empty by default. A state variable without an entry is
+        solved by :class:`pybamm.preconditioners.LU` in the last stage.
+        """
+        return getattr(self, "_default_preconditioner", None) or {}
 
     @property
     def default_geometry(self):

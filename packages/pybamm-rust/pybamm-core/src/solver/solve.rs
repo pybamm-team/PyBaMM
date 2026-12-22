@@ -18,12 +18,9 @@ use diffsol::{
     OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverState,
     OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector, scale,
 };
-use faer::dyn_stack::{MemBuffer, MemStack};
-use faer::sparse::linalg::lu::{
-    LuRef, LuSymbolicParams, NumericLu, SymbolicLu, factorize_symbolic_lu,
-};
+use faer::sparse::linalg::lu::{LuSymbolicParams, NumericLu, SymbolicLu, factorize_symbolic_lu};
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMat};
-use faer::{Conj, Mat, MatMut, Par, Spec};
+use faer::{Mat, MatMut};
 
 use super::equations::Equations;
 use super::options::SolverOptions;
@@ -31,17 +28,13 @@ use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
 pub use crate::Interrupt;
 use crate::error::CoreError;
 use crate::jacobian::CscPattern;
+use crate::lu::{LU_PAR, factor_numeric, lu_solve_in_place};
 use crate::model::CompiledModel;
 use crate::node::CsrData;
 use crate::params::ParamBinding;
 
 /// Sparse LU used by every Newton iteration.
 type SparseLu = FaerSparseLU<f64>;
-
-/// The parallelism of every sparse LU a solve runs, and through diffsol's context of its sparse
-/// and dense products: serial, and explicit rather than faer's global setting, which a host may
-/// disable.
-const LU_PAR: Par = Par::Seq;
 
 /// Default multiplier on `atol` for the sensitivity `atol` floor.
 ///
@@ -959,7 +952,7 @@ impl LuFactors {
     fn new(matrix: SparseColMatRef<'_, usize, f64>) -> Option<Self> {
         let symbolic =
             factorize_symbolic_lu(matrix.symbolic(), LuSymbolicParams::default()).ok()?;
-        let numeric = factor_numeric(&symbolic, matrix)?;
+        let numeric = factor_numeric(&symbolic, NumericLu::new(), matrix)?;
         Some(Self { symbolic, numeric })
     }
 
@@ -967,41 +960,6 @@ impl LuFactors {
     fn solve_in_place(&self, rhs: MatMut<'_, f64>) {
         lu_solve_in_place(&self.symbolic, &self.numeric, rhs);
     }
-}
-
-/// Factor `matrix`, which has the pattern `symbolic` was built from, or `None` if it is singular.
-fn factor_numeric(
-    symbolic: &SymbolicLu<usize>,
-    matrix: SparseColMatRef<'_, usize, f64>,
-) -> Option<NumericLu<usize, f64>> {
-    let mut numeric = NumericLu::new();
-    let scratch = symbolic.factorize_numeric_lu_scratch::<f64>(LU_PAR, Spec::default());
-    let mut scratch = MemBuffer::try_new(scratch).ok()?;
-    symbolic
-        .factorize_numeric_lu(
-            &mut numeric,
-            matrix,
-            LU_PAR,
-            MemStack::new(&mut scratch),
-            Spec::default(),
-        )
-        .ok()?;
-    Some(numeric)
-}
-
-/// Overwrite `rhs` with `A⁻¹ rhs`, for `A` factored into `symbolic` and `numeric`.
-fn lu_solve_in_place(
-    symbolic: &SymbolicLu<usize>,
-    numeric: &NumericLu<usize, f64>,
-    rhs: MatMut<'_, f64>,
-) {
-    let mut scratch = MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(rhs.ncols(), LU_PAR));
-    LuRef::new_unchecked(symbolic, numeric).solve_in_place_with_conj(
-        Conj::No,
-        rhs,
-        LU_PAR,
-        MemStack::new(&mut scratch),
-    );
 }
 
 /// How a pure ODE's `dy/dt` follows from `M dy/dt = f`.
@@ -1121,7 +1079,7 @@ impl AlgebraicJacobianBlock {
         let symbolic = &self.symbolic_lu;
         let g_v: Vec<f64> = self.slots.iter().map(|&slot| values[slot]).collect();
         let g_v = SparseColMatRef::new(self.pattern.as_ref(), &g_v);
-        let numeric = factor_numeric(symbolic, g_v)?;
+        let numeric = factor_numeric(symbolic, NumericLu::new(), g_v)?;
         lu_solve_in_place(symbolic, &numeric, rhs);
         Some(())
     }

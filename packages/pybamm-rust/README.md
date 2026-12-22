@@ -31,13 +31,13 @@ The compiler supports three integration paths:
 - **diffsol**, in-process. The `solver` module implements one operator trait per
   callback diffsol needs and runs the integration entirely in Rust.
 - **IDAKLU**, through the C ABI in `ffi.rs`. `pybammsolvers` cannot link against this
-  crate, because PyBaMM depends on `pybammsolvers` and not the reverse. So each evaluator
-  reaches IDAKLU in a Python capsule that also carries the function table of the build
-  that made it, and IDAKLU calls only through that table. Nothing is resolved by symbol
-  name, so IDAKLU loads standalone. The table leads with an ABI version, which IDAKLU
-  must match, and its size: within a version entries are only appended, so a newer core
-  still works with an older IDAKLU. Bumping the Rust version means bumping the C++ one
-  in the same change.
+  crate, because PyBaMM depends on `pybammsolvers` and not the reverse. So each
+  evaluator or block preconditioner reaches IDAKLU in a Python capsule that also carries
+  the function table of the build that made it, and IDAKLU calls only through that
+  table. Nothing is resolved by symbol name, so IDAKLU loads standalone. The table leads
+  with an ABI version, which IDAKLU must match, and its size: within a version entries
+  are only appended, so a newer core still works with an older IDAKLU. Bumping the Rust
+  version means bumping the C++ one in the same change.
 
 - **Native Python extensions** can link `pybamm-python` as an `rlib`. Disable default
   features to omit the built-in module. The optional `parallel` feature provides
@@ -54,6 +54,7 @@ crate's default name `_core`. Its [Python test](../pybamm/tests/unit/test_solver
 passes the extension's graph class to the experimental `RustModelLowering`.
 The graph builds the model and `compiled_model()` shares it within the extension.
 Import `bindings::pybamm_core` to use the same core types as the bindings.
+The example also adds a block solver for `pybamm.preconditioners`.
 Each separately linked extension has its own Rayon pool cache. Size the pools
 for the total number of solves that can run concurrently.
 

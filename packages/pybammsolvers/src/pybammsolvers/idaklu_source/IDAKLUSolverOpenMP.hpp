@@ -152,10 +152,13 @@ public:
   };
 
   struct FullSystemResources {
+    SUNLinearSolver LS = nullptr;  // Null to use IDA's, if that is direct
+    sunrealtype t = SUN_RCONST(0.0);  // When LS linearises the system
     N_Vector res_nvec = nullptr;
     N_Vector delta_nvec = nullptr;
 
     ~FullSystemResources() {
+      if (LS) SUNLinSolFree(LS);
       if (res_nvec) N_VDestroy(res_nvec);
       if (delta_nvec) N_VDestroy(delta_nvec);
     }
@@ -444,9 +447,9 @@ public:
   /**
    * @brief Build the algebraic Newton solver for consistent initial conditions.
    * Only built when mass matrix has zeros in algebraic rows (standard-form).
-   * Not built for a full-system solve with an iterative linear solver, which
-   * leaves the initial conditions to IDACalcIC. Without calc_ic, it is built
-   * only for a standard-form DAE's sensitivities.
+   * Not built for a full-system solve with an iterative linear solver without
+   * the block preconditioner, which leaves the initial conditions to IDACalcIC.
+   * Without calc_ic, it is built only for a standard-form DAE's sensitivities.
    */
   void BuildAlgebraicSolver(const sunrealtype* id_val);
 
@@ -455,13 +458,18 @@ public:
   /**
    * @brief Linear-solve helper for FULL-mode Newton IC.
    * Refills the IDA-owned Jacobian J via jacobian_eval, then runs SUNLinSolSetup /
-   * SUNLinSolSolve on the IDA-owned LS. No extra storage.
+   * SUNLinSolSolve on the IDA-owned LS, or on the helper's own if that is iterative.
    * Safe because IC is always followed by IDAReInit, which forces IDA to
    * re-run its own lsetup on the next step.
    */
   int SolveICLinearSystem(
     sunrealtype t, N_Vector yy_ptr, N_Vector yyp_ptr,
     const sunrealtype* y_in, sunrealtype* res, sunrealtype* delta);
+
+  /**
+   * @brief Create SolveICLinearSystem's iterative solver, which linearises about yy
+   */
+  SUNLinearSolver MakeICIterativeSolver();
 
   /**
    * @brief Extend the adaptive arrays by 1

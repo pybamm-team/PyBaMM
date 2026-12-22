@@ -79,6 +79,10 @@ class BaseSimulation:
     submesh_types: dict (optional)
         A dictionary of the types of submesh to use on each subdomain
         (a prebuilt :class:`pybamm.UnstructuredSubMesh` is used as is)
+    preconditioner: dict (optional)
+        Block solvers of the preconditioner
+        (:class:`pybamm.preconditioners.BlockSolver`), keyed by state variable
+        name. If not provided, ``model.default_preconditioner`` is used.
     var_pts: dict (optional)
         A dictionary of the number of points used by each spatial variable
     spatial_methods: dict (optional)
@@ -112,6 +116,7 @@ class BaseSimulation:
         C_rate=None,
         discretisation_kwargs=None,
         cache_esoh=True,
+        preconditioner: dict[str, pybamm.preconditioners.BlockSolver] | None = None,
     ):
         self._parameter_values = parameter_values or model.default_parameter_values
         self._unprocessed_parameter_values = self._parameter_values
@@ -142,7 +147,10 @@ class BaseSimulation:
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables
-        self._discretisation_kwargs = discretisation_kwargs or {}
+        self._discretisation_kwargs = {
+            "preconditioner": preconditioner,
+            **(discretisation_kwargs or {}),
+        }
 
         if bool(getattr(self._solver, "output_variables", [])):
             model.disable_solution_observability(

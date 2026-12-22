@@ -98,6 +98,17 @@ void fill_casadi_dm_dense(
 }
 #endif
 
+// Solver i's preconditioner, from the options' one capsule per solver, or null if unused
+std::unique_ptr<Preconditioner> make_preconditioner(
+  const SetupOptions &setup_opts, const py::dict &py_opts, int i)
+{
+  if (setup_opts.preconditioner != "block" && setup_opts.linear_solver != "block") {
+    return nullptr;
+  }
+  const auto capsules = py_opts["preconditioners"].cast<std::vector<py::object>>();
+  return std::make_unique<Preconditioner>(capsules.at(i));
+}
+
 IDAKLUSolverGroup *create_casadi_solver_group(
   int number_of_states,
   int number_of_parameters,
@@ -175,6 +186,7 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       upsampling_fcn,
       events_read_yp
     );
+    functions->preconditioner = make_preconditioner(setup_opts, py_opts, i);
     solvers.push_back(std::make_unique<IDAKLUSolverOpenMP<CasadiFunctions>>(
       atol_np, rel_tol, rhs_alg_id, number_of_parameters, number_of_events,
       jac_times_cjmass_nnz, jac_bandwidth_lower, jac_bandwidth_upper,
@@ -217,6 +229,7 @@ IDAKLUSolverGroup *create_rust_solver_group(
         auto functions = std::make_unique<RustFunctions>(
             pybamm_rust_detail::claim_evaluator(rust_evaluators[i]), setup_opts,
             algebraic_subblock);
+        functions->preconditioner = make_preconditioner(setup_opts, py_opts, i);
         const int n_states = functions->number_of_states;
         const int n_sens_params = functions->number_of_parameters;
         const int n_inputs = static_cast<int>(functions->inputs.size());

@@ -75,6 +75,7 @@ class Simulation(BaseSimulation):
         discretisation_kwargs=None,
         cache_esoh=True,
         experiment_model_mode="legacy",
+        preconditioner=None,
     ):
         super().__init__(
             model,
@@ -88,6 +89,7 @@ class Simulation(BaseSimulation):
             C_rate=C_rate,
             discretisation_kwargs=discretisation_kwargs,
             cache_esoh=cache_esoh,
+            preconditioner=preconditioner,
         )
 
         if experiment is not None:

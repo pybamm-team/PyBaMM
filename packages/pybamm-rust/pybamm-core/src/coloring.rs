@@ -168,7 +168,6 @@ fn build_column_adjacency_masked(
 }
 
 /// Every entry swept and every column seeded, empty ones too: the unmasked colouring.
-#[cfg(test)]
 pub fn color_columns(pattern: &CsrPattern) -> ColumnColoring {
     let all_entries = vec![true; pattern.nnz()];
     let all_columns = vec![true; pattern.ncols()];
