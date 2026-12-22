@@ -782,7 +782,16 @@ def _convert_electric(value_string):
     # Special case for C-rate e.g. C/2
     if value_string[0] == "C":
         unit = "C"
-        value = 1 / float(value_string[2:])
+        prefix, _, divisor = value_string.partition("/")
+        try:
+            if prefix.strip() != "C":
+                raise ValueError(f"unexpected text before '/': '{prefix}'")
+            value = 1 / float(divisor)
+        except (ValueError, ZeroDivisionError) as error:
+            raise ValueError(
+                "C-rate must be written like 'C/2' or '0.5 C', with a non-zero "
+                f"number, not '{value_string}'."
+            ) from error
     else:
         # All other cases e.g. 4 A, 2.5 V, 1.5 Ohm
         unit = get_unit_from(value_string)
