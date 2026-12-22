@@ -1,5 +1,5 @@
 """pybammsolvers claims a Rust evaluator only from a capsule whose ABI it can read,
-for a solver group with one evaluator per solver."""
+for a solver group with one evaluator per solver, and takes preconditioners likewise."""
 
 from __future__ import annotations
 
@@ -94,3 +94,22 @@ class TestRustSolverGroup:
             )
         # Refused before any claim, so the capsule still owns what it holds
         assert repr(capsule).startswith('<capsule object "pybamm.rust.evaluator"')
+
+
+class TestPreconditionerCapsule:
+    def test_refuses_other_objects(
+        self, exponential_decay_model, exponential_decay_solver_factory
+    ):
+        match = r"expected a 'pybamm\.rust\.preconditioner' capsule, got int"
+        with pytest.raises(ValueError, match=match):
+            exponential_decay_solver_factory(
+                idaklu,
+                exponential_decay_model,
+                num_threads=1,
+                num_solvers=1,
+                decay_constants=[0.5],
+                solver_options={
+                    "linear_solver": "block",
+                    "preconditioners": [0xDEAD0],
+                },
+            )

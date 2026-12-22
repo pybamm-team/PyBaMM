@@ -4,6 +4,7 @@
 //! caller catching `ValueError`, `NotImplementedError` or `RuntimeError` still catches it.
 //! Array arguments refused for their type are the exception: they raised `TypeError`.
 
+use pybamm_core::preconditioner::PreconditionerError;
 use pybamm_core::{CoreError, GraphError};
 use pyo3::PyErr;
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
@@ -64,6 +65,12 @@ impl From<GraphError> for BindingError {
                 InvalidInputError::new_err(format!("Invalid Rust expression graph: {msg}"))
             },
         })
+    }
+}
+
+impl From<PreconditionerError> for BindingError {
+    fn from(err: PreconditionerError) -> Self {
+        Self(InvalidInputError::new_err(err.to_string()))
     }
 }
 

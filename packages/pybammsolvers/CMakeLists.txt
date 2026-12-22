@@ -95,15 +95,12 @@ pybind11_add_module(idaklu
         # pybind11 interface
         src/pybammsolvers/idaklu.cpp
         # IDAKLU solver (SUNDIALS)
-        src/pybammsolvers/idaklu_source/idaklu_solver.hpp
         src/pybammsolvers/idaklu_source/IDAKLUSolver.cpp
         src/pybammsolvers/idaklu_source/IDAKLUSolver.hpp
         src/pybammsolvers/idaklu_source/IDAKLUSolverGroup.cpp
         src/pybammsolvers/idaklu_source/IDAKLUSolverGroup.hpp
         src/pybammsolvers/idaklu_source/IDAKLUSolverOpenMP.inl
         src/pybammsolvers/idaklu_source/IDAKLUSolverOpenMP.hpp
-        src/pybammsolvers/idaklu_source/IDAKLUSolverOpenMP_solvers.cpp
-        src/pybammsolvers/idaklu_source/IDAKLUSolverOpenMP_solvers.hpp
         src/pybammsolvers/idaklu_source/sundials_functions.inl
         src/pybammsolvers/idaklu_source/sundials_functions.hpp
         src/pybammsolvers/idaklu_source/IdakluJax.cpp
@@ -117,6 +114,7 @@ pybind11_add_module(idaklu
         src/pybammsolvers/idaklu_source/observe.hpp
         src/pybammsolvers/idaklu_source/Options.hpp
         src/pybammsolvers/idaklu_source/Options.cpp
+        src/pybammsolvers/idaklu_source/Preconditioner.hpp
         src/pybammsolvers/idaklu_source/StandaloneNewtonSolver.hpp
         src/pybammsolvers/idaklu_source/StandaloneNewtonSolver.cpp
         # IDAKLU expressions / function evaluation [abstract]

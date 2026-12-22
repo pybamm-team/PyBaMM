@@ -31,6 +31,13 @@ if TYPE_CHECKING:
         assert_type(shared.compile_model(), pybamm.rust.CompiledModel)
 
 
+class DiagonalSolver(pybamm.preconditioners.BlockSolver):
+    """The extension's block solver."""
+
+    def specification(self):
+        return {"solver": extension.diagonal_solver()}
+
+
 class TestExtension:
     def test_model_and_initial_conditions_stay_on_their_graph(self):
         simulation = pybamm.Simulation(pybamm.lithium_ion.SPM())
@@ -58,6 +65,23 @@ class TestExtension:
         )
         assert RustModelLowering.of(model, []) is shared
         assert shared.compiled is original
+
+    def test_block_solver_from_the_extension(self):
+        def voltage(block_solver):
+            simulation = pybamm.Simulation(
+                pybamm.lithium_ion.SPMe(),
+                solver=pybamm.IDAKLUSolver(
+                    options={"linear_solver": "SUNLinSol_SPGMR"}
+                ),
+                preconditioner={"Porosity times concentration [mol.m-3]": block_solver},
+            )
+            return simulation.solve([0, 600])["Voltage [V]"](np.linspace(0, 600, 20))
+
+        np.testing.assert_allclose(
+            voltage(DiagonalSolver()),
+            voltage(pybamm.preconditioners.Jacobi()),
+            rtol=1e-10,
+        )
 
     def test_extension_rejects_an_expression_from_the_builtin_module(self):
         expression = pybamm.rust.ExprGraph().scalar(1.0)

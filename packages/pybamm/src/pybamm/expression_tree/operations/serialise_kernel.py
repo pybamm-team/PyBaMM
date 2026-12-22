@@ -429,6 +429,7 @@ _KNOWN_BASES = (
     pybamm.Mesh,
     pybamm.SubMesh,
     pybamm.RegulariseSqrtAndPower,
+    pybamm.preconditioners.BlockSolver,
 )
 
 
