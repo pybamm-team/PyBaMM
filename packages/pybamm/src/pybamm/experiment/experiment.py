@@ -149,7 +149,7 @@ class Experiment:
         termination : str or list[str], optional
            A single string, or a list of strings, representing the conditions to terminate the experiment.
            Only capacity or voltage can be provided as a termination reason.
-           e.g. '4 Ah capacity' or ['80% capacity', '2.5 V']
+           e.g. '4 Ah capacity', '500 mAh capacity' or ['80% capacity', '2.5 V']
 
         Returns
         -------
@@ -173,14 +173,23 @@ class Experiment:
                 if end_discharge.endswith("%"):
                     end_discharge_percent = end_discharge.split("%")[0]
                     termination_dict["capacity"] = (float(end_discharge_percent), "%")
+                elif end_discharge.endswith("mAh"):
+                    end_discharge_mAh = end_discharge[: -len("mAh")]
+                    termination_dict["capacity"] = (
+                        float(end_discharge_mAh) / 1000,
+                        "Ah",
+                    )
                 elif end_discharge.endswith("Ah"):
                     end_discharge_Ah = end_discharge.split("Ah")[0]
                     termination_dict["capacity"] = (float(end_discharge_Ah), "Ah")
                 else:
                     raise ValueError(
                         "Capacity termination must be given in the form "
-                        "'80%', '4Ah', or '4A.h'"
+                        "'80%', '4Ah', '4A.h' or '500mAh'"
                     )
+            elif term.endswith("mV"):
+                end_discharge_mV = term[: -len("mV")]
+                termination_dict["voltage"] = (float(end_discharge_mV) / 1000, "V")
             elif term.endswith("V"):
                 end_discharge_V = term.split("V")[0]
                 termination_dict["voltage"] = (float(end_discharge_V), "V")

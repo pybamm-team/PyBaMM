@@ -140,6 +140,23 @@ class TestExperiment:
                 ["Discharge at 1 C for 20 seconds"], termination="1 capacity"
             )
 
+    @pytest.mark.parametrize(
+        ("termination", "expected"),
+        [
+            ("500 mAh capacity", ("capacity", 0.5, "Ah")),
+            ("500mA.h capacity", ("capacity", 0.5, "Ah")),
+            ("2500 mV", ("voltage", 2.5, "V")),
+        ],
+    )
+    def test_termination_milli_units(self, termination, expected):
+        experiment = pybamm.Experiment(
+            ["Discharge at 1 C for 20 seconds"], termination=termination
+        )
+        key, value, unit = expected
+        assert list(experiment.termination) == [key]
+        assert experiment.termination[key][0] == pytest.approx(value)
+        assert experiment.termination[key][1] == unit
+
     def test_search_tag(self):
         s = pybamm.step.string
         experiment = pybamm.Experiment(
