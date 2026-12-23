@@ -138,5 +138,9 @@ class TestModelEquations:
 
     def test_display_lines(self, equations):
         lines = display_lines(equations.page)
-        assert lines[0].startswith(r"\frac{d Q_{\mathrm{Ah}}}{d t} =")
+        assert lines[0] == r"\textbf{Doyle-Fuller-Newman model}"
+        assert any(
+            line.startswith(r"\frac{d Q_{\mathrm{Ah}}}{d t} =") for line in lines
+        )
+        assert any(r"\text{Faraday constant}" in line for line in lines)
         assert not any("$" in line for line in lines)

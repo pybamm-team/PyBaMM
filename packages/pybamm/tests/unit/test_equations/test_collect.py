@@ -74,6 +74,33 @@ class TestCollect:
             ("u", "1", "t = 0"),
         ]
 
+    @pytest.mark.parametrize(
+        ("z_range", "derivative", "region"),
+        [
+            ({"position": 1}, r"\frac{d u}{d t}", None),
+            ({"min": 0, "max": 1}, r"\frac{\partial u}{\partial t}", "0 < z < 1"),
+        ],
+        ids=["point domain", "domain spanning a range"],
+    )
+    def test_time_derivative(self, z_range, derivative, region):
+        class Model(pybamm.BaseModel):
+            @property
+            def default_geometry(self):
+                # The tabs have no range, so they must not name the coordinate
+                return {
+                    "current collector": {
+                        pybamm.standard_spatial_vars.z: z_range,
+                        "tabs": {"negative": {"z_centre": 1}},
+                    }
+                }
+
+        model = Model()
+        u = pybamm.Variable("u", domain="current collector")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: pybamm.Scalar(1)}
+        (equation,) = all_equations(collect_page(model))
+        assert (equation.lhs, equation.region) == (derivative, region)
+
     def test_flux_condition(self):
         (equation,) = all_equations(collect_page(rod_model("flux")))
         condition = equation.conditions[1]

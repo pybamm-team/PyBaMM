@@ -204,5 +204,7 @@ def equation_latex(lhs: str, rhs: Folded, terms_per_line: int = 3) -> str:
     if len(sympy.Add.make_args(expression)) <= terms_per_line:
         return f"{lhs} = {_print(expression)}"
     settings = {"mul_symbol": r" \, "} if r"\text{" in _print(expression) else {}
-    latex = multiline_latex(sympy.Symbol(lhs), expression, terms_per_line, **settings)
+    latex = multiline_latex(
+        sympy.Symbol(lhs), expression, terms_per_line, settings=settings
+    )
     return str(latex).replace("align*", "aligned")

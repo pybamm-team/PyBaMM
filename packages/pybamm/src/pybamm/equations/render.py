@@ -10,7 +10,7 @@ from typing import TypeAlias
 
 from pybamm.equations.collect import Condition, Definition, Equation, Page, ParameterRow
 from pybamm.equations.fold import Note
-from pybamm.equations.names import escape_latex
+from pybamm.equations.names import escape_latex, maths_text
 from pybamm.equations.typeset import equation_latex, to_latex
 
 NOTE_KINDS = {
@@ -240,8 +240,26 @@ def elements(page: Page) -> Iterator[Element]:
 
 
 def display_lines(page: Page) -> list[str]:
-    """The LaTeX of each displayed line on a page."""
-    return [element.latex for element in elements(page) if isinstance(element, Display)]
+    """The LaTeX of each line on a page, all of it in maths mode."""
+
+    def line(text: Text) -> str:
+        return "".join(
+            part.latex if isinstance(part, Maths) else maths_text(part)
+            for part in text
+            if part
+        )
+
+    lines: list[str] = []
+    for element in elements(page):
+        if isinstance(element, Heading):
+            lines.append(rf"\textbf{{{escape_latex(element.text)}}}")
+        elif isinstance(element, Paragraph):
+            lines.append(line(element.text))
+        elif isinstance(element, Display):
+            lines.append(element.latex)
+        else:
+            lines += [r" \quad ".join(map(line, cells)) for cells in element.rows]
+    return lines
 
 
 def _markdown_text(text: Text) -> str:

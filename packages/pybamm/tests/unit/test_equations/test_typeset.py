@@ -71,6 +71,14 @@ class TestTypeset:
         x_s = pybamm.SpatialVariable("x_s", domain="separator")
         assert to_latex(plain_fold(operator(u, x_s))) == expected
 
+    def test_long_sum_of_text_factors_is_spaced(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        a.print_name, b.print_name = r"\text{one}", r"\text{two}"
+        terms = plain_fold(a * b + a + b + pybamm.exp(a) + pybamm.exp(b))
+        latex = equation_latex("y", terms)
+        assert latex.startswith(r"\begin{aligned}")
+        assert r"\text{one} \, \text{two}" in latex
+
     def test_boundary_gradient(self):
         u = pybamm.Variable("u", domain="separator")
         latex = to_latex(plain_fold(pybamm.BoundaryGradient(u, "left")))
