@@ -64,10 +64,20 @@ class CRateTermination(BaseTermination):
     """
 
     def get_event_name(self, step):
-        return "C-rate cut-off [experiment]"
+        operator = self.operator
+        if operator is None:
+            return "C-rate cut-off [experiment]"
+        return f"C-rate {operator} {self.value} [experiment]"
 
     def get_event_expression(self, variables, step):
-        return abs(variables["C-rate"]) - self.value
+        # Same sign convention as CurrentTermination, of which this is a scaling
+        operator = self.operator
+        if operator == ">":
+            return self.value - variables["C-rate"]
+        elif operator == "<":
+            return variables["C-rate"] - self.value
+        else:
+            return abs(variables["C-rate"]) - self.value
 
 
 # Pickles from before 26.12 can name the removed CrateTermination subclass

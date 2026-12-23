@@ -7,6 +7,7 @@ import pickle
 import re
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -32,6 +33,42 @@ class TestExperimentStepTermination:
         assert term.operator is None
         variables = {"C-rate": pybamm.Scalar(0.02)}
         assert term.get_event(variables, None).evaluate() == 0
+
+    def test_c_rate_termination_operator_branches(self):
+        variables = {"C-rate": pybamm.Scalar(0.5)}
+        c_rate_gt = pybamm.step.CRateTermination(0.4, operator=">")
+        c_rate_lt = pybamm.step.CRateTermination(0.6, operator="<")
+        assert c_rate_gt.get_event_name(None) == "C-rate > 0.4 [experiment]"
+        assert c_rate_lt.get_event_name(None) == "C-rate < 0.6 [experiment]"
+        assert c_rate_gt.get_event_expression(
+            variables, None
+        ).evaluate() == pytest.approx(-0.1)
+        assert c_rate_lt.get_event_expression(
+            variables, None
+        ).evaluate() == pytest.approx(-0.1)
+
+    def test_c_rate_termination_with_operator_matches_current(self):
+        # A constant-power discharge draws more current as the voltage falls
+        model = pybamm.lithium_ion.SPM()
+        parameter_values = pybamm.ParameterValues("Marquis2019")
+        capacity = parameter_values["Nominal cell capacity [A.h]"]
+        steps = {}
+        for name, termination in [
+            ("C-rate", "> 0.9C"),
+            ("current", f"> {0.9 * capacity} A"),
+        ]:
+            experiment = pybamm.Experiment(
+                [f"Discharge at 2 W for 2 hours or until {termination}"]
+            )
+            sim = pybamm.Simulation(
+                model, parameter_values=parameter_values, experiment=experiment
+            )
+            steps[name] = sim.solve().cycles[0].steps[0]
+        assert steps["C-rate"].termination == "event: C-rate > 0.9 [experiment]"
+        np.testing.assert_allclose(steps["C-rate"]["C-rate"].entries[-1], 0.9)
+        np.testing.assert_allclose(
+            steps["C-rate"].t[-1], steps["current"].t[-1], rtol=1e-6
+        )
 
     def test_pickled_crate_termination_loads_as_c_rate_termination(self):
         payload = pickle.dumps(pybamm.step.CRateTermination(0.05, operator="<"))
