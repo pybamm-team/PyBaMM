@@ -1,0 +1,177 @@
+"""Typeset folded expression trees as LaTeX."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+from typing import TYPE_CHECKING
+
+import pybamm
+from pybamm.equations.fold import Folded, leaf_label
+
+if TYPE_CHECKING:
+    from pybamm.type_definitions import SympyExpression
+
+# The largest denominator for which a number is written as a fraction
+MAX_DENOMINATOR = 12
+COMPARISONS = (
+    pybamm.EqualHeaviside,
+    pybamm.NotEqualHeaviside,
+    pybamm.Equality,
+)
+
+
+def _number(value: float) -> SympyExpression:
+    """Write whole numbers and simple fractions without a decimal point."""
+    import sympy
+
+    value = float(value)
+    if not value.is_integer():
+        fraction = Fraction(value)
+        if fraction.denominator > MAX_DENOMINATOR:
+            return sympy.Float(value)
+        return sympy.Rational(fraction.numerator, fraction.denominator)
+    return sympy.Integer(int(value))
+
+
+def _operand(folded: Folded) -> SympyExpression:
+    """Convert a child, writing a comparison as the number 0 or 1."""
+    import sympy
+
+    expression = to_sympy(folded)
+    if folded.label is None and isinstance(folded.symbol, COMPARISONS):
+        return sympy.Piecewise((1, expression), (0, True))
+    return expression
+
+
+def _coordinates(symbol: pybamm.Integral) -> list[str]:
+    """The names of an integral's variables, each listed once."""
+    names = [leaf_label(variable) or "" for variable in symbol.integration_variable]
+    return list(dict.fromkeys(names))
+
+
+def _bracketed(folded: Folded) -> str:
+    """The LaTeX of an operator's argument, in brackets unless it is one symbol."""
+    latex = to_latex(folded)
+    if folded.label is not None and not folded.children:
+        return latex
+    return rf"\left({latex}\right)"
+
+
+def _applied(name: str, children: tuple[Folded, ...]) -> str:
+    arguments = ", ".join(map(to_latex, children))
+    return rf"{name}\left({arguments}\right)"
+
+
+def _special_latex(folded: Folded) -> str | None:
+    """The LaTeX of an operator that SymPy cannot write, or None."""
+    symbol, children = folded.symbol, folded.children
+    if isinstance(symbol, pybamm.Laplacian):
+        return rf"\nabla^{{2}} {_bracketed(children[0])}"
+    if isinstance(symbol, pybamm.GradientSquared):
+        return rf"\left|\nabla {_bracketed(children[0])}\right|^{{2}}"
+    if isinstance(symbol, pybamm.Gradient):
+        return rf"\nabla {_bracketed(children[0])}"
+    if isinstance(symbol, pybamm.Divergence):
+        return rf"\nabla \cdot {_bracketed(children[0])}"
+    if isinstance(symbol, pybamm.BoundaryValue):
+        side = rf"\text{{{symbol.side}}}"
+        return rf"\left. {to_latex(children[0])} \right|_{{{side}}}"
+    if isinstance(symbol, pybamm.XAverage):
+        return rf"\overline{{{to_latex(children[0])}}}"
+    if symbol.name.endswith("-average") and isinstance(symbol, pybamm.Integral):
+        subscript = symbol.name.removesuffix("-average")
+        inner = to_latex(children[0])
+        return rf"\left\langle {inner} \right\rangle_{{{subscript}}}"
+    if type(symbol) is pybamm.Integral:
+        variables = _coordinates(symbol)
+        signs = r"\i" + "i" * (len(variables) - 1) + "nt"
+        differentials = r" \, ".join(f"d{variable}" for variable in variables)
+        return rf"{signs} {to_latex(children[0])} \, {differentials}"
+    if isinstance(symbol, pybamm.Concatenation):
+        rows = [
+            rf"{to_latex(child)} & \text{{{', '.join(original.domain)}}}"
+            for child, original in zip(children, symbol.children, strict=True)
+        ]
+        return r"\begin{cases} " + r" \\ ".join(rows) + r" \end{cases}"
+    return None
+
+
+def _has_sympy_operator(symbol: pybamm.Symbol) -> bool:
+    """Whether a symbol has a conversion that keeps its meaning."""
+    operator = getattr(type(symbol), "_sympy_operator", None)
+    # The base function returns its argument, which would lose the function
+    return operator is not None and operator is not pybamm.Function._sympy_operator
+
+
+def to_sympy(folded: Folded) -> SympyExpression:
+    """
+    Convert a folded expression to SymPy.
+
+    Parameters
+    ----------
+    folded : Folded
+        The expression to convert.
+
+    Returns
+    -------
+    sympy.Basic
+        The converted expression. Operators that SymPy lacks are single symbols.
+    """
+    import sympy
+
+    symbol, children = folded.symbol, folded.children
+    if folded.label is not None:
+        if children:
+            return sympy.Symbol(_applied(folded.label, children))
+        return sympy.Symbol(folded.label)
+    if isinstance(symbol, pybamm.Scalar):
+        return _number(symbol.value)
+    if not children:
+        return sympy.sympify(symbol.to_equation())
+
+    special = _special_latex(folded)
+    if special is not None:
+        return sympy.Symbol(special)
+    if _has_sympy_operator(symbol):
+        try:
+            return sympy.sympify(symbol._sympy_operator(*map(_operand, children)))
+        except (NotImplementedError, TypeError):
+            pybamm.logger.debug(f"No SymPy conversion for {type(symbol).__name__}")
+    name = symbol.name.removeprefix("function (").removesuffix(")")
+    name = name.replace("_", r"\_")
+    return sympy.Symbol(_applied(rf"\operatorname{{{name}}}", children))
+
+
+def to_latex(folded: Folded) -> str:
+    """Convert a folded expression to LaTeX."""
+    import sympy
+
+    return str(sympy.latex(to_sympy(folded)))
+
+
+def equation_latex(lhs: str, rhs: Folded, terms_per_line: int = 3) -> str:
+    """
+    Write an equation, splitting a long sum over several lines.
+
+    Parameters
+    ----------
+    lhs : str
+        The LaTeX of the left-hand side.
+    rhs : Folded
+        The right-hand side.
+    terms_per_line : int, optional
+        The most terms of a sum to put on one line.
+
+    Returns
+    -------
+    str
+        The LaTeX of the equation, without maths delimiters.
+    """
+    import sympy
+    from sympy.printing.latex import multiline_latex
+
+    expression = to_sympy(rhs)
+    if len(sympy.Add.make_args(expression)) <= terms_per_line:
+        return f"{lhs} = {sympy.latex(expression)}"
+    latex = multiline_latex(sympy.Symbol(lhs), expression, terms_per_line)
+    return str(latex).replace("align*", "aligned")

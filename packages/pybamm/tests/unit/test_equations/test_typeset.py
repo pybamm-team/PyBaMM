@@ -1,0 +1,105 @@
+"""Tests for typesetting folded expression trees."""
+
+import numpy as np
+import pytest
+
+import pybamm
+from pybamm.equations.fold import plain_fold
+from pybamm.equations.typeset import equation_latex, to_latex, to_sympy
+
+
+class TestTypeset:
+    def test_heaviside_in_product(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        latex = to_latex(plain_fold(a * (a > b)))
+        assert r"\begin{cases}" in latex
+
+    def test_laplacian(self):
+        u = pybamm.Variable("u", domain="current collector")
+        assert r"\nabla^{2}" in to_latex(plain_fold(pybamm.laplacian(u)))
+
+    def test_grad_squared(self):
+        u = pybamm.Variable("u", domain="current collector")
+        latex = to_latex(plain_fold(pybamm.grad_squared(u)))
+        assert r"\left|\nabla u\right|^{2}" in latex
+
+    def test_unknown_operator_falls_back(self):
+        class Mystery(pybamm.UnaryOperator):
+            __slots__ = ()
+
+            def __init__(self, child):
+                super().__init__("mystery", child)
+
+        latex = to_latex(plain_fold(Mystery(pybamm.Variable("a"))))
+        assert latex == r"\operatorname{mystery}\left(a\right)"
+
+    def test_generic_function_keeps_its_name(self):
+        def wobble(x):
+            return x
+
+        latex = to_latex(plain_fold(pybamm.Function(wobble, pybamm.Variable("a"))))
+        assert "wobble" in latex
+
+    def test_whole_number_float(self):
+        latex = to_latex(plain_fold(2.0 * pybamm.Variable("a")))
+        assert latex == "2 a"
+
+    def test_simple_fraction(self):
+        latex = to_latex(plain_fold(0.5 * pybamm.Variable("a")))
+        assert latex == r"\frac{a}{2}"
+
+    def test_boundary_value(self):
+        u = pybamm.Variable("u", domain="negative electrode")
+        latex = to_latex(plain_fold(pybamm.boundary_value(u, "right")))
+        assert latex == r"\left. u \right|_{\text{right}}"
+
+    def test_x_average(self):
+        u = pybamm.Variable("u", domain="negative electrode")
+        assert to_latex(plain_fold(pybamm.x_average(u))) == r"\overline{u}"
+
+    def test_integral_names_each_variable_once(self):
+        u = pybamm.Variable("u", domain="negative electrode")
+        x = pybamm.SpatialVariable("x_n", domain="negative electrode")
+        assert to_latex(plain_fold(pybamm.Integral(u, x))) == r"\int u \, dx"
+
+    def test_concatenation_names_domains(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        b = pybamm.Variable("b", domain="separator")
+        latex = to_latex(plain_fold(pybamm.concatenation(2 * a, 3 * b)))
+        assert r"2 a & \text{negative electrode}" in latex
+        assert r"3 b & \text{separator}" in latex
+
+    def test_function_parameter_shows_arguments(self):
+        c = pybamm.Variable("c")
+        d = pybamm.FunctionParameter("D", {"Conc": c}, print_name="D")
+        assert to_latex(plain_fold(d)) == r"D\left(c\right)"
+
+    def test_long_sum_is_split(self):
+        terms = sum((pybamm.Variable(n) for n in "bcdefgh"), pybamm.Variable("a"))
+        latex = equation_latex("y", plain_fold(terms))
+        assert latex.count(r"\\") >= 2
+        assert latex.startswith(r"\begin{aligned}")
+
+    def test_short_sum_is_one_line(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        assert equation_latex("y", plain_fold(a + b)) == "y = a + b"
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda a, b: a * b - a / b,
+            lambda a, b: a**b,
+            lambda a, b: a * (a > b),
+            lambda a, b: pybamm.maximum(a, b),
+            lambda a, b: pybamm.sinh(a) + pybamm.exp(-b),
+            lambda a, b: pybamm.sign(a - b) * abs(b),
+        ],
+        ids=["arithmetic", "power", "heaviside", "maximum", "functions", "sign"],
+    )
+    def test_sympy_value_matches_pybamm(self, build):
+        a, b = pybamm.InputParameter("a"), pybamm.InputParameter("b")
+        expression = build(a, b)
+        typeset = to_sympy(plain_fold(expression))
+        value = float(typeset.subs({"a": 1.3, "b": 0.7}))
+        expected = float(np.squeeze(expression.evaluate(inputs={"a": 1.3, "b": 0.7})))
+        np.testing.assert_allclose(value, expected, rtol=1e-12)
