@@ -87,7 +87,7 @@ class TestSymbolNames:
 
     def test_special_characters(self):
         latex = SymbolNames({}, {}).latex(pybamm.Variable("a_b 5% & #1"))
-        assert latex == r"\text{a\_b 5\% \& \#1}"
+        assert latex == r"{\text{a}\_\text{b 5}\%\text{ }\&\text{ }\#\text{1}}"
 
     @pytest.mark.parametrize(
         ("name", "expected"),

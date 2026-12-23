@@ -15,7 +15,7 @@ from pybamm.equations.fold import (
     leaf_label,
     strip_broadcasts,
 )
-from pybamm.equations.names import SymbolNames, escape_latex, split_units
+from pybamm.equations.names import SymbolNames, maths_text, split_units
 from pybamm.equations.typeset import to_latex
 
 ParameterKind: TypeAlias = Literal["constant", "function", "input", "fixed"]
@@ -211,10 +211,6 @@ class Page:
     parameters: tuple[ParameterRow, ...]
 
 
-def _text(text: str) -> str:
-    return rf"\text{{{escape_latex(text)}}}"
-
-
 def _operands(symbol: pybamm.Symbol) -> Iterator[pybamm.Symbol]:
     """The operands in an expression that need boundary conditions."""
     for node in symbol.pre_order():
@@ -297,6 +293,7 @@ class _Collector:
             voltage = "Voltage [V]"
             output_variables = [voltage] if voltage in model.variables else []
         self.outputs = {name: model.variables[name] for name in output_variables}
+        self._check_symbols(symbols or {})
         self.domains = _Domains(model.default_geometry)
         self.names = SymbolNames(symbols or {}, model.default_latex_symbols)
         # The user asked for the outputs by name, so prefer those names
@@ -308,6 +305,23 @@ class _Collector:
         self._conditions_shown: set[pybamm.Symbol] = set()
         # What each holder of conditions displays besides its right-hand side
         self._limits: list[Folded] = []
+
+    def _check_symbols(self, symbols: Mapping[str, str]) -> None:
+        """Raise an error if the user gives a symbol for something not in the model."""
+        if not symbols:
+            return
+        model = self.model
+        known = {
+            *model.variables,
+            *model.get_parameter_info(),
+            *(state.name for state in [*model.rhs, *model.algebraic]),
+        }
+        for name in symbols:
+            if name not in known:
+                raise pybamm.ModelError(
+                    f"Cannot use a symbol for '{name}', because the model has no "
+                    "variable or parameter with that name"
+                )
 
     def _roots(self) -> list[pybamm.Symbol]:
         """Every expression that the page displays or that defines what it does."""
@@ -452,7 +466,7 @@ class _Collector:
             symbol = strip_broadcasts(expression)
             if is_leaf(symbol) or symbol in seen:
                 # The quantity already has a symbol, so give the name in words
-                latex = _text(split_units(name)[0])
+                latex = maths_text(split_units(name)[0])
                 rhs = self.folder.fold_part(symbol)
             else:
                 latex = self.names.latex(symbol, name)
@@ -507,7 +521,7 @@ class _Collector:
         kind: str | tuple[str, pybamm.Symbol],
     ) -> Condition:
         ranges = self.domains.ranges(operand.domain)
-        location = _text(side)
+        location = maths_text(side)
         coordinate = None
         if side in ("left", "right") and ranges:
             coordinate, start, end = ranges[0]
@@ -550,7 +564,7 @@ class _Collector:
             return None
         ranges = self.domains.ranges(state.domain)
         if not ranges:
-            return _text(f"in {', '.join(state.domain)}")
+            return maths_text(f"in {', '.join(state.domain)}")
         return r",\; ".join(
             f"{to_latex(self._fold_limit(start))} < {coordinate} < "
             f"{to_latex(self._fold_limit(end))}"

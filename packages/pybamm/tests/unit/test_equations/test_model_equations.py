@@ -1,0 +1,142 @@
+"""Tests for displaying and saving a model's equations."""
+
+import re
+import shutil
+
+import pytest
+
+import pybamm
+from pybamm.equations.render import display_lines
+
+
+@pytest.fixture(scope="module")
+def dfn():
+    return pybamm.lithium_ion.DFN()
+
+
+@pytest.fixture(scope="module")
+def equations(dfn):
+    return dfn.equations()
+
+
+def awkward_model():
+    model = pybamm.BaseModel("Model_1 & <co> 100%")
+    u = pybamm.Variable("a_b|c [m]")
+    model.rhs = {u: -pybamm.AbsoluteValue(u) * pybamm.Parameter("k_1 <b> [s-1]")}
+    model.initial_conditions = {u: pybamm.Scalar(1)}
+    return model
+
+
+class TestModelEquations:
+    def test_section_order(self, equations):
+        headings = re.findall(r"^#+ (.*)$", equations._repr_markdown_(), re.MULTILINE)
+        assert headings[0] == "Doyle-Fuller-Newman model"
+        sections = [
+            "Shared definitions",
+            "Output variables",
+            "Numerical notes",
+            "Variables",
+            "Parameters used here",
+            "Other parameters",
+        ]
+        assert [heading for heading in headings if heading in sections] == sections
+        assert headings.index("Shared definitions") > headings.index(
+            "Electrolyte diffusion"
+        )
+
+    def test_empty_sections_are_left_out(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.rhs = {a: -a}
+        model.initial_conditions = {a: pybamm.Scalar(1)}
+        markdown = model.equations()._repr_markdown_()
+        for section in ["Shared", "Output", "Numerical", "Parameters", "Options"]:
+            assert section not in markdown
+
+    def test_options_are_shown(self):
+        model = pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert "thermal: lumped" in model.equations()._repr_markdown_()
+
+    def test_markdown_maths_is_delimited(self, equations):
+        markdown = equations._repr_markdown_()
+        assert markdown.count("$$") % 2 == 0
+        assert markdown.count("$$") > 0
+
+    def test_markdown_table_cells_are_escaped(self):
+        markdown = awkward_model().equations()._repr_markdown_()
+        rows = [line for line in markdown.splitlines() if line.startswith("|")]
+        for row in rows:
+            assert len(re.findall(r"(?<!\\)\|", row)) in (4, 5)
+        assert r"a\_b\|c [m]" in markdown
+
+    def test_html_is_escaped(self, tmp_path):
+        path = tmp_path / "page.html"
+        awkward_model().equations().save(path)
+        text = path.read_text(encoding="utf-8")
+        assert "&lt;co&gt;" in text
+        assert "<co>" not in text and "<b>" not in text
+
+    @pytest.mark.parametrize(
+        ("suffix", "start"), [(".tex", r"\documentclass"), (".html", "<!DOCTYPE html>")]
+    )
+    def test_save(self, equations, tmp_path, suffix, start):
+        path = tmp_path / f"dfn{suffix}"
+        equations.save(str(path))
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith(start)
+        assert "Doyle-Fuller-Newman model" in text
+
+    @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="needs pdflatex")
+    @pytest.mark.parametrize("awkward", [True, False])
+    def test_save_pdf(self, equations, tmp_path, awkward):
+        path = tmp_path / "page.pdf"
+        (awkward_model().equations() if awkward else equations).save(path)
+        assert path.read_bytes().startswith(b"%PDF")
+
+    def test_save_pdf_without_latex(self, equations, mocker, tmp_path):
+        mocker.patch("shutil.which", return_value=None)
+        with pytest.raises(FileNotFoundError, match="pdflatex"):
+            equations.save(tmp_path / "dfn.pdf")
+
+    def test_save_unknown_suffix(self, equations, tmp_path):
+        with pytest.raises(pybamm.ModelError, match=r"\.tex, \.pdf or \.html"):
+            equations.save(tmp_path / "dfn.png")
+
+    def test_user_symbols(self, dfn):
+        name = "Negative particle concentration [mol.m-3]"
+        latex = str(dfn.equations(symbols={name: "c_n"}))
+        assert r"\frac{\partial c_n}{\partial t}" in latex
+
+    def test_unknown_user_symbol_raises(self, dfn):
+        with pytest.raises(pybamm.ModelError, match="'Nonsense'"):
+            dfn.equations(symbols={"Nonsense": "x"})
+
+    def test_model_is_unchanged(self):
+        model = pybamm.lithium_ion.DFN()
+
+        def state():
+            groups = [
+                model.rhs,
+                model.algebraic,
+                model.initial_conditions,
+                dict(model.variables),
+            ]
+            symbols = [node for g in groups for s in g.values() for node in [s]]
+            symbols += [n for s in model.rhs.values() for n in s.pre_order()]
+            return [list(g) for g in groups], [(s.id, s.print_name) for s in symbols]
+
+        before = state()
+        first, second = str(model.equations()), str(model.equations())
+        assert first == second
+        assert state() == before
+
+    def test_works_after_simulation_is_built(self):
+        model = pybamm.lithium_ion.SPM()
+        before = str(model.equations())
+        pybamm.Simulation(model).build()
+        assert str(model.equations()) == before
+
+    def test_display_lines(self, equations):
+        lines = display_lines(equations.page)
+        assert lines[0].startswith(r"\frac{d Q_{\mathrm{Ah}}}{d t} =")
+        assert not any("$" in line for line in lines)

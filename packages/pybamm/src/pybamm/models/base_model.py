@@ -4,7 +4,7 @@ import copy
 import json
 import numbers
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from itertools import chain
 from pathlib import Path
@@ -2219,6 +2219,43 @@ class BaseModel:
         C.add(z0_fn)
         C.add(variables_fn)
         C.generate()
+
+    def equations(
+        self,
+        output_variables: Sequence[str] | None = None,
+        symbols: Mapping[str, str] | None = None,
+    ) -> pybamm.ModelEquations:
+        """
+        Show the equations that the model solves, with their boundary and initial
+        conditions, variables and parameters. Call it before applying parameter values.
+
+        Parameters
+        ----------
+        output_variables : sequence of str, optional
+            The names of the output variables to show. By default, the voltage if the
+            model has it.
+        symbols : Mapping[str, str], optional
+            LaTeX symbols to use, keyed by the name of the variable or parameter.
+
+        Returns
+        -------
+        pybamm.ModelEquations
+            The equations, which a notebook displays and which can be saved to a file.
+
+        Raises
+        ------
+        pybamm.ModelError
+            If the model has no equations, or has already been processed.
+
+        Examples
+        --------
+        >>> model = pybamm.lithium_ion.SPM()
+        >>> equations = model.equations()
+        >>> equations.save("spm.html")  # doctest: +SKIP
+        """
+        from pybamm.equations.collect import collect_page
+
+        return pybamm.ModelEquations(collect_page(self, output_variables, symbols))
 
     def latexify(self, filename=None, newline=True, output_variables=None):
         """

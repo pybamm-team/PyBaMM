@@ -15,6 +15,7 @@ from pybamm.expression_tree.printing.print_name import (
 UNITS = re.compile(r"^(?P<name>.*?)\s*\[(?P<units>[^\[\]]*)\]$")
 # A letter or a Greek letter, with any subscripts, such as c, c_n or phi_s_n
 SHORT_NAME = re.compile(rf"^([A-Za-z]|{'|'.join(GREEK_LETTERS)})(_[A-Za-z0-9]+)*$")
+MATHS_CHARACTERS = {"\\": r"\backslash ", "~": r"\sim ", "^": r"\wedge "}
 PLAIN_SUBSCRIPT = re.compile(r"^(?P<base>[A-Za-z]+)_(?P<subscript>[A-Za-z0-9_]{2,})$")
 SPECIAL_CHARACTERS = {
     "\\": r"\textbackslash{}",
@@ -42,6 +43,22 @@ def _group_subscripts(latex: str) -> str:
         return latex
     subscript = match["subscript"].replace("_", ",")
     return rf"{match['base']}_{{\mathrm{{{subscript}}}}}"
+
+
+def maths_text(text: str) -> str:
+    """
+    Write text in maths mode. Special characters go outside the text commands,
+    because the maths renderers of notebooks disagree on how to write them inside.
+    """
+    parts = re.split(r"([\\~^_%&#${}])", text)
+    if len(parts) == 1:
+        return rf"\text{{{text}}}"
+    latex = [
+        MATHS_CHARACTERS.get(part, "\\" + part) if index % 2 else rf"\text{{{part}}}"
+        for index, part in enumerate(parts)
+        if part
+    ]
+    return "{" + "".join(latex) + "}"
 
 
 class SymbolNames:
@@ -132,7 +149,7 @@ class SymbolNames:
         if name is not None:
             if SHORT_NAME.match(name):
                 yield prettify_print_name(name) or name
-            yield rf"\text{{{escape_latex(split_units(name)[0])}}}"
+            yield maths_text(split_units(name)[0])
 
 
 def _is_state(symbol: pybamm.Symbol) -> bool:
