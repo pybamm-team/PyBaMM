@@ -1,6 +1,7 @@
 """Checks on folded equations that do not rely on how they were folded."""
 
 import pybamm
+from pybamm.equations.fold import displayed_children
 
 
 def strip(symbol):
@@ -28,8 +29,9 @@ def assert_lossless(folded, symbol, folder):
         assert folded.symbol == symbol
         if isinstance(symbol, pybamm.ConcatenationVariable):
             return
-        assert len(folded.children) == len(symbol.children)
-        for folded_child, child in zip(folded.children, symbol.children, strict=True):
+        children = displayed_children(symbol)
+        assert len(folded.children) == len(children)
+        for folded_child, child in zip(folded.children, children, strict=True):
             check(folded_child, child)
 
     def check_root(folded, symbol):

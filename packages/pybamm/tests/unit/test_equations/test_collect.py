@@ -165,6 +165,65 @@ class TestCollect:
         page = collect_page(model, output_variables=["One"])
         assert [to_latex(output.rhs) for output in page.outputs] == ["1"]
 
+    def test_unknown_output_suggests_names(self, dfn):
+        with pytest.raises(KeyError, match=r"Best matches are"):
+            dfn.equations(output_variables=["Voltge [V]"])
+
+    def test_output_variables_must_be_a_sequence_of_names(self, dfn):
+        with pytest.raises(TypeError, match=r"output_variables"):
+            dfn.equations(output_variables="Voltage [V]")
+
+    def test_model_can_choose_its_symbols(self):
+        class Rod(pybamm.BaseModel):
+            @property
+            def default_latex_symbols(self):
+                return {"u": "w"}
+
+        model = Rod("Rod")
+        u = pybamm.Variable("u")
+        model.rhs = {u: -u}
+        model.initial_conditions = {u: 1}
+        assert collect_page(model).variables[0].symbol == "w"
+
+    @pytest.mark.parametrize("function_first", [True, False])
+    def test_limit_in_a_definition_does_not_depend_on_order(self, function_first):
+        model = pybamm.BaseModel()
+        u, v = pybamm.Variable("u"), pybamm.Variable("v")
+        positive = pybamm.maximum(v, pybamm.Parameter("a"))
+        of_positive = pybamm.FunctionParameter("Rate", {"Positive part": positive})
+        rhs = [(u, of_positive), (v, -positive)]
+        model.rhs = dict(rhs if function_first else rhs[::-1])
+        model.initial_conditions = {u: 0, v: 0}
+        model.variables = {"Positive part": positive}
+        page = collect_page(model)
+        shown = {d.name: to_latex(d.rhs) for d in page_definitions(page)}
+        assert r"\max" in shown["Positive part"]
+        assert page.notes == ()
+
+    def test_sum_without_a_name_is_shown_by_its_contents(self, dfn_page):
+        symbols = [equation.region or "" for equation in all_equations(dfn_page)]
+        assert not any("q_" in symbol for symbol in symbols)
+
+    def test_region_includes_the_position_of_a_particle(self, dfn_page):
+        regions = [
+            e.region for e in all_equations(dfn_page) if "< r <" in (e.region or "")
+        ]
+        assert len(regions) == 2
+        assert all("< x <" in region for region in regions)
+
+    def test_unused_parameters_are_in_order(self, dfn_page):
+        names = [row.name for row in dfn_page.parameters if not row.used_on_page]
+        assert names == sorted(names)
+
+    def test_input_and_parameter_with_one_name_have_two_rows(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: pybamm.InputParameter("a") * u + pybamm.Parameter("a")}
+        model.initial_conditions = {u: 0}
+        rows = collect_page(model).parameters
+        assert [row.kind for row in rows] == ["input", "constant"]
+        assert len({row.symbol for row in rows}) == 2
+
     def test_ode_only(self):
         model = pybamm.BaseModel()
         a = pybamm.Variable("a")

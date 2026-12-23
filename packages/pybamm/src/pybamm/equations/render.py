@@ -11,7 +11,7 @@ from typing import TypeAlias
 from pybamm.equations.collect import Condition, Definition, Equation, Page, ParameterRow
 from pybamm.equations.fold import Note
 from pybamm.equations.names import escape_latex, maths_text
-from pybamm.equations.typeset import equation_latex, to_latex
+from pybamm.equations.typeset import MAX_WIDTH, equation_latex, to_latex, width
 
 NOTE_KINDS = {
     "limit": (
@@ -117,8 +117,14 @@ def _condition(condition: Condition) -> Display:
 
 def _equation(equation: Equation) -> Iterator[Element]:
     latex = equation_latex(equation.lhs, equation.rhs)
-    region = f", \\quad {equation.region}" if equation.region else ""
-    yield Display(latex + region)
+    if equation.region:
+        one_line = f"{latex}, \\quad {equation.region}"
+        is_wide = r"\begin{aligned}" not in latex and width(one_line) > MAX_WIDTH
+        two_lines = (
+            rf"\begin{{gathered}} {latex}, \\ {equation.region} \end{{gathered}}"
+        )
+        latex = two_lines if is_wide else one_line
+    yield Display(latex)
     yield from map(_condition, equation.conditions)
 
 
@@ -143,6 +149,8 @@ def _notes(notes: Sequence[Note]) -> Iterator[Element]:
                 if note.within:
                     yield Paragraph(("The equation for ", Maths(note.within), ":"))
                 yield Display(equation_latex("0", note.exact))
+            elif kind == "asymptote":
+                yield Display(equation_latex(to_latex(note.shown), note.exact))
             else:
                 yield Paragraph((Maths(to_latex(note.shown)), " is solved as"))
                 yield Display(to_latex(note.exact))

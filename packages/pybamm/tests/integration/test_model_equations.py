@@ -203,6 +203,17 @@ class TestModelEquations:
     def test_model(self, name):
         check(MODELS[name]())
 
+    @pytest.mark.parametrize("name", ["SPM", "DFN", "MPM", "MSMR"])
+    def test_every_variable(self, name):
+        model = MODELS[name]()
+        assert str(model.equations(output_variables=list(model.variables)))
+
+    def test_size_distribution_is_shown(self):
+        page = MODELS["MPM"]().equations().page
+        rows = {row.name: row for row in page.parameters}
+        name = "Negative area-weighted particle-size distribution [m-1]"
+        assert rows[name].used_on_page
+
     def test_saved_model_has_symbols(self):
         model = lithium_ion.DFN({"thermal": "lumped"})
         saved = Serialise.serialise_custom_model(model)

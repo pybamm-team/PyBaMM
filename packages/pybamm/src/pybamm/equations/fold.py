@@ -66,6 +66,8 @@ def displayed_children(symbol: pybamm.Symbol) -> tuple[pybamm.Symbol, ...]:
         return (*children, symbol.initial_condition)
     if isinstance(symbol, pybamm.EvaluateAt):
         return (*children, symbol.position)
+    if isinstance(symbol, pybamm.SizeAverage) and symbol.f_a_dist is not None:
+        return (*children, symbol.f_a_dist)
     return children
 
 
@@ -266,6 +268,10 @@ class Folder:
                     return self._note("scaling", shown, exact, within)
         return self.fold(symbol, within)
 
+    def is_used(self, symbol: pybamm.Symbol) -> bool:
+        """Whether an expression is a part of another."""
+        return symbol in self._uses
+
     def _name_variables(self, variables: Mapping[str, pybamm.Symbol]) -> None:
         def preference(name: str) -> tuple[bool, bool]:
             return (not self.names.has_symbol(name), "[" not in name)
@@ -325,14 +331,14 @@ class Folder:
             shown = Folded(symbol, label=self.names.latex(symbol))
             children = self._fold_children(symbol, in_function)
             return self._note("asymptote", shown, Folded(symbol, children))
-        if symbol in self.named or symbol.print_name is not None:
+        if symbol in self.named or self.names.is_named(symbol):
             label = self.names.latex(symbol, self.named.get(symbol))
             if symbol not in self.definitions:
                 # Keep the place, so that a quantity is listed before what it uses
                 shown = Folded(symbol, label=label)
                 self.definitions[symbol] = shown
                 self._within.append(label)
-                self.definitions[symbol] = self._contents(symbol, in_function)
+                self.definitions[symbol] = self._contents(symbol, in_function=False)
                 self._within.pop()
             return Folded(symbol, label=label)
         if symbol in self.definitions:

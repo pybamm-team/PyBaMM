@@ -251,3 +251,103 @@ class TestTypeset:
         value = float(typeset.subs({"a": 1.3, "b": 0.7}))
         expected = float(np.squeeze(expression.evaluate(inputs={"a": 1.3, "b": 0.7})))
         np.testing.assert_allclose(value, expected, rtol=1e-12)
+
+
+class TestLookalikes:
+    """Quantities that differ must not cancel or merge because they look alike."""
+
+    def test_functions_of_different_coordinates(self):
+        def porosity(domain):
+            x = pybamm.SpatialVariable("x_" + domain[0], domain=domain)
+            return pybamm.FunctionParameter("Porosity", {"x": x}), x
+
+        (left, x_n), (right, x_p) = map(
+            porosity, ["negative electrode", "positive electrode"]
+        )
+        for a, b in [
+            (pybamm.XAverage(left), pybamm.XAverage(right)),
+            (pybamm.XAverage(x_n), pybamm.XAverage(x_p)),
+        ]:
+            latex = to_latex(plain_fold(pybamm.Subtraction(a, b)))
+            assert latex not in ("0", "")
+            assert to_latex(plain_fold(a)) in latex
+
+    def test_size_averages_with_different_weights(self):
+        domain = "negative particle size"
+        c = pybamm.Variable("c", domain=domain)
+        f, g = (pybamm.Variable(name, domain=domain) for name in "fg")
+        difference = pybamm.SizeAverage(c, f) - pybamm.SizeAverage(c, g)
+        latex = to_latex(plain_fold(difference))
+        assert latex.count(r"\int") == 4
+        assert to_latex(plain_fold(pybamm.SizeAverage(c, f))) == (
+            r"\frac{\int f c \, \mathrm{d}\mathcal{R}}"
+            r"{\int f \, \mathrm{d}\mathcal{R}}"
+        )
+
+    def test_powers_of_operators_and_symbols(self):
+        u = pybamm.Variable("u", domain="separator")
+        product = pybamm.Parameter("a") ** 2 * pybamm.grad(u) ** 2
+        product *= pybamm.XAverage(u) ** 2
+        latex = to_latex(plain_fold(product))
+        assert "a^{2}" in latex and r"\overline{u}^{2}" in latex
+
+    def test_averages_are_not_bracketed_in_powers(self):
+        u = pybamm.Variable("u", domain="separator")
+        assert to_latex(plain_fold(pybamm.XAverage(u) ** 2)) == r"\overline{u}^{2}"
+
+
+class TestReviewedOperators:
+    @pytest.mark.parametrize("function", ["min", "max"])
+    def test_reductions(self, function):
+        u = pybamm.Variable("u", domain="separator")
+        latex = to_latex(plain_fold(getattr(pybamm, function)(u)))
+        assert latex == rf"\operatorname{{{function}}}\left(u\right)"
+
+    @pytest.mark.parametrize(
+        ("coordinates", "measure"),
+        [
+            ("cartesian", ""),
+            ("cylindrical polar", r"2 \pi r \, "),
+            ("spherical polar", r"4 \pi r^{2} \, "),
+        ],
+    )
+    def test_integral_has_the_measure_of_its_coordinates(self, coordinates, measure):
+        domain = "negative particle"
+        u = pybamm.Variable("u", domain=domain)
+        r = pybamm.SpatialVariable("r_n", domain=domain, coord_sys=coordinates)
+        latex = to_latex(plain_fold(pybamm.Integral(u, r)))
+        assert latex == (
+            r"\int_{\text{negative particle}} u \, " + measure + r"\mathrm{d}r"
+        )
+
+    def test_inner_product(self):
+        u, v = (pybamm.Variable(name, domain="separator") for name in "uv")
+        product = pybamm.inner(pybamm.grad(u), pybamm.grad(v))
+        assert to_latex(plain_fold(product)) == r"\nabla u \cdot \nabla v"
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (1e25, r"1.0 \cdot 10^{25}"),
+            (123456, "123456"),
+            (1234.5678, "1234.5678"),
+            (1 / 3, r"\frac{1}{3}"),
+        ],
+    )
+    def test_numbers_are_short(self, value, expected):
+        assert to_latex(plain_fold(pybamm.Scalar(value))) == expected
+
+    def test_equation_with_a_comparison(self):
+        u = pybamm.Variable("u")
+        latex = equation_latex("y", plain_fold(u < pybamm.Parameter("a")))
+        assert r"\begin{cases}" in latex
+
+    def test_wide_sums_are_split_further(self):
+        names = [f"{letter * 40}" for letter in "abc"]
+        terms = [pybamm.Parameter(f"Long {name}") for name in names]
+        narrow = [pybamm.Parameter(name) for name in "abc"]
+        assert "aligned" not in equation_latex(
+            "y", plain_fold(sum(narrow[1:], narrow[0]))
+        )
+        latex = equation_latex("y", plain_fold(sum(terms[1:], terms[0])))
+        assert latex.count(r"\\") == 1

@@ -3,7 +3,7 @@
 import pytest
 
 import pybamm
-from pybamm.equations.names import SymbolNames, split_units
+from pybamm.equations.names import SymbolNames, maths_text, split_units
 
 
 class TestSymbolNames:
@@ -60,6 +60,9 @@ class TestSymbolNames:
         thing = 2 * pybamm.Variable("a")
         thing.print_name = print_name
         assert SymbolNames({}, {}).latex(thing, "Thing [m]") == expected
+
+    def test_angle_brackets_and_bars_are_outside_text(self):
+        assert maths_text("a<b|c>d") == (r"{\text{a}<\text{b}\vert \text{c}>\text{d}}")
 
     def test_only_a_function_of_position_is_an_initial_value(self):
         voltage = pybamm.Variable("Voltage [V]")
@@ -139,6 +142,3 @@ class TestSymbolNames:
     )
     def test_split_units(self, name, expected):
         assert split_units(name) == expected
-
-    def test_models_have_no_table_by_default(self):
-        assert pybamm.BaseModel().default_latex_symbols == {}

@@ -145,3 +145,15 @@ class TestModelEquations:
         )
         assert any(r"\text{Faraday constant}" in line for line in lines)
         assert not any("$" in line for line in lines)
+
+
+class TestWideEquations:
+    @pytest.mark.parametrize(("length", "is_split"), [(5, False), (120, True)])
+    def test_region_of_a_wide_equation_is_on_its_own_line(self, length, is_split):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u", domain="rod")
+        model.rhs = {u: pybamm.Parameter("Long " + "a" * length) * u}
+        model.initial_conditions = {u: 0}
+        latex = str(model.equations())
+        assert (r"\begin{gathered}" in latex) == is_split
+        assert r"\text{in rod}" in latex

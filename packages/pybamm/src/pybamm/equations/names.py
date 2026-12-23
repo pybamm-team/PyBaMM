@@ -16,7 +16,14 @@ from pybamm.expression_tree.printing.print_name import (
 UNITS = re.compile(r"^(?P<name>.*?)\s*\[(?P<units>[^\[\]]*)\]$")
 # A letter or a Greek letter, with any subscripts, such as c, c_n or phi_s_n
 SHORT_NAME = re.compile(rf"^([A-Za-z]|{'|'.join(GREEK_LETTERS)})(_[A-Za-z0-9]+)*$")
-MATHS_CHARACTERS = {"\\": r"\backslash ", "~": r"\sim ", "^": r"\wedge "}
+MATHS_CHARACTERS = {
+    "\\": r"\backslash ",
+    "~": r"\sim ",
+    "^": r"\wedge ",
+    "|": r"\vert ",
+    "<": "<",
+    ">": ">",
+}
 # A symbol, with subscripts in the style of a Python name, of LaTeX, or of both
 PRINT_NAME = re.compile(
     r"^(?P<base>[A-Za-z]+)(?P<plain>(?:_[A-Za-z0-9]+)*)_?"
@@ -76,7 +83,7 @@ def maths_text(text: str) -> str:
     Write text in maths mode. Special characters go outside the text commands,
     because the maths renderers of notebooks disagree on how to write them inside.
     """
-    parts = re.split(r"([\\~^_%&#${}])", text)
+    parts = re.split(r"([\\~^_%&#${}<>|])", text)
     if len(parts) == 1:
         return rf"\text{{{text}}}"
     latex = [
@@ -118,6 +125,12 @@ class SymbolNames:
             or name in self._table
             or battery_symbol(name) is not None
         )
+
+    @staticmethod
+    def is_named(symbol: pybamm.Symbol) -> bool:
+        """Whether an expression has a print name that can be used as a symbol."""
+        name = symbol.print_name
+        return name is not None and _symbol_from(name) is not None
 
     def latex(self, symbol: pybamm.Symbol, name: str | None = None) -> str:
         """

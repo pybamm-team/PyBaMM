@@ -306,11 +306,17 @@ class _Collector:
         self.rhs = _convert(model.rhs)
         self.algebraic = _convert(model.algebraic)
         self.initial_conditions = _convert(model.initial_conditions)
+        if isinstance(output_variables, str):
+            raise TypeError("`output_variables` must be a sequence of names")
         if output_variables is None:
             voltage = "Voltage [V]"
             output_variables = [voltage] if voltage in model.variables else []
         variables = _convert(model.variables)
-        self.outputs = {name: variables[name] for name in output_variables}
+        # Look in the model, whose error for an unknown name suggests others
+        self.outputs = {
+            name: pybamm.convert_to_symbol(model.variables[name])
+            for name in output_variables
+        }
         self._check_symbols(symbols or {})
         self.domains = _Domains(model.default_geometry)
         self.names = SymbolNames(symbols or {}, model.default_latex_symbols)
@@ -319,6 +325,10 @@ class _Collector:
         self.folder = Folder(variables, self.names, self._roots())
         for state in [*self.rhs, *self.algebraic]:
             self.names.latex(state)
+        # A parameter must not take the symbol of a quantity with the same name
+        for symbol, name in self.folder.named.items():
+            if self.folder.is_used(symbol):
+                self.names.latex(symbol, name)
 
         self._conditions_shown: set[pybamm.Symbol] = set()
         # What each holder of conditions displays besides its right-hand side
@@ -373,8 +383,12 @@ class _Collector:
 
     def _limits_of(self, symbol: pybamm.Symbol) -> list[pybamm.Symbol]:
         """The limits of the domain of a symbol."""
-        ranges = self.domains.ranges(symbol.domain)
-        return [limit for _, *limits in ranges for limit in limits]
+        return [
+            limit
+            for domains in symbol.domains.values()
+            for _, *limits in self.domains.ranges(domains)
+            for limit in limits
+        ]
 
     def _condition_key(self, operand: pybamm.Symbol) -> pybamm.Symbol | None:
         """The key of an operand's boundary conditions, if it has any."""
@@ -591,13 +605,13 @@ class _Collector:
     def _region(self, state: pybamm.Symbol) -> str | None:
         if self.domains.is_point(state.domain):
             return None
-        ranges = self.domains.ranges(state.domain)
-        if not ranges:
+        if not self.domains.ranges(state.domain):
             return maths_text(f"in {', '.join(state.domain)}")
         return r",\; ".join(
             f"{to_latex(self._fold_limit(start))} < {coordinate} < "
             f"{to_latex(self._fold_limit(end))}"
-            for coordinate, start, end in ranges
+            for domains in state.domains.values()
+            for coordinate, start, end in self.domains.ranges(domains)
         )
 
     def _fold_limit(self, limit: pybamm.Symbol) -> Folded:
@@ -682,17 +696,18 @@ class _Collector:
             yield from expression.pre_order()
 
     def _parameters(self, displayed: list[Folded]) -> tuple[ParameterRow, ...]:
-        uses: dict[tuple[bool, str], list[pybamm.Symbol]] = {}
+        uses: dict[tuple[type, str], list[pybamm.Symbol]] = {}
 
         def add(symbol: pybamm.Symbol) -> None:
-            key = (isinstance(symbol, pybamm.Constant), symbol.name)
+            key = (type(symbol), symbol.name)
             uses.setdefault(key, []).append(symbol)
 
         for node in self._nodes(displayed):
             if isinstance(node.symbol, PARAMETERS):
                 add(node.symbol)
         on_page = len(uses)
-        for symbol, _ in self.model.get_parameter_info().values():
+        # The model does not list its parameters in a fixed order
+        for _, (symbol, _) in sorted(self.model.get_parameter_info().items()):
             add(symbol)
         return tuple(
             self._parameter(_unique(symbols), used_on_page=index < on_page)
