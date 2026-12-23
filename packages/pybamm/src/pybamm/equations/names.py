@@ -16,7 +16,12 @@ UNITS = re.compile(r"^(?P<name>.*?)\s*\[(?P<units>[^\[\]]*)\]$")
 # A letter or a Greek letter, with any subscripts, such as c, c_n or phi_s_n
 SHORT_NAME = re.compile(rf"^([A-Za-z]|{'|'.join(GREEK_LETTERS)})(_[A-Za-z0-9]+)*$")
 MATHS_CHARACTERS = {"\\": r"\backslash ", "~": r"\sim ", "^": r"\wedge "}
-PLAIN_SUBSCRIPT = re.compile(r"^(?P<base>[A-Za-z]+)_(?P<subscript>[A-Za-z0-9_]{2,})$")
+# A symbol, with subscripts in the style of a Python name, of LaTeX, or of both
+PRINT_NAME = re.compile(
+    r"^(?P<base>[A-Za-z]+)(?P<plain>(?:_[A-Za-z0-9]+)*)_?"
+    r"(?:_\{\\mathrm\{(?P<maths>[^{}]*)\}\})?(?P<superscript>\^\{\\mathrm\{[^{}]*\}\})?$"
+)
+SINGLE_WORD = re.compile(r"^\S+$")
 SPECIAL_CHARACTERS = {
     "\\": r"\textbackslash{}",
     "~": r"\textasciitilde{}",
@@ -36,13 +41,32 @@ def escape_latex(text: str) -> str:
     return "".join(SPECIAL_CHARACTERS.get(character, character) for character in text)
 
 
-def _group_subscripts(latex: str) -> str:
-    """Put a subscript that has several characters in braces, such as in Q_Ah."""
-    match = PLAIN_SUBSCRIPT.match(latex)
+def _symbol_from(print_name: str) -> str | None:
+    """
+    Make a print name into a valid symbol, or return None if it is not one.
+
+    Print names often come from the names of attributes, so they can have several
+    subscripts, as in ``D_ec_{\\mathrm{n}}``, or be words, as in ``get_variables``.
+    """
+    match = PRINT_NAME.match(print_name)
     if match is None:
-        return latex
-    subscript = match["subscript"].replace("_", ",")
-    return rf"{match['base']}_{{\mathrm{{{subscript}}}}}"
+        # LaTeX that is already complete, unless it is a sentence or a sum
+        is_symbol = " + " not in print_name and ("\\" in print_name)
+        return print_name if is_symbol or SINGLE_WORD.match(print_name) else None
+    base = match["base"]
+    if base.lower() in GREEK_LETTERS:
+        base = "\\" + base
+    elif len(base) > 2 and base != "dUdT":
+        return None
+    subscripts = [part for part in match["plain"].split("_") if part]
+    if match["maths"]:
+        subscripts.append(match["maths"])
+    latex = base
+    if subscripts in (["x"], ["y"], ["z"]):
+        latex += f"_{{{subscripts[0]}}}"
+    elif subscripts:
+        latex += rf"_{{\mathrm{{{','.join(subscripts)}}}}}"
+    return latex + (match["superscript"] or "")
 
 
 def maths_text(text: str) -> str:
@@ -143,13 +167,14 @@ class SymbolNames:
             yield self._table[name]
         # A variable's print name defaults to its name, which is not a symbol
         if symbol.print_name is not None and symbol._raw_print_name != symbol.name:
-            # Some expressions have a sum as their print name, which is not a symbol
-            if " + " not in symbol.print_name:
-                yield _group_subscripts(symbol.print_name)
+            latex = _symbol_from(symbol.print_name)
+            if latex is not None:
+                yield latex
         if name is not None:
             if SHORT_NAME.match(name):
-                yield prettify_print_name(name) or name
+                yield _symbol_from(prettify_print_name(name) or name) or name
             yield maths_text(split_units(name)[0])
+            yield maths_text(name)
 
 
 def _is_state(symbol: pybamm.Symbol) -> bool:

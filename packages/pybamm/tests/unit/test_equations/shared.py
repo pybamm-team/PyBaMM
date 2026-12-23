@@ -32,6 +32,15 @@ def assert_lossless(folded, symbol, folder):
         for folded_child, child in zip(folded.children, symbol.children, strict=True):
             check(folded_child, child)
 
+    def check_root(folded, symbol):
+        """Check an equation or definition, which a note can apply to as a whole."""
+        symbol = strip(symbol)
+        for note in notes.get(symbol, []):
+            if note.shown == folded:
+                folded = note.exact
+                break
+        check_contents(folded, symbol)
+
     def check(folded, symbol):
         symbol = strip(symbol)
         matching = [note for note in notes.get(symbol, []) if note.shown == folded]
@@ -48,7 +57,7 @@ def assert_lossless(folded, symbol, folder):
             if symbol in folder.definitions:
                 if symbol not in checked:
                     checked.add(symbol)
-                    check_contents(folder.definitions[symbol], symbol)
+                    check_root(folder.definitions[symbol], symbol)
                 return
             # A bare function may only hide arguments that are not states
             assert isinstance(symbol, pybamm.FunctionParameter), f"{symbol} is hidden"
@@ -57,11 +66,7 @@ def assert_lossless(folded, symbol, folder):
             return
         check_contents(folded, symbol)
 
-    matching = [note for note in notes.get(strip(symbol), []) if note.shown == folded]
-    if matching:
-        check(folded, symbol)
-    else:
-        check_contents(folded, symbol)
+    check_root(folded, symbol)
 
 
 def page_definitions(page):

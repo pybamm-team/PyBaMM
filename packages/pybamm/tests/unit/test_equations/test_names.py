@@ -45,6 +45,15 @@ class TestSymbolNames:
             ("a_j_scale", r"a_{\mathrm{j,scale}}"),
             ("L_a + L_b", r"\text{Thing}"),
             (r"D^{\mathrm{0}}", r"D^{\mathrm{0}}"),
+            (r"D_ec_{\mathrm{n}}", r"D_{\mathrm{ec,n}}"),
+            (r"lambda__{\mathrm{n}}", r"\lambda_{\mathrm{n}}"),
+            ("kappa_Li_ion", r"\kappa_{\mathrm{Li,ion}}"),
+            (r"c_li_{\mathrm{n}}^{\mathrm{0}}", r"c_{\mathrm{li,n}}^{\mathrm{0}}"),
+            (r"c_ox^{\mathrm{typ}}", r"c_{\mathrm{ox}}^{\mathrm{typ}}"),
+            ("L_x", "L_{x}"),
+            ("dUdT_n", r"dUdT_{\mathrm{n}}"),
+            ("get_coupled_variables", r"\text{Thing}"),
+            ("electrolyte potential [V]", r"\text{Thing}"),
         ],
     )
     def test_print_names_are_valid_maths(self, print_name, expected):
@@ -76,7 +85,8 @@ class TestSymbolNames:
         a, b = pybamm.Variable("A [m]"), pybamm.Variable("A [cm]")
         names = SymbolNames({}, {})
         assert names.latex(a) == r"\text{A}"
-        assert names.latex(b) == "q_{1}"
+        assert names.latex(b) == r"\text{A [cm]}"
+        assert names.latex(2 * a, "A [cm]") == "q_{1}"
         assert names.generated() == "q_{2}"
 
     def test_override_clash_raises(self):

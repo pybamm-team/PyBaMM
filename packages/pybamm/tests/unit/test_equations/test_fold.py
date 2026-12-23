@@ -136,6 +136,16 @@ class TestFolder:
         assert [note.kind for note in folder.notes] == ["mass matrix"]
         assert "M" in to_latex(folder.notes[0].exact)
 
+    def test_note_follows_a_part_that_is_split_off(self):
+        phi = pybamm.Variable("phi", domain="current collector")
+        letters = [pybamm.Variable(x, domain="current collector") for x in "abcdefgh"]
+        source = sum(pybamm.exp(x) * x for x in letters)
+        root = pybamm.source(source, phi) * letters[0]
+        folder = make_folder(root)
+        folded = folder.fold(root)
+        assert [note.kind for note in folder.notes] == ["mass matrix"]
+        assert_lossless(folded, root, folder)
+
     def test_function_with_one_argument_set_is_defined(self):
         x, a = pybamm.Variable("x"), pybamm.Variable("a")
         u = pybamm.FunctionParameter("U", {"x": x}, print_name="U")

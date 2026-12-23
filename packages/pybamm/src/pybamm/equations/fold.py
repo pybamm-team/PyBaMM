@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import pybamm
@@ -452,7 +452,16 @@ class Folder:
             if not parts:
                 break
             largest = max(parts, key=size)
-            folded = _replace(folded, largest, self._define(largest))
+            label = self._define(largest)
+            folded = _replace(folded, largest, label)
+            self.notes = [
+                replace(
+                    note,
+                    shown=_replace(note.shown, largest, label),
+                    exact=_replace(note.exact, largest, label),
+                )
+                for note in self.notes
+            ]
         return folded
 
 
