@@ -15,6 +15,7 @@ from pybamm.expression_tree.printing.print_name import (
 UNITS = re.compile(r"^(?P<name>.*?)\s*\[(?P<units>[^\[\]]*)\]$")
 # A letter or a Greek letter, with any subscripts, such as c, c_n or phi_s_n
 SHORT_NAME = re.compile(rf"^([A-Za-z]|{'|'.join(GREEK_LETTERS)})(_[A-Za-z0-9]+)*$")
+PLAIN_SUBSCRIPT = re.compile(r"^(?P<base>[A-Za-z]+)_(?P<subscript>[A-Za-z0-9_]{2,})$")
 SPECIAL_CHARACTERS = {
     "\\": r"\textbackslash{}",
     "~": r"\textasciitilde{}",
@@ -32,6 +33,15 @@ def split_units(name: str) -> tuple[str, str]:
 def escape_latex(text: str) -> str:
     """Escape the characters that LaTeX treats specially in text."""
     return "".join(SPECIAL_CHARACTERS.get(character, character) for character in text)
+
+
+def _group_subscripts(latex: str) -> str:
+    """Put a subscript that has several characters in braces, such as in Q_Ah."""
+    match = PLAIN_SUBSCRIPT.match(latex)
+    if match is None:
+        return latex
+    subscript = match["subscript"].replace("_", ",")
+    return rf"{match['base']}_{{\mathrm{{{subscript}}}}}"
 
 
 class SymbolNames:
@@ -78,11 +88,11 @@ class SymbolNames:
             The LaTeX symbol.
         """
         symbol = strip_broadcasts(symbol)
-        # Calls of one function with different arguments share its symbol
         is_function = isinstance(symbol, pybamm.FunctionParameter)
         key: Hashable = symbol
-        if is_function:
-            key = (symbol.name, symbol.diff_variable)
+        # A parameter has one value, whatever its arguments and domain
+        if is_function or isinstance(symbol, pybamm.Parameter | pybamm.InputParameter):
+            key = (type(symbol), symbol.name)
         if key in self._chosen:
             return self._chosen[key]
 
@@ -116,7 +126,9 @@ class SymbolNames:
             yield self._table[name]
         # A variable's print name defaults to its name, which is not a symbol
         if symbol.print_name is not None and symbol._raw_print_name != symbol.name:
-            yield symbol.print_name
+            # Some expressions have a sum as their print name, which is not a symbol
+            if " + " not in symbol.print_name:
+                yield _group_subscripts(symbol.print_name)
         if name is not None:
             if SHORT_NAME.match(name):
                 yield prettify_print_name(name) or name

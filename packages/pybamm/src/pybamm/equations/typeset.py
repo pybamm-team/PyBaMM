@@ -84,6 +84,17 @@ def _special_latex(folded: Folded) -> str | None:
         return rf"\nabla {_bracketed(children[0])}"
     if isinstance(symbol, pybamm.Divergence):
         return rf"\nabla \cdot {_bracketed(children[0])}"
+    if isinstance(symbol, pybamm.BoundaryGradient):
+        side = rf"\text{{{symbol.side}}}"
+        return rf"\left. \nabla {_bracketed(children[0])} \right|_{{{side}}}"
+    if isinstance(
+        symbol, pybamm.IndefiniteIntegral | pybamm.BackwardIndefiniteIntegral
+    ):
+        (variable,) = _coordinates(symbol)
+        limits = rf"_{{\text{{left}}}}^{{{variable}}}"
+        if isinstance(symbol, pybamm.BackwardIndefiniteIntegral):
+            limits = rf"_{{{variable}}}^{{\text{{right}}}}"
+        return rf"\int{limits} {to_latex(children[0])} \, d{variable}"
     if isinstance(symbol, pybamm.BoundaryValue):
         side = rf"\text{{{symbol.side}}}"
         return rf"\left. {to_latex(children[0])} \right|_{{{side}}}"

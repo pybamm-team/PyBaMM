@@ -154,6 +154,14 @@ class TestFolder:
         assert r"U\left(x\right)" in latex
         assert r"U\left(y\right)" in latex
 
+    def test_derivative_of_a_function_has_its_own_symbol(self):
+        x, a = pybamm.Variable("x"), pybamm.Variable("a")
+        u = pybamm.FunctionParameter("U", {"x": x}, print_name="U")
+        root = u + a * u.diff(x)
+        folder = make_folder(root)
+        assert r"\partial_{x} U" in to_latex(folder.fold(root))
+        assert len(folder.definitions) == 2
+
     def test_function_of_position_is_bare(self):
         x = pybamm.SpatialVariable("x_n", domain="negative electrode")
         a = pybamm.Variable("a", domain="negative electrode")

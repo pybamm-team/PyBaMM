@@ -43,6 +43,12 @@ class Folded:
     children: tuple[Folded, ...] = ()
     label: str | None = None
 
+    def pre_order(self) -> Iterator[Folded]:
+        """Iterate over this node and everything displayed below it."""
+        yield self
+        for child in self.children:
+            yield from child.pre_order()
+
 
 def strip_broadcasts(symbol: pybamm.Symbol) -> pybamm.Symbol:
     """Remove the broadcasts around a symbol."""
@@ -174,6 +180,8 @@ class Folder:
         The contents of each quantity displayed as a symbol, in order of first use.
     named : dict
         The name of each named quantity.
+    calls : dict
+        Each use of a parameter function, displayed with its arguments.
     """
 
     def __init__(
@@ -186,21 +194,47 @@ class Folder:
         self.notes: list[Note] = []
         self.definitions: dict[pybamm.Symbol, Folded] = {}
         self.named: dict[pybamm.Symbol, str] = {}
+        self.calls: dict[pybamm.FunctionParameter, Folded] = {}
         self._name_variables(variables)
         # The functions and definitions that are being folded, outermost first
-        self._within: list[str] = []
+        self._within: list[str | None] = []
         self._uses: dict[pybamm.Symbol, int] = {}
-        self._calls: dict[tuple[str, object], set[tuple[pybamm.Symbol, ...]]] = {}
+        self._argument_sets: dict[
+            tuple[str, object], set[tuple[pybamm.Symbol, ...]]
+        ] = {}
         self._scan(roots)
 
-    def fold(self, symbol: pybamm.Symbol) -> Folded:
-        """Fold an expression, which is displayed by its contents, not its name."""
+    def fold(self, symbol: pybamm.Symbol, within: str | None = None) -> Folded:
+        """
+        Fold an expression, which is displayed by its contents, not its name.
+
+        Parameters
+        ----------
+        symbol : pybamm.Symbol
+            The expression.
+        within : str, optional
+            The LaTeX of the quantity it belongs to, which is given in its notes.
+
+        Returns
+        -------
+        Folded
+            The folded expression.
+        """
         symbol = strip_broadcasts(symbol)
         if is_leaf(symbol):
             return self._leaf(symbol)
-        return self._contents(symbol, in_function=False)
+        self._within.append(within)
+        folded = self._contents(symbol, in_function=False)
+        self._within.pop()
+        return folded
 
-    def fold_algebraic(self, symbol: pybamm.Symbol) -> Folded:
+    def fold_part(self, symbol: pybamm.Symbol) -> Folded:
+        """Fold an expression, which is displayed by its name if it has one."""
+        return self._fold(symbol, in_function=False)
+
+    def fold_algebraic(
+        self, symbol: pybamm.Symbol, within: str | None = None
+    ) -> Folded:
         """Fold an expression that equals zero, moving a constant factor to a note."""
         symbol = strip_broadcasts(symbol)
         if isinstance(symbol, pybamm.Multiplication):
@@ -209,14 +243,14 @@ class Folder:
                 (symbol.right, symbol.left),
             ):
                 if is_free(factor) and not is_free(other):
-                    shown = self.fold(other)
+                    shown = self.fold(other, within)
                     folded = self._fold(factor, in_function=False)
                     in_order = (folded, shown)
                     if factor is symbol.right:
                         in_order = (shown, folded)
                     exact = Folded(symbol, in_order)
-                    return self._note("scaling", shown, exact)
-        return self.fold(symbol)
+                    return self._note("scaling", shown, exact, within)
+        return self.fold(symbol, within)
 
     def _name_variables(self, variables: Mapping[str, pybamm.Symbol]) -> None:
         def preference(name: str) -> tuple[bool, bool]:
@@ -245,7 +279,9 @@ class Folder:
                 continue
             children = [strip_broadcasts(child) for child in symbol.children]
             if isinstance(symbol, pybamm.FunctionParameter):
-                calls = self._calls.setdefault(self._function_key(symbol), set())
+                calls = self._argument_sets.setdefault(
+                    self._function_key(symbol), set()
+                )
                 calls.add(tuple(children))
             for child in children:
                 self._uses[child] = self._uses.get(child, 0) + 1
@@ -303,18 +339,32 @@ class Folder:
     ) -> tuple[Folded, ...]:
         return tuple(self._fold(child, in_function) for child in symbol.children)
 
+    def _function_label(self, symbol: pybamm.FunctionParameter) -> str:
+        label = self.names.latex(symbol)
+        if symbol.diff_variable is None:
+            return label
+        variable = self.fold_part(symbol.diff_variable).label
+        if variable is None:
+            # Differentiation is with respect to an unnamed argument, so give its place
+            arguments = [strip_broadcasts(child) for child in symbol.children]
+            place = strip_broadcasts(symbol.diff_variable)
+            variable = str(arguments.index(place) + 1) if place in arguments else ""
+        return rf"\partial_{{{variable}}} {label}"
+
     def _apply(self, symbol: pybamm.FunctionParameter) -> Folded:
         """A function with its arguments."""
-        label = self.names.latex(symbol)
+        label = self._function_label(symbol)
         self._within.append(label)
         children = self._fold_children(symbol, in_function=True)
         self._within.pop()
-        return Folded(symbol, children, label)
+        folded = Folded(symbol, children, label)
+        self.calls.setdefault(symbol, folded)
+        return folded
 
     def _function(self, symbol: pybamm.FunctionParameter) -> Folded:
         applied = self._apply(symbol)
         label = applied.label
-        if len(self._calls.get(self._function_key(symbol), ())) > 1:
+        if len(self._argument_sets.get(self._function_key(symbol), ())) > 1:
             return applied
         coordinates = (pybamm.IndependentVariable, pybamm.Scalar)
         if not all(
@@ -381,8 +431,11 @@ class Folder:
         )
         return shown, Folded(symbol, children)
 
-    def _note(self, kind: NoteKind, shown: Folded, exact: Folded) -> Folded:
-        within = self._within[-1] if self._within else None
+    def _note(
+        self, kind: NoteKind, shown: Folded, exact: Folded, within: str | None = None
+    ) -> Folded:
+        if within is None and self._within:
+            within = self._within[-1]
         note = Note(kind, shown, exact, exact.symbol, within)
         if note not in self.notes:
             self.notes.append(note)

@@ -62,3 +62,20 @@ def assert_lossless(folded, symbol, folder):
         check(folded, symbol)
     else:
         check_contents(folded, symbol)
+
+
+def page_definitions(page):
+    """Every definition on a page, in order."""
+    definitions = [d for block in page.blocks for d in block.definitions]
+    return [*definitions, *page.shared, *page.outputs, *page.output_definitions]
+
+
+def page_expressions(page):
+    """Every folded expression on a page."""
+    holders = [e for block in page.blocks for e in block.equations]
+    holders += page_definitions(page)
+    expressions = [holder.rhs for holder in holders]
+    expressions += [c.rhs for holder in holders for c in holder.conditions]
+    for note in page.notes:
+        expressions += [note.shown, note.exact]
+    return expressions

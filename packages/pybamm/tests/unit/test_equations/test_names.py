@@ -38,6 +38,20 @@ class TestSymbolNames:
         assert names.latex(diffusivity(pybamm.Variable("a"))) == "D"
         assert names.latex(diffusivity(pybamm.Variable("b"))) == "D"
 
+    @pytest.mark.parametrize(
+        ("print_name", "expected"),
+        [
+            ("Q_Ah", r"Q_{\mathrm{Ah}}"),
+            ("a_j_scale", r"a_{\mathrm{j,scale}}"),
+            ("L_a + L_b", r"\text{Thing}"),
+            (r"D^{\mathrm{0}}", r"D^{\mathrm{0}}"),
+        ],
+    )
+    def test_print_names_are_valid_maths(self, print_name, expected):
+        thing = 2 * pybamm.Variable("a")
+        thing.print_name = print_name
+        assert SymbolNames({}, {}).latex(thing, "Thing [m]") == expected
+
     def test_name_of_an_expression(self):
         a = pybamm.Variable("a")
         assert SymbolNames({}, {}).latex(2 * a, "Flux [A]") == r"\text{Flux}"

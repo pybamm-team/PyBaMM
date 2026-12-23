@@ -59,6 +59,23 @@ class TestTypeset:
     def test_numbers_are_exact(self, value, expected):
         assert to_latex(plain_fold(value * pybamm.Variable("a"))) == expected
 
+    @pytest.mark.parametrize(
+        ("operator", "expected"),
+        [
+            (pybamm.IndefiniteIntegral, r"\int_{\text{left}}^{x} u \, dx"),
+            (pybamm.BackwardIndefiniteIntegral, r"\int_{x}^{\text{right}} u \, dx"),
+        ],
+    )
+    def test_indefinite_integral(self, operator, expected):
+        u = pybamm.Variable("u", domain="separator")
+        x_s = pybamm.SpatialVariable("x_s", domain="separator")
+        assert to_latex(plain_fold(operator(u, x_s))) == expected
+
+    def test_boundary_gradient(self):
+        u = pybamm.Variable("u", domain="separator")
+        latex = to_latex(plain_fold(pybamm.BoundaryGradient(u, "left")))
+        assert latex == r"\left. \nabla u \right|_{\text{left}}"
+
     def test_text_factors_are_spaced(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")
         a.print_name, b.print_name = r"\text{one}", r"\text{two}"
