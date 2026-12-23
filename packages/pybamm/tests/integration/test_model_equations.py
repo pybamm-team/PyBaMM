@@ -115,6 +115,7 @@ def assert_no_raw_names_in_maths(page):
     for block in page.blocks:
         latex += [equation.lhs for equation in block.equations]
     for source in latex:
+        assert not re.search(r"\\text\{[^{}]*[_%&#$][^{}]*\}", source), source
         source = re.sub(r"\\(text|mathrm|operatorname)\{[^{}]*\}", "", source)
         source = re.sub(r"\\left\[|\\right\]|\\sqrt\[\d+\]", "", source)
         # Two subscripts or superscripts in a row are not valid

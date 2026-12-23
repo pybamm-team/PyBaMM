@@ -84,6 +84,14 @@ class TestTypeset:
         latex = to_latex(plain_fold(pybamm.BoundaryGradient(u, "left")))
         assert latex == r"\left. \nabla u \right|_{\text{left}}"
 
+    def test_names_of_sides_and_domains_are_escaped(self):
+        u = pybamm.Variable("u", domain="my_domain")
+        latex = to_latex(plain_fold(pybamm.BoundaryValue(u, "x_min")))
+        assert latex == r"\left. u \right|_{{\text{x}\_\text{min}}}"
+        v = pybamm.Variable("v", domain="other")
+        latex = to_latex(plain_fold(pybamm.concatenation(2 * u, 3 * v)))
+        assert r"{\text{my}\_\text{domain}}" in latex
+
     def test_text_factors_are_spaced(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")
         a.print_name, b.print_name = r"\text{one}", r"\text{two}"

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pybamm
 from pybamm.equations.fold import Folded, leaf_label
+from pybamm.equations.names import escape_latex, maths_text
 
 if TYPE_CHECKING:
     from pybamm.type_definitions import SympyExpression
@@ -85,7 +86,7 @@ def _special_latex(folded: Folded) -> str | None:
     if isinstance(symbol, pybamm.Divergence):
         return rf"\nabla \cdot {_bracketed(children[0])}"
     if isinstance(symbol, pybamm.BoundaryGradient):
-        side = rf"\text{{{symbol.side}}}"
+        side = maths_text(symbol.side)
         return rf"\left. \nabla {_bracketed(children[0])} \right|_{{{side}}}"
     if isinstance(
         symbol, pybamm.IndefiniteIntegral | pybamm.BackwardIndefiniteIntegral
@@ -96,7 +97,7 @@ def _special_latex(folded: Folded) -> str | None:
             limits = rf"_{{{variable}}}^{{\text{{right}}}}"
         return rf"\int{limits} {to_latex(children[0])} \, d{variable}"
     if isinstance(symbol, pybamm.BoundaryValue):
-        side = rf"\text{{{symbol.side}}}"
+        side = maths_text(symbol.side)
         return rf"\left. {to_latex(children[0])} \right|_{{{side}}}"
     if isinstance(symbol, pybamm.XAverage):
         return rf"\overline{{{to_latex(children[0])}}}"
@@ -111,7 +112,7 @@ def _special_latex(folded: Folded) -> str | None:
         return rf"{signs} {to_latex(children[0])} \, {differentials}"
     if isinstance(symbol, pybamm.Concatenation):
         rows = [
-            rf"{to_latex(child)} & \text{{{', '.join(original.domain)}}}"
+            f"{to_latex(child)} & {maths_text(', '.join(original.domain))}"
             for child, original in zip(children, symbol.children, strict=True)
         ]
         return r"\begin{cases} " + r" \\ ".join(rows) + r" \end{cases}"
@@ -160,7 +161,7 @@ def to_sympy(folded: Folded) -> SympyExpression:
         except (NotImplementedError, TypeError):
             pybamm.logger.debug(f"No SymPy conversion for {type(symbol).__name__}")
     name = symbol.name.removeprefix("function (").removesuffix(")")
-    name = name.replace("_", r"\_")
+    name = escape_latex(name)
     return sympy.Symbol(_applied(rf"\operatorname{{{name}}}", children))
 
 
