@@ -200,6 +200,33 @@ class TestExponential1DSubMesh:
             == len(mesh["negative particle"].nodes) + 1
         )
 
+    @pytest.mark.parametrize("npts", [10, 11, 20, 21, 80, 81])
+    @pytest.mark.parametrize("stretch", [None, 1.5])
+    def test_symmetric_mesh_spacing(self, r, geometry, npts, stretch):
+        submesh_types = {
+            "negative particle": pybamm.MeshGenerator(
+                pybamm.Exponential1DSubMesh, {"side": "symmetric", "stretch": stretch}
+            )
+        }
+        mesh = pybamm.Mesh(geometry, submesh_types, {r: npts})
+        spacing = np.diff(mesh["negative particle"].edges)
+
+        np.testing.assert_allclose(spacing, spacing[::-1], rtol=1e-12)
+        half = spacing[: (npts + 1) // 2]
+        assert np.all(np.diff(half) > 0)
+        alpha = (
+            pybamm.Exponential1DSubMesh.default_symmetric_stretch
+            if stretch is None
+            else stretch
+        )
+        ratio = spacing.max() / spacing.min()
+        if npts % 2 == 0:
+            np.testing.assert_allclose(
+                ratio, np.exp(alpha * (1 - 2 / npts)), rtol=1e-10
+            )
+        else:
+            assert ratio < np.exp(alpha)
+
     @pytest.mark.parametrize("side", ["left", "right"])
     def test_mesh_creation_with_side(self, r, geometry, side):
         submesh_params = {"side": side}

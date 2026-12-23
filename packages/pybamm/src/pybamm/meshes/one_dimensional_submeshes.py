@@ -230,28 +230,28 @@ class Exponential1DSubMesh(SubMesh1D):
     If side is "left", the gridpoints are given by
 
     .. math::
-        x_{k} = (b-a) +
-        \\frac{\\mathrm{e}^{\\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1} + a,
+        x_{k} = a + (b-a)
+        \\frac{\\mathrm{e}^{\\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1},
 
-    for k = 1, ..., N, where N is the number of nodes.
+    for k = 0, ..., N, where N is the number of nodes.
 
     Is side is "right", the gridpoints are given by
 
     .. math::
-        x_{k} = (b-a) +
-        \\frac{\\mathrm{e}^{-\\alpha k / N} - 1}{\\mathrm{e}^{-\\alpha} - 1} + a,
+        x_{k} = a + (b-a)
+        \\frac{\\mathrm{e}^{-\\alpha k / N} - 1}{\\mathrm{e}^{-\\alpha} - 1},
 
-    for k = 1, ..., N.
+    for k = 0, ..., N.
 
     If side is "symmetric", the first half of the interval is meshed using the
     gridpoints
 
     .. math::
-        x_{k} = (b/2-a) +
-        \\frac{\\mathrm{e}^{\\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1} + a,
+        x_{k} = a + \\frac{b-a}{2}
+        \\frac{\\mathrm{e}^{2 \\alpha k / N} - 1}{\\mathrm{e}^{\\alpha} - 1},
 
-    for k = 1, ..., N. The grid spacing is then reflected to contruct the grid
-    on the full interval [a,b].
+    for k = 0, ..., \\lfloor N/2 \\rfloor. The grid spacing is then reflected to
+    construct the grid on the full interval [a,b].
 
     In the above, alpha is a stretching factor. As the number of gridpoints tends
     to infinity, the ratio of the largest and smallest grid cells tends to exp(alpha).
@@ -274,6 +274,9 @@ class Exponential1DSubMesh(SubMesh1D):
         default stretch is 2.3.
     """
 
+    default_symmetric_stretch = 1.15
+    default_side_stretch = 2.3
+
     def __init__(self, lims, npts, side="symmetric", stretch=None):
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         a = spatial_lims["min"]
@@ -284,9 +287,9 @@ class Exponential1DSubMesh(SubMesh1D):
         # Set stretch if not provided
         if not stretch:
             if side == "symmetric":
-                stretch = 1.15
+                stretch = self.default_symmetric_stretch
             elif side in ["left", "right"]:
-                stretch = 2.3
+                stretch = self.default_side_stretch
 
         # Create edges according to "side"
         if side == "left":
@@ -308,7 +311,9 @@ class Exponential1DSubMesh(SubMesh1D):
             else:
                 ii = np.array(range(int((npts + 1) / 2)))
             midpoint = (a + b) / 2
-            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / npts) - 1) / (
+            # Each half holds npts / 2 cells, so the exponent reaches stretch at the
+            # midpoint
+            x_exp_left = a + (midpoint - a) * (np.exp(2 * stretch * ii / npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
