@@ -41,8 +41,13 @@ class TestPlot3DCrossSection:
         sim = pybamm.Simulation(model, parameter_values=params, var_pts=var_pts)
         return sim.solve([0, 100])
 
-    @pytest.fixture
-    def cylindrical_3d_solution(self):
+    @staticmethod
+    def _cylindrical_simulation(
+        submesh_types=None, spatial_methods=None, var_pts_override=None
+    ):
+        submesh_types = submesh_types or {}
+        spatial_methods = spatial_methods or {}
+        var_pts_override = var_pts_override or {}
         model = pybamm.lithium_ion.Basic3DThermalSPM(
             options={"cell geometry": "cylindrical", "dimensionality": 3}
         )
@@ -69,8 +74,17 @@ class TestPlot3DCrossSection:
             "y": 3,
             "z": 3,
         }
-        sim = pybamm.Simulation(model, parameter_values=params, var_pts=var_pts)
-        return sim.solve([0, 100])
+        return pybamm.Simulation(
+            model,
+            parameter_values=params,
+            var_pts=var_pts | var_pts_override,
+            submesh_types=model.default_submesh_types | submesh_types,
+            spatial_methods=model.default_spatial_methods | spatial_methods,
+        )
+
+    @pytest.fixture
+    def cylindrical_3d_solution(self):
+        return self._cylindrical_simulation().solve([0, 100])
 
     @pytest.fixture
     def non_3d_solution(self):
@@ -145,23 +159,23 @@ class TestPlot3DCrossSection:
             )
             assert ax.collections
 
-    def test_plot_3d_cross_section_unstructured_cylindrical_error(
-        self, box_3d_solution, monkeypatch
-    ):
-        model = box_3d_solution.all_models[0]
-        monkeypatch.setattr(
-            model,
-            "_options",
-            {"cell geometry": "cylindrical", "dimensionality": 3},
+    def test_plot_3d_cross_section_scikit_fem_cylinder(self):
+        sim = self._cylindrical_simulation(
+            submesh_types={"cell": pybamm.ScikitFemGenerator3D("cylinder", h="0.1")},
+            spatial_methods={"cell": pybamm.ScikitFiniteElement3D()},
+            var_pts_override={"r_macro": None, "z": None},
         )
-        with pytest.raises(NotImplementedError, match=r"need a scikit-fem mesh"):
-            pybamm.plot_3d_cross_section(
-                box_3d_solution,
+        solution = sim.solve([0, 100])
+        for plane in ["xy", "rz"]:
+            ax = pybamm.plot_3d_cross_section(
+                solution,
+                plane=plane,
+                show_plot=False,
                 variable="Cell temperature [K]",
                 t=None,
-                plane="xy",
-                show_plot=False,
             )
+            assert ax.collections
+            plt.close("all")
 
     def test_plot_3d_cross_section_cylindrical_xy(self, cylindrical_3d_solution):
         ax = pybamm.plot_3d_cross_section(
@@ -171,7 +185,9 @@ class TestPlot3DCrossSection:
             variable="Cell temperature [K]",
             t=None,
         )
-        assert ax is not None
+        # the radial axis stays within the cell's 5-18 mm radii
+        r_low, r_high = ax.get_ylim()
+        assert 0.005 <= r_low < r_high <= 0.018
 
     def test_plot_3d_cross_section_cylindrical_rz(self, cylindrical_3d_solution):
         ax = pybamm.plot_3d_cross_section(

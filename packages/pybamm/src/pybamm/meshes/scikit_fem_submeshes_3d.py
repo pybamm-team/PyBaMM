@@ -127,8 +127,13 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
                 for theta in thetas:
                     points_list.append([r * np.cos(theta), r * np.sin(theta)])
         points_2d = np.array(points_list)
-        tri_2d = Delaunay(points_2d)
-        triangles_base = tri_2d.simplices
+        triangles_base = Delaunay(points_2d).simplices
+        if r_inner > 1e-9:
+            # Delaunay fills the convex hull; drop the triangles spanning the hole
+            n_inner = int(np.sum(np.linalg.norm(points_2d, axis=1) < r_inner * 1.001))
+            triangles_base = triangles_base[~np.all(triangles_base < n_inner, axis=1)]
+        # Sorted vertices split shared prism faces the same way on both sides
+        triangles_base = np.sort(triangles_base, axis=1)
 
         n_z = max(5, int(height / h))
         z_coords = np.linspace(z_min, z_max, n_z)
