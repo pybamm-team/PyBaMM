@@ -48,6 +48,22 @@ class TestTypeset:
         latex = to_latex(plain_fold(0.5 * pybamm.Variable("a")))
         assert latex == r"\frac{a}{2}"
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (1 / 3600, r"\frac{a}{3600}"),
+            (0.01, "0.01 a"),
+            (0.123456789, "0.123456789 a"),
+        ],
+    )
+    def test_numbers_are_exact(self, value, expected):
+        assert to_latex(plain_fold(value * pybamm.Variable("a"))) == expected
+
+    def test_text_factors_are_spaced(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        a.print_name, b.print_name = r"\text{one}", r"\text{two}"
+        assert to_latex(plain_fold(a * b)) == r"\text{one} \, \text{two}"
+
     def test_boundary_value(self):
         u = pybamm.Variable("u", domain="negative electrode")
         latex = to_latex(plain_fold(pybamm.boundary_value(u, "right")))

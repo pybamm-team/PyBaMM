@@ -775,7 +775,10 @@ class ParticleLithiumIonParameters(BaseParameters):
         # as sto -> 0 and a large negative value as sto -> 1. This will not affect
         # the OCP for most values of sto.
         # see #1435 and #5371 for discussion on OCP asymptotes.
-        out = u_ref + U_asymptotes(sto)
+        asymptotes = U_asymptotes(sto)
+        # Lets `BaseModel.equations` move this numerical term to a note
+        asymptotes.print_name = r"U^{\mathrm{asym}}_{\mathrm{" + self.domain[0] + "}}"
+        out = u_ref + asymptotes
 
         if self.domain == "negative":
             out.print_name = r"U_\mathrm{n}(c^\mathrm{surf}_\mathrm{s,n}, T)"

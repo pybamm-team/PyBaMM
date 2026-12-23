@@ -53,6 +53,10 @@ class SymbolNames:
         self._used: set[str] = set()
         self._number_generated = 0
 
+    def reserve(self, latex: str) -> None:
+        """Keep a symbol, such as that of time, from being given to a quantity."""
+        self._used.add(latex)
+
     def has_symbol(self, name: str) -> bool:
         """Whether the user or the model gives a symbol for a name."""
         return name in self._overrides or name in self._table
@@ -76,7 +80,9 @@ class SymbolNames:
         symbol = strip_broadcasts(symbol)
         # Calls of one function with different arguments share its symbol
         is_function = isinstance(symbol, pybamm.FunctionParameter)
-        key: Hashable = (symbol.name,) if is_function else symbol
+        key: Hashable = symbol
+        if is_function:
+            key = (symbol.name, symbol.diff_variable)
         if key in self._chosen:
             return self._chosen[key]
 

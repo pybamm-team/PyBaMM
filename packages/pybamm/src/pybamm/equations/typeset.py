@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
@@ -11,8 +12,9 @@ from pybamm.equations.fold import Folded, leaf_label
 if TYPE_CHECKING:
     from pybamm.type_definitions import SympyExpression
 
-# The largest denominator for which a number is written as a fraction
-MAX_DENOMINATOR = 12
+# A longer number is written as a fraction, if one is exactly equal to it
+MAX_DIGITS = 6
+MAX_DENOMINATOR = 10_000
 COMPARISONS = (
     pybamm.EqualHeaviside,
     pybamm.NotEqualHeaviside,
@@ -25,12 +27,15 @@ def _number(value: float) -> SympyExpression:
     import sympy
 
     value = float(value)
-    if not value.is_integer():
-        fraction = Fraction(value)
-        if fraction.denominator > MAX_DENOMINATOR:
-            return sympy.Float(value)
+    if not math.isfinite(value):
+        return sympy.sympify(value)
+    if value.is_integer():
+        return sympy.Integer(int(value))
+    fraction = Fraction(value).limit_denominator(MAX_DENOMINATOR)
+    is_exact = float(fraction) == value
+    if is_exact and (fraction.denominator <= 12 or len(repr(value)) > MAX_DIGITS):
         return sympy.Rational(fraction.numerator, fraction.denominator)
-    return sympy.Integer(int(value))
+    return sympy.Float(repr(value))
 
 
 def _operand(folded: Folded) -> SympyExpression:
@@ -69,6 +74,12 @@ def _special_latex(folded: Folded) -> str | None:
         return rf"\nabla^{{2}} {_bracketed(children[0])}"
     if isinstance(symbol, pybamm.GradientSquared):
         return rf"\left|\nabla {_bracketed(children[0])}\right|^{{2}}"
+    if isinstance(symbol, pybamm.BoundaryMass):
+        return rf"M_{{\partial}}\left[{to_latex(children[0])}\right]"
+    if isinstance(symbol, pybamm.Mass):
+        return rf"M\left[{to_latex(children[0])}\right]"
+    if isinstance(symbol, pybamm.MatrixMultiplication):
+        return " ".join(map(_bracketed, children))
     if isinstance(symbol, pybamm.Gradient):
         return rf"\nabla {_bracketed(children[0])}"
     if isinstance(symbol, pybamm.Divergence):
@@ -142,11 +153,19 @@ def to_sympy(folded: Folded) -> SympyExpression:
     return sympy.Symbol(_applied(rf"\operatorname{{{name}}}", children))
 
 
-def to_latex(folded: Folded) -> str:
-    """Convert a folded expression to LaTeX."""
+def _print(expression: SympyExpression) -> str:
+    """Print an expression, with a space between names that are written as text."""
     import sympy
 
-    return str(sympy.latex(to_sympy(folded)))
+    latex = str(sympy.latex(expression))
+    if r"\text{" in latex:
+        return str(sympy.latex(expression, mul_symbol=r" \, "))
+    return latex
+
+
+def to_latex(folded: Folded) -> str:
+    """Convert a folded expression to LaTeX."""
+    return _print(to_sympy(folded))
 
 
 def equation_latex(lhs: str, rhs: Folded, terms_per_line: int = 3) -> str:
@@ -172,6 +191,7 @@ def equation_latex(lhs: str, rhs: Folded, terms_per_line: int = 3) -> str:
 
     expression = to_sympy(rhs)
     if len(sympy.Add.make_args(expression)) <= terms_per_line:
-        return f"{lhs} = {sympy.latex(expression)}"
-    latex = multiline_latex(sympy.Symbol(lhs), expression, terms_per_line)
+        return f"{lhs} = {_print(expression)}"
+    settings = {"mul_symbol": r" \, "} if r"\text{" in _print(expression) else {}
+    latex = multiline_latex(sympy.Symbol(lhs), expression, terms_per_line, **settings)
     return str(latex).replace("align*", "aligned")

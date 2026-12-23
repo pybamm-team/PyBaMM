@@ -1,0 +1,64 @@
+"""Checks on folded equations that do not rely on how they were folded."""
+
+import pybamm
+
+
+def strip(symbol):
+    while isinstance(symbol, pybamm.Broadcast):
+        symbol = symbol.child
+    return symbol
+
+
+def folded_size(folded):
+    return 1 + sum(map(folded_size, folded.children))
+
+
+def assert_lossless(folded, symbol, folder):
+    """
+    Check that a displayed expression, its definitions and its notes together hold
+    every node of the original expression, except for broadcasts.
+    """
+    notes = {}
+    for note in folder.notes:
+        notes.setdefault(note.solved, []).append(note)
+    checked = set()
+
+    def check_contents(folded, symbol):
+        symbol = strip(symbol)
+        assert folded.symbol == symbol
+        if isinstance(symbol, pybamm.ConcatenationVariable):
+            return
+        assert len(folded.children) == len(symbol.children)
+        for folded_child, child in zip(folded.children, symbol.children, strict=True):
+            check(folded_child, child)
+
+    def check(folded, symbol):
+        symbol = strip(symbol)
+        matching = [note for note in notes.get(symbol, []) if note.shown == folded]
+        if matching:
+            if symbol not in checked:
+                checked.add(symbol)
+                check_contents(matching[0].exact, symbol)
+            return
+        assert folded.symbol == symbol, f"{symbol} is not shown or explained"
+        is_bare_label = folded.label is not None and not folded.children
+        if is_bare_label and symbol.children:
+            if isinstance(symbol, pybamm.ConcatenationVariable):
+                return
+            if symbol in folder.definitions:
+                if symbol not in checked:
+                    checked.add(symbol)
+                    check_contents(folder.definitions[symbol], symbol)
+                return
+            # A bare function may only hide arguments that are not states
+            assert isinstance(symbol, pybamm.FunctionParameter), f"{symbol} is hidden"
+            states = (pybamm.Variable, pybamm.ConcatenationVariable)
+            assert not any(isinstance(node, states) for node in symbol.pre_order())
+            return
+        check_contents(folded, symbol)
+
+    matching = [note for note in notes.get(strip(symbol), []) if note.shown == folded]
+    if matching:
+        check(folded, symbol)
+    else:
+        check_contents(folded, symbol)
