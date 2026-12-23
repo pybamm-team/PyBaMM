@@ -16,8 +16,10 @@ from pybamm.equations.typeset import MAX_WIDTH, equation_latex, to_latex, width
 NOTE_KINDS = {
     "limit": (
         "Limits",
-        "These quantities are limited before they are used, which keeps them in the "
-        "range where the functions are valid.",
+        (
+            "These quantities are limited before they are used, which keeps them in "
+            "the range where the functions are valid."
+        ),
     ),
     "smoothing": ("Smoothed functions", "These functions are smoothed near zero."),
     "asymptote": (
