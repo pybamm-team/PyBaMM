@@ -849,6 +849,14 @@ class BaseModel:
         return getattr(self, "_default_geometry", None) or {}
 
     @property
+    def default_latex_symbols(self) -> dict[str, str]:
+        """
+        The LaTeX symbols of the model's quantities, keyed by name, which are used by
+        :meth:`equations`. Empty by default.
+        """
+        return {}
+
+    @property
     def default_submesh_types(self):
         """Returns a dictionary of the default submesh types for the model, which is empty by default."""
         return getattr(self, "_default_submesh_types", None) or {}

@@ -1,0 +1,121 @@
+"""Choose a unique LaTeX symbol for each quantity in a model."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Hashable, Iterator, Mapping
+
+import pybamm
+from pybamm.equations.fold import strip_broadcasts
+from pybamm.expression_tree.printing.print_name import (
+    GREEK_LETTERS,
+    prettify_print_name,
+)
+
+UNITS = re.compile(r"^(?P<name>.*?)\s*\[(?P<units>[^\[\]]*)\]$")
+# A letter or a Greek letter, with any subscripts, such as c, c_n or phi_s_n
+SHORT_NAME = re.compile(rf"^([A-Za-z]|{'|'.join(GREEK_LETTERS)})(_[A-Za-z0-9]+)*$")
+SPECIAL_CHARACTERS = {
+    "\\": r"\textbackslash{}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+    **{character: "\\" + character for character in "_%&#${}"},
+}
+
+
+def split_units(name: str) -> tuple[str, str]:
+    """Split a name such as ``"Voltage [V]"`` into the quantity and its units."""
+    match = UNITS.match(name)
+    return (match["name"], match["units"]) if match else (name, "")
+
+
+def escape_latex(text: str) -> str:
+    """Escape the characters that LaTeX treats specially in text."""
+    return "".join(SPECIAL_CHARACTERS.get(character, character) for character in text)
+
+
+class SymbolNames:
+    """
+    The LaTeX symbols of a model's quantities. No two quantities share one.
+
+    Parameters
+    ----------
+    overrides : Mapping[str, str]
+        Symbols chosen by the user, keyed by the name of the quantity.
+    table : Mapping[str, str]
+        The model's own symbols, keyed by the name of the quantity.
+    """
+
+    def __init__(self, overrides: Mapping[str, str], table: Mapping[str, str]) -> None:
+        self._overrides = overrides
+        self._table = table
+        self._chosen: dict[Hashable, str] = {}
+        self._used: set[str] = set()
+        self._number_generated = 0
+
+    def has_symbol(self, name: str) -> bool:
+        """Whether the user or the model gives a symbol for a name."""
+        return name in self._overrides or name in self._table
+
+    def latex(self, symbol: pybamm.Symbol, name: str | None = None) -> str:
+        """
+        The LaTeX symbol of a quantity, which is the same each time it is asked for.
+
+        Parameters
+        ----------
+        symbol : pybamm.Symbol
+            The quantity.
+        name : str, optional
+            The name of the quantity, if it is not the name of the symbol.
+
+        Returns
+        -------
+        str
+            The LaTeX symbol.
+        """
+        symbol = strip_broadcasts(symbol)
+        # Calls of one function with different arguments share its symbol
+        is_function = isinstance(symbol, pybamm.FunctionParameter)
+        key: Hashable = (symbol.name,) if is_function else symbol
+        if key in self._chosen:
+            return self._chosen[key]
+
+        if name is None and (not symbol.children or is_function or _is_state(symbol)):
+            name = symbol.name
+        override = None if name is None else self._overrides.get(name)
+        if override is not None:
+            if override in self._used:
+                raise pybamm.ModelError(
+                    f"'{name}' cannot be shown as '{override}', because another "
+                    "quantity already has the same symbol"
+                )
+            return self._choose(key, override)
+        for candidate in self._candidates(symbol, name):
+            if candidate not in self._used:
+                return self._choose(key, candidate)
+        return self._choose(key, self.generated())
+
+    def generated(self) -> str:
+        """A new symbol for a quantity without a name."""
+        self._number_generated += 1
+        return f"q_{{{self._number_generated}}}"
+
+    def _choose(self, key: Hashable, latex: str) -> str:
+        self._chosen[key] = latex
+        self._used.add(latex)
+        return latex
+
+    def _candidates(self, symbol: pybamm.Symbol, name: str | None) -> Iterator[str]:
+        if name is not None and name in self._table:
+            yield self._table[name]
+        # A variable's print name defaults to its name, which is not a symbol
+        if symbol.print_name is not None and symbol._raw_print_name != symbol.name:
+            yield symbol.print_name
+        if name is not None:
+            if SHORT_NAME.match(name):
+                yield prettify_print_name(name) or name
+            yield rf"\text{{{escape_latex(split_units(name)[0])}}}"
+
+
+def _is_state(symbol: pybamm.Symbol) -> bool:
+    return isinstance(symbol, pybamm.ConcatenationVariable)

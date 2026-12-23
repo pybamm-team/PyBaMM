@@ -1,0 +1,90 @@
+"""Tests for the LaTeX symbols of model quantities."""
+
+import pytest
+
+import pybamm
+from pybamm.equations.names import SymbolNames, split_units
+
+
+class TestSymbolNames:
+    def test_order(self):
+        x = pybamm.Variable("Thing [m]")
+        assert SymbolNames({"Thing [m]": "z"}, {"Thing [m]": "y"}).latex(x) == "z"
+        assert SymbolNames({}, {"Thing [m]": "y"}).latex(x) == "y"
+        assert SymbolNames({}, {}).latex(x) == r"\text{Thing}"
+
+    def test_print_name(self):
+        x = pybamm.Variable("Thing [m]")
+        x.print_name = "phi_s_n"
+        assert SymbolNames({}, {}).latex(x) == r"\phi_{\mathrm{s,n}}"
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("c", "c"),
+            ("c_n", r"c_{\mathrm{n}}"),
+            ("phi", r"\phi"),
+            ("rod", r"\text{rod}"),
+        ],
+    )
+    def test_short_names_are_maths(self, name, expected):
+        assert SymbolNames({}, {}).latex(pybamm.Variable(name)) == expected
+
+    def test_function_calls_share_a_symbol(self):
+        def diffusivity(x):
+            return pybamm.FunctionParameter("D [m2.s-1]", {"x": x}, print_name="D")
+
+        names = SymbolNames({}, {})
+        assert names.latex(diffusivity(pybamm.Variable("a"))) == "D"
+        assert names.latex(diffusivity(pybamm.Variable("b"))) == "D"
+
+    def test_name_of_an_expression(self):
+        a = pybamm.Variable("a")
+        assert SymbolNames({}, {}).latex(2 * a, "Flux [A]") == r"\text{Flux}"
+
+    def test_broadcasts_share_a_symbol(self):
+        a = pybamm.Variable("A [m]", domain="current collector")
+        b = pybamm.Variable("B [m]")
+        a.print_name = b.print_name = "c"
+        names = SymbolNames({}, {})
+        assert names.latex(a) == "c"
+        assert names.latex(pybamm.PrimaryBroadcast(a, "separator")) == "c"
+
+    def test_clash_falls_back(self):
+        a, b = pybamm.Variable("A [m]"), pybamm.Variable("B [m]")
+        a.print_name = b.print_name = "c"
+        names = SymbolNames({}, {})
+        assert names.latex(a) == "c"
+        assert names.latex(b) == r"\text{B}"
+        assert names.latex(a) == "c"
+
+    def test_exhausted_names_are_generated(self):
+        a, b = pybamm.Variable("A [m]"), pybamm.Variable("A [cm]")
+        names = SymbolNames({}, {})
+        assert names.latex(a) == r"\text{A}"
+        assert names.latex(b) == "q_{1}"
+        assert names.generated() == "q_{2}"
+
+    def test_override_clash_raises(self):
+        names = SymbolNames({"A": "c", "B": "c"}, {})
+        names.latex(pybamm.Variable("A"))
+        with pytest.raises(pybamm.ModelError, match="same symbol"):
+            names.latex(pybamm.Variable("B"))
+
+    def test_special_characters(self):
+        latex = SymbolNames({}, {}).latex(pybamm.Variable("a_b 5% & #1"))
+        assert latex == r"\text{a\_b 5\% \& \#1}"
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("Voltage [V]", ("Voltage", "V")),
+            ("Porosity", ("Porosity", "")),
+            ("Density [kg.m-3]", ("Density", "kg.m-3")),
+        ],
+    )
+    def test_split_units(self, name, expected):
+        assert split_units(name) == expected
+
+    def test_models_have_no_table_by_default(self):
+        assert pybamm.BaseModel().default_latex_symbols == {}
