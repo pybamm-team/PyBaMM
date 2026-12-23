@@ -173,6 +173,25 @@ class TestBinaryOperators:
         assert str((a * b) / (c + d)) == "a * b / (c + d)"
         assert str(a * (b / (c + d))) == "a * b / (c + d)"
 
+    @pytest.mark.parametrize(
+        ("build", "expected"),
+        [
+            (lambda a, b, c: -(a + b) * c, "-(a + b) * c"),
+            (lambda a, b, c: a * (-(b + c)), "a * -(b + c)"),
+            (lambda a, b, c: (a**b) ** c, "(a ** b) ** c"),
+            (lambda a, b, c: a ** (b**c), "a ** (b ** c)"),
+            (lambda a, b, c: (-a) ** c, "(-a) ** c"),
+            (lambda a, b, c: pybamm.Scalar(-2) ** a, "(-2.0) ** a"),
+        ],
+    )
+    def test_printing_keeps_precedence(self, build, expected):
+        a, b, c = (pybamm.Parameter(name) for name in "abc")
+        expr = build(a, b, c)
+        assert str(expr) == expected
+        values = {"a": 2.0, "b": 3.0, "c": 2.0}
+        true_value = pybamm.ParameterValues(values).process_symbol(expr).evaluate()
+        np.testing.assert_allclose(eval(str(expr), {}, values), true_value)
+
     def test_eq(self):
         a = pybamm.Scalar(4)
         b = pybamm.Scalar(5)

@@ -117,8 +117,8 @@ class TestUnaryOperators:
         assert expr.evaluate(y=np.array([0])) == 0
         assert expr.evaluate(y=np.array([-1]))[0, 0] == pytest.approx(1)
         assert (
-            str(expr) == "y[0:1] * (exp(10.0 * y[0:1]) - exp(-10.0 * y[0:1])) "
-            "/ (exp(10.0 * y[0:1]) + exp(-10.0 * y[0:1]))"
+            str(expr) == "y[0:1] * (exp(10.0 * y[0:1]) - exp(-(10.0 * y[0:1]))) "
+            "/ (exp(10.0 * y[0:1]) + exp(-(10.0 * y[0:1])))"
         )
 
     @given(
@@ -596,6 +596,8 @@ class TestUnaryOperators:
     def test_printing(self):
         a = pybamm.Symbol("a", domain="test")
         assert str(-a) == "-a"
+        b = pybamm.Symbol("b", domain="test")
+        assert str(-(a + b)) == "-(a + b)"
         grad = pybamm.Gradient(a)
         assert grad.name == "grad"
         assert str(grad) == "grad(a)"
