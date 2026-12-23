@@ -1551,7 +1551,9 @@ class Simulation(BaseSimulation):
             # Add minimum voltage to summary variable logs if there is a voltage stop
             min_voltage = None
             if voltage_stop is not None:
-                min_voltage = np.min(cycle_solution["Battery voltage [V]"].data)
+                # cycle_solution is None if the cycle is not saved
+                full_cycle = pybamm.Solution.from_sub_solutions(steps)
+                min_voltage = np.min(full_cycle["Battery voltage [V]"].data)
                 logs["Minimum voltage [V]"] = min_voltage
 
             callbacks.on_cycle_end(logs)
