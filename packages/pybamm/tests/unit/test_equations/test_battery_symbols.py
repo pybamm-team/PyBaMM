@@ -44,6 +44,11 @@ class TestBatterySymbol:
                 r"X_{\mathrm{n,2}}",
             ),
             ("Electrode width [m]", "L_{y}"),
+            ("x_100", r"x_{\mathrm{100}}"),
+            ("y_0_1", r"y_{\mathrm{0,1}}"),
+            ("Un(x_100)", r"U_{\mathrm{n,100}}"),
+            ("Open-circuit voltage at 0% SOC [V]", r"U_{\mathrm{0}}"),
+            ("Negative electrode overpotential [V]", r"\eta_{\mathrm{n}}"),
             ("j0_p_3 [A.m-2]", r"j_{\mathrm{p,3}}^{\mathrm{0}}"),
         ],
     )
@@ -60,7 +65,9 @@ class TestBatterySymbol:
         names += ["Cell temperature [K]", "Cell temperature [degC]"]
         assert len({battery_symbol(name) for name in names}) == len(names)
 
-    @pytest.mark.parametrize("name", ["Thing [m]", "Negative", "Negative thing", ""])
+    @pytest.mark.parametrize(
+        "name", ["Thing [m]", "Negative", "Negative thing", "X_n_1", "X_100", ""]
+    )
     def test_other_names_have_no_symbol(self, name):
         assert battery_symbol(name) is None
 

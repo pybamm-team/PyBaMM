@@ -73,9 +73,11 @@ def prettify_print_name(name: str | None) -> str | None:
                 break
         # "0" might also appear without a preceding underscore
         for superscript in ["0"]:
-            if superscript in name:
+            # but not within a larger number, as in "x_100"
+            within = rf"(?<!\d){superscript}(?!\d)"
+            if re.search(within, name):
                 superscripts.append(superscript)
-                name = name.replace(superscript, "")
+                name = re.sub(within, "", name)
                 processing = True
                 break
         for subscript in ["cc", "dl", "R", "e", "s", "n", "p", "amb"]:
@@ -104,7 +106,7 @@ def prettify_print_name(name: str | None) -> str | None:
 
     # Split off the parts of the name after an underscore (e.g. j in X_j), so that they
     # join the other subscripts, since e.g. X_j_{n} is invalid LaTeX
-    name_subscripts = []
+    name_subscripts: list[str] = []
     if re.fullmatch(r"\w+", name) and "_" in name:
         parts = [part for part in name.split("_") if part]
         if parts:

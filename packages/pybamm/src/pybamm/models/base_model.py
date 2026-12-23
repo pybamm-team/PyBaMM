@@ -1300,8 +1300,7 @@ class BaseModel:
             self.initial_conditions.values(),
             self.boundary_conditions.keys(),
             (x[side][0] for x in self.boundary_conditions.values() for side in x),
-            # A variable can also be a number
-            map(pybamm.convert_to_symbol, self.variables.values()),
+            self.variables.values(),
             # A variable removed from rhs keeps its initial condition's inputs here
             self._variables_processed.values() if processed_variables else (),
             fixed_input_parameters,
@@ -1322,7 +1321,10 @@ class BaseModel:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters
             )
-        symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
+        # Models accept plain numbers as expressions
+        symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(
+            map(pybamm.convert_to_symbol, all_items)
+        )
         # The unpacker only returns instances of `typ`
         return cast(list[_SymbolT], list(symbols))
 

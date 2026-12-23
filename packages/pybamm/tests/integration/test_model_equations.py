@@ -9,8 +9,13 @@ import pybamm
 from pybamm.equations.battery_symbols import battery_symbol
 from pybamm.equations.collect import _Collector
 from pybamm.equations.fold import strip_broadcasts
+from pybamm.equations.names import SHORT_NAME
 from pybamm.equations.typeset import equation_latex, to_latex
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.models.full_battery_models.lithium_ion.electrode_soh import _ElectrodeSOH
+from pybamm.models.full_battery_models.lithium_ion.electrode_soh_composite import (
+    ElectrodeSOHComposite,
+)
 from tests.unit.test_equations.shared import (
     assert_lossless,
     page_definitions,
@@ -58,6 +63,17 @@ MODELS = {
     "NewmanTobias": lithium_ion.NewmanTobias,
     "BasicSPM": lithium_ion.BasicSPM,
     "BasicDFN": lithium_ion.BasicDFN,
+    "Yang2017": lithium_ion.Yang2017,
+    "BasicDFNHalfCell": lithium_ion.BasicDFNHalfCell,
+    "BasicDFNComposite": lithium_ion.BasicDFNComposite,
+    "BasicDFN2D": lithium_ion.BasicDFN2D,
+    "BasicDFNUnstructured": lithium_ion.BasicDFNUnstructured,
+    "ElectrodeSOH": _ElectrodeSOH,
+    "ElectrodeSOHHalfCell": lithium_ion.ElectrodeSOHHalfCell,
+    "ElectrodeSOHComposite": lambda: ElectrodeSOHComposite(
+        {"particle phases": ("2", "1")}
+    ),
+    "SplitOCVR": lithium_ion.SplitOCVR,
     "Thevenin": pybamm.equivalent_circuit.Thevenin,
     "LOQS": pybamm.lead_acid.LOQS,
     "lead-acid Full": pybamm.lead_acid.Full,
@@ -136,6 +152,8 @@ def assert_no_raw_names_in_maths(page):
 
 def has_usual_symbol(row):
     symbol = battery_symbol(row.name)
+    if symbol is None and SHORT_NAME.match(row.name):
+        return True
     # A quantity with the name or symbol of another has a different symbol
     exceptions = ["particle radius [m]", "particle-size distribution [m-1]"]
     return row.symbol in (symbol, f"{symbol}^{{\\mathrm{{init}}}}") or any(

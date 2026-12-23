@@ -56,6 +56,9 @@ class TestPrintName:
             ("a_j_scale", r"a_{\mathrm{j,scale}}"),
             # A single subscript of the name's own is kept as it is
             ("U_j", "U_j"),
+            # A zero is only a superscript if it is a number of its own
+            ("x_100", "x_100"),
+            ("k_10_n", r"k_{\mathrm{10,n}}"),
             # Only whole parts of the name are taken as subscripts
             ("s_plus_S_p", r"s_{\mathrm{plus,S,p}}"),
             ("c_plated_Li_0_p", r"c_{\mathrm{plated,Li,p}}^{\mathrm{0}}"),

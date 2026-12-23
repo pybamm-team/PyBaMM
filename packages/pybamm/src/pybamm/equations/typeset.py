@@ -36,7 +36,8 @@ def _number(value: float) -> SympyExpression:
         return sympy.Integer(int(value))
     fraction = Fraction(value).limit_denominator(MAX_DENOMINATOR)
     is_exact = float(fraction) == value
-    if is_exact and (fraction.denominator <= 12 or len(repr(value)) > MAX_DIGITS):
+    is_long = len(repr(abs(value))) > MAX_DIGITS
+    if is_exact and (fraction.denominator <= 12 or is_long):
         return sympy.Rational(fraction.numerator, fraction.denominator)
     return sympy.Float(repr(value))
 
@@ -138,7 +139,7 @@ def _special_latex(folded: Folded) -> str | None:
         limits = rf"_{{\text{{left}}}}^{{{variable}}}"
         if isinstance(symbol, pybamm.BackwardIndefiniteIntegral):
             limits = rf"_{{{variable}}}^{{\text{{right}}}}"
-        return rf"\int{limits} {_term(children[0])} \, d{variable}"
+        return rf"\int{limits} {_term(children[0])} \, \mathrm{{d}}{variable}"
     if isinstance(symbol, pybamm.BoundaryValue):
         side = maths_text(symbol.side)
         return rf"\left. {_term(children[0])} \right|_{{{side}}}"
@@ -146,7 +147,7 @@ def _special_latex(folded: Folded) -> str | None:
         position = to_latex(children[1])
         return rf"\left. {_term(children[0])} \right|_{{{position}}}"
     if isinstance(symbol, pybamm.ExplicitTimeIntegral):
-        return rf"\int_{{0}}^{{t}} {_term(children[0])} \, dt"
+        return rf"\int_{{0}}^{{t}} {_term(children[0])} \, \mathrm{{d}}t"
     if isinstance(symbol, pybamm.DiscreteTimeSum):
         return rf"\sum_{{t_{{i}}}} {_term(children[0])}"
     if isinstance(symbol, pybamm.XAverage):
@@ -158,8 +159,12 @@ def _special_latex(folded: Folded) -> str | None:
     if type(symbol) is pybamm.Integral:
         variables = _coordinates(symbol)
         signs = r"\i" + "i" * (len(variables) - 1) + "nt"
-        differentials = r" \, ".join(f"d{variable}" for variable in variables)
-        return rf"{signs} {_term(children[0])} \, {differentials}"
+        differentials = r" \, ".join(
+            rf"\mathrm{{d}}{variable}" for variable in variables
+        )
+        domain = symbol.integration_variable[0].domain
+        place = maths_text(" to ".join(dict.fromkeys([domain[0], domain[-1]])))
+        return rf"{signs}_{{{place}}} {_term(children[0])} \, {differentials}"
     if isinstance(symbol, pybamm.Concatenation):
         rows = [
             f"{to_latex(child)} & {maths_text(', '.join(original.domain))}"

@@ -77,7 +77,7 @@ class TestCollect:
     @pytest.mark.parametrize(
         ("z_range", "derivative", "region"),
         [
-            ({"position": 1}, r"\frac{d u}{d t}", None),
+            ({"position": 1}, r"\frac{\mathrm{d} u}{\mathrm{d} t}", None),
             ({"min": 0, "max": 1}, r"\frac{\partial u}{\partial t}", "0 < z < 1"),
         ],
         ids=["point domain", "domain spanning a range"],
@@ -148,6 +148,17 @@ class TestCollect:
         conditions = all_conditions(collect_page(model))
         assert [to_latex(c.rhs) for c in conditions if c.kind == "boundary"] == ["7"]
 
+    def test_conditions_can_be_numbers(self):
+        model = rod_model()
+        (u,) = model.rhs
+        model.initial_conditions.update({u: 0.5})
+        model.boundary_conditions[u] = {
+            "left": (0, "Dirichlet"),
+            "right": (3, "Neumann"),
+        }
+        latex = [to_latex(c.rhs) for c in all_conditions(collect_page(model))]
+        assert latex == ["0", "3", r"\frac{1}{2}"]
+
     def test_variable_can_be_a_number(self):
         model = rod_model()
         model.variables = {"One": 1.0}
@@ -160,7 +171,7 @@ class TestCollect:
         model.rhs = {a: -a}
         model.initial_conditions = {a: pybamm.Scalar(1)}
         (equation,) = all_equations(collect_page(model))
-        assert equation.lhs == r"\frac{d a}{d t}"
+        assert equation.lhs == r"\frac{\mathrm{d} a}{\mathrm{d} t}"
         assert equation.region is None
         assert [condition.kind for condition in equation.conditions] == ["initial"]
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, TypeVar
 
 import pybamm
 from pybamm.equations.fold import (
@@ -246,6 +246,14 @@ def _check(model: pybamm.BaseModel) -> None:
             )
 
 
+_Key = TypeVar("_Key")
+
+
+def _convert(expressions: Mapping[_Key, Any]) -> dict[_Key, pybamm.Symbol]:
+    """Convert any plain numbers among some expressions to symbols."""
+    return {key: pybamm.convert_to_symbol(value) for key, value in expressions.items()}
+
+
 class _Domains:
     """The coordinates and ranges of a model's domains."""
 
@@ -294,14 +302,14 @@ class _Collector:
     ) -> None:
         _check(model)
         self.model = model
+        # These can hold plain numbers, which a model accepts
+        self.rhs = _convert(model.rhs)
+        self.algebraic = _convert(model.algebraic)
+        self.initial_conditions = _convert(model.initial_conditions)
         if output_variables is None:
             voltage = "Voltage [V]"
             output_variables = [voltage] if voltage in model.variables else []
-        # A variable can also be a number
-        variables = {
-            name: pybamm.convert_to_symbol(variable)
-            for name, variable in model.variables.items()
-        }
+        variables = _convert(model.variables)
         self.outputs = {name: variables[name] for name in output_variables}
         self._check_symbols(symbols or {})
         self.domains = _Domains(model.default_geometry)
@@ -309,7 +317,7 @@ class _Collector:
         # The user asked for the outputs by name, so prefer those names
         variables = {**self.outputs, **variables}
         self.folder = Folder(variables, self.names, self._roots())
-        for state in [*model.rhs, *model.algebraic]:
+        for state in [*self.rhs, *self.algebraic]:
             self.names.latex(state)
 
         self._conditions_shown: set[pybamm.Symbol] = set()
@@ -324,7 +332,7 @@ class _Collector:
         known = {
             *model.variables,
             *model.get_parameter_info(),
-            *(state.name for state in [*model.rhs, *model.algebraic]),
+            *(state.name for state in [*self.rhs, *self.algebraic]),
         }
         for name in symbols:
             if name not in known:
@@ -336,15 +344,15 @@ class _Collector:
     def _roots(self) -> list[pybamm.Symbol]:
         """Every expression that the page displays or that defines what it does."""
         model = self.model
-        states = [*model.rhs, *model.algebraic]
+        states = [*self.rhs, *self.algebraic]
         roots = [
-            *model.rhs.values(),
-            *model.algebraic.values(),
+            *self.rhs.values(),
+            *self.algebraic.values(),
             *self.outputs.values(),
             *(
-                model.initial_conditions[state]
+                self.initial_conditions[state]
                 for state in states
-                if state in model.initial_conditions
+                if state in self.initial_conditions
             ),
         ]
         roots += [limit for state in states for limit in self._limits_of(state)]
@@ -358,7 +366,7 @@ class _Collector:
                 seen.add(key)
                 roots += [operand, *self._limits_of(operand)]
                 for value, kind in model.boundary_conditions[key].values():
-                    roots.append(value)
+                    roots.append(pybamm.convert_to_symbol(value))
                     if isinstance(kind, tuple):
                         roots.append(kind[1])
         return roots
@@ -432,15 +440,15 @@ class _Collector:
         """The title, submodel and equations of each block."""
         model = self.model
         folded = {}
-        for state, expression in model.rhs.items():
+        for state, expression in self.rhs.items():
             folded[state] = self.folder.fold(expression, self.names.latex(state))
-        for state, expression in model.algebraic.items():
+        for state, expression in self.algebraic.items():
             within = self.names.latex(state)
             folded[state] = self.folder.fold_algebraic(expression, within)
 
         # Put a condition beside the equation of the state that it constrains
         conditions: dict[pybamm.Symbol, list[Condition]] = {}
-        for state, expression in [*model.rhs.items(), *model.algebraic.items()]:
+        for state, expression in [*self.rhs.items(), *self.algebraic.items()]:
             operands = [
                 operand
                 for operand in _unique(_operands(expression))
@@ -467,7 +475,7 @@ class _Collector:
                 title = split_units(state.name)[0]
             equation = Equation(
                 state,
-                self._time_derivative(state) if state in model.rhs else "0",
+                self._time_derivative(state) if state in self.rhs else "0",
                 rhs,
                 self._region(state),
                 (*conditions[state], *self._initial_condition(state)),
@@ -561,18 +569,23 @@ class _Collector:
                     lhs = rf"\nabla {lhs}"
                 else:
                     lhs = rf"\nabla {lhs} \cdot \mathbf{{n}}"
-        return Condition(lhs, self.folder.fold_part(value), location, "boundary")
+        return Condition(
+            lhs,
+            self.folder.fold_part(pybamm.convert_to_symbol(value)),
+            location,
+            "boundary",
+        )
 
     def _initial_condition(self, state: pybamm.Symbol) -> list[Condition]:
-        value = self.model.initial_conditions.get(state)
+        value = self.initial_conditions.get(state)
         if value is None:
             return []
-        kind = "initial" if state in self.model.rhs else "initial guess"
+        kind = "initial" if state in self.rhs else "initial guess"
         rhs = self.folder.fold_part(value)
         return [Condition(self.names.latex(state), rhs, "t = 0", kind)]
 
     def _time_derivative(self, state: pybamm.Symbol) -> str:
-        d = "d" if self.domains.is_point(state.domain) else r"\partial"
+        d = r"\mathrm{d}" if self.domains.is_point(state.domain) else r"\partial"
         return rf"\frac{{{d} {self.names.latex(state)}}}{{{d} t}}"
 
     def _region(self, state: pybamm.Symbol) -> str | None:
@@ -652,7 +665,7 @@ class _Collector:
             latex = self.names.latex(symbol)
             rows.setdefault(symbol, VariableRow(latex, name, split_units(name)[1]))
 
-        for state in [*self.model.rhs, *self.model.algebraic]:
+        for state in [*self.rhs, *self.algebraic]:
             add(state, state.name)
         for node in self._nodes(displayed):
             symbol = node.symbol

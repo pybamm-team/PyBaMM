@@ -61,6 +61,17 @@ class TestSymbolNames:
         thing.print_name = print_name
         assert SymbolNames({}, {}).latex(thing, "Thing [m]") == expected
 
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("k_100", r"k_{\mathrm{100}}"),
+            ("c_electrolyte", r"c_{\mathrm{electrolyte}}"),
+            ("k_plate", r"k_{\mathrm{plate}}"),
+        ],
+    )
+    def test_short_names_keep_every_letter(self, name, expected):
+        assert SymbolNames({}, {}).latex(pybamm.Variable(name)) == expected
+
     @pytest.mark.parametrize("print_name", ["<module>", "<lambda>"])
     def test_code_locations_are_not_symbols(self, print_name):
         function = pybamm.FunctionParameter("Diffusivity [m2.s-1]", {})

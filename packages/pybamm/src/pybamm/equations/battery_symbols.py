@@ -12,7 +12,10 @@ DOMAINS = {"negative": "n", "positive": "p", "separator": "sep"}
 PHASE = re.compile(r"\b(primary|secondary):? ")
 NUMBER = re.compile(r" \((\d+)\)$")
 # The reactions of the MSMR model, such as j0_n_1
-REACTION = re.compile(r"^(x|j|j0|dxdu)_([np])_(\d+)$")
+REACTION = re.compile(r"^(x|j|j0|dxdU)_([np])_(\d+)$")
+
+# Stoichiometries and potentials at 0% and 100% state of charge, such as Un(x_100)
+LIMIT = re.compile(r"^(?:U([npw])\()?([xyz])_(0|100|init)(?:_(\d+))?\)?$")
 
 # The letter, subscript and superscript of each quantity, keyed by its name in lower
 # case without its average, electrode, phase, number and units
@@ -24,6 +27,16 @@ QUANTITIES: dict[str, tuple[str, str, str]] = {
     "lower voltage cut-off": ("V", "", "min"),
     "upper voltage cut-off": ("V", "", "max"),
     "open-circuit voltage": ("U", "", ""),
+    "open-circuit voltage at 0% soc": ("U", "0", ""),
+    "open-circuit voltage at 100% soc": ("U", "100", ""),
+    "up(y_0) - un(x_0)": (r"\Delta U", "0", ""),
+    "up(y_100) - un(x_100)": (r"\Delta U", "100", ""),
+    "x_100 - x_0": (r"\Delta x", "", ""),
+    "y_0 - y_100": (r"\Delta y", "", ""),
+    "capacity": ("Q", "", ""),
+    "ohmic resistance": ("R", "Ohm", ""),
+    "current density": ("i", "cell", ""),
+    "voltage drop in the cell": (r"\Delta\phi", "cell", ""),
     "contact overpotential": (r"\eta", "contact", ""),
     "overpotential": (r"\eta", "", ""),
     "current": ("I", "cell", ""),
@@ -58,6 +71,7 @@ QUANTITIES: dict[str, tuple[str, str, str]] = {
     ),
     "grad(delta_phi) left": (r"(\nabla \Delta\phi)", "", "left"),
     "grad(delta_phi) right": (r"(\nabla \Delta\phi)", "", "right"),
+    "electrode overpotential": (r"\eta", "", ""),
     "electrode reaction overpotential": (r"\eta", "", ""),
     "electrode sei film overpotential": (r"\eta", "SEI", ""),
     "electrode lithium plating reaction overpotential": (r"\eta", "pl", ""),
@@ -129,6 +143,9 @@ QUANTITIES: dict[str, tuple[str, str, str]] = {
     "lithium plating transfer coefficient": (r"\alpha", "pl", ""),
     # Particles
     "particle concentration": ("c", "s", ""),
+    "particle stoichiometry": (r"\hat{c}", "s", ""),
+    "electrode initial stoichiometry": (r"\hat{c}", "s", "init"),
+    "electrode surface stoichiometry": (r"\hat{c}", "s", "surf"),
     "particle surface concentration": ("c", "s", "surf"),
     "particle concentration gradient": (r"(\partial c/\partial r)", "s", ""),
     "particle bc": ("g", "s", ""),
@@ -329,7 +346,7 @@ REACTION_LETTERS = {
     "x": ("x", ""),
     "j": ("j", ""),
     "j0": ("j", "0"),
-    "dxdu": (r"(\partial x/\partial U)", ""),
+    "dxdU": (r"(\partial x/\partial U)", ""),
 }
 # Quantities that are scaled if their names have no units
 SCALED = {
@@ -360,9 +377,16 @@ def battery_symbol(name: str) -> str | None:
     match = UNITS.search(name)
     units = match["units"] if match else ""
     text = UNITS.sub("", name).lower()
-    if match := REACTION.match(text):
+    if match := REACTION.match(UNITS.sub("", name)):
         letter, superscript = REACTION_LETTERS[match[1]]
         return _write(letter, [match[2], match[3]], superscript)
+
+    if match := LIMIT.match(name):
+        electrode, letter, limit, phase = match.groups()
+        subscripts = [electrode or "", limit, phase or ""]
+        if limit == "init":
+            return _write(letter, [electrode or "", phase or ""], "init")
+        return _write("U" if electrode else letter, subscripts, "")
 
     average = AVERAGE.search(text)
     text = AVERAGE.sub("", text)

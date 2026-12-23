@@ -62,8 +62,11 @@ class TestTypeset:
     @pytest.mark.parametrize(
         ("operator", "expected"),
         [
-            (pybamm.IndefiniteIntegral, r"\int_{\text{left}}^{x} u \, dx"),
-            (pybamm.BackwardIndefiniteIntegral, r"\int_{x}^{\text{right}} u \, dx"),
+            (pybamm.IndefiniteIntegral, r"\int_{\text{left}}^{x} u \, \mathrm{d}x"),
+            (
+                pybamm.BackwardIndefiniteIntegral,
+                r"\int_{x}^{\text{right}} u \, \mathrm{d}x",
+            ),
         ],
     )
     def test_indefinite_integral(self, operator, expected):
@@ -78,7 +81,7 @@ class TestTypeset:
             (lambda u, x: 1 / pybamm.grad(u), r"\left(\nabla u\right)^{-1}"),
             (
                 lambda u, x: pybamm.Integral(u, x) ** 2,
-                r"\left(\int u \, dx\right)^{2}",
+                r"\left(\int_{\text{separator}} u \, \mathrm{d}x\right)^{2}",
             ),
             (
                 lambda u, x: pybamm.boundary_value(u, "right") ** 2,
@@ -86,11 +89,11 @@ class TestTypeset:
             ),
             (
                 lambda u, x: pybamm.Integral(u + x, x),
-                r"\int \left(u + x\right) \, dx",
+                r"\int_{\text{separator}} \left(u + x\right) \, \mathrm{d}x",
             ),
             (
                 lambda u, x: pybamm.IndefiniteIntegral(u + x, x),
-                r"\int_{\text{left}}^{x} \left(u + x\right) \, dx",
+                r"\int_{\text{left}}^{x} \left(u + x\right) \, \mathrm{d}x",
             ),
             (
                 lambda u, x: pybamm.BoundaryValue(u + x, "right"),
@@ -120,9 +123,9 @@ class TestTypeset:
     def test_time_integral(self):
         a, start = pybamm.Variable("a"), pybamm.Parameter("b")
         integral = pybamm.ExplicitTimeIntegral(a**2, pybamm.Scalar(0))
-        assert to_latex(plain_fold(integral)) == r"\int_{0}^{t} a^{2} \, dt"
+        assert to_latex(plain_fold(integral)) == r"\int_{0}^{t} a^{2} \, \mathrm{d}t"
         integral = pybamm.ExplicitTimeIntegral(a, start)
-        assert to_latex(plain_fold(integral)) == r"b + \int_{0}^{t} a \, dt"
+        assert to_latex(plain_fold(integral)) == r"b + \int_{0}^{t} a \, \mathrm{d}t"
 
     def test_discrete_time_sum(self):
         times = np.array([0.0, 1.0])
@@ -130,6 +133,20 @@ class TestTypeset:
         total = pybamm.DiscreteTimeSum((pybamm.Variable("a") - data) ** 2)
         latex = to_latex(plain_fold(total))
         assert latex.startswith(r"\sum_{t_{i}} \left(")
+
+    def test_integral_over_several_domains(self):
+        domains = ["negative electrode", "separator", "positive electrode"]
+        u = pybamm.Variable("u", domain=domains)
+        x = pybamm.SpatialVariable("x", domain=domains)
+        assert to_latex(plain_fold(pybamm.Integral(u, x))) == (
+            r"\int_{\text{negative electrode to positive electrode}} u"
+            r" \, \mathrm{d}x"
+        )
+
+    @pytest.mark.parametrize("sign", ["", "- "])
+    def test_short_decimals_do_not_become_fractions(self, sign):
+        value = -273.15 if sign else 273.15
+        assert to_latex(plain_fold(pybamm.Scalar(value))) == sign.strip() + "273.15"
 
     def test_evaluate_at(self):
         u = pybamm.Variable("u", domain="separator")
@@ -188,7 +205,10 @@ class TestTypeset:
     def test_integral_names_each_variable_once(self):
         u = pybamm.Variable("u", domain="negative electrode")
         x = pybamm.SpatialVariable("x_n", domain="negative electrode")
-        assert to_latex(plain_fold(pybamm.Integral(u, x))) == r"\int u \, dx"
+        assert (
+            to_latex(plain_fold(pybamm.Integral(u, x)))
+            == r"\int_{\text{negative electrode}} u \, \mathrm{d}x"
+        )
 
     def test_concatenation_names_domains(self):
         a = pybamm.Variable("a", domain="negative electrode")
