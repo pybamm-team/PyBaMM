@@ -61,7 +61,11 @@ class Basic3DThermalSPM(BaseModel):
             )  # pragma: no cover
 
         volume = pybamm.Integral(pybamm.PrimaryBroadcast(1.0, "cell"), integration_vars)
-        T_av = pybamm.Integral(T, integration_vars) / volume
+        # An algebraic average keeps the Jacobian sparse: as an expression, every
+        # cell would couple to every other through the heat source
+        T_av = pybamm.Variable("Volume-averaged cell temperature [K]")
+        self.algebraic[T_av] = pybamm.Integral(T, integration_vars) / volume - T_av
+        self.initial_conditions[T_av] = self.param.T_init
 
         ######################
         # Other set-up
@@ -141,9 +145,6 @@ class Basic3DThermalSPM(BaseModel):
                 (1 - 0.01) - pybamm.max(sto_surf_p),
             ),
         ]
-
-        # Note that the SPM does not have any algebraic equations, so the `algebraic`
-        # dictionary remains empty
 
         ######################
         # (Some) variables
