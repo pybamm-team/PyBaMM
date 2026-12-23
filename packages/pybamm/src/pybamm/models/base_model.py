@@ -1300,7 +1300,8 @@ class BaseModel:
             self.initial_conditions.values(),
             self.boundary_conditions.keys(),
             (x[side][0] for x in self.boundary_conditions.values() for side in x),
-            self.variables.values(),
+            # A variable can also be a number
+            map(pybamm.convert_to_symbol, self.variables.values()),
             # A variable removed from rhs keeps its initial condition's inputs here
             self._variables_processed.values() if processed_variables else (),
             fixed_input_parameters,

@@ -22,7 +22,8 @@ PRINT_NAME = re.compile(
     r"^(?P<base>[A-Za-z]+)(?P<plain>(?:_[A-Za-z0-9]+)*)_?"
     r"(?:_\{\\mathrm\{(?P<maths>[^{}]*)\}\})?(?P<superscript>\^\{\\mathrm\{[^{}]*\}\})?$"
 )
-SINGLE_WORD = re.compile(r"^\S+$")
+# Print names can also be code locations, such as "<module>", which are not symbols
+SINGLE_WORD = re.compile(r"^[^\s<>%&#$~]+$")
 SPECIAL_CHARACTERS = {
     "\\": r"\textbackslash{}",
     "~": r"\textasciitilde{}",
@@ -104,6 +105,7 @@ class SymbolNames:
         self._chosen: dict[pybamm.Symbol | tuple[type, str], str] = {}
         self._used: set[str] = set()
         self._number_generated = 0
+        self._interpolants: dict[tuple[str, str, str, int], str] = {}
 
     def reserve(self, latex: str) -> None:
         """Keep a symbol, such as that of time, from being given to a quantity."""
@@ -156,6 +158,25 @@ class SymbolNames:
             if candidate not in self._used:
                 return self._choose(key, candidate)
         return self._choose(key, self.generated())
+
+    def interpolant(self, symbol: pybamm.Interpolant) -> str:
+        """The LaTeX symbol of an interpolant, which is the same for the same data."""
+        key = (
+            symbol.name,
+            symbol._entries_string,
+            symbol.interpolator,
+            symbol._num_derivatives,
+        )
+        if key not in self._interpolants:
+            is_unnamed = symbol.name.startswith("interpolating_function")
+            name = r"\text{interpolant}" if is_unnamed else maths_text(symbol.name)
+            latex, number = name, 0
+            while latex in self._used or (is_unnamed and number == 0):
+                number += 1
+                latex = f"{name}_{{{number}}}"
+            self._interpolants[key] = latex
+            self._used.add(latex)
+        return self._interpolants[key]
 
     def generated(self) -> str:
         """A new symbol for a quantity without a name."""

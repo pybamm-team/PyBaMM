@@ -27,7 +27,12 @@ PARAMETERS = (
 )
 STATES = (pybamm.VariableBase, pybamm.ConcatenationVariable, pybamm.CoupledVariable)
 # The operators whose operand needs boundary conditions
-NEED_CONDITIONS = (pybamm.Gradient, pybamm.Laplacian, pybamm.GradientSquared)
+NEED_CONDITIONS = (
+    pybamm.Gradient,
+    pybamm.Laplacian,
+    pybamm.GradientSquared,
+    pybamm.UpwindDownwind,
+)
 PHYSICAL_CONSTANTS = {
     "F": ("Faraday constant", "C.mol-1"),
     "R": ("Ideal gas constant", "J.K-1.mol-1"),
@@ -292,12 +297,17 @@ class _Collector:
         if output_variables is None:
             voltage = "Voltage [V]"
             output_variables = [voltage] if voltage in model.variables else []
-        self.outputs = {name: model.variables[name] for name in output_variables}
+        # A variable can also be a number
+        variables = {
+            name: pybamm.convert_to_symbol(variable)
+            for name, variable in model.variables.items()
+        }
+        self.outputs = {name: variables[name] for name in output_variables}
         self._check_symbols(symbols or {})
         self.domains = _Domains(model.default_geometry)
         self.names = SymbolNames(symbols or {}, model.default_latex_symbols)
         # The user asked for the outputs by name, so prefer those names
-        variables = {**self.outputs, **model.variables}
+        variables = {**self.outputs, **variables}
         self.folder = Folder(variables, self.names, self._roots())
         for state in [*model.rhs, *model.algebraic]:
             self.names.latex(state)
@@ -337,6 +347,7 @@ class _Collector:
                 if state in model.initial_conditions
             ),
         ]
+        roots += [limit for state in states for limit in self._limits_of(state)]
         seen: set[pybamm.Symbol] = set()
         # Conditions can contain gradients that need conditions of their own
         for root in roots:
@@ -345,12 +356,17 @@ class _Collector:
                 if key is None or key in seen:
                     continue
                 seen.add(key)
-                roots.append(operand)
+                roots += [operand, *self._limits_of(operand)]
                 for value, kind in model.boundary_conditions[key].values():
                     roots.append(value)
                     if isinstance(kind, tuple):
                         roots.append(kind[1])
         return roots
+
+    def _limits_of(self, symbol: pybamm.Symbol) -> list[pybamm.Symbol]:
+        """The limits of the domain of a symbol."""
+        ranges = self.domains.ranges(symbol.domain)
+        return [limit for _, *limits in ranges for limit in limits]
 
     def _condition_key(self, operand: pybamm.Symbol) -> pybamm.Symbol | None:
         """The key of an operand's boundary conditions, if it has any."""

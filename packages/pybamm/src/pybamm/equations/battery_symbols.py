@@ -7,6 +7,8 @@ import re
 UNITS = re.compile(r"\s*\[(?P<units>[^\[\]]*)\]$")
 AVERAGE = re.compile(r"\b(?:(?P<over>x|volume)-averaged|r-averaged|average) ")
 DOMAIN = re.compile(r"\b(negative|positive|separator) ?")
+# An "s" already stands for the solid
+DOMAINS = {"negative": "n", "positive": "p", "separator": "sep"}
 PHASE = re.compile(r"\b(primary|secondary):? ")
 NUMBER = re.compile(r" \((\d+)\)$")
 # The reactions of the MSMR model, such as j0_n_1
@@ -389,7 +391,7 @@ def battery_symbol(name: str) -> str | None:
         letter = rf"\overline{{{letter}}}" if is_line else rf"\langle {letter} \rangle"
     subscripts = [
         subscript,
-        domain[1][0] if domain else "",
+        DOMAINS[domain[1]] if domain else "",
         {"primary": "1", "secondary": "2"}[phase[1]] if phase else "",
         number[1] if number else "",
         r"{}^{\circ}C" if units == "degC" else "",

@@ -17,7 +17,12 @@ from tests.unit.test_equations.shared import (
     page_expressions,
 )
 
-NEED_CONDITIONS = (pybamm.Gradient, pybamm.Laplacian, pybamm.GradientSquared)
+NEED_CONDITIONS = (
+    pybamm.Gradient,
+    pybamm.Laplacian,
+    pybamm.GradientSquared,
+    pybamm.UpwindDownwind,
+)
 DEGRADATION = {
     "SEI": "solvent-diffusion limited",
     "SEI porosity change": "true",

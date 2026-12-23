@@ -61,6 +61,12 @@ class TestSymbolNames:
         thing.print_name = print_name
         assert SymbolNames({}, {}).latex(thing, "Thing [m]") == expected
 
+    @pytest.mark.parametrize("print_name", ["<module>", "<lambda>"])
+    def test_code_locations_are_not_symbols(self, print_name):
+        function = pybamm.FunctionParameter("Diffusivity [m2.s-1]", {})
+        function.print_name = print_name
+        assert SymbolNames({}, {}).latex(function) == r"\text{Diffusivity}"
+
     def test_name_of_an_expression(self):
         a = pybamm.Variable("a")
         assert SymbolNames({}, {}).latex(2 * a, "Flux [A]") == r"\text{Flux}"

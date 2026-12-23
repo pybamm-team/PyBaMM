@@ -118,7 +118,7 @@ class TestCollect:
         model = pybamm.lithium_ion.DFN({"surface form": "algebraic"})
         page = collect_page(model)
         latex = [condition.lhs for condition in all_conditions(page)]
-        assert any(r"c_{\mathrm{e,s}}" in lhs for lhs in latex)
+        assert any(r"c_{\mathrm{e,sep}}" in lhs for lhs in latex)
 
     def test_blocks_are_submodels(self, dfn_page):
         assert all(block.submodel for block in dfn_page.blocks)
@@ -131,6 +131,28 @@ class TestCollect:
         model.initial_conditions[extra] = pybamm.Scalar(1)
         block = collect_page(model).blocks[-1]
         assert (block.title, block.submodel) == ("Extra", None)
+
+    def test_function_that_also_gives_a_limit_shows_its_arguments(self):
+        latex = str(pybamm.lithium_ion.SPM().equations())
+        assert r"R_{\mathrm{n}}\left(x\right)" in latex
+        assert r"R_{\mathrm{n}} = " not in latex
+
+    def test_upwind_condition_is_shown(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u", domain="rod")
+        model.rhs = {
+            u: -pybamm.div(pybamm.PrimaryBroadcastToEdges(1, "rod") * pybamm.upwind(u))
+        }
+        model.initial_conditions = {u: pybamm.Scalar(1)}
+        model.boundary_conditions = {u: {"left": (pybamm.Scalar(7), "Dirichlet")}}
+        conditions = all_conditions(collect_page(model))
+        assert [to_latex(c.rhs) for c in conditions if c.kind == "boundary"] == ["7"]
+
+    def test_variable_can_be_a_number(self):
+        model = rod_model()
+        model.variables = {"One": 1.0}
+        page = collect_page(model, output_variables=["One"])
+        assert [to_latex(output.rhs) for output in page.outputs] == ["1"]
 
     def test_ode_only(self):
         model = pybamm.BaseModel()

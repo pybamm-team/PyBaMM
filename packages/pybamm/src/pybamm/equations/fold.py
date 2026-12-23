@@ -20,6 +20,8 @@ ASYMPTOTE = r"U^{\mathrm{asym}}"
 MAX_SIZE = 40
 # Expressions with fewer nodes than this are not worth defining
 MIN_SIZE = 8
+# A larger tolerance is only a numerical limit if it keeps an expression from zero
+TINY = 1e-8
 SUMS = (pybamm.Addition, pybamm.Subtraction, pybamm.Negate)
 PRODUCTS = (pybamm.Multiplication, pybamm.Division, pybamm.Negate)
 
@@ -57,6 +59,16 @@ def strip_broadcasts(symbol: pybamm.Symbol) -> pybamm.Symbol:
     return symbol
 
 
+def displayed_children(symbol: pybamm.Symbol) -> tuple[pybamm.Symbol, ...]:
+    """The children of a symbol, and any expression that it holds besides them."""
+    children = tuple(symbol.children)
+    if isinstance(symbol, pybamm.ExplicitTimeIntegral):
+        return (*children, symbol.initial_condition)
+    if isinstance(symbol, pybamm.EvaluateAt):
+        return (*children, symbol.position)
+    return children
+
+
 def is_leaf(symbol: pybamm.Symbol) -> bool:
     """Whether a symbol is displayed without looking at its children."""
     return not symbol.children or isinstance(symbol, pybamm.ConcatenationVariable)
@@ -83,7 +95,7 @@ def plain_fold(symbol: pybamm.Symbol) -> Folded:
     symbol = strip_broadcasts(symbol)
     if is_leaf(symbol):
         return Folded(symbol, label=leaf_label(symbol))
-    children = tuple(plain_fold(child) for child in symbol.children)
+    children = tuple(plain_fold(child) for child in displayed_children(symbol))
     if isinstance(symbol, pybamm.FunctionParameter):
         return Folded(symbol, children, label=leaf_label(symbol))
     return Folded(symbol, children)
@@ -202,6 +214,8 @@ class Folder:
         self._argument_sets: dict[
             tuple[str, object], set[tuple[pybamm.Symbol, ...]]
         ] = {}
+        # Expressions that must not be zero, as denominators or arguments of logarithms
+        self._guarded: set[pybamm.Symbol] = set()
         self._scan(roots)
 
     def fold(self, symbol: pybamm.Symbol, within: str | None = None) -> Folded:
@@ -277,7 +291,9 @@ class Folder:
                 self.names.reserve(leaf_label(symbol) or "")
             if is_leaf(symbol):
                 continue
-            children = [strip_broadcasts(child) for child in symbol.children]
+            children = [strip_broadcasts(child) for child in displayed_children(symbol)]
+            if isinstance(symbol, pybamm.Division | pybamm.Log):
+                self._guarded.add(children[-1])
             if isinstance(symbol, pybamm.FunctionParameter):
                 calls = self._argument_sets.setdefault(
                     self._function_key(symbol), set()
@@ -337,7 +353,9 @@ class Folder:
     def _fold_children(
         self, symbol: pybamm.Symbol, in_function: bool
     ) -> tuple[Folded, ...]:
-        return tuple(self._fold(child, in_function) for child in symbol.children)
+        return tuple(
+            self._fold(child, in_function) for child in displayed_children(symbol)
+        )
 
     def _function_label(self, symbol: pybamm.FunctionParameter) -> str:
         label = self.names.latex(symbol)
@@ -390,6 +408,8 @@ class Folder:
             exact = Folded(symbol, self._fold_children(symbol, in_function))
             return self._note("mass matrix", exact.children[1], exact)
         children = self._fold_children(symbol, in_function)
+        if isinstance(symbol, pybamm.Interpolant):
+            return Folded(symbol, children, self.names.interpolant(symbol))
         return self._split(Folded(symbol, children))
 
     def _limited(
@@ -407,7 +427,9 @@ class Folder:
                 continue
             number = strip_broadcasts(bound)
             is_tolerance = (
-                isinstance(number, pybamm.Scalar) and number.value in tolerances
+                isinstance(number, pybamm.Scalar)
+                and number.value in tolerances
+                and (number.value <= TINY or symbol in self._guarded)
             )
             if is_tolerance or (
                 in_function and (not is_free(other) or _is_number(bound))

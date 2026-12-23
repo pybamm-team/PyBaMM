@@ -71,6 +71,75 @@ class TestTypeset:
         x_s = pybamm.SpatialVariable("x_s", domain="separator")
         assert to_latex(plain_fold(operator(u, x_s))) == expected
 
+    @pytest.mark.parametrize(
+        ("build", "expected"),
+        [
+            (lambda u, x: pybamm.grad(u) ** 2, r"\left(\nabla u\right)^{2}"),
+            (lambda u, x: 1 / pybamm.grad(u), r"\left(\nabla u\right)^{-1}"),
+            (
+                lambda u, x: pybamm.Integral(u, x) ** 2,
+                r"\left(\int u \, dx\right)^{2}",
+            ),
+            (
+                lambda u, x: pybamm.boundary_value(u, "right") ** 2,
+                r"\left(\left. u \right|_{\text{right}}\right)^{2}",
+            ),
+            (
+                lambda u, x: pybamm.Integral(u + x, x),
+                r"\int \left(u + x\right) \, dx",
+            ),
+            (
+                lambda u, x: pybamm.IndefiniteIntegral(u + x, x),
+                r"\int_{\text{left}}^{x} \left(u + x\right) \, dx",
+            ),
+            (
+                lambda u, x: pybamm.BoundaryValue(u + x, "right"),
+                r"\left. \left(u + x\right) \right|_{\text{right}}",
+            ),
+        ],
+    )
+    def test_operators_are_bracketed(self, build, expected):
+        u = pybamm.Variable("u", domain="separator")
+        x = pybamm.SpatialVariable("x", domain="separator")
+        assert to_latex(plain_fold(build(u, x))) == expected
+
+    def test_different_operators_with_one_name_do_not_cancel(self):
+        class Shift(pybamm.UnaryOperator):
+            __slots__ = ("by",)
+            _json_extra_fields = ("by",)
+
+            def __init__(self, child, by):
+                self.by = by
+                super().__init__("shift", child)
+
+        a = pybamm.Variable("a")
+        latex = to_latex(plain_fold(Shift(a, 1) / Shift(a, 2)))
+        shift = r"\operatorname{shift}\left(a\right)"
+        assert latex == rf"\frac{{{shift}}}{{{shift}}}"
+
+    def test_time_integral(self):
+        a, start = pybamm.Variable("a"), pybamm.Parameter("b")
+        integral = pybamm.ExplicitTimeIntegral(a**2, pybamm.Scalar(0))
+        assert to_latex(plain_fold(integral)) == r"\int_{0}^{t} a^{2} \, dt"
+        integral = pybamm.ExplicitTimeIntegral(a, start)
+        assert to_latex(plain_fold(integral)) == r"b + \int_{0}^{t} a \, dt"
+
+    def test_discrete_time_sum(self):
+        times = np.array([0.0, 1.0])
+        data = pybamm.DiscreteTimeData(times, times, "data")
+        total = pybamm.DiscreteTimeSum((pybamm.Variable("a") - data) ** 2)
+        latex = to_latex(plain_fold(total))
+        assert latex.startswith(r"\sum_{t_{i}} \left(")
+
+    def test_evaluate_at(self):
+        u = pybamm.Variable("u", domain="separator")
+        latex = to_latex(plain_fold(pybamm.EvaluateAt(u, 0.25)))
+        assert latex == r"\left. u \right|_{\frac{1}{4}}"
+
+    def test_comparison_is_a_number(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        assert r"\begin{cases} 1 &" in to_latex(plain_fold(a < b))
+
     def test_long_sum_of_text_factors_is_spaced(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")
         a.print_name, b.print_name = r"\text{one}", r"\text{two}"

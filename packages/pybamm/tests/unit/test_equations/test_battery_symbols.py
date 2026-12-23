@@ -14,7 +14,7 @@ class TestBatterySymbol:
             ("Voltage [V]", "V"),
             ("Electrolyte flux [mol.m-2.s-1]", r"N_{\mathrm{e}}"),
             ("Negative electrode reaction overpotential [V]", r"\eta_{\mathrm{n}}"),
-            ("Separator electrolyte potential [V]", r"\phi_{\mathrm{e,s}}"),
+            ("Separator electrolyte potential [V]", r"\phi_{\mathrm{e,sep}}"),
             (
                 "Maximum concentration in positive electrode [mol.m-3]",
                 r"c_{\mathrm{s,p}}^{\mathrm{max}}",

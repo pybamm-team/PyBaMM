@@ -1,5 +1,6 @@
 """Tests for folding expression trees."""
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -91,6 +92,33 @@ class TestFolder:
         folder = make_folder(root)
         assert to_latex(folder.fold(root)) == r"\frac{1}{c}"
         assert [note.kind for note in folder.notes] == ["limit"]
+
+    def test_limits_in_the_model_stay(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        root = b * pybamm.maximum(a, 10) + pybamm.minimum(a, 0.01)
+        folder = make_folder(root)
+        latex = to_latex(folder.fold(root))
+        assert "max" in latex
+        assert "min" in latex
+        assert folder.notes == []
+
+    def test_interpolants_are_told_apart(self):
+        a = pybamm.Variable("a")
+        x = np.linspace(0, 1, 5)
+        first = pybamm.Interpolant(x, 1 + x, a)
+        second = pybamm.Interpolant(x, 2 + x**2, a)
+        root = first / second
+        assert to_latex(make_folder(root).fold(root)) == (
+            r"\frac{\text{interpolant}_{1}\left(a\right)}"
+            r"{\text{interpolant}_{2}\left(a\right)}"
+        )
+
+    def test_interpolant_keeps_its_name(self):
+        x = np.linspace(0, 1, 5)
+        root = 2 * pybamm.Interpolant(x, x, pybamm.Variable("a"), name="100% data")
+        latex = to_latex(make_folder(root).fold(root))
+        assert r"\text{100}\%\text{ data}" in latex
+        assert latex.endswith(r"\left(a\right)")
 
     def test_physical_maximum_stays(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")

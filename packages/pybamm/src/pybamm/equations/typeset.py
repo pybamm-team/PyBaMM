@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from fractions import Fraction
+from functools import cache
 from typing import TYPE_CHECKING
 
 import pybamm
@@ -63,6 +65,47 @@ def _bracketed(folded: Folded) -> str:
     return rf"\left({latex}\right)"
 
 
+def _term(folded: Folded) -> str:
+    """The LaTeX of an operator's argument, in brackets if it is a sum."""
+    latex = to_latex(folded)
+    is_sum = getattr(to_sympy(folded), "is_Add", False)
+    return rf"\left({latex}\right)" if is_sum else latex
+
+
+@cache
+def _operator_type() -> Callable[..., SympyExpression]:
+    """
+    A SymPy symbol for an operator, which is in brackets when raised to a power.
+
+    Two of them are equal only if they stand for the same PyBaMM symbol, so SymPy
+    does not cancel different operators that look alike.
+    """
+    import sympy
+    from sympy.printing.precedence import PRECEDENCE
+
+    class Operator(sympy.Dummy):
+        __slots__ = ()
+        precedence = PRECEDENCE["Mul"]
+
+        @classmethod
+        def class_key(cls) -> tuple[int, int, str]:
+            # Sort it with the other symbols
+            return sympy.Symbol.class_key()
+
+    return Operator
+
+
+def _operator(
+    latex: str, symbol: pybamm.Symbol, commutative: bool = True
+) -> SympyExpression:
+    import sympy
+
+    # Averages have a line or brackets around them already
+    if latex.startswith((r"\overline", r"\left\langle")):
+        return sympy.Symbol(latex)
+    return _operator_type()(latex, dummy_index=hash(symbol), commutative=commutative)
+
+
 def _applied(name: str, children: tuple[Folded, ...]) -> str:
     arguments = ", ".join(map(to_latex, children))
     return rf"{name}\left({arguments}\right)"
@@ -95,10 +138,17 @@ def _special_latex(folded: Folded) -> str | None:
         limits = rf"_{{\text{{left}}}}^{{{variable}}}"
         if isinstance(symbol, pybamm.BackwardIndefiniteIntegral):
             limits = rf"_{{{variable}}}^{{\text{{right}}}}"
-        return rf"\int{limits} {to_latex(children[0])} \, d{variable}"
+        return rf"\int{limits} {_term(children[0])} \, d{variable}"
     if isinstance(symbol, pybamm.BoundaryValue):
         side = maths_text(symbol.side)
-        return rf"\left. {to_latex(children[0])} \right|_{{{side}}}"
+        return rf"\left. {_term(children[0])} \right|_{{{side}}}"
+    if isinstance(symbol, pybamm.EvaluateAt):
+        position = to_latex(children[1])
+        return rf"\left. {_term(children[0])} \right|_{{{position}}}"
+    if isinstance(symbol, pybamm.ExplicitTimeIntegral):
+        return rf"\int_{{0}}^{{t}} {_term(children[0])} \, dt"
+    if isinstance(symbol, pybamm.DiscreteTimeSum):
+        return rf"\sum_{{t_{{i}}}} {_term(children[0])}"
     if isinstance(symbol, pybamm.XAverage):
         return rf"\overline{{{to_latex(children[0])}}}"
     if symbol.name.endswith("-average") and isinstance(symbol, pybamm.Integral):
@@ -109,7 +159,7 @@ def _special_latex(folded: Folded) -> str | None:
         variables = _coordinates(symbol)
         signs = r"\i" + "i" * (len(variables) - 1) + "nt"
         differentials = r" \, ".join(f"d{variable}" for variable in variables)
-        return rf"{signs} {to_latex(children[0])} \, {differentials}"
+        return rf"{signs} {_term(children[0])} \, {differentials}"
     if isinstance(symbol, pybamm.Concatenation):
         rows = [
             f"{to_latex(child)} & {maths_text(', '.join(original.domain))}"
@@ -156,7 +206,10 @@ def to_sympy(folded: Folded) -> SympyExpression:
     if special is not None:
         # SymPy writes factors that do not commute last, and "grad(u) k" is ambiguous
         is_derivative = special.startswith(r"\nabla")
-        return sympy.Symbol(special, commutative=not is_derivative)
+        operator = _operator(special, symbol, commutative=not is_derivative)
+        if isinstance(symbol, pybamm.ExplicitTimeIntegral):
+            return operator + to_sympy(children[1])
+        return operator
     if _has_sympy_operator(symbol):
         try:
             convert = getattr(symbol, "_sympy_operator")  # noqa: B009
@@ -165,7 +218,7 @@ def to_sympy(folded: Folded) -> SympyExpression:
             pybamm.logger.debug(f"No SymPy conversion for {type(symbol).__name__}")
     name = symbol.name.removeprefix("function (").removesuffix(")")
     name = escape_latex(name)
-    return sympy.Symbol(_applied(rf"\operatorname{{{name}}}", children))
+    return _operator(_applied(rf"\operatorname{{{name}}}", children), symbol)
 
 
 def _print(expression: SympyExpression) -> str:
@@ -180,7 +233,7 @@ def _print(expression: SympyExpression) -> str:
 
 def to_latex(folded: Folded) -> str:
     """Convert a folded expression to LaTeX."""
-    return _print(to_sympy(folded))
+    return _print(_operand(folded))
 
 
 def equation_latex(lhs: str, rhs: Folded, terms_per_line: int = 3) -> str:
