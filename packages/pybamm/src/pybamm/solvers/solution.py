@@ -1579,8 +1579,16 @@ class Solution(SolutionBase):
         # Use any short names if provided
         data_short_names = {}
         short_names = short_names or {}
-        for name, var in data_long_names.items():
-            name = short_names.get(name, name)  # return name if no short name
+        source_names = {}
+        for long_name, var in data_long_names.items():
+            name = short_names.get(long_name, long_name)
+            if name in source_names:
+                raise ValueError(
+                    f"Output name '{name}' is used by both "
+                    f"'{source_names[name]}' and '{long_name}'. "
+                    "Use 'short_names' to give each variable a unique name."
+                )
+            source_names[name] = long_name
             data_short_names[name] = var
 
         # Save cycle number and step number if the solution has them
