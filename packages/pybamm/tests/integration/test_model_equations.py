@@ -1,5 +1,6 @@
 """Check the equations page of every model, and of the DFN with every option."""
 
+import json
 import re
 
 import pytest
@@ -8,6 +9,7 @@ import pybamm
 from pybamm.equations.collect import _Collector
 from pybamm.equations.fold import strip_broadcasts
 from pybamm.equations.typeset import equation_latex, to_latex
+from pybamm.expression_tree.operations.serialise import Serialise
 from tests.unit.test_equations.shared import (
     assert_lossless,
     page_definitions,
@@ -154,6 +156,8 @@ def check(model):
 
     assert_symbols_are_unique(page)
     assert_no_raw_names_in_maths(page)
+    rows = [*page.variables, *page.parameters]
+    assert [row.name for row in rows if r"\text{" in row.symbol] == []
     for holder in holders:
         assert equation_latex("y", holder.rhs)
     return page
@@ -163,6 +167,12 @@ class TestModelEquations:
     @pytest.mark.parametrize("name", MODELS)
     def test_model(self, name):
         check(MODELS[name]())
+
+    def test_saved_model_has_symbols(self):
+        model = lithium_ion.DFN({"thermal": "lumped"})
+        saved = Serialise.serialise_custom_model(model)
+        saved = json.loads(json.dumps(saved, default=Serialise._json_encoder))
+        check(Serialise.load_custom_model(saved))
 
     @pytest.mark.parametrize(("option", "value"), OPTIONS)
     def test_option(self, option, value):

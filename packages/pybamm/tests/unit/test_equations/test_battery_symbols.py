@@ -1,0 +1,79 @@
+"""Tests for the LaTeX symbols of battery quantities."""
+
+import pytest
+
+import pybamm
+from pybamm.equations.battery_symbols import QUANTITIES, battery_symbol
+from pybamm.equations.names import SymbolNames
+
+
+class TestBatterySymbol:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("Voltage [V]", "V"),
+            ("Electrolyte flux [mol.m-2.s-1]", r"N_{\mathrm{e}}"),
+            ("Negative electrode reaction overpotential [V]", r"\eta_{\mathrm{n}}"),
+            ("Separator electrolyte potential [V]", r"\phi_{\mathrm{e,s}}"),
+            (
+                "Maximum concentration in positive electrode [mol.m-3]",
+                r"c_{\mathrm{p}}^{\mathrm{max}}",
+            ),
+            (
+                "Secondary: Negative particle diffusivity [m2.s-1]",
+                r"D_{\mathrm{n,2}}",
+            ),
+            (
+                "Negative electrode secondary reaction overpotential [V]",
+                r"\eta_{\mathrm{n,2}}",
+            ),
+            (
+                "X-averaged electrolyte concentration [mol.m-3]",
+                r"\overline{c}_{\mathrm{e}}",
+            ),
+            (
+                "R-averaged negative particle concentration [mol.m-3]",
+                r"\langle c \rangle_{\mathrm{s,n}}",
+            ),
+            (
+                "Positive particle concentration distribution [mol.m-3]",
+                r"\tilde{c}_{\mathrm{s,p}}",
+            ),
+            (
+                "Negative electrode host site occupancy fraction (2)",
+                r"X_{\mathrm{n,2}}",
+            ),
+            ("Electrode width [m]", "L_{y}"),
+            ("j0_p_3 [A.m-2]", r"j_{\mathrm{p,3}}^{\mathrm{0}}"),
+        ],
+    )
+    def test_symbol(self, name, expected):
+        assert battery_symbol(name) == expected
+
+    def test_scaled_quantities_have_a_hat(self):
+        name = "Negative particle concentration"
+        assert battery_symbol(name) == r"\hat{c}_{\mathrm{s,n}}"
+        assert battery_symbol(name + " [mol.m-3]") == r"c_{\mathrm{s,n}}"
+
+    def test_units_tell_quantities_apart(self):
+        names = ["Total heating [W]", "Total heating [W.m-3]"]
+        names += ["Cell temperature [K]", "Cell temperature [degC]"]
+        assert len({battery_symbol(name) for name in names}) == len(names)
+
+    @pytest.mark.parametrize("name", ["Thing [m]", "Negative", "Negative thing", ""])
+    def test_other_names_have_no_symbol(self, name):
+        assert battery_symbol(name) is None
+
+    def test_quantities_are_lower_case(self):
+        assert [name for name in QUANTITIES if name != name.lower()] == []
+
+    def test_parameter_with_the_name_of_a_variable(self):
+        name = "Negative electrode active material volume fraction"
+        names = SymbolNames({}, {})
+        assert names.latex(pybamm.Variable(name)) == r"\epsilon_{\mathrm{s,n}}"
+        latex = names.latex(pybamm.Parameter(name))
+        assert latex == r"\epsilon_{\mathrm{s,n}}^{\mathrm{0}}"
+
+    def test_model_table_comes_first(self):
+        name = "Voltage [V]"
+        assert SymbolNames({}, {name: "E"}).latex(pybamm.Variable(name)) == "E"

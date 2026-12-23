@@ -6,6 +6,7 @@ import re
 from collections.abc import Hashable, Iterator, Mapping
 
 import pybamm
+from pybamm.equations.battery_symbols import battery_symbol
 from pybamm.equations.fold import strip_broadcasts
 from pybamm.expression_tree.printing.print_name import (
     GREEK_LETTERS,
@@ -109,8 +110,12 @@ class SymbolNames:
         self._used.add(latex)
 
     def has_symbol(self, name: str) -> bool:
-        """Whether the user or the model gives a symbol for a name."""
-        return name in self._overrides or name in self._table
+        """Whether there is a symbol for a name, apart from the name itself."""
+        return (
+            name in self._overrides
+            or name in self._table
+            or battery_symbol(name) is not None
+        )
 
     def latex(self, symbol: pybamm.Symbol, name: str | None = None) -> str:
         """
@@ -165,16 +170,26 @@ class SymbolNames:
     def _candidates(self, symbol: pybamm.Symbol, name: str | None) -> Iterator[str]:
         if name is not None and name in self._table:
             yield self._table[name]
+        known = None if name is None else battery_symbol(name)
+        if known is not None:
+            yield known
         # A variable's print name defaults to its name, which is not a symbol
         if symbol.print_name is not None and symbol._raw_print_name != symbol.name:
             latex = _symbol_from(symbol.print_name)
             if latex is not None:
                 yield latex
+        # A parameter can have the name of a variable, as its initial or reference value
+        if known is not None and "^" not in known and _is_parameter(symbol):
+            yield known + r"^{\mathrm{0}}"
         if name is not None:
             if SHORT_NAME.match(name):
                 yield _symbol_from(prettify_print_name(name) or name) or name
             yield maths_text(split_units(name)[0])
             yield maths_text(name)
+
+
+def _is_parameter(symbol: pybamm.Symbol) -> bool:
+    return isinstance(symbol, pybamm.Parameter | pybamm.FunctionParameter)
 
 
 def _is_state(symbol: pybamm.Symbol) -> bool:

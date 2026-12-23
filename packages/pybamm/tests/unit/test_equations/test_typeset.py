@@ -92,6 +92,16 @@ class TestTypeset:
         latex = to_latex(plain_fold(pybamm.concatenation(2 * u, 3 * v)))
         assert r"{\text{my}\_\text{domain}}" in latex
 
+    @pytest.mark.parametrize("operator", [pybamm.grad, pybamm.div, pybamm.laplacian])
+    def test_derivatives_are_the_last_factor(self, operator):
+        u = pybamm.Variable("u", domain="test")
+        z = pybamm.Variable("z", domain="test")
+        operand = pybamm.grad(u) if operator is pybamm.div else u
+        derivative = operator(operand)
+        assert to_latex(plain_fold(derivative * z)).startswith(r"z \nabla")
+        in_sum = to_latex(plain_fold(derivative * (z + 1) / z))
+        assert in_sum.startswith(r"\frac{\left(z + 1\right) \nabla")
+
     def test_text_factors_are_spaced(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")
         a.print_name, b.print_name = r"\text{one}", r"\text{two}"

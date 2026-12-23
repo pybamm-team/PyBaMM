@@ -154,7 +154,9 @@ def to_sympy(folded: Folded) -> SympyExpression:
 
     special = _special_latex(folded)
     if special is not None:
-        return sympy.Symbol(special)
+        # SymPy writes factors that do not commute last, and "grad(u) k" is ambiguous
+        is_derivative = special.startswith(r"\nabla")
+        return sympy.Symbol(special, commutative=not is_derivative)
     if _has_sympy_operator(symbol):
         try:
             return sympy.sympify(symbol._sympy_operator(*map(_operand, children)))

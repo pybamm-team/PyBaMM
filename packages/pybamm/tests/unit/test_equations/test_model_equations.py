@@ -140,7 +140,7 @@ class TestModelEquations:
         lines = display_lines(equations.page)
         assert lines[0] == r"\textbf{Doyle-Fuller-Newman model}"
         assert any(
-            line.startswith(r"\frac{d Q_{\mathrm{Ah}}}{d t} =") for line in lines
+            line.startswith(r"\frac{d Q_{\mathrm{dis}}}{d t} =") for line in lines
         )
         assert any(r"\text{Faraday constant}" in line for line in lines)
         assert not any("$" in line for line in lines)

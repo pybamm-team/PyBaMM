@@ -118,7 +118,7 @@ class TestCollect:
         model = pybamm.lithium_ion.DFN({"surface form": "algebraic"})
         page = collect_page(model)
         latex = [condition.lhs for condition in all_conditions(page)]
-        assert any("Separator electrolyte concentration" in lhs for lhs in latex)
+        assert any(r"c_{\mathrm{e,s}}" in lhs for lhs in latex)
 
     def test_blocks_are_submodels(self, dfn_page):
         assert all(block.submodel for block in dfn_page.blocks)
