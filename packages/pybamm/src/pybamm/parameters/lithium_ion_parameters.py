@@ -509,6 +509,13 @@ class ParticleLithiumIonParameters(BaseParameters):
             )
         self.c_init_av = pybamm.xyz_average(pybamm.r_average(self.c_init))
         self.sto_init_av = self.c_init_av / self.c_max
+        subscript = self._latex_subscript
+        self.c_init_av.print_name = (
+            rf"\overline{{c}}_{{\mathrm{{s,{subscript}}}}}^{{\mathrm{{init}}}}"
+        )
+        self.sto_init_av.print_name = (
+            rf"\overline{{\hat{{c}}}}_{{\mathrm{{s,{subscript}}}}}^{{\mathrm{{init}}}}"
+        )
         eps_c_init_av = pybamm.xyz_average(
             self.epsilon_s * pybamm.r_average(self.c_init)
         )
@@ -747,6 +754,12 @@ class ParticleLithiumIonParameters(BaseParameters):
             f"{self.phase_prefactor}Dead lithium decay rate [s-1]", inputs
         )
 
+    @property
+    def _latex_subscript(self) -> str:
+        """The electrode, and the phase if there are several, as in ``n,1``."""
+        phase = {"Primary: ": ",1", "Secondary: ": ",2"}.get(self.phase_prefactor, "")
+        return self.domain[0] + phase
+
     def U(self, sto, T, lithiation=None):
         """
         Dimensional open-circuit potential [V], calculated as
@@ -776,14 +789,10 @@ class ParticleLithiumIonParameters(BaseParameters):
         # the OCP for most values of sto.
         # see #1435 and #5371 for discussion on OCP asymptotes.
         asymptotes = U_asymptotes(sto)
-        # Lets `BaseModel.equations` move this numerical term to a note
-        asymptotes.print_name = r"U^{\mathrm{asym}}_{\mathrm{" + self.domain[0] + "}}"
+        subscript = self._latex_subscript
+        asymptotes.print_name = rf"U^{{\mathrm{{asym}}}}_{{\mathrm{{{subscript}}}}}"
         out = u_ref + asymptotes
-
-        if self.domain == "negative":
-            out.print_name = r"U_\mathrm{n}(c^\mathrm{surf}_\mathrm{s,n}, T)"
-        elif self.domain == "positive":
-            out.print_name = r"U_\mathrm{p}(c^\mathrm{surf}_\mathrm{s,p}, T)"
+        out.print_name = rf"U_{{\mathrm{{eq,{subscript}}}}}"
         return out
 
     def dUdT(self, sto):

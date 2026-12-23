@@ -17,7 +17,7 @@ class TestBatterySymbol:
             ("Separator electrolyte potential [V]", r"\phi_{\mathrm{e,s}}"),
             (
                 "Maximum concentration in positive electrode [mol.m-3]",
-                r"c_{\mathrm{p}}^{\mathrm{max}}",
+                r"c_{\mathrm{s,p}}^{\mathrm{max}}",
             ),
             (
                 "Secondary: Negative particle diffusivity [m2.s-1]",
@@ -67,12 +67,19 @@ class TestBatterySymbol:
     def test_quantities_are_lower_case(self):
         assert [name for name in QUANTITIES if name != name.lower()] == []
 
+    def test_symbols_are_written_alike(self):
+        parts = {part for _, sub, _ in QUANTITIES.values() for part in sub.split(",")}
+        # The state of a quantity is a superscript, and what it belongs to a subscript
+        assert parts.isdisjoint({"init", "ref", "typ", "max", "min", "eff"})
+        words = {part for part in parts if len(part) > 1}
+        assert len({word.lower() for word in words}) == len(words)
+
     def test_parameter_with_the_name_of_a_variable(self):
         name = "Negative electrode active material volume fraction"
         names = SymbolNames({}, {})
         assert names.latex(pybamm.Variable(name)) == r"\epsilon_{\mathrm{s,n}}"
         latex = names.latex(pybamm.Parameter(name))
-        assert latex == r"\epsilon_{\mathrm{s,n}}^{\mathrm{0}}"
+        assert latex == r"\epsilon_{\mathrm{s,n}}^{\mathrm{init}}"
 
     def test_model_table_comes_first(self):
         name = "Voltage [V]"

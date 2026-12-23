@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Hashable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 
 import pybamm
 from pybamm.equations.battery_symbols import battery_symbol
@@ -101,7 +101,7 @@ class SymbolNames:
     def __init__(self, overrides: Mapping[str, str], table: Mapping[str, str]) -> None:
         self._overrides = overrides
         self._table = table
-        self._chosen: dict[Hashable, str] = {}
+        self._chosen: dict[pybamm.Symbol | tuple[type, str], str] = {}
         self._used: set[str] = set()
         self._number_generated = 0
 
@@ -135,7 +135,7 @@ class SymbolNames:
         """
         symbol = strip_broadcasts(symbol)
         is_function = isinstance(symbol, pybamm.FunctionParameter)
-        key: Hashable = symbol
+        key: pybamm.Symbol | tuple[type, str] = symbol
         # A parameter has one value, whatever its arguments and domain
         if is_function or isinstance(symbol, pybamm.Parameter | pybamm.InputParameter):
             key = (type(symbol), symbol.name)
@@ -162,7 +162,7 @@ class SymbolNames:
         self._number_generated += 1
         return f"q_{{{self._number_generated}}}"
 
-    def _choose(self, key: Hashable, latex: str) -> str:
+    def _choose(self, key: pybamm.Symbol | tuple[type, str], latex: str) -> str:
         self._chosen[key] = latex
         self._used.add(latex)
         return latex
@@ -178,9 +178,9 @@ class SymbolNames:
             latex = _symbol_from(symbol.print_name)
             if latex is not None:
                 yield latex
-        # A parameter can have the name of a variable, as its initial or reference value
+        # A parameter with the name of a variable is its initial value
         if known is not None and "^" not in known and _is_parameter(symbol):
-            yield known + r"^{\mathrm{0}}"
+            yield known + r"^{\mathrm{init}}"
         if name is not None:
             if SHORT_NAME.match(name):
                 yield _symbol_from(prettify_print_name(name) or name) or name

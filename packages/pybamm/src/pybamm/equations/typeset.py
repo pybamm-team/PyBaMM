@@ -159,7 +159,8 @@ def to_sympy(folded: Folded) -> SympyExpression:
         return sympy.Symbol(special, commutative=not is_derivative)
     if _has_sympy_operator(symbol):
         try:
-            return sympy.sympify(symbol._sympy_operator(*map(_operand, children)))
+            convert = getattr(symbol, "_sympy_operator")  # noqa: B009
+            return sympy.sympify(convert(*map(_operand, children)))
         except (NotImplementedError, TypeError):
             pybamm.logger.debug(f"No SymPy conversion for {type(symbol).__name__}")
     name = symbol.name.removeprefix("function (").removesuffix(")")

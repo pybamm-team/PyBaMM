@@ -6,6 +6,7 @@ import re
 import pytest
 
 import pybamm
+from pybamm.equations.battery_symbols import battery_symbol
 from pybamm.equations.collect import _Collector
 from pybamm.equations.fold import strip_broadcasts
 from pybamm.equations.typeset import equation_latex, to_latex
@@ -128,6 +129,15 @@ def assert_no_raw_names_in_maths(page):
         )
 
 
+def has_usual_symbol(row):
+    symbol = battery_symbol(row.name)
+    # A quantity with the name or symbol of another has a different symbol
+    exceptions = ["particle radius [m]", "particle-size distribution [m-1]"]
+    return row.symbol in (symbol, f"{symbol}^{{\\mathrm{{init}}}}") or any(
+        row.name.endswith(name) for name in exceptions
+    )
+
+
 def check(model):
     equations = {**model.rhs, **model.algebraic}
     collector = _Collector(model, None, None)
@@ -158,6 +168,8 @@ def check(model):
     assert_no_raw_names_in_maths(page)
     rows = [*page.variables, *page.parameters]
     assert [row.name for row in rows if r"\text{" in row.symbol] == []
+    if model.name != "Rod":
+        assert [row.name for row in rows if not has_usual_symbol(row)] == []
     for holder in holders:
         assert equation_latex("y", holder.rhs)
     return page
