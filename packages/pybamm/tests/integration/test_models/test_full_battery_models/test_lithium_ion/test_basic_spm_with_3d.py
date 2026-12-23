@@ -229,8 +229,7 @@ class TestBasicSPMWith3DThermal:
         (fv_t_end, fv_rise), (fe_t_end, fe_rise) = summaries
 
         np.testing.assert_allclose(fv_t_end, fe_t_end, rtol=0.01)
-        # Both are mesh-converged to within 1%; they differ by ~5% between methods
-        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.08)
+        np.testing.assert_allclose(fv_rise, fe_rise, rtol=0.02)
 
     def test_spm_3d_vs_lumped_pouch(self):
         models = {
