@@ -420,6 +420,28 @@ class TestExperimentSteps:
         with pytest.raises(ValueError, match=r"control must be"):
             pybamm.step.CustomStepImplicit(custom_step_voltage, control="bla")
 
+    def test_custom_step_identity(self):
+        def function_1(variables):
+            return variables["Voltage [V]"] - 4.1
+
+        def function_2(variables):
+            return variables["Voltage [V]"] - 4.0
+
+        for step_class in [
+            pybamm.step.CustomStepExplicit,
+            pybamm.step.CustomStepImplicit,
+        ]:
+            step = step_class(function_1, duration=1)
+            assert step == step_class(function_1, duration=1)
+            assert step == step.copy()
+            assert step != step_class(function_2, duration=1)
+
+        algebraic = pybamm.step.CustomStepImplicit(function_1, control="algebraic")
+        differential = pybamm.step.CustomStepImplicit(
+            function_1, control="differential"
+        )
+        assert algebraic != differential
+
     def test_bad_direction(self):
         with pytest.raises(ValueError, match=r"Invalid direction"):
             pybamm.step.Voltage(4.1, direction="foo")

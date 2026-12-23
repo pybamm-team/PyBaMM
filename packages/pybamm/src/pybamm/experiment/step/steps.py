@@ -401,9 +401,13 @@ class CustomStepExplicit(BaseStepExplicit):
     """
 
     def __init__(self, current_value_function, **kwargs):
-        super().__init__(None, **kwargs)
         self.current_value_function = current_value_function
+        super().__init__(None, **kwargs)
         self.kwargs = kwargs
+
+    def record_tags(self, value, *args, **kwargs):
+        # The function identifies the step, as there is no value
+        return super().record_tags(self.current_value_function, *args, **kwargs)
 
     def current_value(self, variables):
         return self.current_value_function(variables)
@@ -490,12 +494,17 @@ class CustomStepImplicit(BaseStepImplicit):
     """
 
     def __init__(self, current_rhs_function, control="algebraic", **kwargs):
-        super().__init__(None, **kwargs)
-        self.current_rhs_function = current_rhs_function
         if control not in ["algebraic", "differential"]:
             raise ValueError("control must be either 'algebraic' or 'differential'")
+        self.current_rhs_function = current_rhs_function
         self.control = control
+        super().__init__(None, **kwargs)
         self.kwargs = kwargs
+
+    def record_tags(self, value, *args, **kwargs):
+        # The function and control identify the step, as there is no value
+        value = f"{self.current_rhs_function}, control={self.control}"
+        return super().record_tags(value, *args, **kwargs)
 
     def _get_control_residual(self, variables, target):
         # Custom control is never collapsible, so ``target`` is unused -- the residual is
