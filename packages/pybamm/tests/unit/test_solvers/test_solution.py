@@ -1108,7 +1108,7 @@ class TestSolution:
         model.rhs = {c: -c}
         model.initial_conditions = {c: 1}
         model.variables = {"c": c, "2c": 2 * c}
-        solution = pybamm.ScipySolver().solve(model, np.linspace(0, 1))
+        solution = pybamm.IDAKLUSolver().solve(model, np.linspace(0, 1))
 
         filename = tmp_path / "collision"
         match = (
