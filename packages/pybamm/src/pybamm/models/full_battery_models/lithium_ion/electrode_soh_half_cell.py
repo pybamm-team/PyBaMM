@@ -369,7 +369,7 @@ def _composite_soc_equations(x, x_2, soc, limits, param, options, direction):
         - get_initial_ocp(
             param.p.sec, x_2, T_ref, direction, "positive", options, "secondary"
         ),
-        x_2: (Q_now - Q_min) / (Q_max - Q_min) - soc,
+        x_2: (Q_max - Q_now) / (Q_max - Q_min) - soc,
     }
 
 
