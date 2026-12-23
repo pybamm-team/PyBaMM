@@ -939,6 +939,28 @@ class TestBoundaryValue:
         right_centroids = mesh.face_centroids[mesh.boundary_faces["right"]]
         np.testing.assert_allclose(right_centroids[:, 0], 1.0, atol=1e-14)
 
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_boundary_mesh_size_is_cell_width(self, side):
+        mesh = _make_hex_mesh(4, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+        size = method.boundary_value_or_flux(
+            pybamm.BoundaryMeshSize(variable, side), child
+        )
+        n_faces = len(mesh.boundary_faces[side])
+        np.testing.assert_allclose(size.evaluate().reshape(-1), np.full(n_faces, 0.25))
+
+    def test_boundary_mesh_size_on_corner_raises(self):
+        mesh = _make_2d_mesh(3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+        with pytest.raises(NotImplementedError, match="BoundaryMeshSize"):
+            method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(variable, "top-left"), child
+            )
+
 
 # ======================================================================
 # Tests: Interface / internal_neumann_condition
@@ -1252,6 +1274,30 @@ class TestCylinderMesh:
                 method.spatial_variable(symbol).evaluate().reshape(-1),
                 np.tile(expected, aux.npts),
             )
+
+    def test_boundary_mesh_size(self):
+        mesh = self._mesh(n_r=4)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+
+        def sector_centroid_radius(r_low, r_high):
+            return 2 / 3 * (r_high**3 - r_low**3) / (r_high**2 - r_low**2)
+
+        dr = (self.R_OUTER - self.R_INNER) / 4
+        inner = sector_centroid_radius(self.R_INNER, self.R_INNER + dr)
+        outer = sector_centroid_radius(self.R_OUTER - dr, self.R_OUTER)
+        for side, width, rtol in [
+            ("z_min", 0.5, 1e-12),
+            ("z_max", 0.5, 1e-12),
+            # Flat polygon faces sit slightly off the nominal radius
+            ("r_min", 2 * (inner - self.R_INNER), 0.02),
+            ("r_max", 2 * (self.R_OUTER - outer), 0.02),
+        ]:
+            size = method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(variable, side), child
+            )
+            np.testing.assert_allclose(size.evaluate(), width, rtol=rtol)
 
     def test_spatial_variable_r_on_2d_cylindrical_mesh_is_a_column(self):
         r = pybamm.SpatialVariable("r_macro", domain="test")

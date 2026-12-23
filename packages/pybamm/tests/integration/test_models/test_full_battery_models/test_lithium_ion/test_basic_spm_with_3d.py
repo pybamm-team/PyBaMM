@@ -121,10 +121,9 @@ class TestBasicSPMWith3DThermal:
         assert at(0.016, 0.3) - at(0.007, 0.3) > 1
 
     @pytest.mark.parametrize(
-        ("cooled_wall", "wall_ambient"),
-        [("Outer radius", 318.15), ("Inner radius", 298.15)],
+        ("cooled_wall", "face"), [("Outer radius", "r_max"), ("Inner radius", "r_min")]
     )
-    def test_spm_3d_cylinder_wall_sees_its_own_ambient(self, cooled_wall, wall_ambient):
+    def test_spm_3d_cylinder_wall_sees_its_own_ambient(self, cooled_wall, face):
         model = pybamm.lithium_ion.Basic3DThermalSPM(
             options={"cell geometry": "cylindrical", "dimensionality": 3}
         )
@@ -147,10 +146,50 @@ class TestBasicSPMWith3DThermal:
         )
         solution = sim.solve()
 
+        # The mesh's flat walls sit slightly off the nominal radius
+        mesh = sim.mesh["cell"]
+        wall_centroids = mesh.face_centroids[mesh.boundary_faces[face]]
+        wall_radius = np.hypot(wall_centroids[:, 0], wall_centroids[:, 1])
+        np.testing.assert_allclose(wall_radius, wall_radius[0])
+        wall_ambient = ambient_temperature(wall_radius[0], 0, 0)
         # With one wall cooled and no heating, the cell settles at that wall's ambient
         np.testing.assert_allclose(
             solution["Cell temperature [K]"](solution.t[-1]), wall_ambient, atol=1e-3
         )
+
+    @pytest.mark.parametrize("geometry", ["pouch", "cylindrical"])
+    def test_spm_3d_interpolant_ambient(self, geometry):
+        model = pybamm.lithium_ion.Basic3DThermalSPM(
+            options={"cell geometry": geometry, "dimensionality": 3}
+        )
+        if geometry == "pouch":
+            parameter_values = pybamm.ParameterValues("Marquis2019")
+            parameter_values.update(
+                {
+                    f"{face} face heat transfer coefficient [W.m-2.K-1]": 1000
+                    for face in ("Left", "Right", "Front", "Back", "Bottom", "Top")
+                }
+            )
+        else:
+            parameter_values = self._cylinder_parameters(
+                dict.fromkeys(
+                    ("Inner radius", "Outer radius", "Bottom face", "Top face"), 1000
+                )
+            )
+        grid = (np.linspace(0, 0.3, 4), np.linspace(0, 0.3, 5))
+
+        def ambient_temperature(first, second, t):
+            return pybamm.Interpolant(grid, np.full((4, 5), 310.0), (first, second))
+
+        parameter_values.update({"Ambient temperature [K]": ambient_temperature})
+        sim = pybamm.Simulation(
+            model,
+            parameter_values=parameter_values,
+            experiment=pybamm.Experiment(["Rest for 30 minutes"]),
+        )
+        solution = sim.solve()
+        T_final = solution["Volume-averaged cell temperature [K]"](solution.t[-1])
+        assert 298.15 < T_final <= 310.0 + 1e-6
 
     def test_spm_3d_finite_volume_unstructured_vs_scikit_fem_cylinder(self):
         options = {"cell geometry": "cylindrical", "dimensionality": 3}

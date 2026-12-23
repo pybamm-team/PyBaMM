@@ -397,6 +397,8 @@ class TestScikitFiniteElement3D:
             constant_y = np.ones(mesh["negative electrode"].npts)[:, np.newaxis]
             result = boundary_val_disc.evaluate(None, constant_y)
             np.testing.assert_allclose(result, 1, rtol=1e-6, atol=1e-6)
+            mesh_size = disc.process_symbol(pybamm.BoundaryMeshSize(var, face))
+            assert mesh_size.evaluate() == 0
 
     def test_boundary_integral_3d(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch")

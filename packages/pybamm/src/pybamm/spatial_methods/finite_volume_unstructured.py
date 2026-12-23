@@ -1693,6 +1693,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         side = symbol.side
 
+        if isinstance(symbol, pybamm.BoundaryMeshSize):
+            return self._boundary_mesh_size(submesh, side, repeats)
+
         if side in self._CORNER_SIDES:
             return self._corner_boundary_value(
                 submesh, n, repeats, side, discretised_child
@@ -1721,6 +1724,28 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         out = bv_vector @ discretised_child
         out = out.without_domains()
         return out
+
+    def _boundary_mesh_size(self, submesh, side, repeats):
+        """Width of each boundary cell normal to its face on a side: twice the
+        distance from the cell centroid to the face plane.
+
+        Raises
+        ------
+        NotImplementedError
+            For tab and corner sides, which have no single face per cell.
+        """
+        if side in self._CORNER_SIDES or side in ("negative tab", "positive tab"):
+            raise NotImplementedError(
+                f"BoundaryMeshSize is not implemented on the {side!r} side of "
+                "unstructured meshes"
+            )
+        face_indices = self._boundary_faces_for_side(submesh, side)
+        to_face = (
+            submesh.face_centroids[face_indices]
+            - submesh.cell_centroids[submesh.face_owner[face_indices]]
+        )
+        distance = np.abs(np.sum(to_face * submesh.face_normals[face_indices], axis=1))
+        return pybamm.Vector(np.tile(2 * distance, repeats))
 
     def _corner_boundary_value(self, submesh, n, repeats, side, discretised_child):
         """Extract the value from the boundary cell closest to a corner of
