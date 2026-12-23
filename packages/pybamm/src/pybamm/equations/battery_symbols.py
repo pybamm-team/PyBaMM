@@ -376,7 +376,8 @@ def battery_symbol(name: str) -> str | None:
     """
     match = UNITS.search(name)
     units = match["units"] if match else ""
-    text = UNITS.sub("", name).lower()
+    # An "OCP" is a parameter, but an "ocp" is the value of one
+    text = UNITS.sub("", name).replace(" ocp", " open-circuit potential").lower()
     if match := REACTION.match(UNITS.sub("", name)):
         letter, superscript = REACTION_LETTERS[match[1]]
         return _write(letter, [match[2], match[3]], superscript)

@@ -61,6 +61,19 @@ class TestSymbolNames:
         thing.print_name = print_name
         assert SymbolNames({}, {}).latex(thing, "Thing [m]") == expected
 
+    def test_only_a_function_of_position_is_an_initial_value(self):
+        voltage = pybamm.Variable("Voltage [V]")
+        x = pybamm.SpatialVariable("x", domain="separator")
+        of_position = pybamm.FunctionParameter("Voltage [V]", {"x": x})
+        of_state = pybamm.FunctionParameter("Voltage [V]", {"V": voltage})
+        for parameter, expected in [
+            (of_position, r"V^{\mathrm{init}}"),
+            (of_state, r"\text{Voltage}"),
+        ]:
+            names = SymbolNames({}, {})
+            assert names.latex(voltage) == "V"
+            assert names.latex(parameter) == expected
+
     @pytest.mark.parametrize(
         ("name", "expected"),
         [

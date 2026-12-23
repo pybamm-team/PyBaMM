@@ -200,7 +200,7 @@ class SymbolNames:
             if latex is not None:
                 yield latex
         # A parameter with the name of a variable is its initial value
-        if known is not None and "^" not in known and _is_parameter(symbol):
+        if known is not None and "^" not in known and _is_constant(symbol):
             yield known + r"^{\mathrm{init}}"
         if name is not None:
             if SHORT_NAME.match(name):
@@ -211,6 +211,15 @@ class SymbolNames:
 
 def _is_parameter(symbol: pybamm.Symbol) -> bool:
     return isinstance(symbol, pybamm.Parameter | pybamm.FunctionParameter)
+
+
+def _is_constant(symbol: pybamm.Symbol) -> bool:
+    """Whether a symbol is a parameter that can only depend on position."""
+    return _is_parameter(symbol) and all(
+        node.children or isinstance(node, pybamm.SpatialVariable | pybamm.Scalar)
+        for child in symbol.children
+        for node in child.pre_order()
+    )
 
 
 def _is_state(symbol: pybamm.Symbol) -> bool:

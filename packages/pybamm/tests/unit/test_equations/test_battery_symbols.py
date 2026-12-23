@@ -44,6 +44,8 @@ class TestBatterySymbol:
                 r"X_{\mathrm{n,2}}",
             ),
             ("Electrode width [m]", "L_{y}"),
+            ("Negative electrode ocp [V]", r"U_{\mathrm{eq,n}}"),
+            ("Negative electrode OCP [V]", r"U_{\mathrm{n}}"),
             ("x_100", r"x_{\mathrm{100}}"),
             ("y_0_1", r"y_{\mathrm{0,1}}"),
             ("Un(x_100)", r"U_{\mathrm{n,100}}"),
