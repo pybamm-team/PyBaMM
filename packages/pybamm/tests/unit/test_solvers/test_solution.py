@@ -1092,6 +1092,37 @@ class TestSolution:
 
         solution.plot(["c", "2c"], show_plot=False)
 
+    @pytest.mark.parametrize("to_format", ["pickle", "matlab", "csv", "json"])
+    @pytest.mark.parametrize(
+        "short_names, colliding",
+        [
+            ({"c": "value", "2c": "value"}, ("c", "2c")),
+            ({"2c": "c"}, ("c", "2c")),
+        ],
+    )
+    def test_save_data_name_collision(
+        self, tmp_path, to_format, short_names, colliding
+    ):
+        model = pybamm.BaseModel()
+        c = pybamm.Variable("c")
+        model.rhs = {c: -c}
+        model.initial_conditions = {c: 1}
+        model.variables = {"c": c, "2c": 2 * c}
+        solution = pybamm.IDAKLUSolver().solve(model, np.linspace(0, 1))
+
+        filename = tmp_path / "collision"
+        match = (
+            rf"Output name '\w+' is used by both '{colliding[0]}' and '{colliding[1]}'"
+        )
+        with pytest.raises(ValueError, match=match):
+            solution.save_data(
+                filename,
+                variables=["c", "2c"],
+                to_format=to_format,
+                short_names=short_names,
+            )
+        assert not filename.exists()
+
     def test_save(self, tmp_path):
         test_stub = tmp_path / "test"
 
