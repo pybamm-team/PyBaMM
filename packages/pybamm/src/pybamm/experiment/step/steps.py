@@ -136,9 +136,15 @@ def string(text, **kwargs):
         )
 
     # read remaining instruction
-    if text.startswith("Rest"):
+    if text == "Rest":
         step_class = Rest
         value = 0
+    elif text.startswith("Rest "):
+        # Rest has no value, so a value here would otherwise be dropped silently
+        raise ValueError(
+            "'Rest' takes no value, e.g. 'Rest for 1 hour'. "
+            f"The following instruction does not comply: {text}"
+        )
     else:
         # split by what is before and after "at"
         # e.g. "Charge at 4 A" -> ["Charge", "4 A"]
