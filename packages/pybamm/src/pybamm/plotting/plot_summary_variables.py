@@ -33,6 +33,14 @@ def plot_summary_variables(
     if isinstance(solutions, pybamm.Solution):
         solutions = [solutions]
 
+    # Only an experiment solution has summary variables
+    for solution in solutions:
+        if solution.summary_variables is None:
+            raise ValueError(
+                "Summary variables are only calculated for a solution of a "
+                "simulation with an experiment, so this solution has none to plot"
+            )
+
     # setting a default value for figsize
     kwargs_fig = {"figsize": (15, 8), **kwargs_fig}
 
