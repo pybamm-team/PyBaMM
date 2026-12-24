@@ -1982,6 +1982,8 @@ class Serialise:
             "VoltageTermination": "voltage",
             "CurrentTermination": "current",
             "CRateTermination": "c-rate",
+            "CapacityTermination": "capacity",
+            "EnergyTermination": "energy",
         }
 
         # Top-level defaults; per-step values are emitted only when they differ.
@@ -2139,6 +2141,8 @@ class Serialise:
             "voltage": pybamm.step.VoltageTermination,
             "current": pybamm.step.CurrentTermination,
             "c-rate": pybamm.step.CRateTermination,
+            "capacity": pybamm.step.CapacityTermination,
+            "energy": pybamm.step.EnergyTermination,
         }
 
         def _parse_termination(term_dict):

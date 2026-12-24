@@ -141,6 +141,76 @@ class VoltageTermination(BaseTermination):
         return sign * (variables["Battery voltage [V]"] - self.value)
 
 
+def step_start_input(variable_name: str) -> str:
+    """
+    Name of the input that holds the value of ``variable_name`` at the start of the
+    step, passed in by the simulation for step capacity and energy terminations.
+    """
+    return f"{variable_name} at step start"
+
+
+class _ThroughputTermination(BaseTermination):
+    """
+    Termination once the step has passed a given amount of a throughput variable,
+    counting charge or discharge alike.
+    """
+
+    variable_name: str
+    unit: str
+    quantity: str
+
+    def __init__(self, value, operator=None):
+        if operator is not None:
+            raise ValueError(
+                f"A step {self.quantity} termination does not take an operator"
+            )
+        if value <= 0:
+            raise ValueError(f"A step {self.quantity} termination must be positive")
+        super().__init__(value)
+
+    def get_event_name(self, step):
+        return f"Step {self.quantity} > {self.value} [{self.unit}] [experiment]"
+
+    def get_event_expression(self, variables, step):
+        throughput = variables[self.variable_name]
+        start = pybamm.InputParameter(step_start_input(self.variable_name))
+        return self.value - (throughput - start)
+
+
+class CapacityTermination(_ThroughputTermination):
+    """
+    Termination once the step has passed a given charge in A.h, created when a
+    string termination of the capacity type (e.g. "1 Ah" or "500 mAh") is provided.
+    The charge is counted in either direction, so this also ends a voltage hold.
+    """
+
+    variable_name = "Throughput capacity [A.h]"
+    unit = "A.h"
+    quantity = "capacity"
+
+
+class EnergyTermination(_ThroughputTermination):
+    """
+    Termination once the step has passed a given energy in W.h, created when a
+    string termination of the energy type (e.g. "2 Wh") is provided. Requires the
+    model option ``"calculate discharge energy": "true"``.
+    """
+
+    variable_name = "Throughput energy [W.h]"
+    unit = "W.h"
+    quantity = "energy"
+
+    def get_event_expression(self, variables, step):
+        # Without the option, the throughput energy is a constant zero
+        throughput = variables[self.variable_name]
+        if isinstance(throughput, pybamm.Symbol) and throughput.is_constant():
+            raise pybamm.ModelError(
+                "A step energy termination needs the model option "
+                "'calculate discharge energy' set to 'true'"
+            )
+        return super().get_event_expression(variables, step)
+
+
 class Voltage:
     def __gt__(self, value):
         return VoltageTermination(value, operator=">")
@@ -218,5 +288,13 @@ def _read_termination(termination, operator=None):
         "current": CurrentTermination,
         "voltage": VoltageTermination,
         "C-rate": CRateTermination,
-    }[typ]
+        "capacity": CapacityTermination,
+        "energy": EnergyTermination,
+    }.get(typ)
+    if termination_class is None:
+        raise ValueError(
+            f"A step cannot terminate on {typ}. Terminations can be a current, "
+            "voltage, C-rate, capacity or energy, e.g. '50 mA', '4.2 V', 'C/50', "
+            "'1 Ah' or '2 Wh'."
+        )
     return termination_class(value, operator=op)
