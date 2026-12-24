@@ -41,6 +41,34 @@ class TestSPM(BaseIntegrationTestLithiumIon):
                 solutions[0][name](t), solutions[1][name](t), rtol=1e-3
             )
 
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"SEI": "reaction limited"},
+            {"lithium plating": "irreversible"},
+            {"lithium plating": "partially reversible"},
+        ],
+    )
+    def test_side_reaction_losses_parallel_electrodes(self, options):
+        n_parallel = 4
+        param = pybamm.ParameterValues("OKane2022")
+        param.update(
+            {
+                "Number of electrodes connected in parallel to make a cell": n_parallel,
+                "Current function [A]": n_parallel
+                * param["Nominal cell capacity [A.h]"],
+            }
+        )
+        solution = pybamm.Simulation(self.model(options), parameter_values=param).solve(
+            [0, 600]
+        )
+        t = np.linspace(100, 600, 6)
+        np.testing.assert_allclose(
+            solution["Total lithium lost to side reactions [mol]"](t),
+            solution["Total lithium lost [mol]"](t),
+            rtol=1e-4,
+        )
+
     def test_composite_psd_hysteresis_states(self):
         options = {
             "particle phases": ("2", "1"),
