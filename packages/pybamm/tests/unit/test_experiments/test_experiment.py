@@ -79,6 +79,15 @@ class TestExperiment:
         ):
             pybamm.Experiment.process_steps(unprocessed, period, temperature)
 
+    def test_no_steps(self):
+        # Used to fail with IndexError when reading the first step's start time
+        for operating_conditions in ([], [()]):
+            with pytest.raises(ValueError, match=r"at least one step"):
+                pybamm.Experiment(operating_conditions)
+        # An empty cycle after others used to be dropped when solving
+        with pytest.raises(ValueError, match=r"cycle 2 is empty"):
+            pybamm.Experiment(["Rest for 1 hour", (), "Rest for 1 hour"])
+
     def test_str_repr(self):
         conds = ["Discharge at 1 C for 20 seconds", "Charge at 0.5 W for 10 minutes"]
         experiment = pybamm.Experiment(conds)

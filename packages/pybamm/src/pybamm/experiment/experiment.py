@@ -67,7 +67,14 @@ class Experiment:
         for cycle in operating_conditions:
             if not isinstance(cycle, tuple):
                 cycle = (cycle,)
+            if len(cycle) == 0:
+                raise ValueError(
+                    "Each cycle of an experiment must have at least one step, "
+                    f"but cycle {len(cycles) + 1} is empty"
+                )
             cycles.append(cycle)
+        if len(cycles) == 0:
+            raise ValueError("An experiment must have at least one step")
         self.cycles = cycles
         self.cycle_lengths = [len(cycle) for cycle in cycles]
 
