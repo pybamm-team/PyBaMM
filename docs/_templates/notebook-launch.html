@@ -1,0 +1,6 @@
+{%- if page_source_suffix == ".ipynb" %}
+<div class="notebook-launch">
+  <a href="{{ colab_notebooks_url }}/{{ pagename }}.ipynb" target="_blank" rel="noopener">Open in Colab</a>
+  <a href="{{ github_notebooks_url }}/{{ pagename }}.ipynb" target="_blank" rel="noopener">Download from GitHub</a>
+</div>
+{%- endif %}

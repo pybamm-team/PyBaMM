@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "pybammsolvers>=0.14.0,<0.15.0",
+    "pybammsolvers>=0.14.1,<0.15.0",
     "black",
     "numpy>=2.0.0",
     "packaging>=26.4",
@@ -81,20 +81,18 @@ all = ["pybamm[examples,plot,cite,bpx,tqdm,vtk,fem]"]
 [dependency-groups]
 docs = [
     "sphinx>=6",
-    "sphinx_rtd_theme>=0.5",
     "pydata-sphinx-theme",
     "sphinx_design",
     "sphinx-copybutton",
     "myst-parser",
-    "sphinx-inline-tabs",
     "sphinxcontrib-bibtex",
     "sphinx-autobuild",
     "sphinx-last-updated-by-git",
     "nbsphinx",
     "ipykernel",
     "ipywidgets",
-    "sphinx-gallery",
     "sphinx-docsearch",
+    "pillow",
 ]
 # Benchmark-only dependencies, kept out of dev so the Bencher image stays small
 bench = [
@@ -107,7 +105,7 @@ bench = [
     "memray; sys_platform != 'win32'",
     "pytest-memray>=1.7.0; sys_platform != 'win32'",
 ]
-typecheck = ["pyrefly>=1.4.0"]
+typecheck = ["pyrefly>=1.5.3", "scipy-stubs", "types-PyYAML"]
 dev = [
     # For working with pre-commit hooks
     "pre-commit",
@@ -260,6 +258,9 @@ project-includes = ["src/pybamm"]
 python-version = "3.13"
 python-platform = "linux"
 ignore-missing-imports = ["*"]
+# SymPy 1.14 ships no py.typed, so it is untyped (PEP 561) rather than wrongly typed;
+# remove once a SymPy release ships py.typed
+replace-imports-with-any = ["sympy", "sympy.*"]
 
 # Carried over from the mypy config this replaces
 [tool.pyrefly.errors]
@@ -274,3 +275,97 @@ errors = { missing-attribute = "ignore" }
 [[tool.pyrefly.sub-config]]
 matches = "src/pybamm/models/full_battery_models/base_battery_model.py"
 errors = { missing-attribute = "ignore" }
+
+# Locked packages: fully annotated and checked with the strict preset
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/util.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/logger.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/citations.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/settings.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/config.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/callbacks.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/telemetry.py"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+# Typed with the late package; listed before the strict entry, since the first match wins
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/serialise.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/operations/diffsl.py"
+preset = "legacy"
+# A sub-config's errors table replaces the root's, so restate it
+errors = { no-matching-overload = "ignore", unsupported-operation = "ignore", redefinition = "ignore" }
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/expression_tree/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"

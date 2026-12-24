@@ -21,6 +21,7 @@
 !requirements*
 !LICENSE.txt
 !CMakeLists.txt
+!docs/_extra/llms.txt
 !src/pybamm/CITATIONS.bib
 !src/pybamm/input/**/*.csv
 !tests/unit/test_parameters/*.csv

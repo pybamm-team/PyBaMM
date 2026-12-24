@@ -19,6 +19,10 @@ from tests.strategies.symbols import symbols
 
 
 class TestDomainSize:
+    def test_unknown_shape_type(self):
+        with pytest.raises(pybamm.ShapeError, match="tensor"):
+            pybamm.create_object_of_size(3, typ="tensor")
+
     def test_empty_domain(self):
         assert domain_size([]) == 1
         assert domain_size(()) == 1
@@ -539,6 +543,10 @@ class TestSymbol:
         state = pybamm.StateVector(slice(10, 25))
         assert state.shape == (15, 1)
 
+        # a count, also for a scalar, whose shape has no dimensions
+        for symbol in [scal, state, pybamm.Vector(np.ones(3))]:
+            assert type(symbol.size) is int
+
         # test with big object
         state = 2 * pybamm.StateVector(slice(100000))
         assert state.shape == (100000, 1)
@@ -729,6 +737,28 @@ class TestSymbol:
 
     def test_domain_interning_is_not_public(self):
         assert not hasattr(pybamm, "intern_domains")
+
+    def test_equality_with_complex_number(self):
+        assert pybamm.Scalar(2) == 2 + 0j
+        assert pybamm.Scalar(2) != 2 + 1j
+
+    def test_custom_symbol_scale_and_reference(self):
+        class ScaledSymbol(pybamm.Symbol):
+            __slots__ = ("_reference", "_scale")
+
+            def __init__(self):
+                super().__init__("scaled")
+                self._scale = pybamm.Scalar(2)
+                self._reference = pybamm.Scalar(3)
+
+        symbol = ScaledSymbol()
+        assert symbol.scale == pybamm.Scalar(2)
+        assert symbol.reference == pybamm.Scalar(3)
+        scalar = pybamm.Scalar(2)
+        with pytest.raises(AttributeError, match=r"no attribute 'scale'"):
+            scalar.scale
+        with pytest.raises(AttributeError, match=r"no attribute 'reference'"):
+            scalar.reference
 
     def test_create_copy_with_new_scale(self):
         a = pybamm.Variable("a", domain="negative electrode", scale=2, reference=1)

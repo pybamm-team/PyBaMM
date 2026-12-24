@@ -36,6 +36,10 @@ impl<'py> RealVector<'py> {
             .map_or_else(|_| Cow::Owned(self.0.as_array().to_vec()), Cow::Borrowed)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -67,7 +71,6 @@ impl RealMatrix<'_> {
     }
 
     /// The rows end to end: borrowed when C-contiguous, else gathered once.
-    #[cfg(feature = "diffsol")]
     pub fn rows(&self) -> Cow<'_, [f64]> {
         let view = self.0.as_array();
         view.to_slice().map_or_else(
@@ -442,7 +445,7 @@ pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntyped
 }
 
 /// `values` as a new 1-D array, which takes ownership of them.
-#[cfg(feature = "diffsol")]
+#[cfg(all(feature = "diffsol", feature = "module"))]
 pub fn vector(py: Python<'_>, values: Vec<f64>) -> Py<PyArray1<f64>> {
     PyArray1::from_vec(py, values).unbind()
 }

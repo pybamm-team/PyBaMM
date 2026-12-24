@@ -426,8 +426,15 @@ impl InputInterpolantData {
     /// Knot `knot`'s ordinate, from the packed `inputs` unless it is constant.
     #[inline]
     pub(crate) fn ordinate(&self, inputs: &[f64], knot: usize) -> f64 {
+        self.ordinate_by(knot, |offset| inputs[offset])
+    }
+
+    /// Knot `knot`'s ordinate, the packed input at `offset` read by `input(offset)` unless
+    /// it is constant.
+    #[inline]
+    pub(crate) fn ordinate_by(&self, knot: usize, input: impl Fn(usize) -> f64) -> f64 {
         match self.ordinates[knot] {
-            Ordinate::Input { offset, .. } => inputs[offset],
+            Ordinate::Input { offset, .. } => input(offset),
             Ordinate::Constant(value) => value,
         }
     }
