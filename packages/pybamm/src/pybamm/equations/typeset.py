@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 # A longer number is written as a fraction, if one is exactly equal to it
 MAX_DIGITS = 6
 MAX_DENOMINATOR = 10_000
+# The largest whole number in the square of a multiple of pi
+MAX_PI_FACTOR = 1000
 # Larger numbers are written with a power of ten
 MAX_INTEGER = 1e15
 # The most characters of a sum to put on one line, which about fills a page
@@ -34,6 +36,21 @@ COMPARISONS = (
     pybamm.NotEqualHeaviside,
     pybamm.Equality,
 )
+
+
+def _multiple_of_pi(value: float) -> SympyExpression | None:
+    """Write a number as a simple multiple of a power of pi, or return None."""
+    import sympy
+
+    for power in (1, 2, -1, -2):
+        square = Fraction(value**2 / math.pi**power).limit_denominator(MAX_PI_FACTOR)
+        multiple = math.sqrt(square * math.pi**power)
+        is_simple = 0 < square.numerator <= MAX_PI_FACTOR
+        if is_simple and math.isclose(multiple, abs(value), rel_tol=1e-15):
+            ratio = sympy.Rational(square.numerator, square.denominator)
+            root = sympy.sqrt(ratio * sympy.pi**power)
+            return -root if value < 0 else root
+    return None
 
 
 def _number(value: float) -> SympyExpression:
@@ -55,6 +72,9 @@ def _number(value: float) -> SympyExpression:
     )
     if is_exact and (fraction.denominator <= 12 or is_long):
         return sympy.Rational(fraction.numerator, fraction.denominator)
+    multiple_of_pi = _multiple_of_pi(value)
+    if multiple_of_pi is not None:
+        return multiple_of_pi
     return sympy.Float(repr(value))
 
 

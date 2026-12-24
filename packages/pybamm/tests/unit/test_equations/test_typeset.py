@@ -351,3 +351,21 @@ class TestReviewedOperators:
         )
         latex = equation_latex("y", plain_fold(sum(terms[1:], terms[0])))
         assert latex.count(r"\\") == 1
+
+
+class TestPi:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (np.pi, r"\pi"),
+            (-np.pi, r"- \pi"),
+            (4 * np.pi / 3, r"\frac{4 \pi}{3}"),
+            (np.sqrt(np.pi), r"\sqrt{\pi}"),
+            (np.sqrt(2 * np.pi), r"\sqrt{2} \sqrt{\pi}"),
+            (2 / np.sqrt(np.pi), r"\frac{2}{\sqrt{\pi}}"),
+            (3.14159, "3.14159"),
+            (3.141592653589, "3.141592653589"),
+        ],
+    )
+    def test_multiples_of_pi(self, value, expected):
+        assert to_latex(plain_fold(pybamm.Scalar(value))) == expected
