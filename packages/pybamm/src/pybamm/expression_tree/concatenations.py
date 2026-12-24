@@ -5,16 +5,23 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from operator import itemgetter
-from typing import Any
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 import casadi
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import issparse, vstack
+from scipy.sparse import vstack
 
 import pybamm
+from pybamm.util import is_sparse
+
+if TYPE_CHECKING:  # pragma: no cover
+    from pybamm.type_definitions import ChildValue, RustSymbols, SympyExpression
+
+# private: ``concatenations`` is star-imported into pybamm
+_Converted = TypeVar("_Converted")
 
 
 class Concatenation(pybamm.Symbol):
@@ -28,6 +35,7 @@ class Concatenation(pybamm.Symbol):
     """
 
     __slots__ = ("concatenation_function",)
+    # np.concatenate, np.vstack or scipy vstack, chosen by the subclass
     concatenation_function: Callable[..., Any] | None
     _id_excluded_fields = ("concatenation_function",)
 
@@ -39,9 +47,9 @@ class Concatenation(pybamm.Symbol):
         self,
         *children: pybamm.Symbol,
         name: str | None = None,
-        check_domain=True,
-        concat_fun=None,
-    ):
+        check_domain: bool = True,
+        concat_fun: Callable[..., Any] | None = None,
+    ) -> None:
         # The second condition checks whether this is the base Concatenation class
         # or a subclass of Concatenation
         # (ConcatenationVariable, NumpyConcatenation, ...)
@@ -55,7 +63,7 @@ class Concatenation(pybamm.Symbol):
             )
         if name is None:
             name = "concatenation"
-        domains: dict[str, list[str] | str]
+        domains: dict[str, Sequence[str]]
         if check_domain:
             domains = self._combine_children_domains(children)
         else:
@@ -65,7 +73,7 @@ class Concatenation(pybamm.Symbol):
         super().__init__(name, children, domains=domains)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """Creates a new Concatenation instance from a json object"""
         instance = cls.__new__(cls)
 
@@ -79,7 +87,7 @@ class Concatenation(pybamm.Symbol):
 
         return instance
 
-    def __str__(self):
+    def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
         out = self.name + "("
         for child in self._children:
@@ -87,7 +95,7 @@ class Concatenation(pybamm.Symbol):
         out = out[:-2] + ")"
         return out
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         children_diffs = [child.diff(variable) for child in self._children]
         if len(children_diffs) == 1:
@@ -97,9 +105,11 @@ class Concatenation(pybamm.Symbol):
 
         return diff
 
-    def _combine_children_domains(self, children: Sequence[pybamm.Symbol]):
+    def _combine_children_domains(
+        self, children: Sequence[pybamm.Symbol]
+    ) -> dict[str, Sequence[str]]:
         # combine domains from children
-        domain: list = []
+        domain: list[str] = []
         for child in children:
             if not isinstance(child, pybamm.Symbol):
                 raise TypeError(f"{child} is not a pybamm symbol")
@@ -122,11 +132,11 @@ class Concatenation(pybamm.Symbol):
                             "children must have same or empty auxiliary domains"
                         )
 
-        domains = {**auxiliary_domains, "primary": domain}
+        domains: dict[str, Sequence[str]] = {**auxiliary_domains, "primary": domain}
 
         return domains
 
-    def _concatenation_evaluate(self, children_eval: list[npt.NDArray[Any]]):
+    def _concatenation_evaluate(self, children_eval: list[ChildValue]) -> ChildValue:
         """See :meth:`Concatenation._concatenation_evaluate()`."""
         if len(children_eval) == 0:
             return np.array([])
@@ -143,8 +153,8 @@ class Concatenation(pybamm.Symbol):
         t: float | None = None,
         y: npt.NDArray[np.float64] | None = None,
         y_dot: npt.NDArray[np.float64] | None = None,
-        inputs: dict | str | None = None,
-    ):
+        inputs: dict[str, Any] | str | None = None,
+    ) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate()`."""
         children_eval = [
             child.evaluate(t, y, y_dot, inputs) for child in self._children
@@ -155,13 +165,15 @@ class Concatenation(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         children = self._children_for_copying(new_children)
 
         return self._concatenation_new_copy(children, perform_simplifications)
 
-    def _concatenation_new_copy(self, children, perform_simplifications: bool = True):
+    def _concatenation_new_copy(
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """
         Creates a copy for the current concatenation class using the convenience
         function :meth:`concatenation` to perform simplifications based on the new
@@ -172,11 +184,13 @@ class Concatenation(pybamm.Symbol):
         else:
             return self.__class__(*children, name=self.name)
 
-    def _concatenation_jac(self, children_jacs):
+    def _concatenation_jac(
+        self, children_jacs: Sequence[pybamm.Symbol]
+    ) -> pybamm.Symbol:
         """Calculate the Jacobian of a concatenation."""
         raise NotImplementedError
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """See :meth:`pybamm.Symbol.evaluate_for_shape`"""
         if len(self._children) == 0:
             return np.array([])
@@ -187,11 +201,11 @@ class Concatenation(pybamm.Symbol):
                 [child.evaluate_for_shape() for child in self._children]
             )
 
-    def is_constant(self):
+    def is_constant(self) -> bool:
         """See :meth:`pybamm.Symbol.is_constant()`."""
         return all(child.is_constant() for child in self._children)
 
-    def _sympy_operator(self, *children):
+    def _sympy_operator(self, *children: SympyExpression) -> SympyExpression:
         """Apply appropriate SymPy operators."""
         import sympy
 
@@ -204,7 +218,7 @@ class Concatenation(pybamm.Symbol):
             concat_sym = sympy.Symbol(r"\begin{cases}" + concat_str + r"\end{cases}")
             return concat_sym
 
-    def to_equation(self):
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         eq_list = []
         for child in self._children:
@@ -230,7 +244,7 @@ class NumpyConcatenation(Concatenation):
 
     __slots__ = ()
 
-    def __init__(self, *children: pybamm.Symbol):
+    def __init__(self, *children: pybamm.Symbol) -> None:
         # Turn objects that evaluate to scalars to objects that evaluate to vectors,
         # so that we can concatenate them
         vector_children = [
@@ -245,7 +259,7 @@ class NumpyConcatenation(Concatenation):
         )
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.Concatenation._from_json()`."""
 
         snippet["name"] = "numpy_concatenation"
@@ -255,7 +269,14 @@ class NumpyConcatenation(Concatenation):
 
         return instance
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = self._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -263,12 +284,41 @@ class NumpyConcatenation(Concatenation):
         return casadi.vertcat(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
-        converted_children = self._children_to_rust(graph, rust_symbols)
+        converted_children = [
+            self._child_to_rust(child, graph, rust_symbols) for child in self.children
+        ]
         return graph.concat(converted_children)
 
-    def _concatenation_jac(self, children_jacs):
+    @staticmethod
+    def _child_to_rust(
+        child: pybamm.Symbol,
+        graph: pybamm.rust.ExprGraph,
+        rust_symbols: RustSymbols,
+    ) -> pybamm.rust.Expr:
+        """
+        Allocate ``child`` into a Rust graph, without the column that holds a scalar.
+
+        Rust has no column shape, so ``Vector([c])`` lowers as the scalar ``c`` and
+        ``Vector([1]) * value`` as ``value``.
+        """
+        if isinstance(child, pybamm.Vector) and child.size == 1:
+            return graph.scalar(float(child.entries[0, 0]))
+        if isinstance(child, pybamm.Multiplication):
+            one, value = child.children
+            if (
+                isinstance(one, pybamm.Vector)
+                and one.size == 1
+                and one.entries[0, 0] == 1
+                and value.evaluates_to_number()
+            ):
+                return value._to_rust_inner(graph, rust_symbols)
+        return child._to_rust_inner(graph, rust_symbols)
+
+    def _concatenation_jac(
+        self, children_jacs: Sequence[pybamm.Symbol]
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Concatenation.concatenation_jac()`."""
         children = self._children
         if len(children) == 0:
@@ -278,9 +328,9 @@ class NumpyConcatenation(Concatenation):
 
     def _concatenation_new_copy(
         self,
-        children,
+        children: list[pybamm.Symbol],
         perform_simplifications: bool = True,
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Concatenation._concatenation_new_copy()`."""
         if perform_simplifications:
             return numpy_concatenation(*children)
@@ -321,6 +371,11 @@ class DomainConcatenation(Concatenation):
         "_slices",
         "secondary_dimensions_npts",
     )
+    _full_mesh: pybamm.Mesh
+    _size: int
+    _slices: defaultdict[str, list[slice]]
+    _children_slices: list[defaultdict[str, list[slice]]]
+    secondary_dimensions_npts: int
     # the slices and sizes are derived from the children and the mesh
     _id_excluded_fields = (
         "_full_mesh",
@@ -343,7 +398,7 @@ class DomainConcatenation(Concatenation):
         children: Sequence[pybamm.Symbol],
         full_mesh: pybamm.Mesh,
         copy_this: pybamm.DomainConcatenation | None = None,
-    ):
+    ) -> None:
         # Convert any constant symbols in children to a Vector of the right size for
         # concatenation
         children = list(children)
@@ -376,7 +431,7 @@ class DomainConcatenation(Concatenation):
             self.secondary_dimensions_npts = copy_this.secondary_dimensions_npts
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """See :meth:`pybamm.Concatenation._from_json()`."""
 
         snippet["name"] = "domain_concatenation"
@@ -384,12 +439,13 @@ class DomainConcatenation(Concatenation):
 
         instance = super()._from_json(snippet)
 
-        def repack_defaultDict(slices):
-            slices = defaultdict(list, slices)
+        def repack_defaultDict(
+            slices: dict[str, list[dict[str, int | None]]],
+        ) -> defaultdict[str, list[slice]]:
+            packed: defaultdict[str, list[slice]] = defaultdict(list)
             for domain, sls in slices.items():
-                sls = [slice(s["start"], s["stop"], s["step"]) for s in sls]
-                slices[domain] = sls
-            return slices
+                packed[domain] = [slice(s["start"], s["stop"], s["step"]) for s in sls]
+            return packed
 
         return instance._replace(
             _size=snippet["size"],
@@ -400,7 +456,9 @@ class DomainConcatenation(Concatenation):
             secondary_dimensions_npts=snippet["secondary_dimensions_npts"],
         )
 
-    def _get_auxiliary_domain_repeats(self, auxiliary_domains: dict) -> int:
+    def _get_auxiliary_domain_repeats(
+        self, auxiliary_domains: Mapping[str, Sequence[str]]
+    ) -> int:
         """Helper method to read the 'auxiliary_domain' meshes."""
         mesh_pts = 1
         for level, dom in auxiliary_domains.items():
@@ -409,11 +467,11 @@ class DomainConcatenation(Concatenation):
         return mesh_pts
 
     @property
-    def full_mesh(self):
+    def full_mesh(self) -> pybamm.Mesh:
         return self._full_mesh
 
-    def create_slices(self, node: pybamm.Symbol) -> defaultdict:
-        slices = defaultdict(list)
+    def create_slices(self, node: pybamm.Symbol) -> defaultdict[str, list[slice]]:
+        slices: defaultdict[str, list[slice]] = defaultdict(list)
         start = 0
         end = 0
         second_pts = self._get_auxiliary_domain_repeats(self._domains)
@@ -429,7 +487,7 @@ class DomainConcatenation(Concatenation):
                 start = end
         return slices
 
-    def _concatenation_evaluate(self, children_eval: list[npt.NDArray[Any]]):
+    def _concatenation_evaluate(self, children_eval: list[ChildValue]) -> ChildValue:
         """See :meth:`Concatenation._concatenation_evaluate()`."""
         # preallocate vector
         vector = np.empty((self._size, 1))
@@ -438,6 +496,17 @@ class DomainConcatenation(Concatenation):
         for child_vector, slices in zip(
             children_eval, self._children_slices, strict=True
         ):
+            if not isinstance(child_vector, np.ndarray):
+                message = (
+                    "a domain concatenation only concatenates arrays, not "
+                    f"{type(child_vector).__name__}"
+                )
+                try:
+                    child_vector = np.asarray(child_vector, dtype=float)
+                except (TypeError, ValueError) as error:
+                    raise pybamm.ModelError(message) from error
+                if child_vector.ndim == 0:
+                    raise pybamm.ModelError(message)
             for child_dom, child_slice in slices.items():
                 for i, _slice in enumerate(child_slice):
                     vector[self._slices[child_dom][i]] = child_vector[_slice]
@@ -445,8 +514,10 @@ class DomainConcatenation(Concatenation):
         return vector
 
     def _ordered_child_pieces(
-        self, children: Sequence[Any], take: Callable[[Any, int, int], Any]
-    ) -> list[Any]:
+        self,
+        children: Sequence[_Converted],
+        take: Callable[[_Converted, int, int], _Converted],
+    ) -> list[_Converted]:
         """
         Cut the converted children into the pieces this concatenation interleaves.
 
@@ -463,9 +534,9 @@ class DomainConcatenation(Concatenation):
         list
             The pieces, in the order they appear in the concatenated vector.
         """
-        pieces = []
+        pieces: list[_Converted] = []
         for i in range(self.secondary_dimensions_npts):
-            row = []
+            row: list[tuple[int, _Converted]] = []
             for child, slices in zip(children, self._children_slices, strict=True):
                 for child_dom, child_slice in slices.items():
                     piece = take(child, child_slice[i].start, child_slice[i].stop)
@@ -474,7 +545,14 @@ class DomainConcatenation(Concatenation):
             pieces.extend(piece for _, piece in row)
         return pieces
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = self._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -485,12 +563,14 @@ class DomainConcatenation(Concatenation):
         return casadi.vertcat(*pieces)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return graph.concat(self._ordered_child_pieces(converted_children, graph.index))
 
-    def _concatenation_jac(self, children_jacs):
+    def _concatenation_jac(
+        self, children_jacs: Sequence[pybamm.Symbol]
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Concatenation.concatenation_jac()`."""
         # note that this assumes that the children are in the right order and only have
         # one domain each
@@ -510,7 +590,7 @@ class DomainConcatenation(Concatenation):
 
     def _concatenation_new_copy(
         self, children: list[pybamm.Symbol], perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Concatenation._concatenation_new_copy()`."""
         if perform_simplifications:
             return simplified_domain_concatenation(
@@ -519,17 +599,20 @@ class DomainConcatenation(Concatenation):
         else:
             return DomainConcatenation(children, self.full_mesh, copy_this=self)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Method to serialise a DomainConcatenation object into JSON.
         """
 
-        def unpack_defaultDict(slices):
-            slices = dict(slices)
+        def unpack_defaultDict(
+            slices: Mapping[str, Sequence[slice]],
+        ) -> dict[str, list[dict[str, int | None]]]:
+            unpacked: dict[str, list[dict[str, int | None]]] = {}
             for domain, sls in slices.items():
-                sls = [{"start": s.start, "stop": s.stop, "step": s.step} for s in sls]
-                slices[domain] = sls
-            return slices
+                unpacked[domain] = [
+                    {"start": s.start, "stop": s.stop, "step": s.step} for s in sls
+                ]
+            return unpacked
 
         json_dict = {
             "name": self.name,
@@ -561,26 +644,33 @@ class SparseStack(Concatenation):
 
     __slots__ = ()
 
-    def __init__(self, *children, name="sparse_stack"):
-        children = list(children)
-        if not any(issparse(child.evaluate_for_shape()) for child in children):
+    def __init__(self, *children: pybamm.Symbol, name: str = "sparse_stack") -> None:
+        symbols = list(children)
+        if not any(is_sparse(child.evaluate_for_shape()) for child in symbols):
             concatenation_function = np.vstack
         else:
             concatenation_function = vstack
         super().__init__(
-            *children,
+            *symbols,
             name=name,
             check_domain=False,
             concat_fun=concatenation_function,
         )
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # Route through __init__ so concatenation_function (np.vstack / scipy vstack)
         # is re-derived from the children; the tolerant base would set it to None.
         return cls(*snippet["children"])
 
-    def _to_casadi(self, t, y, y_dot, inputs, casadi_symbols):
+    def _to_casadi(
+        self,
+        t: casadi.MX | float | None,
+        y: casadi.MX | None,
+        y_dot: casadi.MX | None,
+        inputs: dict[str, Any],
+        casadi_symbols: dict[pybamm.Symbol, casadi.MX],
+    ) -> casadi.MX:
         """See :meth:`pybamm.Symbol._to_casadi()`."""
         converted_children = self._children_to_casadi(
             t, y, y_dot, inputs, casadi_symbols
@@ -588,12 +678,14 @@ class SparseStack(Concatenation):
         return casadi.vertcat(*converted_children)
 
     def _to_rust(
-        self, graph: pybamm.rust.ExprGraph, rust_symbols: dict
+        self, graph: pybamm.rust.ExprGraph, rust_symbols: RustSymbols
     ) -> pybamm.rust.Expr:
         converted_children = self._children_to_rust(graph, rust_symbols)
         return graph.concat(converted_children)
 
-    def _concatenation_new_copy(self, children, perform_simplifications=True):
+    def _concatenation_new_copy(
+        self, children: list[pybamm.Symbol], perform_simplifications: bool = True
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.Concatenation._concatenation_new_copy()`."""
         return SparseStack(*children)
 
@@ -603,13 +695,33 @@ class ConcatenationVariable(Concatenation):
 
     # scale, reference and bounds are derived from the children, not inputs
     __slots__ = ("_bounds", "_reference", "_scale")
+    _bounds: tuple[pybamm.Symbol, pybamm.Symbol]
+    _reference: pybamm.Symbol
+    _scale: pybamm.Symbol
+    print_name: str | None
+
+    @property
+    def scale(self) -> pybamm.Symbol:
+        """The scale of the concatenated variable."""
+        return self._scale
+
+    @property
+    def reference(self) -> pybamm.Symbol:
+        """The reference value of the concatenated variable."""
+        return self._reference
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         # go through the constructor so scale, reference and bounds are derived
         return cls(*snippet["children"], name=snippet["name"])
 
-    def __init__(self, *children, name: str | None = None):
+    def __init__(self, *children: pybamm.Variable, name: str | None = None) -> None:
+        # The name and print name start from the first two children's
+        if len(children) < 2:
+            raise TypeError(
+                "ConcatenationVariable requires at least two children, but got "
+                f"{len(children)}"
+            )
         if name is None:
             # Name is the intersection of the children names (should usually make sense
             # if the children have been named consistently)
@@ -622,48 +734,53 @@ class ConcatenationVariable(Concatenation):
             elif len(name) > 1:
                 name = name[0].capitalize() + name[1:]
 
-        if len(children) > 0:
-            if all(child.scale == children[0].scale for child in children):
-                self._scale = children[0].scale
-            else:
-                raise ValueError("Cannot concatenate symbols with different scales")
-            if all(child.reference == children[0].reference for child in children):
-                self._reference = children[0].reference
-            else:
-                raise ValueError("Cannot concatenate symbols with different references")
-            if all(
-                child.bounds[0] == children[0].bounds[0] for child in children
-            ) and all(child.bounds[1] == children[0].bounds[1] for child in children):
-                self._bounds = children[0].bounds
-            else:
-                raise ValueError("Cannot concatenate symbols with different bounds")
+        if all(child.scale == children[0].scale for child in children):
+            self._scale = children[0].scale
+        else:
+            raise ValueError("Cannot concatenate symbols with different scales")
+        if all(child.reference == children[0].reference for child in children):
+            self._reference = children[0].reference
+        else:
+            raise ValueError("Cannot concatenate symbols with different references")
+        if all(child.bounds[0] == children[0].bounds[0] for child in children) and all(
+            child.bounds[1] == children[0].bounds[1] for child in children
+        ):
+            self._bounds = children[0].bounds
+        else:
+            raise ValueError("Cannot concatenate symbols with different bounds")
         super().__init__(*children, name=name)
 
-        print_name = intersect(children[0]._raw_print_name, children[1]._raw_print_name)
-        for child in children[2:]:
-            print_name = intersect(print_name, child._raw_print_name)
-        print_name = print_name.removesuffix("_")
+        raw_print_names = [child._raw_print_name for child in children]
+        print_names = [name for name in raw_print_names if name is not None]
+        if len(print_names) < len(raw_print_names):
+            # A child without a print name has nothing to share
+            print_name = None
+        else:
+            print_name = intersect(print_names[0], print_names[1])
+            for child_print_name in print_names[2:]:
+                print_name = intersect(print_name, child_print_name)
+            print_name = print_name.removesuffix("_")
 
         self.print_name = print_name
 
-    def _diff(self, variable: pybamm.Symbol):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         """See :meth:`pybamm.Symbol._diff()`."""
         # The derivatives are not variables, so they make a plain concatenation
         return concatenation(*[child.diff(variable) for child in self.children])
 
     @property
-    def bounds(self):
+    def bounds(self) -> tuple[pybamm.Symbol, pybamm.Symbol]:
         """Physical bounds on the variable."""
         return self._bounds
 
 
-def substrings(s: str):
+def substrings(s: str) -> Iterator[str]:
     for i in range(len(s)):
         for j in range(i, len(s)):
             yield s[i : j + 1]
 
 
-def intersect(s1: str, s2: str):
+def intersect(s1: str, s2: str) -> str:
     # find all the common strings between two strings
     all_intersects = set(substrings(s1)) & set(substrings(s2))
     # intersect is the longest such intercept
@@ -674,27 +791,31 @@ def intersect(s1: str, s2: str):
     return intersect.lstrip().rstrip()
 
 
-def simplified_concatenation(*children, name: str | None = None):
+def simplified_concatenation(
+    *children: pybamm.Symbol | None, name: str | None = None
+) -> pybamm.Symbol:
     """Perform simplifications on a concatenation."""
     # remove children that are None
-    children = list(filter(lambda x: x is not None, children))
+    present = [child for child in children if child is not None]
     # Simplify concatenation of broadcasts all with the same child to a single
     # broadcast across all domains
-    if len(children) == 0:
+    if len(present) == 0:
         raise ValueError("Cannot create empty concatenation")
-    elif len(children) == 1:
-        return children[0]
-    elif all(isinstance(child, pybamm.Variable) for child in children):
-        return pybamm.ConcatenationVariable(*children, name=name)
+    elif len(present) == 1:
+        return present[0]
+    elif all(isinstance(child, pybamm.Variable) for child in present):
+        variables = [child for child in present if isinstance(child, pybamm.Variable)]
+        return pybamm.ConcatenationVariable(*variables, name=name)
     else:
         # Create Concatenation to easily read domains
-        concat = Concatenation(*children, name=name)
-        if all(
-            isinstance(child, pybamm.Broadcast) and child.child == children[0].child
-            for child in children
+        concat = Concatenation(*present, name=name)
+        first = present[0]
+        if isinstance(first, pybamm.Broadcast) and all(
+            isinstance(child, pybamm.Broadcast) and child.child == first.child
+            for child in present
         ):
-            unique_child = children[0].orphans[0]
-            if isinstance(children[0], pybamm.PrimaryBroadcast):
+            unique_child = first.orphans[0]
+            if isinstance(first, pybamm.PrimaryBroadcast):
                 return pybamm.PrimaryBroadcast(
                     unique_child, concat._domains["primary"], name=name
                 )
@@ -706,16 +827,18 @@ def simplified_concatenation(*children, name: str | None = None):
             return concat
 
 
-def concatenation(*children, name: str | None = None):
+def concatenation(
+    *children: pybamm.Symbol | None, name: str | None = None
+) -> pybamm.Symbol:
     """Helper function to create concatenations."""
     # TODO: add option to turn off simplifications
     return simplified_concatenation(*children, name=name)
 
 
-def simplified_numpy_concatenation(*children):
+def simplified_numpy_concatenation(*children: pybamm.Symbol) -> pybamm.Symbol:
     """Perform simplifications on a numpy concatenation."""
     # Turn a concatenation of concatenations into a single concatenation
-    new_children = []
+    new_children: list[pybamm.Symbol] = []
     for child in children:
         # extract any children from numpy concatenation
         if isinstance(child, NumpyConcatenation):
@@ -725,7 +848,7 @@ def simplified_numpy_concatenation(*children):
     return pybamm.simplify_if_constant(NumpyConcatenation(*new_children))
 
 
-def numpy_concatenation(*children):
+def numpy_concatenation(*children: pybamm.Symbol) -> pybamm.Symbol:
     """Helper function to create numpy concatenations."""
     # TODO: add option to turn off simplifications
     return simplified_numpy_concatenation(*children)
@@ -735,14 +858,14 @@ def simplified_domain_concatenation(
     children: list[pybamm.Symbol],
     mesh: pybamm.Mesh,
     copy_this: DomainConcatenation | None = None,
-):
+) -> pybamm.Symbol:
     """Perform simplifications on a domain concatenation."""
     # Create the DomainConcatenation to read domain and child domain
     concat = DomainConcatenation(children, mesh, copy_this=copy_this)
     # Simplify Concatenation of StateVectors to a single StateVector
     # The StateVectors must cover their combined span exactly once
-    if all(isinstance(child, pybamm.StateVector) for child in children):
-        sv_children: list[pybamm.StateVector] = children  # type: ignore[assignment]
+    sv_children = [child for child in children if isinstance(child, pybamm.StateVector)]
+    if len(sv_children) == len(children):
         first_start = sv_children[0].y_slices[0].start
         last_stop = sv_children[-1].y_slices[-1].stop
         ranges = sorted(
@@ -760,7 +883,9 @@ def simplified_domain_concatenation(
     return pybamm.simplify_if_constant(concat)
 
 
-def domain_concatenation(children: list[pybamm.Symbol], mesh: pybamm.Mesh):
+def domain_concatenation(
+    children: list[pybamm.Symbol], mesh: pybamm.Mesh
+) -> pybamm.Symbol:
     """Helper function to create domain concatenations."""
     # TODO: add option to turn off simplifications
     return simplified_domain_concatenation(children, mesh)

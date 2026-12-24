@@ -267,13 +267,13 @@ class TestDiscretise:
         disc.y_slices = {var: [slice(53)], var_vec: [slice(53, 93)]}
         var_disc = disc.process_symbol(var)
         assert isinstance(var_disc, pybamm.StateVector)
-        assert var_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_disc.y_slices[0] == slice(0, 53)
 
         # variable dot
         var_dot = pybamm.VariableDot("var'")
         var_dot_disc = disc.process_symbol(var_dot)
         assert isinstance(var_dot_disc, pybamm.StateVectorDot)
-        assert var_dot_disc.y_slices[0] == disc.y_slices[var][0]
+        assert var_dot_disc.y_slices[0] == slice(0, 53)
 
         # the constant reference drops out of a time derivative
         var_ref = pybamm.Variable("var ref", scale=2, reference=3)
@@ -1111,6 +1111,12 @@ class TestDiscretise:
 
         conc = disc.concatenate(a, b, c)
         assert isinstance(conc, pybamm.NumpyConcatenation)
+
+    def test_numpy_concatenation_without_a_domain(self):
+        a, b = pybamm.InputParameter("a"), pybamm.InputParameter("b")
+        conc = pybamm.numpy_concatenation(a, 2 * b)
+        disc = get_discretisation_for_testing()
+        assert disc.process_symbol(conc) == conc
 
     def test_concatenation_of_scalars(self):
         whole_cell = ["negative electrode", "separator", "positive electrode"]

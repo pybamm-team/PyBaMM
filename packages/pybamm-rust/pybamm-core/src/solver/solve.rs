@@ -8,11 +8,12 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
+use diffsol::error::OdeSolverError;
 use diffsol::matrix::sparse_faer::FaerSparseMat;
 use diffsol::ode_solver::OdeSolverStatistics;
 use diffsol::vector::faer_serial::FaerVec;
 use diffsol::{
-    AugmentedOdeSolverMethod, BacktrackingLineSearch, FaerContext, FaerSparseLU,
+    AugmentedOdeSolverMethod, BacktrackingLineSearch, DiffsolError, FaerContext, FaerSparseLU,
     InitialConditionSolverOptions, NewtonNonlinearSolver, NoLineSearch, NonLinearOp, OdeBuilder,
     OdeEquations, OdeSolverConfig, OdeSolverMethod, OdeSolverProblem, OdeSolverState,
     OdeSolverStopReason, Op, SensEquations, StateRef, StateRefMut, Vector, scale,
@@ -27,6 +28,7 @@ use faer::{Conj, Mat, MatMut, Par, Spec};
 use super::equations::Equations;
 use super::options::SolverOptions;
 use super::{FaerSparsity, lane, lane_mut, lanes, lanes_mut};
+pub use crate::Interrupt;
 use crate::error::CoreError;
 use crate::jacobian::CscPattern;
 use crate::model::CompiledModel;
@@ -81,6 +83,31 @@ pub enum Termination {
     },
 }
 
+impl Termination {
+    /// The flag the solver boundary carries: `0` completed, `1` event root.
+    pub const fn as_flag(self) -> i32 {
+        match self {
+            Self::Completed => 0,
+            Self::Event { .. } => 1,
+        }
+    }
+
+    pub const fn event_time(self) -> Option<f64> {
+        match self {
+            Self::Completed => None,
+            Self::Event { t, .. } => Some(t),
+        }
+    }
+
+    /// The registration index of the event whose root ended the solve.
+    pub const fn event_index(self) -> Option<usize> {
+        match self {
+            Self::Completed => None,
+            Self::Event { index, .. } => Some(index),
+        }
+    }
+}
+
 /// What one solve returns, whichever payloads were asked for.
 ///
 /// On an event root, `t` ends at the root time rather than the last requested point.
@@ -128,6 +155,8 @@ pub struct SolveRequest<'a> {
     pub outputs: bool,
     /// Solve the forward-sensitivity system, seeded per set by [`InputSet::y0_sens`].
     pub sensitivities: bool,
+    /// Polled before every step; the solve stops once it reads as interrupted.
+    pub interrupt: Option<&'a dyn Interrupt>,
 }
 
 impl<'a> SolveRequest<'a> {
@@ -138,6 +167,7 @@ impl<'a> SolveRequest<'a> {
             t_stop: &[],
             outputs: false,
             sensitivities: false,
+            interrupt: None,
         }
     }
 
@@ -156,6 +186,12 @@ impl<'a> SolveRequest<'a> {
     /// Solve the forward-sensitivity system alongside the trajectory.
     pub const fn with_sensitivities(mut self) -> Self {
         self.sensitivities = true;
+        self
+    }
+
+    /// Stop with [`CoreError::Interrupted`] once `interrupt` reads as interrupted.
+    pub const fn with_interrupt(mut self, interrupt: &'a dyn Interrupt) -> Self {
+        self.interrupt = Some(interrupt);
         self
     }
 }
@@ -284,6 +320,7 @@ impl PreparedSolver {
         }
 
         let mass = compiled.mass_matrix();
+        validate_mass(mass)?;
         let (mass_sparsity, mass_csc_values) = mass.to_faer_csc();
         let state_kinds = compiled.state_kinds();
         let is_dae = state_kinds.n_algebraic() > 0;
@@ -481,6 +518,9 @@ impl PreparedSolver {
         request: SolveRequest<'_>,
         set: InputSet<'_>,
     ) -> Result<SolveOutcome, CoreError> {
+        if interrupted(request.interrupt) {
+            return Err(CoreError::Interrupted);
+        }
         let times = TimePlan::new(request.t_eval, request.t_stop)?;
         self.validate_args(set.y0, set.inputs)?;
         if request.sensitivities {
@@ -631,7 +671,7 @@ impl<'p> Recorder<'p> {
         });
         let dy = store_yp.then(|| start.dy.clone());
         let rows = if with_output {
-            Rows::Outputs(OutputBatchWindow::new(prepared.n_states(), trajectory))
+            Rows::Outputs(OutputBatchWindow::new(prepared, trajectory))
         } else {
             Rows::States(trajectory)
         };
@@ -753,11 +793,10 @@ impl<'p> Recorder<'p> {
     }
 }
 
-/// Interpolation points staged before one batched output evaluation.
-const OUTPUT_BATCH_LANES: usize = 128;
-
 /// Staging buffer for the batched output-variable path, filling an outputs trajectory.
 struct OutputBatchWindow {
+    /// Columns staged before one batched evaluation: one walk of the outputs tape.
+    lanes: usize,
     staged_t: Vec<f64>,
     /// `(n_states, k)` F-contiguous staged states.
     staged_y: Vec<f64>,
@@ -767,11 +806,13 @@ struct OutputBatchWindow {
 }
 
 impl OutputBatchWindow {
-    fn new(n_states: usize, trajectory: DenseTrajectory) -> Self {
+    fn new(prepared: &PreparedSolver, trajectory: DenseTrajectory) -> Self {
+        let lanes = prepared.compiled().output_batch_lanes();
         Self {
-            staged_t: Vec::with_capacity(OUTPUT_BATCH_LANES),
-            staged_y: Vec::with_capacity(n_states * OUTPUT_BATCH_LANES),
-            window_out: vec![0.0; trajectory.n_rows * OUTPUT_BATCH_LANES],
+            lanes,
+            staged_t: Vec::with_capacity(lanes),
+            staged_y: Vec::with_capacity(prepared.n_states() * lanes),
+            window_out: vec![0.0; trajectory.n_rows * lanes],
             trajectory,
         }
     }
@@ -780,7 +821,7 @@ impl OutputBatchWindow {
     fn push(&mut self, eqn: &Equations<'_>, t: f64, y: &[f64]) {
         self.staged_t.push(t);
         self.staged_y.extend_from_slice(y);
-        if self.staged_t.len() == OUTPUT_BATCH_LANES {
+        if self.staged_t.len() == self.lanes {
             self.flush(eqn);
         }
     }
@@ -858,7 +899,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 /// Reject what IDAS rejects: a non-finite or negative tolerance, or a zero `rtol` and `atol` pair.
 ///
-/// diffsol takes any value, and a NaN weight stalls the step controller rather than failing.
+/// diffsol checks none of these: it takes a negative `atol`, and fails a NaN tolerance or a zero
+/// pair only at the first step, as repeated nonlinear-solver failures.
 fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
     let invalid = |value: f64| !value.is_finite() || value < 0.0;
     if invalid(rtol) {
@@ -877,6 +919,32 @@ fn validate_tolerances(rtol: f64, atol: &[f64]) -> Result<(), CoreError> {
             index: Some(index),
             got: atol[index],
         })
+    })
+}
+
+/// Reject an `M` with a non-zero in the row or column of a state whose diagonal is zero.
+///
+/// diffsol takes a zero-diagonal state as algebraic, and its consistent-state solve reads `M`
+/// only between the other states, so it would drop such an entry. Drop this check once diffsol
+/// refuses such an `M` itself: <https://github.com/martinjrobins/diffsol/issues/490>.
+fn validate_mass(mass: &CsrData) -> Result<(), CoreError> {
+    let non_zeros = || {
+        (0..mass.shape().rows).flat_map(|row| {
+            let entries = mass.indptr()[row]..mass.indptr()[row + 1];
+            mass.indices()[entries.clone()]
+                .iter()
+                .zip(&mass.data()[entries])
+                .filter(|&(_, &value)| value != 0.0)
+                .map(move |(&col, _)| [row, col])
+        })
+    };
+    let mut differential = vec![false; mass.shape().cols];
+    for [row, col] in non_zeros() {
+        differential[row] |= row == col;
+    }
+    let coupled = non_zeros().flatten().find(|&state| !differential[state]);
+    coupled.map_or(Ok(()), |state| {
+        Err(CoreError::MassNotSemiExplicit { state })
     })
 }
 
@@ -1277,7 +1345,13 @@ fn integrate<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
         request.sensitivities,
         &solver.state(),
     );
-    let termination = drive_segments(&mut solver, times, &mut recorder, restart)?;
+    let termination = drive_segments(
+        &mut solver,
+        times,
+        &mut recorder,
+        request.interrupt,
+        restart,
+    )?;
     statistics.solver = solver.get_statistics().clone();
     Ok(recorder.finish(termination, &solver.state(), statistics))
 }
@@ -1289,6 +1363,7 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
     solver: &mut S,
     times: TimePlan<'_>,
     recorder: &mut Recorder<'_>,
+    interrupt: Option<&dyn Interrupt>,
     mut restart: impl FnMut(&mut S, f64) -> Result<(), CoreError>,
 ) -> Result<Termination, CoreError> {
     let t_eval = times.eval;
@@ -1313,11 +1388,12 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
             recorder.record(solver, ColumnSource::CurrentState(t))?;
             return Ok(Termination::Event { t, index });
         }
-        // `set_stop_time` rejects a stop diffsol already counts as reached.
-        if !stop_time_reached(&solver.state(), t_eval[last]) {
-            grant_step_budget(solver);
-            solver.set_stop_time(t_eval[last])?;
-            loop {
+        grant_step_budget(solver);
+        match solver.set_stop_time(t_eval[last]) {
+            Ok(()) => loop {
+                if interrupted(interrupt) {
+                    return Err(CoreError::Interrupted);
+                }
                 let reason = solver.step()?;
                 // A column on a root is filed once, as the root's own column below.
                 let reached = |t: f64| match reason {
@@ -1341,7 +1417,10 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
                         return Ok(Termination::Event { t: t_root, index });
                     },
                 }
-            }
+            },
+            // diffsol counts the stop as reached already, and has moved `t` onto it.
+            Err(DiffsolError::OdeSolverError(OdeSolverError::StopTimeAtCurrentTime)) => {},
+            Err(error) => return Err(error.into()),
         }
         // Left only by a stop already reached on entry: diffsol lands a stepped segment on its
         // stop exactly, so these lie within round-off of where the state stopped.
@@ -1353,6 +1432,11 @@ fn drive_segments<'a, S: OdeSolverMethod<'a, Equations<'a>>>(
     Ok(Termination::Completed)
 }
 
+/// Whether `interrupt` asks the solve to stop.
+fn interrupted(interrupt: Option<&dyn Interrupt>) -> bool {
+    interrupt.is_some_and(Interrupt::interrupted)
+}
+
 /// Give `solver` its whole step budget again, from the steps it has taken so far.
 ///
 /// diffsol counts the budget over a solver's life and refreshes it this way for adjoint
@@ -1362,11 +1446,6 @@ fn grant_step_budget<'a, S: OdeSolverMethod<'a, Equations<'a>>>(solver: &mut S) 
     let budget = solver.problem().ode_options.max_number_timesteps;
     let taken = solver.get_statistics().number_of_steps;
     *solver.config_mut().as_base_mut().maximum_number_timesteps = taken.saturating_add(budget);
-}
-
-/// diffsol's own test for a stop at `t_stop` being reached, round-off included.
-fn stop_time_reached(state: &StateRef<'_, FaerVec<f64>>, t_stop: f64) -> bool {
-    (state.t - t_stop).abs() <= 100.0 * f64::EPSILON * (state.t.abs() + state.h.abs())
 }
 
 /// The most negative termination event at the solver's current state, if any is non-positive.
@@ -1553,8 +1632,11 @@ mod tests {
 
     use super::*;
     use crate::arena::{Arena, NodeId};
+    use crate::model::CompiledModelOptions;
     use crate::model::test_fixtures::differential_then_algebraic_mass;
-    use crate::model::test_fixtures::{compile, compile_with_sens, identity_mass_matrix, input};
+    use crate::model::test_fixtures::{
+        compile, compile_with, compile_with_sens, identity_mass_matrix, input, observing,
+    };
     use crate::node::{CsrData, Node, Shape};
     use crate::observable::ObservableKind;
     use crate::params::ParamIdx;
@@ -1602,17 +1684,15 @@ mod tests {
         let target = arena.alloc(Node::Mul(v, sign));
         let constraint = arena.alloc(Node::Sub(z, target));
         let rhs = arena.alloc(Node::Concat(vec![dvdt, constraint]));
+        let events = [z];
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[z],
+            events: if terminate { &events } else { &[] },
+            ..CompiledModelOptions::default()
+        };
         let mass = differential_then_algebraic_mass();
-        let mut model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[z])
-            .expect("a valid output");
-        if terminate {
-            model
-                .set_observables(ObservableKind::Events, &arena, &[z])
-                .expect("a valid event");
-        }
-        model
+        compile_with(&arena, rhs, mass, 2, 1, options)
     }
 
     #[test]
@@ -1649,8 +1729,8 @@ mod tests {
         assert!(
             matches!(
                 err,
-                CoreError::Diffsol(diffsol::DiffsolError::OdeSolverError(
-                    diffsol::error::OdeSolverError::TooManyTimesteps { .. }
+                CoreError::Diffsol(DiffsolError::OdeSolverError(
+                    OdeSolverError::TooManyTimesteps { .. }
                 ))
             ),
             "{err:?}"
@@ -2438,6 +2518,26 @@ mod tests {
     }
 
     #[test]
+    fn a_mass_non_zero_beside_a_zero_diagonal_is_refused() {
+        // `M[1][1]` is zero, with `M[0][1]` set in its column, then `M[1][0]` in its row.
+        for (indptr, indices) in [(vec![0, 2, 2], vec![0, 1]), (vec![0, 1, 2], vec![0, 0])] {
+            let mut arena = Arena::new();
+            let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
+            let mass = CsrData::try_new(indptr, indices, vec![1.0, 1.0], Shape::matrix(2, 2))
+                .expect("a valid mass matrix");
+            let err = PreparedSolver::new(
+                compile(&arena, y, mass, 2, 0),
+                SolverConfig::new(1e-6, &[1e-8; 2]),
+            )
+            .expect_err("diffsol's consistent-state solve would drop the off-diagonal entry");
+            assert!(
+                matches!(err, CoreError::MassNotSemiExplicit { state: 1 }),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_zero_rtol_or_a_zero_atol_alone_is_a_valid_tolerance() {
         for (rtol, atol) in [(0.0, [1e-8, 1e-8]), (1e-8, [0.0, 1e-8])] {
             PreparedSolver::new(build_small_dae_with_param(), SolverConfig::new(rtol, &atol))
@@ -2581,19 +2681,18 @@ mod tests {
             let d1 = arena.alloc(Node::Mul(neg_two_a, y1));
             arena.alloc(Node::Concat(vec![d0, d1]))
         };
-        let mass = identity_mass_matrix(2);
-        let mut model = compile_with_sens(&arena, rhs, mass, 2, 1, &[ParamIdx::new(0)]);
         let out0 = arena.alloc(Node::Mul(two, y0));
         let out1 = arena.alloc(Node::Add(y0, y1));
         let out2 = arena.alloc(Node::Mul(two, y1));
-        model
-            .set_observables(ObservableKind::Outputs, &arena, &[out0, out1, out2])
-            .expect("valid outputs");
         let threshold = arena.alloc(Node::Scalar(0.4));
         let event = arena.alloc(Node::Sub(y0, threshold));
-        model
-            .set_observables(ObservableKind::Events, &arena, &[event])
-            .expect("a valid event");
+        let options = CompiledModelOptions {
+            sensitivities: &[ParamIdx::new(0)],
+            outputs: &[out0, out1, out2],
+            events: &[event],
+            ..CompiledModelOptions::default()
+        };
+        let model = compile_with(&arena, rhs, identity_mass_matrix(2), 2, 1, options);
 
         PreparedSolver::new(
             model,
@@ -2702,7 +2801,7 @@ mod tests {
     fn an_outputs_request_keeps_every_column_across_batch_windows() {
         // Two full windows and a partial one, ending before the event at t = ln 2.5.
         let prepared = build_decay_param_output_event();
-        let n_points = 2 * OUTPUT_BATCH_LANES + 3;
+        let n_points = 2 * prepared.compiled().output_batch_lanes() + 3;
         let t_eval: Vec<f64> = (0..n_points).map(|i| i as f64 * 1e-3).collect();
         let set = InputSet::new(&[1.0], &[1.0]);
 
@@ -2821,14 +2920,12 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
         let neg = arena.alloc(Node::Scalar(-1.0));
         let rhs = arena.alloc(Node::Mul(neg, y));
-        let mut model = compile(&arena, rhs, identity_mass_matrix(1), 1, 0);
         let events = [0.1, 0.5].map(|threshold| {
             let threshold = arena.alloc(Node::Scalar(threshold));
             arena.alloc(Node::Sub(y, threshold))
         });
-        model
-            .set_observables(ObservableKind::Events, &arena, &events)
-            .expect("valid events");
+        let options = observing(ObservableKind::Events, &events);
+        let model = compile_with(&arena, rhs, identity_mass_matrix(1), 1, 0, options);
         let prepared =
             PreparedSolver::new(model, SolverConfig::new(1e-10, &[1e-10])).expect("prepare");
         let t_eval: Vec<f64> = (0..=30).map(|i| f64::from(i) * 0.1).collect();

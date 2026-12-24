@@ -6,31 +6,32 @@ use crate::arena::{Arena, NodeId, NodeMap};
 use crate::ir::infer_sizes;
 use crate::node::Node;
 
-/// Which variables carry a tangent; every other leaf differentiates to zero.
+/// What a tangent differentiates with respect to; every other leaf differentiates to zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffTarget {
-    /// `d/dy`, seeded from `TangentInputs::dy`.
+pub enum Wrt {
+    /// `(d/dy) dy`, seeded from `TangentInputs::dy`.
     States,
-    /// `d/dp`, seeded from `TangentInputs::dp`.
+    /// `(d/dp) dp`, seeded from `TangentInputs::dp`.
     Params,
 }
 
+/// A seeded tangent, or the partial derivative in time, which reads no seed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiffMode {
-    Tangent(DiffTarget),
+    Tangent(Wrt),
     Time,
 }
 
-/// Build the tangent expression for `(d expr/dy) @ dy`.
+/// Build the tangent expression of `expr` with respect to `wrt`: `(d expr/dy) @ dy` or
+/// `(d expr/dp) @ dp`.
 #[must_use]
-pub fn tangent_wrt_states(arena: &mut Arena, expr: NodeId) -> NodeId {
-    differentiate_root(arena, expr, DiffMode::Tangent(DiffTarget::States), None)
+pub fn tangent_wrt(arena: &mut Arena, expr: NodeId, wrt: Wrt) -> NodeId {
+    differentiate_root(arena, expr, DiffMode::Tangent(wrt), None)
 }
 
-/// Build the tangent expression for `(d expr/dp) @ dp`.
-#[must_use]
-pub fn tangent_wrt_params(arena: &mut Arena, expr: NodeId) -> NodeId {
-    differentiate_root(arena, expr, DiffMode::Tangent(DiffTarget::Params), None)
+/// Replace each root with its tangent, sharing derivatives of common subexpressions.
+pub(crate) fn tangents_wrt(arena: &mut Arena, roots: &mut [NodeId], wrt: Wrt) {
+    differentiate_roots(arena, roots, DiffMode::Tangent(wrt), None);
 }
 
 /// Build the partial derivative `d expr/dt`, holding states and inputs fixed.
@@ -39,7 +40,7 @@ pub fn derivative_wrt_time(arena: &mut Arena, expr: NodeId) -> NodeId {
     differentiate_root(arena, expr, DiffMode::Time, None)
 }
 
-/// [`tangent_wrt_states`] seeding only `StateVector` nodes that overlap `active_indices`.
+/// [`tangent_wrt`] the states, seeding only `StateVector` nodes that overlap `active_indices`.
 ///
 /// `active_indices` must ascend. Overlap is all-or-nothing: a node straddling the
 /// boundary is seeded over its whole range.
@@ -56,7 +57,7 @@ pub(crate) fn tangent_wrt_subset(
     differentiate_root(
         arena,
         expr,
-        DiffMode::Tangent(DiffTarget::States),
+        DiffMode::Tangent(Wrt::States),
         Some(active_indices),
     )
 }
@@ -64,15 +65,25 @@ pub(crate) fn tangent_wrt_subset(
 /// Differentiate `expr`, seeding only states in `state_filter` when one is given.
 fn differentiate_root(
     arena: &mut Arena,
-    expr: NodeId,
+    mut expr: NodeId,
     mode: DiffMode,
     state_filter: Option<&[usize]>,
 ) -> NodeId {
-    let mut pending = arena.topological_order(expr);
+    differentiate_roots(arena, std::slice::from_mut(&mut expr), mode, state_filter);
+    expr
+}
+
+fn differentiate_roots(
+    arena: &mut Arena,
+    roots: &mut [NodeId],
+    mode: DiffMode,
+    state_filter: Option<&[usize]>,
+) {
+    let mut pending = arena.topological_order_of(roots.iter().copied());
     let widths = infer_sizes(arena, &pending);
     // The order's buffer, one slot per reachable node, becomes the work stack.
     pending.clear();
-    pending.push(expr);
+    pending.extend(roots.iter().rev().copied());
     let mut walk = Differentiator {
         mode,
         state_filter,
@@ -89,10 +100,7 @@ fn differentiate_root(
             walk.memo.insert(id, derivative);
         }
     }
-    *walk
-        .memo
-        .get(expr)
-        .expect("the walk ends with `expr` differentiated")
+    walk.memo.remap(roots);
 }
 
 /// Forward-mode rules, walked with an explicit stack so graph depth is bounded by the heap.
@@ -262,7 +270,7 @@ impl Differentiator<'_> {
             Node::Time if mode == DiffMode::Time => arena.alloc(Node::Scalar(1.0)),
 
             Node::StateVector { start, end }
-                if mode == DiffMode::Tangent(DiffTarget::States)
+                if mode == DiffMode::Tangent(Wrt::States)
                     && state_filter.is_none_or(|filter| overlaps(filter, start, end)) =>
             {
                 arena.alloc(Node::TangentStateVector { start, end })
@@ -272,7 +280,7 @@ impl Differentiator<'_> {
                 index,
                 width: param_width,
                 ..
-            } if mode == DiffMode::Tangent(DiffTarget::Params) => {
+            } if mode == DiffMode::Tangent(Wrt::Params) => {
                 // Replicated to the packed width so an `Index` slice stays inside the buffer slot.
                 let tangent = arena.alloc(Node::TangentParameter { index });
                 if param_width == 1 {
@@ -303,6 +311,9 @@ impl Differentiator<'_> {
             | Node::Equality(..)
             // Derivative-only nodes: the solver Jacobian never needs a second derivative.
             | Node::Interpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearDeriv { .. }
+            | Node::InputInterpolant1DLinearTangent { .. }
+            | Node::ExprInterpolant1DLinearDeriv { .. }
             | Node::Interpolant1DCubicDeriv { .. }
             | Node::InterpolantNdPartial { .. }
             | Node::ReduceArgSelect { .. } => arena.alloc(Node::zero(width)),
@@ -529,6 +540,48 @@ impl Differentiator<'_> {
                 arena.alloc(Node::Mul(deriv_interp, d_child))
             },
 
+            // Linear in its ordinates, so their share of a parameter tangent is the same
+            // table read over their seeds.
+            Node::InputInterpolant1DLinear { ref data, child } => {
+                let [d_child] = self.ready([child])?;
+                let data = data.clone();
+                let deriv_interp = arena.alloc(Node::InputInterpolant1DLinearDeriv {
+                    data: data.clone(),
+                    child,
+                });
+                let by_argument = arena.alloc(Node::Mul(deriv_interp, d_child));
+                if mode == DiffMode::Tangent(Wrt::Params) {
+                    let by_ordinates =
+                        arena.alloc(Node::InputInterpolant1DLinearTangent { data, child });
+                    arena.alloc(Node::Add(by_argument, by_ordinates))
+                } else {
+                    by_argument
+                }
+            },
+
+            // Linear in its ordinates, so their share of the tangent is the same table read
+            // over their tangents.
+            Node::ExprInterpolant1DLinear {
+                ref data,
+                values,
+                child,
+            } => {
+                let [d_values, d_child] = self.ready([values, child])?;
+                let data = data.clone();
+                let slope = arena.alloc(Node::ExprInterpolant1DLinearDeriv {
+                    data: data.clone(),
+                    values,
+                    child,
+                });
+                let by_argument = arena.alloc(Node::Mul(slope, d_child));
+                let by_ordinates = arena.alloc(Node::ExprInterpolant1DLinear {
+                    data,
+                    values: d_values,
+                    child,
+                });
+                arena.alloc(Node::Add(by_argument, by_ordinates))
+            },
+
             Node::Interpolant1DCubic { ref data, child } => {
                 let [d_child] = self.ready([child])?;
                 let data = data.clone();
@@ -574,6 +627,10 @@ impl Differentiator<'_> {
                 })
             },
 
+            // An empty reduction is a constant infinity, with no element to select.
+            Node::MaxReduce(a) | Node::MinReduce(a) if self.widths[a.index()] == 0 => {
+                arena.alloc(Node::Scalar(0.0))
+            },
             // Ties go to the first occurrence, matching the primal.
             Node::MaxReduce(a) => {
                 let [da] = self.ready([a])?;
@@ -606,18 +663,38 @@ mod tests {
     use crate::arena::{Dag, DagRef};
     use crate::eval::{CompiledExpr, TangentInputs};
     use crate::node::{
-        ArrayData, CsrData, CubicInterpolantData, InterpolantData, NdInterpolantData, Shape,
+        ArrayData, CsrData, CubicInterpolantData, ExprInterpolantData, InputInterpolantData,
+        InterpolantData, NdInterpolantData, Ordinate, Shape,
     };
     use crate::simplify::{cse, dce, simplify, simplify_pipeline};
     use crate::zero_propagate::zero_propagate;
+
+    #[test]
+    fn tracking_a_chain_derives_each_node_once() {
+        let mut arena = Arena::new();
+        let mut node = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let mut roots = vec![node];
+        for _ in 0..1200 {
+            node = arena.alloc(Node::Sin(node));
+            roots.push(node);
+        }
+        roots.reverse();
+        let before = arena.len();
+        tangents_wrt(&mut arena, &mut roots, Wrt::States);
+        // One seed, then one cosine and one product per sine, before CSE.
+        assert_eq!(arena.len() - before, 1 + 2 * (before - 1));
+        for pair in roots.windows(2) {
+            assert!(matches!(arena[pair[0]], Node::Mul(_, child) if child == pair[1]));
+        }
+    }
 
     /// Run the tangent pipeline end to end and return the compiled tape.
     fn compile_tangent_pipeline(arena: &Arena, root: NodeId, wrt_params: bool) -> CompiledExpr {
         let mut a = arena.clone();
         let root = if wrt_params {
-            tangent_wrt_params(&mut a, root)
+            tangent_wrt(&mut a, root, Wrt::Params)
         } else {
-            tangent_wrt_states(&mut a, root)
+            tangent_wrt(&mut a, root, Wrt::States)
         };
         let root = simplify(&mut a, root);
         let propagated = zero_propagate(DagRef::new(&a, root));
@@ -629,7 +706,7 @@ mod tests {
     /// `(d root/dy) @ dy` through the simplified tangent tape.
     fn jvp(arena: &Arena, root: NodeId, y: &[f64], inputs: &[f64], dy: &[f64]) -> Vec<f64> {
         let mut arena = arena.clone();
-        let tangent = tangent_wrt_states(&mut arena, root);
+        let tangent = tangent_wrt(&mut arena, root, Wrt::States);
         let tangent = simplify(&mut arena, tangent);
         let compiled = CompiledExpr::new(DagRef::new(&arena, tangent));
         let mut scratch = vec![0.0; compiled.scratch_len()];
@@ -661,6 +738,107 @@ mod tests {
         let mut grad = vec![0.0; y.len()];
         tape.assemble(&mut scratch, &mut bar, &mut grad, 0.0, y, &[], inputs);
         grad
+    }
+
+    #[test]
+    fn an_input_interpolant_differentiates_by_its_slope_and_its_ordinates_weights() {
+        // f = q * table(y0), the table's ordinates `[2, 5, 4]`: two parameters registered after
+        // `q`, last first, then a constant; slot 2, which nothing reads, holds a NaN.
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let q = arena.alloc(Node::InputParameter {
+            name: "q".to_string(),
+            index: 0,
+            offset: 0,
+            width: 1,
+        });
+        let mut ordinates = crate::node::input_ordinates(&[3, 1], &[3, 1]);
+        ordinates.push(Ordinate::Constant(4.0));
+        let data =
+            InputInterpolantData::try_new(vec![0.0, 1.0, 3.0], ordinates).expect("valid table");
+        let table = arena.alloc(Node::InputInterpolant1DLinear {
+            data: Box::new(data),
+            child: y0,
+        });
+        let root = arena.alloc(Node::Mul(q, table));
+        let (y, inputs) = ([1.5], [3.0, 5.0, f64::NAN, 2.0]);
+
+        // A quarter of the way along the second segment, whose slope is (4 - 5) / 2.
+        let (value, slope, t) = (4.75, -0.5, 0.25);
+        assert_eq!(forward_gradient(&arena, root, &y, &inputs), [3.0 * slope]);
+        assert_eq!(reverse_gradient(&arena, root, &y, &inputs), [3.0 * slope]);
+
+        let by_params = compile_tangent_pipeline(&arena, root, true);
+        let mut scratch = vec![0.0; by_params.scratch_len()];
+        let columns: Vec<f64> = (0..inputs.len())
+            .map(|param| {
+                let mut dp = [0.0; 4];
+                dp[param] = 1.0;
+                let seed = TangentInputs {
+                    dy: None,
+                    dp: Some(&dp),
+                };
+                by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &seed)[0]
+            })
+            .collect();
+        // Only the parameter ordinates bracketing `y0` carry weight; the constant carries none.
+        assert_eq!(columns, [value, 3.0 * (1.0 - t), 0.0, 0.0]);
+
+        // No parameter seeds is a zero seed.
+        let unseeded = TangentInputs::default();
+        let out = by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &unseeded);
+        assert_eq!(out, [0.0]);
+    }
+
+    #[test]
+    fn an_expr_interpolant_differentiates_by_its_slope_and_its_values_weights() {
+        // f = table(y0) over knots [0, 1, 3], its values [p0, p0 + p1, p2 * y1].
+        let mut arena = Arena::new();
+        let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
+        let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
+        let p: Vec<NodeId> = (0..3)
+            .map(|i| {
+                arena.alloc(Node::InputParameter {
+                    name: format!("p{i}"),
+                    index: i,
+                    offset: i,
+                    width: 1,
+                })
+            })
+            .collect();
+        let sum = arena.alloc(Node::Add(p[0], p[1]));
+        let scaled = arena.alloc(Node::Mul(p[2], y1));
+        let values = arena.alloc(Node::Concat(vec![p[0], sum, scaled]));
+        let data = ExprInterpolantData::try_new(vec![0.0, 1.0, 3.0]).expect("valid knots");
+        let root = arena.alloc(Node::ExprInterpolant1DLinear {
+            data: Box::new(data),
+            values,
+            child: y0,
+        });
+        let (y, inputs) = ([1.5, 2.0], [2.0, 3.0, 0.5]);
+
+        // Values [2, 5, 1]: a quarter of the way along the second segment, of slope -2, whose
+        // upper value moves with y1 by p2.
+        let t = 0.25;
+        let by_state = [-2.0, t * 0.5];
+        assert_eq!(forward_gradient(&arena, root, &y, &inputs), by_state);
+        assert_eq!(reverse_gradient(&arena, root, &y, &inputs), by_state);
+
+        let by_params = compile_tangent_pipeline(&arena, root, true);
+        let mut scratch = vec![0.0; by_params.scratch_len()];
+        let columns: Vec<f64> = (0..inputs.len())
+            .map(|param| {
+                let mut dp = [0.0; 3];
+                dp[param] = 1.0;
+                let seed = TangentInputs {
+                    dy: None,
+                    dp: Some(&dp),
+                };
+                by_params.eval_with_tangent(&mut scratch, 0.0, &y, &[], &inputs, &seed)[0]
+            })
+            .collect();
+        // p0 and p1 move the lower value, and p2 the upper one by y1.
+        assert_eq!(columns, [1.0 - t, 1.0 - t, t * 2.0]);
     }
 
     #[test]
@@ -701,7 +879,7 @@ mod tests {
         let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
         let zero = arena.alloc(Node::Scalar(0.0));
         let root = arena.alloc(Node::Pow(y, zero));
-        let tangent = tangent_wrt_states(&mut arena, root);
+        let tangent = tangent_wrt(&mut arena, root, Wrt::States);
         let compiled = CompiledExpr::new(DagRef::new(&arena, tangent));
         let mut scratch = vec![0.0; compiled.scratch_len()];
         let seed = TangentInputs {
@@ -854,8 +1032,8 @@ mod tests {
             let y0 = arena.alloc(Node::StateVector { start: 0, end: 1 });
             let y1 = arena.alloc(Node::StateVector { start: 1, end: 2 });
             let root = build(&mut arena, y0, y1);
-            let first = tangent_wrt_states(&mut arena, root);
-            let second = tangent_wrt_states(&mut arena, first);
+            let first = tangent_wrt(&mut arena, root, Wrt::States);
+            let second = tangent_wrt(&mut arena, first, Wrt::States);
             let compiled = CompiledExpr::new(DagRef::new(&arena, second));
             let mut scratch = vec![0.0; compiled.scratch_len()];
             let seed = TangentInputs {
@@ -982,6 +1160,17 @@ mod tests {
     }
 
     #[test]
+    fn raw_empty_extrema_have_no_arg_to_differentiate() {
+        let mut arena = Arena::new();
+        let empty = arena.alloc(Node::Concat(vec![]));
+        for reduction in [Node::MinReduce(empty), Node::MaxReduce(empty)] {
+            let root = arena.alloc(reduction);
+            let tangent = tangent_wrt(&mut arena, root, Wrt::States);
+            assert_eq!(arena[tangent].as_scalar(), Some(0.0));
+        }
+    }
+
+    #[test]
     fn test_jvp_width_concat_empty_child_offset() {
         let mut arena = Arena::new();
         let empty = arena.alloc(Node::Array(Box::new(ArrayData {
@@ -1034,7 +1223,7 @@ mod tests {
             });
         }
 
-        let mut tangent = tangent_wrt_states(&mut arena, id);
+        let mut tangent = tangent_wrt(&mut arena, id, Wrt::States);
         for level in (0..DEEP).rev() {
             tangent = match (level % 3, &arena[tangent]) {
                 (0, &Node::Mul(_, inner)) => inner,
@@ -1503,7 +1692,7 @@ mod tests {
         )));
         let root = arena.alloc(Node::MatMul(ones, remainders));
 
-        let jac = tangent_wrt_states(&mut arena, root);
+        let jac = tangent_wrt(&mut arena, root, Wrt::States);
         let jac = simplify(&mut arena, jac);
         let compiled = CompiledExpr::new(DagRef::new(&arena, jac));
         let mut scratch = vec![0.0; compiled.scratch_len()];
@@ -1635,7 +1824,7 @@ mod tests {
         let expr = arena.alloc(Node::Mul(sum, x0));
 
         let mut arena_full = arena.clone();
-        let full = tangent_wrt_states(&mut arena_full, expr);
+        let full = tangent_wrt(&mut arena_full, expr, Wrt::States);
         let full = simplify(&mut arena_full, full);
         let compiled_full = CompiledExpr::new(DagRef::new(&arena_full, full));
         let mut s_compiled_full = vec![0.0; compiled_full.scratch_len()];

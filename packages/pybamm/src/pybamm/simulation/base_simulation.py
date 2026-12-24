@@ -12,6 +12,43 @@ import pybamm.telemetry
 from pybamm.models.base_model import ModelSolutionObservability
 
 
+def _warn_particle_points(model, var_pts, submesh_types, geometry):
+    """
+    Warn scripts written for the old default particle discretisation, finite volumes
+    with 20 points, that set more points than the polynomial default of 6 needs.
+    Passing ``submesh_types`` chooses the discretisation, so it never warns.
+
+    To be removed in 27.2, with its call in ``BaseSimulation.__init__`` and
+    ``test_particle_points_warn``.
+    """
+    if not var_pts or submesh_types is not None:
+        return
+    points = {
+        key if isinstance(key, str) else key.name: pts for key, pts in var_pts.items()
+    }
+    defaults = model.default_var_pts
+    raised = {}
+    for domain, submesh_type in model.default_submesh_types.items():
+        submesh_type = getattr(submesh_type, "submesh_type", submesh_type)
+        if submesh_type is not pybamm.SymmetricPolynomialGalerkin1DSubMesh:
+            continue
+        for variable in geometry.get(domain, {}):
+            name = variable if isinstance(variable, str) else variable.name
+            pts, default = points.get(name), defaults.get(name)
+            if pts is not None and default is not None and pts > default:
+                raised[name] = pts
+    if raised:
+        settings = ", ".join(f"{name}={pts}" for name, pts in raised.items())
+        warnings.warn(
+            "The default particle discretisation has changed, and its new default of "
+            "6 points is more accurate than the old default of 20. "
+            f"var_pts sets {settings}. Drop these from var_pts to use the default, or "
+            "pass submesh_types to choose the discretisation.",
+            UserWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
+        )
+
+
 def is_notebook():
     try:
         shell = get_ipython().__class__.__name__
@@ -100,6 +137,8 @@ class BaseSimulation:
         self._submesh_types = submesh_types or self._model.default_submesh_types
         self._geometry = geometry or self._default_geometry(self._submesh_types)
         self._var_pts = var_pts or self._model.default_var_pts
+        # TODO(27.2): remove with _warn_particle_points
+        _warn_particle_points(self._model, var_pts, submesh_types, self._geometry)
         self._spatial_methods = spatial_methods or self._model.default_spatial_methods
         self._solver = solver or self._model.default_solver
         self._output_variables = output_variables
@@ -224,12 +263,22 @@ class BaseSimulation:
         if pv_fp is None:
             pv_fp = self._pv_fingerprint(pv)
 
-        try:
-            evals = pybamm.lithium_ion.compute_esoh_fingerprint(
-                pv, self._model.param, self._model.options, inputs
-            )
-        except (KeyError, AttributeError, TypeError, ValueError, pybamm.ModelError):
-            evals = self._normalize_inputs(inputs) if inputs else ()
+        if not isinstance(self._model.param, pybamm.LithiumIonParameters):
+            # No eSOH: the inputs the initial state depends on are added below
+            evals = ()
+        else:
+            try:
+                evals = pybamm.lithium_ion.compute_esoh_fingerprint(
+                    pv, self._model.param, self._model.options, inputs
+                )
+            except (
+                KeyError,
+                AttributeError,
+                TypeError,
+                ValueError,
+                pybamm.ModelError,
+            ):
+                evals = self._normalize_inputs(inputs) if inputs else ()
 
         names = self._get_initial_state_input_names(initial_soc, direction, pv_fp)
         dependencies = (
@@ -333,7 +382,6 @@ class BaseSimulation:
         ):
             return pybamm.lithium_ion.ElectrodeSOHSolver(
                 pv,
-                direction=direction,
                 param=param,
                 options=options,
             )
@@ -436,7 +484,19 @@ class BaseSimulation:
         param = self._model.param
         options = self._model.options
 
-        if self._cache_esoh:
+        if isinstance(param, pybamm.EcmParameters):
+            # Dispatch on the model, not the parameter values, which lose their
+            # ECM tag when rebuilt from a dict
+            self._parameter_values = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc,
+                self._unprocessed_parameter_values,
+                direction=direction,
+                param=param,
+                inplace=False,
+                options=options,
+                inputs=inputs,
+            )
+        elif self._cache_esoh and isinstance(param, pybamm.LithiumIonParameters):
             # The solver holds a copy of the parameter values, so rebuild it when
             # they or the initial hysteresis states change
             from pybamm.models.full_battery_models.lithium_ion.initial_state import (
@@ -700,10 +760,17 @@ class BaseSimulation:
             calculate_sensitivities=kwargs.get("calculate_sensitivities", False),
         )
 
-        if (
-            self.operating_mode == self.MODE_WITHOUT_EXPERIMENT
-            or "ElectrodeSOH" in self._model.name
-        ):
+        # eSOH models ignore the applied current, so a drive cycle sets no t_eval.
+        # The name check keeps custom models named "ElectrodeSOH ..." working.
+        is_esoh_model = "ElectrodeSOH" in self._model.name or isinstance(
+            self._model,
+            (
+                pybamm.lithium_ion.electrode_soh._BaseElectrodeSOH,
+                pybamm.lithium_ion.ElectrodeSOHHalfCell,
+                pybamm.lithium_ion.ElectrodeSOHComposite,
+            ),
+        )
+        if self.operating_mode == self.MODE_WITHOUT_EXPERIMENT or is_esoh_model:
             if t_eval is None:
                 raise pybamm.SolverError(
                     "'t_eval' must be provided if not using an experiment or "
@@ -822,7 +889,6 @@ class BaseSimulation:
         return pybamm.lithium_ion.ElectrodeSOHSolver(
             self._parameter_values,
             param=self._model.param,
-            direction=direction,
             options=self._model.options,
         )
 

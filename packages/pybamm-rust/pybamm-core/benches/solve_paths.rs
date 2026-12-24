@@ -14,7 +14,7 @@ use helpers::{SolveFixture, solve_fixtures};
 use pybamm_core::solver::solve::{
     InputSet, PreparedSolver, SolveOutcome, SolveRequest, SolverConfig, Termination,
 };
-use pybamm_core::{CompiledModel, Node, NodeId, ObservableKind};
+use pybamm_core::{CompiledModel, Node, NodeId};
 
 /// `DiffsolSolver`'s defaults.
 const RTOL: f64 = 1e-4;
@@ -50,7 +50,7 @@ fn bracketed(grid: &[f64], jumps: &[f64]) -> (Vec<f64>, Vec<f64>) {
 
 /// The model with output variables and events that read residual rows, as `compile.rs` builds
 /// them; each event stays far above zero, so none ends the solve.
-fn with_observables(fixture: &SolveFixture, mut model: CompiledModel) -> CompiledModel {
+fn observed_model(fixture: &SolveFixture, sensitivities: bool) -> CompiledModel {
     let mut arena = fixture.snap.dag().arena().clone();
     let root = fixture.snap.dag().root();
     let n = fixture.snap.n_states;
@@ -69,13 +69,7 @@ fn with_observables(fixture: &SolveFixture, mut model: CompiledModel) -> Compile
         .iter()
         .map(|&row| arena.alloc(Node::Add(row, offset)))
         .collect();
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &rows)
-        .expect("valid outputs");
-    model
-        .set_observables(ObservableKind::Events, &arena, &events)
-        .expect("valid events");
-    model
+    fixture.compile_observed(sensitivities, &arena, &rows, &events)
 }
 
 fn prepare(model: CompiledModel, store_yp: bool) -> PreparedSolver {
@@ -132,7 +126,7 @@ fn bench_solve_paths(c: &mut Criterion) {
     let request = SolveRequest::new(&grid);
     bench_solve(&mut group, "states", dfn.name, &states, request, set);
 
-    let observed = prepare(with_observables(&dfn, dfn.compile(false)), false);
+    let observed = prepare(observed_model(&dfn, false), false);
     bench_solve(
         &mut group,
         "outputs",
@@ -152,7 +146,7 @@ fn bench_solve_paths(c: &mut Criterion) {
         set,
     );
 
-    let observed_sens = prepare(with_observables(&dfn, dfn.compile(true)), false);
+    let observed_sens = prepare(observed_model(&dfn, true), false);
     bench_solve(
         &mut group,
         "outputs_sensitivities",

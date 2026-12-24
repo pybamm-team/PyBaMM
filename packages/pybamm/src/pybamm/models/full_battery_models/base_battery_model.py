@@ -24,7 +24,28 @@ __all__ = [
 
 class BaseBatteryModel(pybamm.BaseModel):
     """
-    Base model class with some default settings and required variables
+    Base class for battery models, with default settings and required variables.
+
+    A battery model is assembled from submodels, each of which contributes the
+    equations and variables for one piece of physics (particles, electrolyte,
+    thermal, ...). Subclasses such as :class:`pybamm.lithium_ion.DFN` choose the
+    submodels from the ``options`` and store them in ``submodels``, and
+    :meth:`build_model` then collects their equations into ``rhs``, ``algebraic``,
+    ``boundary_conditions``, ``initial_conditions``, ``events`` and ``variables``.
+
+    The class also supplies defaults for the rest of the pipeline:
+    ``default_parameter_values``, ``default_geometry``,
+    ``default_var_pts``, ``default_submesh_types``, ``default_spatial_methods``
+    and ``default_solver``.
+
+    It is not used directly. Use one of the models in ``pybamm.lithium_ion``,
+    ``pybamm.lead_acid`` or ``pybamm.sodium_ion``, or subclass it to write a
+    new one. See the notebooks on `model options
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/models/using-model-options_thermal-example.ipynb>`_,
+    `swapping submodels
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/models/using-submodels.ipynb>`_
+    and `creating a submodel
+    <https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/notebooks/creating_models/7-creating-a-submodel.ipynb>`_.
 
     Parameters
     ----------
@@ -37,6 +58,16 @@ class BaseBatteryModel(pybamm.BaseModel):
         :class:`pybamm.BatteryModelOptions`.
     name : str, optional
         The name of the model. The default is "Unnamed battery model".
+
+    Examples
+    --------
+    >>> model = pybamm.lithium_ion.SPM({"particle": "uniform profile"})
+    >>> model.options["particle"]
+    'uniform profile'
+    >>> type(model.submodels["negative primary particle"]).__name__
+    'XAveragedPolynomialProfile'
+    >>> "Voltage [V]" in model.variables
+    True
     """
 
     def __init__(self, options=None, name="Unnamed battery model"):
@@ -76,12 +107,12 @@ class BaseBatteryModel(pybamm.BaseModel):
             "x_n": 20,
             "x_s": 20,
             "x_p": 20,
-            "r_n": 20,
-            "r_p": 20,
-            "r_n_prim": 20,
-            "r_p_prim": 20,
-            "r_n_sec": 20,
-            "r_p_sec": 20,
+            "r_n": 6,
+            "r_p": 6,
+            "r_n_prim": 6,
+            "r_p_prim": 6,
+            "r_n_sec": 6,
+            "r_p_sec": 6,
             "y": 10,
             "z": 10,
             "R_n": 30,
@@ -94,6 +125,9 @@ class BaseBatteryModel(pybamm.BaseModel):
         # Reduce the default points for 2D current collectors
         if self.options["dimensionality"] == 2:
             base_var_pts.update({"x_n": 10, "x_s": 10, "x_p": 10})
+        # Through-thickness cells of the 3D pouch "cell" domain
+        elif self.options["dimensionality"] == 3:
+            base_var_pts["x"] = 3
         return base_var_pts
 
     @property
@@ -102,12 +136,12 @@ class BaseBatteryModel(pybamm.BaseModel):
             "negative electrode": pybamm.Uniform1DSubMesh,
             "separator": pybamm.Uniform1DSubMesh,
             "positive electrode": pybamm.Uniform1DSubMesh,
-            "negative particle": pybamm.Uniform1DSubMesh,
-            "positive particle": pybamm.Uniform1DSubMesh,
-            "negative primary particle": pybamm.Uniform1DSubMesh,
-            "positive primary particle": pybamm.Uniform1DSubMesh,
-            "negative secondary particle": pybamm.Uniform1DSubMesh,
-            "positive secondary particle": pybamm.Uniform1DSubMesh,
+            "negative particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "negative primary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive primary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "negative secondary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+            "positive secondary particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
             "negative particle size": pybamm.Uniform1DSubMesh,
             "positive particle size": pybamm.Uniform1DSubMesh,
             "negative primary particle size": pybamm.Uniform1DSubMesh,
@@ -121,14 +155,14 @@ class BaseBatteryModel(pybamm.BaseModel):
             base_submeshes["current collector"] = pybamm.Uniform1DSubMesh
 
         elif self.options["dimensionality"] == 2:
-            base_submeshes["current collector"] = pybamm.ScikitUniform2DSubMesh
+            base_submeshes["current collector"] = pybamm.UnstructuredMeshGenerator(
+                element_type="quad"
+            )
         elif self.options["dimensionality"] == 3:
             base_submeshes["current collector"] = pybamm.SubMesh0D
             geom_type = self.options.get("cell geometry", "pouch")
             if geom_type == "pouch":
-                base_submeshes["cell"] = pybamm.ScikitFemGenerator3D(
-                    geom_type="pouch", h="0.1"
-                )
+                base_submeshes["cell"] = pybamm.UnstructuredMeshGenerator()
             elif geom_type == "cylindrical":
                 base_submeshes["cell"] = pybamm.ScikitFemGenerator3D(
                     geom_type="cylinder", h="0.1"
@@ -139,12 +173,12 @@ class BaseBatteryModel(pybamm.BaseModel):
     def default_spatial_methods(self):
         base_spatial_methods = {
             "macroscale": pybamm.FiniteVolume(),
-            "negative particle": pybamm.FiniteVolume(),
-            "positive particle": pybamm.FiniteVolume(),
-            "negative primary particle": pybamm.FiniteVolume(),
-            "positive primary particle": pybamm.FiniteVolume(),
-            "negative secondary particle": pybamm.FiniteVolume(),
-            "positive secondary particle": pybamm.FiniteVolume(),
+            "negative particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive particle": pybamm.SymmetricPolynomialGalerkin(),
+            "negative primary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive primary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "negative secondary particle": pybamm.SymmetricPolynomialGalerkin(),
+            "positive secondary particle": pybamm.SymmetricPolynomialGalerkin(),
             "negative particle size": pybamm.FiniteVolume(),
             "positive particle size": pybamm.FiniteVolume(),
             "negative primary particle size": pybamm.FiniteVolume(),
@@ -160,12 +194,18 @@ class BaseBatteryModel(pybamm.BaseModel):
         elif self.options["dimensionality"] == 1:
             base_spatial_methods["current collector"] = pybamm.FiniteVolume()
         elif self.options["dimensionality"] == 2:
-            base_spatial_methods["current collector"] = pybamm.ScikitFiniteElement()
+            base_spatial_methods["current collector"] = (
+                pybamm.FiniteVolumeUnstructured()
+            )
         elif self.options["dimensionality"] == 3:
             base_spatial_methods["current collector"] = (
                 pybamm.ZeroDimensionalSpatialMethod()
             )
-            base_spatial_methods["cell"] = pybamm.ScikitFiniteElement3D()
+            # FiniteVolumeUnstructured meshes boxes only, so cylinders stay on FEM
+            if self.options.get("cell geometry", "pouch") == "pouch":
+                base_spatial_methods["cell"] = pybamm.FiniteVolumeUnstructured()
+            else:
+                base_spatial_methods["cell"] = pybamm.ScikitFiniteElement3D()
         return base_spatial_methods
 
     #: Option values the model needs; a supplied value must match.
@@ -334,33 +374,6 @@ class BaseBatteryModel(pybamm.BaseModel):
             self.variables.update({"z [m]": var.z})
         elif self.options["dimensionality"] == 2:
             self.variables.update({"y [m]": var.y, "z [m]": var.z})
-
-    def build_model_equations(self):
-        # Set model equations
-        for submodel_name, submodel in self.submodels.items():
-            pybamm.logger.verbose(
-                f"Setting rhs for {submodel_name} submodel ({self.name})"
-            )
-
-            submodel.set_rhs(self.variables)
-            pybamm.logger.verbose(
-                f"Setting algebraic for {submodel_name} submodel ({self.name})"
-            )
-
-            submodel.set_algebraic(self.variables)
-            pybamm.logger.verbose(
-                f"Setting boundary conditions for {submodel_name} submodel ({self.name})"
-            )
-
-            submodel.set_boundary_conditions(self.variables)
-            pybamm.logger.verbose(
-                f"Setting initial conditions for {submodel_name} submodel ({self.name})"
-            )
-            submodel.set_initial_conditions(self.variables)
-            submodel.add_events_from(self.variables)
-            pybamm.logger.verbose(f"Updating {submodel_name} submodel ({self.name})")
-            self.update(submodel)
-            self.check_no_repeated_keys()
 
     def _build_model(self):
         if self._built:

@@ -74,7 +74,7 @@ class SEIThickness(BaseModel):
 
             variables.update(
                 {
-                    f"X-averaged {self.domain} electrode resistance [Ohm.m2]": L_sei_xav
+                    f"X-averaged {domain} electrode {self.phase_name}resistance [Ohm.m2]": L_sei_xav
                     * R_sei,
                 }
             )

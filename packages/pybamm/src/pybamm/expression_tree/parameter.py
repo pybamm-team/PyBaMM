@@ -4,15 +4,14 @@
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Callable, Mapping
+from typing import Any, Literal, Self
 
 import numpy as np
 
 import pybamm
 from pybamm.expression_tree.symbol import _ImmutableSequence
-
-if TYPE_CHECKING:  # pragma: no cover
-    import sympy
+from pybamm.type_definitions import ChildValue, Numeric, SympyExpression
 
 
 class InputNames(_ImmutableSequence):
@@ -45,8 +44,8 @@ class Parameter(pybamm.Symbol):
 
     def create_copy(
         self,
-        new_children=None,
-        perform_simplifications=True,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
     ) -> pybamm.Parameter:
         """See :meth:`pybamm.Symbol.create_copy()`."""
         return Parameter(self.name)
@@ -63,7 +62,7 @@ class Parameter(pybamm.Symbol):
         # Parameter is not constant since it can become an InputParameter
         return False
 
-    def to_equation(self) -> sympy.Symbol:
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
@@ -72,12 +71,28 @@ class Parameter(pybamm.Symbol):
         else:
             return sympy.Symbol(self.name)
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {"name": self.name, "domains": self.domains}
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["name"])
+
+
+PostProcessorKey = Callable[..., "pybamm.Symbol"] | tuple[type[object], int] | None
+
+
+def _post_processor_identity(
+    post_processor: Callable[..., pybamm.Symbol] | None,
+) -> PostProcessorKey:
+    """
+    Return ``post_processor``, or ``(type, id)`` of it if it cannot be hashed.
+    """
+    try:
+        hash(post_processor)
+    except TypeError:
+        return (type(post_processor), id(post_processor))
+    return post_processor
 
 
 class FunctionParameter(pybamm.Symbol):
@@ -109,30 +124,45 @@ class FunctionParameter(pybamm.Symbol):
         A callable that takes a pybamm.Symbol and returns a pybamm.Symbol. If provided,
         it will be applied to the function output after the function is evaluated during
         parameter processing. This can be used to apply regularisation or other
-        transformations. Default is None.
+        transformations. The post-processor is part of the parameter's identity, so
+        parameters that differ only in their post-processor have different ids. To
+        give equal parameters equal ids, it should define value equality
+        (``__eq__`` and ``__hash__``); an unhashable post-processor is identified
+        by the object itself. Default is None.
     """
 
-    __slots__ = ("_input_names", "diff_variable", "post_processor")
+    __slots__ = (
+        "_input_names",
+        "_post_processor_key",
+        "diff_variable",
+        "post_processor",
+    )
+    print_name: str | None
     _leaf_fields = ("diff_variable",)
+    # the post-processor takes part in the id through _post_processor_key
     _id_excluded_fields = ("post_processor",)
 
     def __init__(
         self,
         name: str,
-        inputs: dict[str, pybamm.Symbol],
+        inputs: Mapping[str, pybamm.Symbol | Numeric],
         diff_variable: pybamm.Symbol | None = None,
-        print_name="calculate",
-        post_processor=None,
+        print_name: str | None = "calculate",
+        post_processor: Callable[..., pybamm.Symbol] | None = None,
     ) -> None:
         # assign diff variable
-        self.diff_variable = diff_variable
-        self.post_processor = post_processor
-        children_list = list(inputs.values())
-
+        self.diff_variable: pybamm.Symbol | None = diff_variable
+        self.post_processor: Callable[..., pybamm.Symbol] | None = post_processor
+        self._post_processor_key: PostProcessorKey = _post_processor_identity(
+            post_processor
+        )
         # Turn numbers into scalars
-        for idx, child in enumerate(children_list):
-            if isinstance(child, float | int | np.number):
-                children_list[idx] = pybamm.Scalar(child)
+        children_list: list[pybamm.Symbol] = [
+            pybamm.Scalar(child)
+            if isinstance(child, float | int | np.number)
+            else child
+            for child in inputs.values()
+        ]
 
         domains = self._combine_children_domains(children_list)
         super().__init__(name, children=children_list, domains=domains)
@@ -164,7 +194,7 @@ class FunctionParameter(pybamm.Symbol):
                         print_name += f"_{d}"
                     self.print_name = print_name
 
-    def print_input_names(self):
+    def print_input_names(self) -> None:
         if self._input_names:
             for inp in self._input_names:
                 print(inp)
@@ -174,15 +204,21 @@ class FunctionParameter(pybamm.Symbol):
         """The names of the function's inputs, as an immutable list."""
         return self._input_names
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         names = state.get("_input_names")
         if names is not None and type(names) is not InputNames:
             # pickled when input names were stored as plain lists
             object.__setattr__(self, "_input_names", InputNames(names))
+        # an unpickled post-processor is a new object, and older pickles have no
+        # key, so it is rebuilt
+        post_processor = getattr(self, "post_processor", None)
+        object.__setattr__(
+            self, "_post_processor_key", _post_processor_identity(post_processor)
+        )
 
     @staticmethod
-    def _check_input_names(inp):
+    def _check_input_names(inp: list[str]) -> list[str]:
         if inp:
             if inp.__class__ is list:
                 for i in inp:
@@ -214,11 +250,17 @@ class FunctionParameter(pybamm.Symbol):
             self.name,
             input_dict,
             diff_variable=variable,
-            print_name=self.print_name + "'",
+            # A parameter without a print name (e.g. one made inside a private
+            # helper) stays without one; to_equation falls back to the name
+            print_name=None if self.print_name is None else self.print_name + "'",
             post_processor=self.post_processor,
         )
 
-    def create_copy(self, new_children=None, perform_simplifications=True):
+    def create_copy(
+        self,
+        new_children: list[pybamm.Symbol] | None = None,
+        perform_simplifications: bool = True,
+    ) -> FunctionParameter:
         """See :meth:`pybamm.Symbol.create_copy()`."""
 
         children = self._children_for_copying(new_children)
@@ -232,7 +274,7 @@ class FunctionParameter(pybamm.Symbol):
             post_processor=self.post_processor,
         )
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns the sum of the evaluated children
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
@@ -240,24 +282,26 @@ class FunctionParameter(pybamm.Symbol):
         # add 1e-300 to avoid division by zero
         return sum(child.evaluate_for_shape() for child in self._children) + 1e-300
 
-    def to_equation(self) -> sympy.Symbol:
+    def to_equation(self) -> SympyExpression:
         """Convert the node and its subtree into a SymPy equation."""
         import sympy
 
         if self.print_name is not None:
             return sympy.Symbol(self.print_name)
+        elif self.diff_variable is not None:
+            return sympy.Symbol(self.name + "'")
         else:
             return sympy.Symbol(self.name)
 
-    # inputs -> children + input_names; diff_variable -> a trailing child (flagged
-    # by has_diff_variable); post_processor is a non-serialisable transient callable.
+    # inputs -> children + input_names; diff_variable, post_processor -> trailing
+    # children flagged by has_diff_variable / has_post_processor.
     _serialise_derived_params = frozenset({"inputs", "diff_variable", "post_processor"})
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         children = list(self._children)
         if self.diff_variable is not None:
-            children = [*children, self.diff_variable]
-        return {
+            children.append(self.diff_variable)
+        node: dict[str, Any] = {
             "name": self.name,
             "domains": self.domains,
             "input_names": list(self.input_names),
@@ -265,17 +309,24 @@ class FunctionParameter(pybamm.Symbol):
             "has_diff_variable": self.diff_variable is not None,
             "children": children,
         }
+        if self.post_processor is not None:
+            children.append(self.post_processor)
+            node["has_post_processor"] = True
+        return node
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         if "input_names" in snippet:
             # Kernel-era shape: inputs carried as children keyed by input_names;
             # diff_variable is the trailing child when present.
             names = snippet["input_names"]
             children = snippet["children"]
             inputs = {names[i]: children[i] for i in range(len(names))}
-            n = len(names)
-            diff_variable = children[n] if snippet["has_diff_variable"] else None
+            extra = iter(children[len(names) :])
+            diff_variable = next(extra) if snippet["has_diff_variable"] else None
+            post_processor = (
+                next(extra) if snippet.get("has_post_processor", False) else None
+            )
             print_name = snippet["print_name"]
         else:
             # Legacy compact shape: inputs is a name->node dict and diff_variable a
@@ -286,6 +337,7 @@ class FunctionParameter(pybamm.Symbol):
             diff_variable = snippet.get("diff_variable")
             if diff_variable is not None:
                 diff_variable = decode(diff_variable)
+            post_processor = None
             # Legacy reused the parameter name as print_name to avoid leaking the
             # serialiser frame name into displays.
             print_name = snippet["name"]
@@ -294,4 +346,5 @@ class FunctionParameter(pybamm.Symbol):
             inputs,
             diff_variable=diff_variable,
             print_name=print_name,
+            post_processor=post_processor,
         )

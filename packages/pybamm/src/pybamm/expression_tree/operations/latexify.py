@@ -4,20 +4,31 @@
 from __future__ import annotations
 
 import copy
+import functools
 import re
 import warnings
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, TypeAlias
 
 import sympy
 
 import pybamm
 from pybamm.expression_tree.printing.sympy_overrides import custom_print_func
 
+if TYPE_CHECKING:
+    from pybamm.type_definitions import SympyExpression
 
-def get_rng_min_max_name(rng, min_or_max):
-    if getattr(rng[min_or_max], "print_name", None) is None:
-        return rng[min_or_max]
-    else:
-        return rng[min_or_max].print_name
+# A geometry range such as {"min": 0, "max": L_n}; entries like "tabs" nest.
+GeometryRange: TypeAlias = "dict[str, GeometryValue]"
+GeometryValue: TypeAlias = "pybamm.Symbol | str | int | float | GeometryRange"
+Geometry: TypeAlias = "dict[str, dict[str, GeometryRange]]"
+
+
+def get_rng_min_max_name(rng: GeometryRange, min_or_max: str) -> GeometryValue:
+    value = rng[min_or_max]
+    if isinstance(value, pybamm.Symbol) and value.print_name is not None:
+        return value.print_name
+    return value
 
 
 class Latexify:
@@ -51,59 +62,89 @@ class Latexify:
     >>> model.latexify(newline=False)[1:5] # doctest: +SKIP
     """
 
-    def __init__(self, model, filename: str | None = None, newline: bool = True):
+    model: pybamm.BaseModel
+    filename: str | None
+    newline: bool
+
+    def __init__(
+        self, model: pybamm.BaseModel, filename: str | None = None, newline: bool = True
+    ) -> None:
         self.model = model
         self.filename = filename
         self.newline = newline
 
-    def _get_geometry_displays(self, var):
+    @functools.cached_property
+    def _geometry(self) -> Geometry:
+        """The default geometry of the model, which a battery model rebuilds on access."""
+        return self.model.default_geometry
+
+    def _spans_a_range(self, var: pybamm.Symbol) -> bool:
+        """
+        Whether any domain of a variable spans a range of a spatial variable.
+
+        Parameters
+        ----------
+        var : pybamm.Variable
+            The variable to check.
+
+        Returns
+        -------
+        bool
+            ``False`` if every domain is a point, such as a 0D current collector.
+        """
+        return any(
+            "min" in rng
+            for domain in var.domain
+            for rng in self._geometry[domain].values()
+        )
+
+    def _get_geometry_displays(self, var: pybamm.Symbol) -> list[str]:
         """
         Returns min range from the first domain and max range from the last domain of
         all nodes in latex.
         """
-        geo = []
+        geo: list[str] = []
 
-        if not var.domain:
+        if not self._spans_a_range(var):
             return geo
 
-        rng_min = None
-        rng_max = None
-        name = None
+        rng_min: GeometryValue | None = None
+        rng_max: GeometryValue | None = None
+        name: str | None = None
 
         # Take range minimum from the first domain
-        for var_name, rng in self.model.default_geometry[var.domain[0]].items():
-            # Trim name (r_n --> r)
-            name = re.findall(r"(.)_*.*", str(var_name))[0]
+        for var_name, rng in self._geometry[var.domain[0]].items():
+            # Entries without a range, such as the tabs, do not name the variable
             if "min" in rng:
+                # Trim name (r_n --> r)
+                name = re.findall(r"(.)_*.*", str(var_name))[0]
                 rng_min = get_rng_min_max_name(rng, "min")
-            else:
-                continue
 
         # Take range maximum from the last domain
-        for rng in self.model.default_geometry[var.domain[-1]].values():
+        for rng in self._geometry[var.domain[-1]].values():
             if "max" in rng:
                 rng_max = get_rng_min_max_name(rng, "max")
-            else:
-                continue
 
         geo_latex = rf"\quad {rng_min} < {name} < {rng_max}"
         geo.append(geo_latex)
 
         return geo
 
-    def _get_bcs_displays(self, var):
+    def _get_bcs_displays(self, var: pybamm.Symbol) -> list[SympyExpression]:
         """
         Returns a list of boundary condition equations with ranges in front of
         the equations.
         """
-        bcs_eqn_list = []
-        bcs = self.model.boundary_conditions.get(var, None)
+        bcs_eqn_list: list[SympyExpression] = []
+        bcs: dict[str, tuple[pybamm.Symbol, str]] | None = (
+            self.model.boundary_conditions.get(var, None)
+        )
 
         if bcs:
             # Take range minimum from the first domain
-            var_name = next(iter(self.model.default_geometry[var.domain[0]].keys()))
-            rng_left = next(iter(self.model.default_geometry[var.domain[0]].values()))
-            rng_right = next(iter(self.model.default_geometry[var.domain[-1]].values()))
+            var_name = next(iter(self._geometry[var.domain[0]].keys()))
+            rng_left = next(iter(self._geometry[var.domain[0]].values()))
+            rng_right = next(iter(self._geometry[var.domain[-1]].values()))
 
             # Trim name (r_n --> r)
             var_name = re.findall(r"(.)_*.*", str(var_name))[0]
@@ -113,22 +154,25 @@ class Latexify:
 
             for side, rng in [("left", rng_min), ("right", rng_max)]:
                 bc_value, bc_type = bcs[side]
-                bcs_side = sympy.latex(bc_value.to_equation())
+                bcs_side: str = sympy.latex(bc_value.to_equation())
                 bcs_side_latex = bcs_side + f"\\quad  \\text{{at }} {var_name} = {rng}"
+                var_print_name = var.print_name or var.name
                 if bc_type == "Dirichlet":
-                    lhs = sympy.Symbol(var.print_name)
+                    lhs = sympy.Symbol(var_print_name)
                 else:
-                    lhs = sympy.Symbol(r"\nabla " + var.print_name)
+                    lhs = sympy.Symbol(r"\nabla " + var_print_name)
                 bcs_eqn = sympy.Eq(lhs, sympy.Symbol(bcs_side_latex), evaluate=False)
                 bcs_eqn_list.append(bcs_eqn)
 
         return bcs_eqn_list
 
-    def _get_param_var(self, node):
+    def _get_param_var(
+        self, node: pybamm.Symbol
+    ) -> tuple[list[SympyExpression], list[SympyExpression]]:
         """Returns a list of parameters and a list of variables."""
-        param_list = []
-        var_list = []
-        dfs_nodes = [node]
+        param_list: list[SympyExpression] = []
+        var_list: list[SympyExpression] = []
+        dfs_nodes: list[pybamm.Symbol] = [node]
 
         while dfs_nodes:
             node = dfs_nodes.pop()
@@ -165,7 +209,9 @@ class Latexify:
 
         return param_list, var_list
 
-    def latexify(self, output_variables=None):
+    def latexify(
+        self, output_variables: Sequence[str] | None = None
+    ) -> SympyExpression | list[SympyExpression] | None:
         # Voltage is the default output variable if it exists
         if output_variables is None:
             if "Voltage [V]" in self.model.variables:
@@ -173,9 +219,9 @@ class Latexify:
             else:
                 output_variables = []
 
-        eqn_list = []
-        param_list = []
-        var_list = []
+        eqn_list: list[SympyExpression] = []
+        param_list: list[SympyExpression] = []
+        var_list: list[SympyExpression] = []
 
         # Add model name to the list
         eqn_list.append(
@@ -185,28 +231,24 @@ class Latexify:
         )
 
         for eqn_type in ["rhs", "algebraic"]:
-            for var, eqn in getattr(self.model, eqn_type).items():
-                var_symbol = sympy.Symbol(var.print_name)
+            equations: dict[pybamm.Symbol, pybamm.Symbol] = (
+                self.model.rhs if eqn_type == "rhs" else self.model.algebraic
+            )
+            for var, eqn in equations.items():
+                var_symbol = sympy.Symbol(var.print_name or var.name)
 
                 # Add equation name to the list
                 eqn_list.append(sympy.Symbol(r"\\ \textbf{" + str(var) + "}"))
 
-                # Set lhs derivative
-                ddt = sympy.Derivative(var_symbol, "t")
-
-                # Override lhs for algebraic
+                # Set lhs derivative, overridden for algebraic
+                lhs: SympyExpression
                 if eqn_type == "rhs":
-                    lhs = ddt
+                    lhs = sympy.Derivative(var_symbol, "t")
+                    # Override derivative to partial derivative
+                    if self._spans_a_range(var):
+                        lhs.force_partial = True
                 else:
                     lhs = 0
-
-                # Override derivative to partial derivative
-                if (
-                    len(var.domain) != 0
-                    and var.domain != "current collector"
-                    and eqn_type == "rhs"
-                ):
-                    lhs.force_partial = True
 
                 # Boundary conditions equations
                 bcs = self._get_bcs_displays(var)
@@ -220,11 +262,17 @@ class Latexify:
                     rhs = sympy.nsimplify(eqn.to_equation())
 
                 # Initial conditions equations
+                init_eqns: list[SympyExpression] = []
                 if eqn_type != "algebraic":
                     init = self.model.initial_conditions.get(var, None)
+                    if init is None:
+                        raise pybamm.ModelError(
+                            f"Cannot latexify the model: variable '{var}' has an rhs "
+                            "equation but no initial condition"
+                        )
                     init_eqn = sympy.Eq(var_symbol, init.to_equation(), evaluate=False)
-                    init_eqn = sympy.Symbol(
-                        sympy.latex(init_eqn) + r"\quad \text{at}\; t=0"
+                    init_eqns.append(
+                        sympy.Symbol(sympy.latex(init_eqn) + r"\quad \text{at}\; t=0")
                     )
 
                 # Make equation from lhs and rhs
@@ -242,8 +290,7 @@ class Latexify:
                 eqn_list.append(lhs_rhs)
 
                 # Add initial conditions to the list
-                if eqn_type != "algebraic":
-                    eqn_list.extend([init_eqn])
+                eqn_list.extend(init_eqns)
 
                 # Add boundary condition equations to the list
                 eqn_list.extend(bcs)
@@ -270,7 +317,9 @@ class Latexify:
         eqn_list.extend(param_list)
 
         # Split list with new lines
-        eqn_new_line = sympy.Symbol(r"\\\\".join(map(custom_print_func, eqn_list)))
+        eqn_new_line: SympyExpression = sympy.Symbol(
+            r"\\\\".join(map(custom_print_func, eqn_list))
+        )
 
         if self.filename is None:
             if self.newline is True:

@@ -129,6 +129,16 @@ class TestConditional:
         ):
             expr._coerce_selector_value(np.array([1, 2]))
 
+    @pytest.mark.parametrize("selector", [1j, np.complex128(1), np.array([1 + 0j])])
+    def test_complex_selector_raises(self, selector):
+        expr = pybamm.Conditional(
+            pybamm.InputParameter("selector"),
+            pybamm.Scalar(3),
+            pybamm.Scalar(4),
+        )
+        with pytest.raises(TypeError, match="must evaluate to a real number"):
+            expr.evaluate(inputs={"selector": selector})
+
     def test_zero_like_numeric_and_sparse_branch_shape(self):
         assert pybamm.Conditional._zero_like(5) == 0
 

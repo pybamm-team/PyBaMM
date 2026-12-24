@@ -72,6 +72,14 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         """Evaluate the symbolic expression (the child)"""
         return child
 
+    def _casadi_evaluate(self, child):
+        """See :meth:`pybamm.UnaryOperator._casadi_evaluate()`."""
+        return child
+
+    def _sympy_operator(self, child):
+        """Override :meth:`pybamm.UnaryOperator._sympy_operator`"""
+        return child
+
     def to_json(self):
         return {
             "name": self.name,
@@ -102,6 +110,11 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
         expression = self.child.create_copy()
         for child in expression.pre_order():
             if isinstance(child, pybamm.Interpolant):
+                if child.y is None:
+                    raise NotImplementedError(
+                        f"Interpolant '{child.name}' has symbolic y, which cannot "
+                        "be written as Python source"
+                    )
                 # Replace Interpolant with a constructor call that preserves all data
                 # This works for 1D, 2D, and 3D interpolants
                 # Format x arrays (list of arrays, one per dimension)
@@ -121,7 +134,12 @@ class ExpressionFunctionParameter(pybamm.UnaryOperator):
                 child._print_name = (
                     f"pybamm.Interpolant([{x_arrays}], {y_array}, {input_vars}, "
                     f'name="{child.name}", interpolator="{child.interpolator}", '
-                    f"extrapolate={child.extrapolate})"
+                    f"extrapolate={child.extrapolate}"
+                    + (
+                        f", _num_derivatives={child._num_derivatives})"
+                        if child._num_derivatives
+                        else ")"
+                    )
                 )
             elif isinstance(child, pybamm.FunctionParameter):
                 # Replace FunctionParameter with a constructor call
@@ -208,6 +226,16 @@ class Serialise:
             "mass_matrix": encode(model.mass_matrix),
             "_solution_observable": model._solution_observable.name,
         }
+
+        if model.fixed_input_parameters:
+            required = {p.name for p in model.required_input_parameters}
+            optional = [
+                p for p in model.fixed_input_parameters if p.name not in required
+            ]
+            if optional:
+                model_json["optional_input_parameters"] = [
+                    encode(p) for p in sorted(optional, key=lambda p: p.name)
+                ]
 
         if isinstance(model, pybamm.BaseBatteryModel):
             from pybamm.models.full_battery_models.battery_model_options import (
@@ -331,6 +359,10 @@ class Serialise:
                 model_data["concatenated_initial_conditions"]
             ),
             "events": [self._decode_model_node(e) for e in model_data["events"]],
+            "optional_input_parameters": [
+                self._decode_model_node(p)
+                for p in model_data.get("optional_input_parameters", [])
+            ],
             "mass_matrix": self._decode_model_node(model_data["mass_matrix"]),
         }
 
@@ -389,12 +421,18 @@ class Serialise:
 
     @staticmethod
     def _import_dotted_class(dotted_path: str):
-        """Import ``module.ClassName`` and return the class."""
+        """Import ``module.ClassName`` and return it if it is a model class."""
         if "." not in dotted_path:
             raise ValueError(f"Expected 'module.ClassName' but got {dotted_path!r}")
         module_name, class_name = dotted_path.rsplit(".", 1)
         module = importlib.import_module(module_name)
-        return getattr(module, class_name)
+        cls = getattr(module, class_name)
+        # The path comes from the file and the result is called, so only allow models
+        if not (isinstance(cls, type) and issubclass(cls, pybamm.BaseModel)):
+            raise pybamm.InvalidModelJSONError(
+                f"{dotted_path!r} is not a subclass of pybamm.BaseModel"
+            )
+        return cls
 
     @staticmethod
     def _resolve_base_class(base_class: str, base_class_mro: list[str]):
@@ -414,7 +452,11 @@ class Serialise:
                     continue
                 try:
                     resolved = Serialise._import_dotted_class(ancestor)
-                except (ModuleNotFoundError, AttributeError):
+                except (
+                    ModuleNotFoundError,
+                    AttributeError,
+                    pybamm.InvalidModelJSONError,
+                ):
                     # ValueError is left to propagate: MRO entries are produced
                     # by ``serialise_custom_model`` and are always well-formed.
                     continue
@@ -932,12 +974,15 @@ class Serialise:
         """Deserialise a spatial method from either the kernel class_reference shape
         or the legacy {class, module} shape."""
         from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
             _resolve_class,
             normalise_legacy,
         )
 
         node = normalise_legacy(dict(method_info))
         method_class = _resolve_class(node["class"])
+        if not issubclass(method_class, pybamm.SpatialMethod):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SpatialMethod")
         options = method_info.get("options") or {}
         # deprecated methods load without re-warning users who never chose them
         constructor = getattr(method_class, "_without_warning", method_class)
@@ -1206,13 +1251,51 @@ class Serialise:
         """Serialise a SubMesh class, MeshGenerator or prebuilt SubMesh. The class is
         encoded via the kernel's class_reference codec ({"$type": "type", "class":
         dotted-path}); a MeshGenerator's params ride alongside under
-        "submesh_params"; a prebuilt submesh is encoded with its own data."""
-        from pybamm.expression_tree.operations.serialise_kernel import encode
+        "submesh_params", and a MeshGenerator subclass adds its own class and
+        constructor arguments under "generator"; a prebuilt submesh is encoded with
+        its own data."""
+        from pybamm.expression_tree.operations.serialise_kernel import (
+            SerialisationError,
+            _class_path,
+            encode,
+        )
 
-        if hasattr(submesh_item, "submesh_type"):  # MeshGenerator instance
+        if isinstance(submesh_item, pybamm.MeshGenerator):
             result = encode(submesh_item.submesh_type)
             if getattr(submesh_item, "submesh_params", None):
                 result["submesh_params"] = dict(submesh_item.submesh_params)
+            generator_class = type(submesh_item)
+            if generator_class is not pybamm.MeshGenerator:
+                # generator_params resolved past a newer __init__ would not rebuild it
+                mro = generator_class.__mro__
+                init_owner, params_owner = (
+                    next(c for c in mro if name in vars(c))
+                    for name in ("__init__", "generator_params")
+                )
+                if mro.index(params_owner) > mro.index(init_owner):
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} takes __init__ from "
+                        f"{_class_path(init_owner)} but generator_params from "
+                        f"{_class_path(params_owner)}, so its settings cannot be "
+                        "serialised. Define generator_params alongside __init__."
+                    )
+                if "<locals>" in generator_class.__qualname__:
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} is defined inside a "
+                        "function, so it cannot be loaded. Define it at module level."
+                    )
+                generator_params = submesh_item.generator_params()
+                if generator_params and init_owner is pybamm.MeshGenerator:
+                    # loading rebuilds via MeshGenerator.__init__, which takes none
+                    raise SerialisationError(
+                        f"{_class_path(generator_class)} returns generator_params "
+                        "but uses MeshGenerator.__init__, which cannot take them. "
+                        "Define __init__ to accept them."
+                    )
+                result["generator"] = {
+                    **encode(generator_class),
+                    "params": encode(generator_params),
+                }
             return result
         return encode(submesh_item)  # a SubMesh class or prebuilt SubMesh
 
@@ -1223,6 +1306,7 @@ class Serialise:
         SubMesh from its kernel encoding (returned as is)."""
         from pybamm.expression_tree.operations.serialise_kernel import (
             TAG,
+            SerialisationError,
             _resolve_class,
             decode,
             normalise_legacy,
@@ -1234,9 +1318,32 @@ class Serialise:
         if node[TAG] != "type":
             return decode(node)
         submesh_class = _resolve_class(node["class"])
+        if not issubclass(submesh_class, pybamm.SubMesh):
+            raise SerialisationError(f"'{node['class']}' is not a pybamm.SubMesh")
         if return_class_only:
             return submesh_class
         params = submesh_info.get("submesh_params") or {}
+        generator = submesh_info.get("generator")
+        if generator is not None:
+            generator_node = normalise_legacy(dict(generator))
+            if generator_node.get(TAG) != "type":
+                raise SerialisationError(
+                    "Mesh generator entry is not a class reference"
+                )
+            generator_class = _resolve_class(generator_node["class"])
+            if not issubclass(generator_class, pybamm.MeshGenerator):
+                raise SerialisationError(
+                    f"'{generator_node['class']}' is not a pybamm.MeshGenerator"
+                )
+            if generator_class.__init__ is pybamm.MeshGenerator.__init__:
+                return generator_class(submesh_class, params)
+            rebuilt = generator_class.from_generator_params(
+                decode(generator.get("params") or {})
+            )
+            # submesh params need not come from the constructor arguments
+            rebuilt.submesh_type = submesh_class
+            rebuilt.submesh_params = params
+            return rebuilt
         return pybamm.MeshGenerator(submesh_class, params)
 
     @staticmethod
@@ -1486,16 +1593,14 @@ class Serialise:
                 model_data.get("base_class_mro") or [],
             )
 
-        model = base_cls()
-        model.name = model_data["name"]
-        model.schema_version = schema_version
         # JSON turns tuple-valued options into lists (rejected by validation);
         # convert back. Assigning options rebuilds the options-derived param via
         # the setter, so it matches the restored options.
         opts = model_data.get("options", {})
+        is_battery_model = issubclass(base_cls, pybamm.BaseBatteryModel)
         if opts is not None:
             opts = Serialise._convert_options(opts)
-            if isinstance(model, pybamm.BaseBatteryModel):
+            if is_battery_model:
                 from pybamm.models.full_battery_models.battery_model_options import (
                     restore_saved_options,
                 )
@@ -1505,6 +1610,20 @@ class Serialise:
                     data.get("pybamm_version"),
                     model_data.get("options_format"),
                 )
+        try:
+            model = base_cls()
+        except Exception:
+            # Some models (e.g. 3D thermal) can only be built with their own options
+            if not (
+                is_battery_model
+                and opts
+                and "options" in inspect.signature(base_cls.__init__).parameters
+            ):
+                raise
+            model = base_cls(options=opts)
+        model.name = model_data["name"]
+        model.schema_version = schema_version
+        if opts is not None:
             model.options = opts
 
         all_variable_keys = (
@@ -1824,7 +1943,7 @@ class Serialise:
         return value
 
     @staticmethod
-    def serialise_experiment(experiment) -> dict:
+    def serialise_experiment(experiment, compact: bool = False) -> dict:
         """Convert a :class:`pybamm.Experiment` to a JSON-serialisable dict.
 
         Returns ``{"cycles": [[step_config, ...], ...]}``, grouping steps
@@ -1834,6 +1953,10 @@ class Serialise:
         ----------
         experiment : :class:`pybamm.Experiment`
             The experiment to serialise.
+        compact : bool, optional
+            If True, write each run of two or more identical consecutive cycles
+            as one ``{"cycle": [step_config, ...], "repeat": n}`` entry of
+            ``"cycles"``. Default is False.
 
         Returns
         -------
@@ -1964,11 +2087,20 @@ class Serialise:
 
         steps_config = [_serialise_step(step) for step in experiment.steps]
 
-        cycles_config = []
+        cycles_config: list = []
         step_idx = 0
         for cycle_length in experiment.cycle_lengths:
-            cycles_config.append(steps_config[step_idx : step_idx + cycle_length])
+            cycle_config = steps_config[step_idx : step_idx + cycle_length]
             step_idx += cycle_length
+            if compact and cycles_config:
+                previous = cycles_config[-1]
+                if isinstance(previous, dict) and previous["cycle"] == cycle_config:
+                    previous["repeat"] += 1
+                    continue
+                if previous == cycle_config:
+                    cycles_config[-1] = {"cycle": previous, "repeat": 2}
+                    continue
+            cycles_config.append(cycle_config)
 
         config: dict = {"cycles": cycles_config}
         for field in ("period", "temperature"):
@@ -1986,7 +2118,9 @@ class Serialise:
         """Convert a config dict to a :class:`pybamm.Experiment`.
 
         Accepts ``{"cycles": [[step_config, ...], ...]}`` (new format) or
-        ``{"steps": [step_config, ...]}`` (legacy flat format).
+        ``{"steps": [step_config, ...]}`` (legacy flat format). An entry of
+        ``"cycles"`` may also be ``{"cycle": [step_config, ...], "repeat": n}``,
+        which stands for ``n`` identical consecutive cycles.
 
         Parameters
         ----------
@@ -1996,6 +2130,11 @@ class Serialise:
         Returns
         -------
         :class:`pybamm.Experiment`
+
+        Raises
+        ------
+        ValueError
+            If a repeated-cycle entry is malformed.
         """
         step_func_map = _experiment_step_factories()
         term_class_map = {
@@ -2096,9 +2235,25 @@ class Serialise:
 
         if "cycles" in data and data["cycles"] is not None:
             processed_cycles = []
-            for cycle_steps in data["cycles"]:
+            for cycle_entry in data["cycles"]:
+                cycle_steps, repeat = cycle_entry, 1
+                if isinstance(cycle_entry, dict):
+                    cycle_steps = cycle_entry.get("cycle")
+                    repeat = cycle_entry.get("repeat")
+                    if (
+                        not isinstance(cycle_steps, list)
+                        or set(cycle_entry) != {"cycle", "repeat"}
+                        or not isinstance(repeat, int)
+                        or isinstance(repeat, bool)
+                        or repeat < 1
+                    ):
+                        raise ValueError(
+                            "A repeated cycle must be {'cycle': [step_config, "
+                            f"...], 'repeat': <int >= 1>}}, got {cycle_entry!r}."
+                        )
+                # One parse per run: the Experiment copies each step it is given
                 processed_cycle = tuple(_parse_step(s) for s in cycle_steps)
-                processed_cycles.append(processed_cycle)
+                processed_cycles.extend([processed_cycle] * repeat)
             return pybamm.Experiment(processed_cycles, **experiment_kwargs)
         elif "steps" in data and data["steps"] is not None:
             processed_steps = [_parse_step(s) for s in data["steps"]]
@@ -2205,10 +2360,14 @@ class Serialise:
         if solver_type is None:
             raise ValueError("Solver config must include a 'type' key.")
         solver_class = getattr(pybamm, solver_type, None)
-        if solver_class is None:
+        # The type comes from the config and is called, so only allow solvers
+        if not (
+            isinstance(solver_class, type)
+            and issubclass(solver_class, pybamm.BaseSolver)
+        ):
             raise ValueError(
                 f"Unknown solver type '{solver_type}'. "
-                "Must be a class available on the pybamm module."
+                "Must be a solver class available on the pybamm module."
             )
 
         if solver_type == "CompositeSolver":

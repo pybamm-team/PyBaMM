@@ -304,44 +304,17 @@ class BaseIntegrationTestLithiumIon:
     def test_negative_cracking(self):
         options = {"particle mechanics": ("swelling and cracking", "none")}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_positive_cracking(self):
         options = {"particle mechanics": ("none", "swelling and cracking")}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_both_cracking(self):
         options = {"particle mechanics": "swelling and cracking"}
         parameter_values = pybamm.ParameterValues("Ai2020")
-        var_pts = {
-            "x_n": 20,  # negative electrode
-            "x_s": 20,  # separator
-            "x_p": 20,  # positive electrode
-            "r_n": 26,  # negative particle
-            "r_p": 26,  # positive particle
-        }
-        self.run_basic_processing_test(
-            options, parameter_values=parameter_values, var_pts=var_pts
-        )
+        self.run_basic_processing_test(options, parameter_values=parameter_values)
 
     def test_both_swelling_only(self):
         options = {"particle mechanics": "swelling only"}
@@ -773,10 +746,8 @@ class BaseIntegrationTestLithiumIon:
         sol = sim.solve([0, 180], initial_soc=0.5)
         t = sol.t
         for domain in ["negative", "positive"]:
-            for extreme, compare in [
-                ("Maximum", np.greater_equal),
-                ("Minimum", np.less_equal),
-            ]:
+            for extreme, sign in [("Maximum", 1), ("Minimum", -1)]:
                 bulk = sol[f"{extreme} {domain} particle stoichiometry"](t)
                 surf = sol[f"{extreme} {domain} particle surface stoichiometry"](t)
-                assert compare(bulk, surf).all()
+                # both are scaled along different paths, so allow one rounding
+                assert np.all(sign * (bulk - surf) >= -np.spacing(surf))

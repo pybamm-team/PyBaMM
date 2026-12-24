@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -20,6 +21,37 @@ class TestSimulation:
         np.testing.assert_allclose(
             sol.all_ys[0][0], np.exp(-sol.t), rtol=1e-4, atol=1e-4
         )
+
+    # TODO(27.2): remove with _warn_particle_points
+    def test_particle_points_warn(self):
+        model = pybamm.lithium_ion.SPM()
+        with pytest.warns(UserWarning, match="var_pts sets r_n=20. Drop these"):
+            pybamm.Simulation(model, var_pts={"r_n": 20})
+        submesh_types = {
+            **model.default_submesh_types,
+            "negative particle": pybamm.Uniform1DSubMesh,
+        }
+        spatial_methods = {
+            **model.default_spatial_methods,
+            "negative particle": pybamm.FiniteVolume(),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            pybamm.Simulation(model, var_pts=model.default_var_pts)
+            pybamm.Simulation(model, var_pts={"r_n": 3})
+            # the polynomial chosen explicitly
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=model.default_submesh_types,
+            )
+            # a particle on another submesh
+            pybamm.Simulation(
+                model,
+                var_pts={"r_n": 20},
+                submesh_types=submesh_types,
+                spatial_methods=spatial_methods,
+            )
 
     def test_solve(self):
         sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
@@ -872,6 +904,23 @@ class TestSimulation:
                 i += 1
                 assert i < len(sim.solution.t)
 
+    def test_esoh_model_ignores_drive_cycle_whatever_its_name(self):
+        options = {"working electrode": "positive"}
+        model = pybamm.lithium_ion.SPM(options)
+        parameter_values = model.default_parameter_values
+        parameter_values["Current function [A]"] = pybamm.Interpolant(
+            np.array([0.0, 10.0, 20.0]), np.array([0.0, 1.0, 0.0]), pybamm.t
+        )
+        inputs = {"Q_w": parameter_values.evaluate(model.param.p.prim.Q_init)}
+        x_100 = []
+        for name in ["ElectrodeSOH model", "Half-cell balance"]:
+            esoh_model = pybamm.lithium_ion.ElectrodeSOHHalfCell(name, options=options)
+            sim = pybamm.Simulation(esoh_model, parameter_values=parameter_values)
+            assert sim.operating_mode == sim.MODE_DRIVE_CYCLE
+            # A drive-cycle t_eval check would raise a SolverWarning here
+            x_100.append(sim.solve([0], inputs=inputs)["x_100"].data[0])
+        np.testing.assert_allclose(x_100[0], x_100[1])
+
     def test_drive_cycle_t_eval_warnings_for_missing_points_and_resolution(self):
         model = pybamm.lithium_ion.SPM()
         param = model.default_parameter_values
@@ -1454,6 +1503,54 @@ class TestSimulation:
 
         sim._model.param = original_param
 
+    @pytest.mark.parametrize("cache_esoh", [True, False])
+    @pytest.mark.parametrize("experiment", [None, ["Rest for 1 minute"]])
+    @pytest.mark.parametrize("initial_soc", [0.4, "3.6 V"])
+    def test_initial_soc_equivalent_circuit(self, initial_soc, experiment, cache_esoh):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        expected = pybamm.equivalent_circuit.set_initial_state(
+            initial_soc, parameter_values, inplace=False
+        )["Initial SoC"]
+        # parameter values built from a dict are not tagged as an ECM set, so the
+        # model decides how the initial state is set
+        for values in [
+            parameter_values,
+            pybamm.ParameterValues(dict(parameter_values)),
+        ]:
+            sim = pybamm.Simulation(
+                model,
+                parameter_values=values,
+                experiment=experiment,
+                cache_esoh=cache_esoh,
+            )
+            t_eval = None if experiment else [0, 60]
+            solution = sim.solve(t_eval, initial_soc=initial_soc)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
+
+    def test_initial_soc_equivalent_circuit_resolve(self):
+        model = pybamm.equivalent_circuit.Thevenin()
+        parameter_values = model.default_parameter_values
+        ocv = parameter_values["Open-circuit voltage [V]"]
+        parameter_values["Open-circuit voltage [V]"] = lambda soc: (
+            ocv(soc) + pybamm.InputParameter("OCV shift [V]")
+        )
+        sim = pybamm.Simulation(model, parameter_values=parameter_values)
+        # the initial state follows changes to initial_soc and to the inputs of the
+        # open-circuit voltage
+        for initial_soc, shift in [
+            (0.4, 0),
+            ("3.6 V", 0),
+            ("3.6 V", 0.05),
+            (0.4, 0.05),
+        ]:
+            inputs = {"OCV shift [V]": shift}
+            expected = pybamm.equivalent_circuit.set_initial_state(
+                initial_soc, parameter_values, inplace=False, inputs=inputs
+            )["Initial SoC"]
+            solution = sim.solve([0, 60], initial_soc=initial_soc, inputs=inputs)
+            np.testing.assert_allclose(solution["SoC"](0), expected)
+
     def test_initial_soc_regular_model(self):
         model = pybamm.lithium_ion.SPM()
         param = model.default_parameter_values
@@ -1763,7 +1860,10 @@ def _initial_soc_simulation(names, model=None, **kwargs):
         model or pybamm.lithium_ion.SPM(),
         parameter_values=parameter_values,
         var_pts={"x_n": 5, "x_s": 5, "x_p": 5, "r_n": 8, "r_p": 8},
-        solver=pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12),
+        # finite differences divide the solver error by the step, so solve tightly
+        solver=pybamm.IDAKLUSolver(
+            rtol=1e-12, atol=1e-14, options={"sensitivity_error_control": True}
+        ),
         **kwargs,
     )
 
@@ -1790,10 +1890,15 @@ class TestSimulationInitialSocSensitivities:
             for var in variables
             for name in inputs
         }
+
+        step = 1e-4
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
         for name, value in inputs.items():
-            h = 1e-5 * value
+            h = step * value
+            # fresh simulations: a reused one warm-starts the initial state solve
             plus, minus = (
-                sim.solve(
+                _initial_soc_simulation(inputs).solve(
                     [0, 600],
                     t_interp=t,
                     inputs={**inputs, name: value + sign * h},
@@ -1803,12 +1908,11 @@ class TestSimulationInitialSocSensitivities:
             )
             for var in variables:
                 finite_difference = (plus[var](t) - minus[var](t)) / (2 * h)
-                scale = np.max(np.abs(finite_difference))
                 np.testing.assert_allclose(
                     sensitivities[var, name],
                     finite_difference,
-                    rtol=1e-6,
-                    atol=1e-6 * scale + 1e-12,
+                    rtol=rtol,
+                    atol=rtol * np.max(np.abs(finite_difference)),
                 )
 
     def test_multiple_input_sets(self):
@@ -1968,23 +2072,28 @@ class TestSimulationInitialSocSensitivities:
 
         def solve(inputs, **kwargs):
             sim = _initial_soc_simulation(inputs, experiment=experiment)
-            return sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
+            return sim, sim.solve(inputs=inputs, initial_soc="3.9 V", **kwargs)
 
-        solution = solve(inputs, calculate_sensitivities=True)
-        h = 1e-5 * inputs[EPS_P]
-        plus = solve({EPS_P: inputs[EPS_P] + h})
-        minus = solve({EPS_P: inputs[EPS_P] - h})
+        sim, solution = solve(inputs, calculate_sensitivities=True)
+        step = 1e-5
+        # the difference carries the solver error divided by the relative step
+        rtol = 100 * sim.solver.rtol / step
+        h = step * inputs[EPS_P]
+        (_, plus), (_, minus) = (
+            solve({EPS_P: inputs[EPS_P] + sign * h}) for sign in [1, -1]
+        )
         for cycle in range(2):
-            step = solution.cycles[cycle].steps[0]
-            t = step.t[1:-1]
+            first_step = solution.cycles[cycle].steps[0]
+            t = first_step.t[1:-1]
             finite_difference = (
                 plus.cycles[cycle].steps[0]["Voltage [V]"](t)
                 - minus.cycles[cycle].steps[0]["Voltage [V]"](t)
             ) / (2 * h)
             np.testing.assert_allclose(
-                step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
+                first_step["Voltage [V]"].sensitivities[EPS_P].ravel()[1:-1],
                 finite_difference,
-                rtol=1e-6,
+                rtol=rtol,
+                atol=rtol * np.max(np.abs(finite_difference)),
             )
 
     def test_esoh_cache_tracks_inputs_in_ocp(self):

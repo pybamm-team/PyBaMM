@@ -219,10 +219,10 @@ class TestCasadiSolver:
         )
 
         # the integrator failure message carries a hint for DAE models solved
-        # without algebraic IC perturbation
+        # without algebraic IC perturbation; the hint follows any IDAS failure
         with pytest.raises(
             pybamm.SolverError,
-            match=r"(?s)IDA_CONV_FAIL.*perturb_algebraic_initial_conditions",
+            match=r"(?s)IDASolve returned.*perturb_algebraic_initial_conditions",
         ):
             sim.solve()
 

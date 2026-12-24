@@ -1,0 +1,442 @@
+# The sections of the examples page, in order: docs/sphinxext/examples_gallery.py reads
+# this file, and the docs build fails if a notebook here is missing or listed twice.
+
+[[section]]
+id = "getting-started"
+title = "Tutorials"
+summary = "Ten short tutorials to work through in order, from a first simulation to changing the mesh."
+layout = "list"
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-1-how-to-run-a-model.ipynb"
+summary = "Run a Doyle-Fuller-Newman simulation in a few lines and plot the results."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-2-compare-models.ipynb"
+summary = "Run the DFN, SPM and SPMe side by side and compare what they predict."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-3-basic-plotting.ipynb"
+summary = "Plot any of a model's variables, and break the voltage into its components."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-4-setting-parameter-values.ipynb"
+summary = "Switch parameter sets, change single values, and use functions and input parameters."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-4b-parameter-introspection.ipynb"
+summary = "Look up what a parameter means, browse parameters by category and compare parameter sets."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-5-run-experiments.ipynb"
+summary = "Describe a cycling protocol in plain-English steps and simulate it."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-6-managing-simulation-outputs.ipynb"
+summary = "Read variables from a solution, observe new ones, and save the data."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-7-model-options.ipynb"
+summary = "Add physics, such as a thermal model, to a model through its options."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-8-solver-options.ipynb"
+summary = "Choose a solver and change its options, such as its tolerances."
+
+[[section.notebook]]
+path = "notebooks/getting_started/tutorial-9-changing-the-mesh.ipynb"
+summary = "Change the number of mesh points and check how the solution converges."
+
+[[section]]
+id = "battery-models"
+title = "Battery models"
+summary = "The models PyBaMM includes, the equations behind them, and the options that extend them."
+
+[[section.notebook]]
+path = "notebooks/models/DFN.ipynb"
+summary = "The Doyle-Fuller-Newman model's equations, and each step of solving it."
+
+[[section.notebook]]
+path = "notebooks/models/SPM.ipynb"
+summary = "The Single Particle Model's equations, and a worked solution."
+
+[[section.notebook]]
+path = "notebooks/models/SPMe.ipynb"
+summary = "The Single Particle Model with electrolyte: its equations and how to solve it."
+
+[[section.notebook]]
+path = "notebooks/models/compare-lithium-ion.ipynb"
+summary = "Take the DFN, SPM and SPMe through each stage of the pipeline and compare their voltages."
+
+[[section.notebook]]
+path = "notebooks/models/MPM.ipynb"
+summary = "Extend the SPM to a distribution of particle sizes in each electrode."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/models/DFN-with-particle-size-distributions.ipynb"
+summary = "Add particle-size distributions to the DFN, and compare it with the MPM and DFN."
+
+[[section.notebook]]
+path = "notebooks/models/MSMR.ipynb"
+summary = "Model thermodynamics, kinetics and transport with many species and reactions."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/models/compare-particle-diffusion-models.ipynb"
+summary = "Compare Fickian diffusion in the particles with polynomial approximations to it."
+figure = 3
+
+[[section.notebook]]
+path = "notebooks/models/composite_particle.ipynb"
+summary = "Model an electrode of two materials, such as graphite and silicon, over one cycle and many."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/models/graded-electrodes.ipynb"
+summary = "Vary active material and particle size through an electrode's thickness."
+code_cell = 3
+
+[[section.notebook]]
+path = "notebooks/models/half-cell.ipynb"
+summary = "Simulate half-cells of a range of materials against lithium metal."
+
+[[section.notebook]]
+path = "notebooks/models/simulate-3E-cell.ipynb"
+summary = "Insert a reference electrode to simulate a three-electrode cell."
+
+[[section.notebook]]
+path = "notebooks/models/hysteresis-state-models.ipynb"
+summary = "The equations of three models of open-circuit voltage hysteresis, and how they compare."
+
+[[section.notebook]]
+path = "notebooks/models/tortuosity_models.ipynb"
+summary = "Compare the models of transport efficiency, which relate tortuosity to porosity."
+code_cell = 6
+
+[[section.notebook]]
+path = "notebooks/models/lead-acid.ipynb"
+summary = "Compare a full porous-electrode model of a lead-acid cell with two reduced ones."
+
+[[section.notebook]]
+path = "notebooks/models/sodium-ion.ipynb"
+summary = "Simulate a sodium-ion cell with the DFN, using Chayambuka et al.'s parameters."
+
+[[section]]
+id = "thermal"
+title = "Thermal models and cell geometry"
+summary = "Heat generation and temperature, and cells modelled in more than one dimension."
+
+[[section.notebook]]
+path = "notebooks/models/thermal-models.ipynb"
+summary = "The thermal models PyBaMM offers, from lumped to pouch cell, and the parameters each needs."
+
+[[section.notebook]]
+path = "notebooks/models/using-model-options_thermal-example.ipynb"
+summary = "Solve the SPMe with a lumped thermal model, chosen through model options."
+code_cell = 2
+
+[[section.notebook]]
+path = "notebooks/models/pouch-cell-model.ipynb"
+summary = "Compare reduced-order models of a pouch cell with a full COMSOL solution."
+figure = 3
+
+[[section.notebook]]
+path = "notebooks/models/jelly-roll-model.ipynb"
+summary = "Solve a homogenised model of the current in a spirally wound cell."
+
+[[section.notebook]]
+path = "notebooks/models/basic-DFN-2d.ipynb"
+summary = "Simulate in-plane electrolyte flow with a two-dimensional DFN."
+
+[[section]]
+id = "degradation"
+title = "Degradation"
+summary = "Ageing mechanisms, on their own and coupled, and how to track a cell's state of health."
+
+[[section.notebook]]
+path = "notebooks/models/coupled-degradation.ipynb"
+summary = "Run SEI growth, lithium plating, cracking and loss of active material together."
+
+[[section.notebook]]
+path = "notebooks/models/lithium-plating.ipynb"
+summary = "Model reversible and irreversible lithium plating."
+
+[[section.notebook]]
+path = "notebooks/models/lithium-plating-composite.ipynb"
+summary = "Model lithium plating on an electrode of two materials."
+
+[[section.notebook]]
+path = "notebooks/models/SEI-on-cracks.ipynb"
+summary = "Combine the SEI and particle mechanics models to grow SEI on particle cracks."
+
+[[section.notebook]]
+path = "notebooks/models/submodel_cracking_DFN_or_SPM.ipynb"
+summary = "Add particle cracking to the DFN, SPMe or SPM."
+
+[[section.notebook]]
+path = "notebooks/models/loss_of_active_materials.ipynb"
+summary = "Stress-, reaction- and current-driven loss of active material, also in composite electrodes."
+
+[[section.notebook]]
+path = "notebooks/models/electrode-state-of-health.ipynb"
+summary = "Solve for electrode stoichiometries from capacity and cyclable lithium, and check them."
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/formation-storage-loss.ipynb"
+summary = "Change a parameter set to account for capacity lost in formation or storage."
+
+[[section]]
+id = "experiments"
+title = "Experiments and simulations"
+summary = "Cycling protocols, long experiments, impedance, and running many simulations at once."
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/custom-experiments.ipynb"
+summary = "Write your own experiment steps and termination conditions."
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/experiments-start-time.ipynb"
+summary = "Start experiment steps at given times of day."
+code_cell = 4
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/simulating-long-experiments.ipynb"
+summary = "Simulate hundreds of cycles, follow summary variables and choose which cycles to keep."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/rpt-experiment.ipynb"
+summary = "Interleave reference performance tests with ageing cycles to measure capacity fade."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/eis-simulation.ipynb"
+summary = "Simulate electrochemical impedance spectroscopy and draw Nyquist plots."
+figure = 3
+
+[[section.notebook]]
+path = "notebooks/models/rate-capability.ipynb"
+summary = "Plot discharge capacity against C-rate, and energy against power."
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/callbacks.ipynb"
+summary = "Log or act on what happens during an experiment with callbacks."
+code_cell = 4
+
+[[section.notebook]]
+path = "notebooks/batch_study.ipynb"
+summary = "Compare models, parameter sets and experiments in one go with BatchStudy."
+
+[[section.notebook]]
+path = "notebooks/initialize-model-with-solution.ipynb"
+summary = "Start a simulation from where another ended, even with a different model."
+code_cell = 7
+
+[[section]]
+id = "parameters"
+title = "Parameters and data"
+summary = "Setting, finding and fitting parameter values, and loading data."
+
+[[section.notebook]]
+path = "notebooks/parameterization/parameter-values.ipynb"
+summary = "How parameter values are set, printed and used to solve a model."
+
+[[section.notebook]]
+path = "notebooks/parameterization/parameterization.ipynb"
+summary = "Find the parameters a model needs, and give it your own."
+
+[[section.notebook]]
+path = "notebooks/parameterization/change-input-current.ipynb"
+summary = "Drive a model with a constant current, current data from a file, or your own function."
+
+[[section.notebook]]
+path = "notebooks/parameterization/bpx.ipynb"
+summary = "Load parameters from a Battery Parameter eXchange (BPX) file."
+
+[[section.notebook]]
+path = "notebooks/parameterization/geometric_parameters.ipynb"
+summary = "Change geometric parameters without rebuilding the model, using a symbolic mesh."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/parameterization/sensitivities_and_data_fitting.ipynb"
+summary = "Compute sensitivities to input parameters, and use them to fit a model to data."
+figure = 2
+
+[[section.notebook]]
+path = "notebooks/pybamm_data.ipynb"
+summary = "Fetch drive cycles, measurements and other data files with DataLoader."
+
+[[section]]
+id = "validation"
+title = "Validation"
+summary = "PyBaMM's models compared with measurements and with COMSOL."
+
+[[section.notebook]]
+path = "notebooks/models/compare-comsol-discharge-curve.ipynb"
+summary = "Compare DFN discharge curves from PyBaMM and COMSOL at several C-rates."
+
+[[section.notebook]]
+path = "notebooks/models/compare-ecker-data.ipynb"
+summary = "Compare the DFN with Ecker et al.'s measured voltages at 1C and 5C."
+
+[[section.notebook]]
+path = "notebooks/models/simulating-ORegan-2022-parameter-set.ipynb"
+summary = "Run a thermal DFN with O'Regan et al.'s parameters for the LG M50 cell."
+
+[[section.notebook]]
+path = "notebooks/models/Validating_mechanical_models_Enertech_DFN.ipynb"
+summary = "Reproduce measurements of Enertech cells with a DFN that includes particle swelling."
+
+[[section]]
+id = "outputs"
+title = "Outputs and plotting"
+summary = "Reading, plotting and saving what a simulation produces."
+
+[[section.notebook]]
+path = "notebooks/solution-data-and-processed-variables.ipynb"
+summary = "Read a solution's data and processed variables, step the solver, and save the solution."
+
+[[section.notebook]]
+path = "notebooks/plotting/customize-quick-plot.ipynb"
+summary = "Style QuickPlot with matplotlib's style sheets and rcParams."
+
+[[section.notebook]]
+path = "notebooks/plotting/plot-voltage-components.ipynb"
+summary = "Break the voltage into open-circuit potentials and overpotentials."
+
+[[section.notebook]]
+path = "notebooks/models/saving_models.ipynb"
+summary = "Save a discretised model to a file, load it back and edit it."
+
+[[section.notebook]]
+path = "notebooks/models/latexify.ipynb"
+summary = "Write a model's equations out as LaTeX."
+figure = 5
+
+[[section]]
+id = "solvers"
+title = "Solvers and numerics"
+summary = "Solvers, discretisation, and what to do when a model is hard to solve."
+
+[[section.notebook]]
+path = "notebooks/solvers/ode-solver.ipynb"
+summary = "Solve an ODE model, and stop it with events."
+
+[[section.notebook]]
+path = "notebooks/solvers/dae-solver.ipynb"
+summary = "Solve a DAE model, use events, and find consistent initial conditions."
+
+[[section.notebook]]
+path = "notebooks/solvers/instability-nonsmooth-functions.ipynb"
+summary = "Replace non-smooth functions with smooth approximations to keep the solver stable."
+
+[[section.notebook]]
+path = "notebooks/solvers/idaklu-jax-interface.ipynb"
+summary = "Call the IDAKLU solver from JAX, to take gradients and use JAX's transformations."
+code_cell = 8
+
+[[section.notebook]]
+path = "notebooks/spatial_methods/finite-volumes.ipynb"
+summary = "How the finite volume method turns spatial operators into matrices."
+figure = 3
+
+[[section.notebook]]
+path = "notebooks/change-settings.ipynb"
+summary = "Change a model's parameters, discretisation and solver."
+figure = 2
+
+[[section]]
+id = "performance"
+title = "Performance"
+summary = "Seven notebooks, in order, on making simulations faster and lighter."
+
+[[section.notebook]]
+path = "notebooks/performance/01-simulation-pipeline.ipynb"
+summary = "The stages a simulation goes through, and what each one costs."
+
+[[section.notebook]]
+path = "notebooks/performance/02-input-parameters.ipynb"
+summary = "Re-run a simulation with new parameter values without rebuilding the model."
+
+[[section.notebook]]
+path = "notebooks/performance/03-pybamm-solvers.ipynb"
+summary = "What each solver offers, and how their speeds compare."
+
+[[section.notebook]]
+path = "notebooks/performance/04-interpolation-points.ipynb"
+summary = "Control where the solver steps and where the output is evaluated."
+
+[[section.notebook]]
+path = "notebooks/performance/05-solver-tolerances.ipynb"
+summary = "Trade accuracy for speed with the solver's tolerances."
+
+[[section.notebook]]
+path = "notebooks/performance/06-output-variables.ipynb"
+summary = "Save memory by storing only the outputs you need."
+
+[[section.notebook]]
+path = "notebooks/performance/07-multithreading.ipynb"
+summary = "Run many simulations in parallel with OpenMP."
+
+[[section]]
+id = "creating-models"
+title = "Creating models"
+summary = "Build models in PyBaMM step by step, from a pair of ODEs to a submodel."
+
+[[section.notebook]]
+path = "notebooks/creating_models/1-an-ode-model.ipynb"
+summary = "Set up and solve a pair of coupled ODEs."
+
+[[section.notebook]]
+path = "notebooks/creating_models/2-a-pde-model.ipynb"
+summary = "Add a geometry, a mesh and a discretisation to solve a PDE."
+
+[[section.notebook]]
+path = "notebooks/creating_models/3-negative-particle-problem.ipynb"
+summary = "Solve diffusion in a spherical electrode particle."
+
+[[section.notebook]]
+path = "notebooks/creating_models/4-comparing-full-and-reduced-order-models.ipynb"
+summary = "Compare the particle model with a reduced-order version of it."
+
+[[section.notebook]]
+path = "notebooks/creating_models/5-half-cell-model.ipynb"
+summary = "Pose a model on more than one domain: a half-cell."
+
+[[section.notebook]]
+path = "notebooks/creating_models/6-a-simple-SEI-model.ipynb"
+summary = "Write a simple model of SEI growth, with a moving boundary."
+
+[[section.notebook]]
+path = "notebooks/creating_models/7-creating-a-submodel.ipynb"
+summary = "Split a model into submodels for diffusion and surface flux, and couple them."
+
+[[section]]
+id = "inside-pybamm"
+title = "Inside PyBaMM"
+summary = "How PyBaMM represents and processes a model, for when you write your own."
+
+[[section.notebook]]
+path = "notebooks/simulations_and_experiments/simulation-class.ipynb"
+summary = "What a Simulation does for you, done one stage at a time by hand."
+
+[[section.notebook]]
+path = "notebooks/expression_tree/expression-tree.ipynb"
+summary = "How PyBaMM stores equations as expression trees, and how it processes them."
+image = "expression_tree1.png"
+
+[[section.notebook]]
+path = "notebooks/expression_tree/broadcasts.ipynb"
+summary = "The broadcasts that put a variable on another domain."
+code_cell = 4
+
+[[section.notebook]]
+path = "notebooks/models/using-submodels.ipynb"
+summary = "Swap a submodel in an existing model, or build a model from submodels."
+code_cell = 5
+
+[[section.notebook]]
+path = "notebooks/models/unsteady-heat-equation.ipynb"
+summary = "Build and solve a model of heat diffusion, and compare it with the exact solution."

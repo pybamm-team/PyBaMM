@@ -162,12 +162,6 @@ pub enum CoreError {
     #[error("input parameter index {index} leaves no room below u32::MAX")]
     ParamIndexRange { index: usize },
 
-    /// An observable's graph puts a parameter the model registered at another packed slot.
-    #[error(
-        "input parameter index {index} sits at another packed slot in the observables' graph than in the model's"
-    )]
-    ObservableParamSlot { index: usize },
-
     #[error("algebraic variable index {index} is out of range for n_states={n_states}")]
     AlgebraicVariableIndex { index: usize, n_states: usize },
 
@@ -221,9 +215,19 @@ pub enum CoreError {
         got: f64,
     },
 
+    /// The solve's interrupt asked it to stop before it finished.
+    #[error("the solve was interrupted")]
+    Interrupted,
+
     /// The integrator or its linear algebra panicked; the message is the panic's own.
     #[error("the solver panicked: {0}")]
     SolverPanic(String),
+
+    /// The mass matrix held a non-zero in the row or column of a state whose diagonal is zero.
+    #[error(
+        "the mass matrix's diagonal is zero at state {state} but its row or column is not; the diffsol solver needs M zero outside the states with a non-zero diagonal"
+    )]
+    MassNotSemiExplicit { state: usize },
 
     /// An event read `y_dot`, which diffsol's root function is not given.
     #[error("an event reads y_dot (a StateVectorDot), which the diffsol solver does not supply")]
