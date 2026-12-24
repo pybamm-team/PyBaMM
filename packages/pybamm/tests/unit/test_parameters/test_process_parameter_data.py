@@ -47,6 +47,29 @@ class TestProcessParameterData:
             assert isinstance(processed[1][0][1], np.ndarray)
             assert isinstance(processed[1][0][2], np.ndarray)
 
+    @pytest.mark.parametrize(
+        ("name", "process"),
+        [
+            ("data_for_testing_2D", pybamm.parameters.process_2D_data_csv),
+            ("data_for_testing_3D", pybamm.parameters.process_3D_data_csv),
+        ],
+    )
+    @pytest.mark.parametrize("order", ["descending", "last_axis_slowest"])
+    def test_csv_row_order(self, name, process, order, parameters_path, tmp_path):
+        _, (axes, values) = process(name, parameters_path)
+        grid = np.meshgrid(*axes, indexing="ij")
+        rows = np.column_stack([a.ravel() for a in (*grid, values)])
+        if order == "descending":
+            rows = rows[::-1]
+        else:
+            rows = rows[np.lexsort(rows[:, :-1].T)]
+        np.savetxt(tmp_path / "reordered.csv", rows, delimiter=",", header="data")
+
+        _, (new_axes, new_values) = process("reordered", tmp_path)
+        for new_axis, axis in zip(new_axes, axes, strict=True):
+            np.testing.assert_array_equal(new_axis, axis)
+        np.testing.assert_array_equal(new_values, values)
+
     def test_error(self):
         with pytest.raises(FileNotFoundError, match=r"Could not find file"):
             pybamm.parameters.process_1D_data("not_a_real_file", "not_a_real_path")
