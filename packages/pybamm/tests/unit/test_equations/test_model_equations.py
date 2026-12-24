@@ -7,6 +7,7 @@ import pytest
 
 import pybamm
 from pybamm.equations.render import display_lines
+from pybamm.expression_tree.operations.serialise import Serialise
 
 
 @pytest.fixture(scope="module")
@@ -157,3 +158,46 @@ class TestWideEquations:
         latex = str(model.equations())
         assert (r"\begin{gathered}" in latex) == is_split
         assert r"\text{in rod}" in latex
+
+
+DEGRADATION = {
+    "SEI": "solvent-diffusion limited",
+    "particle mechanics": "swelling and cracking",
+    "loss of active material": "stress-driven",
+}
+
+
+def block_names(model):
+    blocks = model.equations().page.blocks
+    return [(block.title, block.submodel) for block in blocks]
+
+
+class TestBlockNames:
+    def test_particle_mechanics(self):
+        names = block_names(pybamm.lithium_ion.SPM(DEGRADATION))
+        assert ("Negative primary particle mechanics", "CrackPropagation") in names
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda: pybamm.lithium_ion.DFN(DEGRADATION),
+            lambda: pybamm.lithium_ion.DFN({"working electrode": "positive"}),
+            lambda: pybamm.lead_acid.LOQS({"surface form": "differential"}),
+            lambda: pybamm.equivalent_circuit.Thevenin({"diffusion element": "true"}),
+            pybamm.lithium_ion.SplitOCVR,
+        ],
+    )
+    def test_reloaded_model_has_the_same_blocks(self, build):
+        model = build()
+        saved = Serialise.serialise_custom_model(model)
+        assert block_names(Serialise.load_custom_model(saved)) == block_names(model)
+
+    def test_model_that_rejects_its_options_is_built_without_them(self):
+        class PickyModel(pybamm.BaseModel):
+            def __init__(self, options=None):
+                if options:
+                    raise pybamm.OptionError("No options, please")
+                super().__init__()
+
+        model = Serialise._build_base_model(PickyModel, {"thermal": "lumped"})
+        assert type(model) is PickyModel

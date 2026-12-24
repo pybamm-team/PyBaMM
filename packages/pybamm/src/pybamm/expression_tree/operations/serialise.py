@@ -12,6 +12,7 @@ import zlib
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -1491,6 +1492,21 @@ class Serialise:
         return json.dumps(symbol_json, sort_keys=True)
 
     @staticmethod
+    def _build_base_model(
+        base_class: type[Any], options: dict | None
+    ) -> pybamm.BaseModel:
+        """Build a model with its saved options, so that it has the same submodels."""
+        parameters = inspect.signature(base_class.__init__).parameters
+        takes_options = bool(options) and "options" in parameters
+        try:
+            return base_class(options=options) if takes_options else base_class()
+        except Exception:
+            if not takes_options:
+                raise
+            # A class may reject options that were set after it was built
+            return base_class()
+
+    @staticmethod
     def load_custom_model(filename: str | dict) -> pybamm.BaseModel:
         """
         Loads a custom (symbolic) PyBaMM model from a JSON file or dictionary.
@@ -1610,17 +1626,7 @@ class Serialise:
                     data.get("pybamm_version"),
                     model_data.get("options_format"),
                 )
-        try:
-            model = base_cls()
-        except Exception:
-            # Some models (e.g. 3D thermal) can only be built with their own options
-            if not (
-                is_battery_model
-                and opts
-                and "options" in inspect.signature(base_cls.__init__).parameters
-            ):
-                raise
-            model = base_cls(options=opts)
+        model = Serialise._build_base_model(base_cls, opts)
         model.name = model_data["name"]
         model.schema_version = schema_version
         if opts is not None:
