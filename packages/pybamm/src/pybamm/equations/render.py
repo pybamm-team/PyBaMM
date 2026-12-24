@@ -5,8 +5,8 @@ from __future__ import annotations
 import html as html_escaping
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from typing import TypeAlias
+from dataclasses import asdict, dataclass
+from typing import Any, TypeAlias
 
 from pybamm.equations.collect import Condition, Definition, Equation, Page, ParameterRow
 from pybamm.equations.fold import Note
@@ -158,15 +158,20 @@ def _notes(notes: Sequence[Note]) -> Iterator[Element]:
                 yield Display(to_latex(note.exact))
 
 
-def _limits(notes: Sequence[Note]) -> Table:
+def _places(notes: Sequence[Note]) -> dict[tuple[str, str], list[str]]:
+    """Where each difference applies, keyed by what is shown and what is solved."""
     used_in: dict[tuple[str, str], list[str]] = {}
     for note in notes:
         places = used_in.setdefault((to_latex(note.shown), to_latex(note.exact)), [])
         if note.within and note.within not in places:
             places.append(note.within)
+    return used_in
+
+
+def _limits(notes: Sequence[Note]) -> Table:
     rows = tuple(
         ((Maths(shown),), (Maths(exact),), _join([(Maths(p),) for p in places]))
-        for (shown, exact), places in used_in.items()
+        for (shown, exact), places in _places(notes).items()
     )
     return Table(("Quantity", "Solved as", "Used in"), (0.25, 0.45, 0.2), rows)
 
@@ -375,3 +380,83 @@ def html(page: Page) -> str:
             table = "\n".join(lines)
             parts.append(f'<div class="table"><table>\n{table}\n</table></div>')
     return "\n".join([*parts, "</body>", "</html>"]) + "\n"
+
+
+def _conditions_dict(conditions: Sequence[Condition]) -> list[dict[str, Any]]:
+    return [
+        {
+            "latex": equation_latex(condition.lhs, condition.rhs),
+            "location": condition.location,
+            "kind": condition.kind,
+        }
+        for condition in conditions
+    ]
+
+
+def _definitions_dict(definitions: Sequence[Definition]) -> list[dict[str, Any]]:
+    return [
+        {
+            "symbol": definition.symbol,
+            "name": definition.name,
+            "latex": equation_latex(definition.symbol, definition.rhs),
+            "conditions": _conditions_dict(definition.conditions),
+        }
+        for definition in definitions
+    ]
+
+
+def _notes_dict(notes: Sequence[Note]) -> list[dict[str, Any]]:
+    groups = []
+    for kind, (title, explanation) in NOTE_KINDS.items():
+        chosen = [note for note in notes if note.kind == kind]
+        if not chosen:
+            continue
+        # A scaling note holds one side of an equation, not a quantity
+        start = "0 = " if kind == "scaling" else ""
+        differences = [
+            {"shown": start + shown, "solved": start + solved, "used_in": places}
+            for (shown, solved), places in _places(chosen).items()
+        ]
+        groups.append(
+            {"title": title, "explanation": explanation, "notes": differences}
+        )
+    return groups
+
+
+def to_dict(page: Page) -> dict[str, Any]:
+    """Write a page as a dictionary that can be saved as JSON."""
+    return {
+        "title": page.name,
+        "options": {name: str(value) for name, value in page.options.items()},
+        "blocks": [
+            {
+                "title": block.title,
+                "submodel": block.submodel,
+                "equations": [
+                    {
+                        "latex": equation_latex(equation.lhs, equation.rhs),
+                        "region": equation.region,
+                        "conditions": _conditions_dict(equation.conditions),
+                    }
+                    for equation in block.equations
+                ],
+                "definitions": _definitions_dict(block.definitions),
+            }
+            for block in page.blocks
+        ],
+        "shared_definitions": _definitions_dict(page.shared),
+        "outputs": _definitions_dict(page.outputs),
+        "output_definitions": _definitions_dict(page.output_definitions),
+        "numerical_notes": _notes_dict(page.notes),
+        "variables": [asdict(row) for row in page.variables],
+        "parameters": [
+            {
+                **asdict(row),
+                "dependencies": [
+                    [{"symbol": symbol, "name": name} for symbol, name in use]
+                    for use in row.dependencies
+                ],
+            }
+            for row in page.parameters
+        ],
+    }

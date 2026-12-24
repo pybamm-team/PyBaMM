@@ -1,5 +1,6 @@
 """Tests for displaying and saving a model's equations."""
 
+import json
 import re
 import shutil
 
@@ -201,3 +202,76 @@ class TestBlockNames:
 
         model = Serialise._build_base_model(PickyModel, {"thermal": "lumped"})
         assert type(model) is PickyModel
+
+
+class TestToDict:
+    @pytest.fixture(scope="class")
+    def contents(self):
+        contents = pybamm.lithium_ion.DFN({"thermal": "lumped"}).equations().to_dict()
+        # It holds only what JSON can
+        assert json.loads(json.dumps(contents)) == contents
+        return contents
+
+    def test_sections(self, contents):
+        assert list(contents) == [
+            "title",
+            "options",
+            "blocks",
+            "shared_definitions",
+            "outputs",
+            "output_definitions",
+            "numerical_notes",
+            "variables",
+            "parameters",
+        ]
+        assert contents["title"] == "Doyle-Fuller-Newman model"
+        assert contents["options"]["thermal"] == "lumped"
+
+    def test_equation(self, contents):
+        blocks = {block["title"]: block for block in contents["blocks"]}
+        block = blocks["Electrolyte diffusion"]
+        assert block["submodel"] == "Full"
+        assert set(block) == {"title", "submodel", "equations", "definitions"}
+        (equation,) = block["equations"]
+        assert set(equation) == {"latex", "region", "conditions"}
+        assert " = " in equation["latex"]
+        kinds = {condition["kind"] for condition in equation["conditions"]}
+        assert kinds == {"boundary", "initial"}
+        assert set(equation["conditions"][0]) == {"latex", "location", "kind"}
+
+    def test_definition(self, contents):
+        (voltage,) = contents["outputs"]
+        assert set(voltage) == {"symbol", "name", "latex", "conditions"}
+        assert voltage["name"] == "Voltage [V]"
+        assert voltage["latex"].startswith(voltage["symbol"] + " = ")
+
+    def test_notes_are_grouped(self, contents):
+        groups = {group["title"]: group for group in contents["numerical_notes"]}
+        notes = groups["Limits"]["notes"]
+        assert set(notes[0]) == {"shown", "solved", "used_in"}
+        differences = [(note["shown"], note["solved"]) for note in notes]
+        assert len(set(differences)) == len(differences)
+
+    def test_scaling_note_is_an_equation(self, contents):
+        groups = {group["title"]: group for group in contents["numerical_notes"]}
+        for note in groups["Scaling"]["notes"]:
+            assert note["shown"].startswith("0 = ")
+            assert note["solved"].startswith("0 = ")
+
+    def test_parameters(self, contents):
+        rows = {row["name"]: row for row in contents["parameters"]}
+        constant = rows["Faraday constant"]
+        assert set(constant) == {
+            "symbol",
+            "name",
+            "units",
+            "kind",
+            "value",
+            "dependencies",
+            "used_on_page",
+        }
+        assert constant["value"] == pytest.approx(96485, rel=1e-4)
+        (use,) = rows["Electrolyte diffusivity [m2.s-1]"]["dependencies"]
+        assert use
+        assert all(set(item) == {"symbol", "name"} for item in use)
+        assert set(contents["variables"][0]) == {"symbol", "name", "units"}

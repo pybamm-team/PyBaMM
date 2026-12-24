@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pybamm
 from pybamm.equations import render
@@ -36,6 +37,18 @@ class ModelEquations:
 
     def _repr_markdown_(self) -> str:
         return render.markdown(self.page)
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Return the equations as a dictionary that can be saved as JSON.
+
+        Returns
+        -------
+        dict
+            The title, options, equations, definitions, numerical notes, variables
+            and parameters. Symbols, equations and locations are LaTeX.
+        """
+        return render.to_dict(self.page)
 
     def save(self, filename: str | os.PathLike[str]) -> None:
         """
