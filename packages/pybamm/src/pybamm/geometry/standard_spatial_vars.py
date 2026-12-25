@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import pybamm
 
-whole_cell = ["negative electrode", "separator", "positive electrode"]
+whole_cell: list[str] = ["negative electrode", "separator", "positive electrode"]
 
 # Domains at cell centres
 x_n = pybamm.SpatialVariable(

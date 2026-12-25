@@ -5,7 +5,7 @@
   "pybamm.dispatch": 9.5,
   "pybamm.experiment": 5.0,
   "pybamm.expression_tree": 97.4,
-  "pybamm.geometry": 0.0,
+  "pybamm.geometry": 100.0,
   "pybamm.input": 0.0,
   "pybamm.meshes": 10.8,
   "pybamm.models": 25.1,
