@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, TypeVar
@@ -482,7 +483,8 @@ class _Collector:
             if state in owners:
                 name, submodel = owners[state]
                 key: Any = name
-                title: str = name[:1].upper() + name[1:]
+                words = re.sub(r"\bsei\b", "SEI", name)
+                title: str = words[:1].upper() + words[1:]
                 class_name: str | None = type(submodel).__name__
             else:
                 key, class_name = state, None

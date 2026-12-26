@@ -178,6 +178,13 @@ class TestBlockNames:
         names = block_names(pybamm.lithium_ion.SPM(DEGRADATION))
         assert ("Negative primary particle mechanics", "CrackPropagation") in names
 
+    def test_sei_is_an_acronym(self):
+        titles = [
+            title for title, _ in block_names(pybamm.lithium_ion.SPM(DEGRADATION))
+        ]
+        assert [title for title in titles if "SEI" in title]
+        assert not [title for title in titles if "sei" in title.split()]
+
     @pytest.mark.parametrize(
         "build",
         [
