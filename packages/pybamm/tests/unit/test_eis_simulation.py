@@ -510,6 +510,20 @@ class TestNyquistPlot:
         assert returned_ax is ax
         plt.close("all")
 
+    def test_nyquist_plot_accepts_tuple_data(self):
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        matplotlib.use("Agg")
+
+        data = (1 - 2j, 2 - 3j)
+        fig, ax = pybamm.nyquist_plot(data, show_plot=False)
+        line = ax.get_lines()[0]
+        np.testing.assert_array_equal(line.get_xdata(), [1.0, 2.0])
+        np.testing.assert_array_equal(line.get_ydata(), [2.0, 3.0])
+        assert fig is not None
+        plt.close("all")
+
     def test_eis_nyquist_plot(self):
         import matplotlib
 
