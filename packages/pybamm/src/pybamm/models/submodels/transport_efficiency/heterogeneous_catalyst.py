@@ -10,6 +10,9 @@ class HeterogeneousCatalyst(BaseModel):
     """Submodel for Heterogeneous Catalyst transport_efficiency
     :footcite:t:`Beeckman1990`, :footcite:t:`Shen2007`
 
+    The transport efficiency of a phase with volume fraction ``eps`` is ``eps / tau``,
+    with the tortuosity factor ``tau = eps / (1 - (1 - eps) ** (1 / 3))``.
+
     Parameters
     ----------
     param : parameter class
@@ -31,7 +34,8 @@ class HeterogeneousCatalyst(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = eps_k / (1 - (1 - eps_k) ** (1 / 3))
+                tau_k = eps_k / (1 - (1 - eps_k) ** (1 / 3))
+                tor_k = eps_k / tau_k
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +45,8 @@ class HeterogeneousCatalyst(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = phi_k / (1 - (1 - phi_k) ** (1 / 3))
+                    tau_k = phi_k / (1 - (1 - phi_k) ** (1 / 3))
+                    tor_k = phi_k / tau_k
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 

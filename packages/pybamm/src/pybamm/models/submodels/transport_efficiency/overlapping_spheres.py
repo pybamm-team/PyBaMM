@@ -10,6 +10,9 @@ class OverlappingSpheres(BaseModel):
     """Submodel for Overlapping Spheres transport_efficiency
     :footcite:t:`Weissberg1963`, :footcite:t:`Shen2007`
 
+    The transport efficiency of a phase with volume fraction ``eps`` is ``eps / tau``,
+    with the tortuosity factor ``tau = 1 - ln(eps) / 2``.
+
     Parameters
     ----------
     param : parameter class
@@ -31,7 +34,8 @@ class OverlappingSpheres(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = 1 - pybamm.Log(eps_k * 0.5)
+                tau_k = 1 - 0.5 * pybamm.Log(eps_k)
+                tor_k = eps_k / tau_k
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +45,8 @@ class OverlappingSpheres(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = 1 - pybamm.Log(phi_k * 0.5)
+                    tau_k = 1 - 0.5 * pybamm.Log(phi_k)
+                    tor_k = phi_k / tau_k
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 
