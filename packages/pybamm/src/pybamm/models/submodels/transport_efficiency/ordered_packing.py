@@ -31,7 +31,7 @@ class OrderedPacking(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = (3 - eps_k) * 0.5
+                tor_k = eps_k / ((3 - eps_k) * 0.5)
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +41,7 @@ class OrderedPacking(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = (3 - phi_k) * 0.5
+                    tor_k = phi_k / ((3 - phi_k) * 0.5)
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 
