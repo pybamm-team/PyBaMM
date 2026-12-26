@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
+from tests import get_discretisation_for_testing
 
 import pybamm
-from tests import get_discretisation_for_testing
 
 
 def transport_efficiency(option, component, porosity):
