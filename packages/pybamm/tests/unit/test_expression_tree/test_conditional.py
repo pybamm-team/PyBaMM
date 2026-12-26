@@ -129,6 +129,16 @@ class TestConditional:
         ):
             expr._coerce_selector_value(np.array([1, 2]))
 
+    @pytest.mark.parametrize("selector", [1j, np.complex128(1), np.array([1 + 0j])])
+    def test_complex_selector_raises(self, selector):
+        expr = pybamm.Conditional(
+            pybamm.InputParameter("selector"),
+            pybamm.Scalar(3),
+            pybamm.Scalar(4),
+        )
+        with pytest.raises(TypeError, match="must evaluate to a real number"):
+            expr.evaluate(inputs={"selector": selector})
+
     def test_zero_like_numeric_and_sparse_branch_shape(self):
         assert pybamm.Conditional._zero_like(5) == 0
 
@@ -189,3 +199,19 @@ class TestConditional:
             np.array(f([4.0], 2.0)).reshape(-1), np.array([12.0])
         )
         np.testing.assert_allclose(np.array(f([4.0], 0.5)).reshape(-1), np.array([0.0]))
+
+    def test_to_casadi_with_inputs_sliced_from_one_vector(self):
+        selector = pybamm.InputParameter("selector")
+        value = pybamm.InputParameter("value")
+        expr = pybamm.Conditional(selector, 2 * value, 3 * value)
+
+        inputs = casadi.MX.sym("p", 2)
+        casadi_expr = expr.to_casadi(
+            casadi.MX.sym("t"),
+            casadi.MX.sym("y", 1),
+            inputs={"selector": inputs[0], "value": inputs[1]},
+        )
+        f = casadi.Function("f", [inputs], [casadi_expr])
+
+        np.testing.assert_allclose(float(f([1.0, 4.0])), 8.0)
+        np.testing.assert_allclose(float(f([2.0, 4.0])), 12.0)

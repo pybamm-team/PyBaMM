@@ -31,9 +31,10 @@ var_pts = {
     "x_p": 20,
     "r_n": 30,
     "r_p": 30,
-    "x": None,
-    "y": None,
-    "z": None,
+    # Finite-volume cells of the 3D model's cell domain
+    "x": 3,
+    "y": 10,
+    "z": 10,
 }
 
 # Dictionary to store solutions for each h value

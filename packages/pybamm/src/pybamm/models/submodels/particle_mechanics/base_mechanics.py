@@ -42,8 +42,10 @@ class BaseMechanics(pybamm.BaseSubModel):
         options: dict[str, Any],
         phase: str = "primary",
     ) -> None:
-        self.size_distribution = options["particle size"] == "distribution"
         super().__init__(param, domain, options=options, phase=phase)
+        self.size_distribution = (
+            getattr(self.options, self.domain)["particle size"] == "distribution"
+        )
 
     def _build_var_name(
         self, quantity: str, unit: str = "", averaged: bool = False
@@ -82,6 +84,21 @@ class BaseMechanics(pybamm.BaseSubModel):
                 "particle crack length", "[m]", averaged=True
             ): l_cr_av,
         }
+
+    def _get_no_cracking_variables(self) -> dict[str, pybamm.Symbol]:
+        """Generate zero crack length and cracking rate variables."""
+        zero = pybamm.FullBroadcast(
+            pybamm.Scalar(0),
+            f"{self.domain} electrode",
+            {"secondary": "current collector"},
+        )
+        variables = self._get_standard_variables(zero)
+        name, unit = "particle cracking rate", "[m.s-1]"
+        variables[self._build_var_name(name, unit)] = zero
+        variables[self._build_var_name(name, unit, averaged=True)] = pybamm.x_average(
+            zero
+        )
+        return variables
 
     def _get_standard_size_distribution_variables(
         self, l_cr_dist: pybamm.Symbol

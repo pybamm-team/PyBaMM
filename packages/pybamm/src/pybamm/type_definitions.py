@@ -1,19 +1,34 @@
 from __future__ import annotations
 
-from typing import Any, TypeAlias
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
 
+if TYPE_CHECKING:
+    import sympy
+    from scipy.sparse._base import _spbase
+
 # numbers.Number should not be used for type hints
 Numeric: TypeAlias = int | float | np.number
 
-# expression tree
-ChildValue: TypeAlias = float | npt.NDArray[Any]
-ChildSymbol: TypeAlias = float | npt.NDArray[Any] | pybamm.Symbol
+# Any SciPy sparse array or matrix: SciPy's stubs keep their shared methods on
+# the private _spbase, and use it the same way
+SparseMatrix: TypeAlias = "_spbase[Any, Any]"
 
-DomainType: TypeAlias = list[str] | str | None
-AuxiliaryDomainType: TypeAlias = dict[str, str] | None
-DomainsType: TypeAlias = dict[str, list[str] | str] | None
+# expression tree
+ChildValue: TypeAlias = "int | float | npt.NDArray[Any] | SparseMatrix"
+ChildSymbol: TypeAlias = Numeric | npt.NDArray[Any] | pybamm.Symbol
+
+# A SymPy expression, or a plain scalar (an unnamed value), from ``to_equation``
+SympyExpression: TypeAlias = "sympy.Basic | float"
+
+# Rust expressions already built, by symbol id (and a tag for a second form)
+RustSymbols: TypeAlias = "dict[int | tuple[int, str], pybamm.rust.Expr]"
+
+DomainType: TypeAlias = Sequence[str] | str | None
+AuxiliaryDomainType: TypeAlias = dict[str, str | Sequence[str]] | None
+DomainsType: TypeAlias = Mapping[str, Sequence[str] | str] | None

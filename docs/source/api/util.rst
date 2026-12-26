@@ -11,6 +11,7 @@ Utility functions
 
 .. autoclass:: pybamm.FuzzyDict
   :members:
+  :special-members: __getitem__
 
 .. autofunction:: pybamm.load
 

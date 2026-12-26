@@ -56,10 +56,8 @@ height = parameter_values["Electrode height [m]"]
 print("\n  x [mm]   T [K] on the centreline")
 for i in range(model.num_subdivisions):
     temperature = solution[f"Layer {i} temperature [K]"]
-    nodes = temperature.mesh.nodes
-    x = np.linspace(nodes[:, 0].min(), nodes[:, 0].max(), 3)
-    values = temperature(
-        t=end, x=x, y=np.full_like(x, width / 2), z=np.full_like(x, height / 2)
-    )
+    # The cell centres through the zone's thickness
+    x = np.unique(temperature.mesh.cell_centroids[:, 0].round(12))
+    values = temperature(t=end, x=x, y=width / 2, z=height / 2)
     for position, value in zip(x, np.ravel(values), strict=True):
         print(f"  {position * 1e3:6.3f}   {value:7.3f}")

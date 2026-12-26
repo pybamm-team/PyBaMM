@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import casadi
 import numpy as np
-from scipy.sparse import issparse
+import numpy.typing as npt
+from scipy.sparse import csr_array, csr_matrix
+
+import pybamm
+from pybamm.util import is_sparse
 
 
 def try_repeated_row_matmul(
-    left_symbol, converted_right: casadi.MX
+    left_symbol: pybamm.Symbol, converted_right: casadi.MX
 ) -> casadi.MX | None:
     """
     Optimize M @ x when M has repeated rows.
@@ -19,16 +24,17 @@ def try_repeated_row_matmul(
 
     This reduces O(m*n) to O(m+n) for the repeated section.
     """
-    entries = getattr(left_symbol, "entries", None)
-    if entries is None:
+    # entries is the Array family's dense-or-sparse value; other symbols have none
+    if not isinstance(left_symbol, pybamm.Array):
         return None
+    entries = left_symbol.entries
 
     m = entries.shape[0]
 
     if m < 2:
         return None
 
-    if issparse(entries):
+    if is_sparse(entries):
         opt = _check_identical_rows_sparse(entries.tocsr())
     else:
         opt = _check_identical_rows_dense(np.asarray(entries))
@@ -43,7 +49,7 @@ def try_repeated_row_matmul(
 class MatMulIdenticalRows:
     """All rows are identical: M @ x = ones(m,1) * (row @ x)"""
 
-    row: np.ndarray
+    row: npt.NDArray[np.float64]
     m: int
 
     def apply(self, converted_right: casadi.MX) -> casadi.MX:
@@ -59,9 +65,9 @@ class MatMulIdenticalRows:
 class MatMulBoundaryDiffers:
     """Interior rows identical, boundary rows differ."""
 
-    interior_row: np.ndarray
-    first_row: np.ndarray | None  # None if same as interior
-    last_row: np.ndarray | None  # None if same as interior
+    interior_row: npt.NDArray[np.float64]
+    first_row: npt.NDArray[np.float64] | None  # None if same as interior
+    last_row: npt.NDArray[np.float64] | None  # None if same as interior
     m: int
 
     def apply(self, converted_right: casadi.MX) -> casadi.MX:
@@ -77,7 +83,13 @@ class MatMulBoundaryDiffers:
         return casadi.vertcat(first_result, interior_result, last_result)
 
 
-def _csr_rows_equal(indptr, indices, data, i, j):
+def _csr_rows_equal(
+    indptr: npt.NDArray[np.int32],
+    indices: npt.NDArray[np.int32],
+    data: npt.NDArray[Any],
+    i: int,
+    j: int,
+) -> bool:
     """Check if rows i and j of a CSR matrix are identical."""
     si, ei = indptr[i], indptr[i + 1]
     sj, ej = indptr[j], indptr[j + 1]
@@ -88,7 +100,9 @@ def _csr_rows_equal(indptr, indices, data, i, j):
     )
 
 
-def _csr_row_to_dense(csr, i, n):
+def _csr_row_to_dense(
+    csr: csr_matrix | csr_array, i: int, n: int
+) -> npt.NDArray[np.float64]:
     """Extract a single row from CSR as a dense 1D array."""
     row = np.zeros(n)
     s, e = csr.indptr[i], csr.indptr[i + 1]
@@ -97,7 +111,7 @@ def _csr_row_to_dense(csr, i, n):
 
 
 def _check_identical_rows_sparse(
-    csr,
+    csr: csr_matrix | csr_array,
 ) -> MatMulIdenticalRows | MatMulBoundaryDiffers | None:
     """Check if interior rows are identical, operating directly on CSR data."""
     m, n = csr.shape
@@ -134,7 +148,7 @@ def _check_identical_rows_sparse(
 
 
 def _check_identical_rows_dense(
-    dense: np.ndarray,
+    dense: npt.NDArray[np.float64],
 ) -> MatMulIdenticalRows | MatMulBoundaryDiffers | None:
     """Check if interior rows are identical, with optional boundary differences."""
     first_row = dense[0, :]

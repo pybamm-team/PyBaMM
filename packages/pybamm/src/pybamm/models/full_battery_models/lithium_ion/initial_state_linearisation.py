@@ -343,14 +343,16 @@ def _linearise_about_solution(
 
     derivative = np.zeros((len(outputs), len(differentiated)))
     if differentiated:
-        # The solvers can stop at a bound short of a root, where there is no derivative
+        # The solution may come from a caller's eSOH solver, whose equations can differ
+        # from these (e.g. another OCP branch), and away from a root has no derivative
         max_residual = np.max(np.abs(residual))
         if np.isnan(max_residual) or max_residual > max(1e-5, 10 * tol):
             raise pybamm.ModelError(
                 "Cannot differentiate the initial state with respect to the input "
                 "parameters: the electrode SOH solution does not satisfy its "
                 f"equations (maximum residual {max_residual:.2e}). Check that the "
-                "electrode SOH problem is feasible for these inputs."
+                "electrode SOH solver uses the same parameters and options as the "
+                "initial state, and that the problem is feasible for these inputs."
             )
         if not np.isfinite(jacobian).all():
             raise pybamm.ModelError(

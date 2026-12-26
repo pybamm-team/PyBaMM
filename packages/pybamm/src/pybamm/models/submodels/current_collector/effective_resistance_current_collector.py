@@ -49,7 +49,9 @@ class BaseEffectiveResistance(pybamm.BaseModel):
             return {"current collector": pybamm.Uniform1DSubMesh}
         elif self.options["dimensionality"] == 2:
             return {
-                "current collector": pybamm.MeshGenerator(pybamm.ScikitUniform2DSubMesh)
+                "current collector": pybamm.UnstructuredMeshGenerator(
+                    element_type="quad"
+                )
             }
 
     @property
@@ -57,7 +59,7 @@ class BaseEffectiveResistance(pybamm.BaseModel):
         if self.options["dimensionality"] == 1:
             return {"current collector": pybamm.FiniteVolume()}
         elif self.options["dimensionality"] == 2:
-            return {"current collector": pybamm.ScikitFiniteElement()}
+            return {"current collector": pybamm.FiniteVolumeUnstructured()}
 
     @property
     def options(self):

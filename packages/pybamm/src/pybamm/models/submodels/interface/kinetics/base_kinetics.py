@@ -22,6 +22,9 @@ class BaseKinetics(BaseInterface):
         See :class:`pybamm.BaseBatteryModel`
     phase : str, optional
         Phase of the particle (default is "primary")
+    x_average : bool, optional
+        Whether the reaction sees x-averaged potentials, concentrations and
+        temperature, so that it is uniform in x. Default is False.
     """
 
     def get_fundamental_variables(self):
@@ -60,9 +63,9 @@ class BaseKinetics(BaseInterface):
                 "Lithium metal interface surface potential difference [V]"
             ]
         else:
-            delta_phi = variables[
-                f"{Domain} electrode surface potential difference [V]"
-            ]
+            delta_phi = self._local_or_x_averaged(
+                variables, f"{Domain} electrode surface potential difference [V]"
+            )
             # If delta_phi was broadcast, take only the orphan.
             if isinstance(delta_phi, pybamm.Broadcast):
                 delta_phi = delta_phi.orphans[0]
@@ -99,14 +102,16 @@ class BaseKinetics(BaseInterface):
             domain_options["particle size"] == "distribution"
             and self.options.electrode_types[domain] == "porous"
         ):
-            ocp = variables[
+            ocp = self._local_or_x_averaged(
+                variables,
                 f"{Domain} electrode {reaction_name}"
-                "open-circuit potential distribution [V]"
-            ]
+                "open-circuit potential distribution [V]",
+            )
         else:
-            ocp = variables[
-                f"{Domain} electrode {reaction_name}open-circuit potential [V]"
-            ]
+            ocp = self._local_or_x_averaged(
+                variables,
+                f"{Domain} electrode {reaction_name}open-circuit potential [V]",
+            )
         # If ocp was broadcast, and the reaction is lithium metal plating OR
         # delta_phi's secondary domain is "current collector", then take only the
         # orphan.
@@ -128,10 +133,23 @@ class BaseKinetics(BaseInterface):
             R_sei = self.phase_param.R_sei
             L_sei = variables[f"{Domain} {phase_name}SEI thickness [m]"]  # on interface
             eta_sei = -j_tot_av * L_sei * R_sei
+        elif getattr(domain_options, self.phase)["SEI"] == "none":
+            # A size average of zero thickness can retain a symbolic resistivity.
+            eta_sei = pybamm.Scalar(0)
+            if self.options["SEI film resistance"] != "none":
+                eta_sei = pybamm.PrimaryBroadcast(eta_sei, "current collector")
         elif self.options["SEI film resistance"] == "average":
             R_sei = self.phase_param.R_sei
             L_sei_av = variables[f"X-averaged {domain} {phase_name}SEI thickness [m]"]
-            eta_sei = -j_tot_av * L_sei_av * R_sei
+            if phase_name == "":
+                j_film_av = j_tot_av
+            else:
+                # j_tot_av is the current of the whole electrode, not of this phase
+                j_film_av = variables[
+                    f"X-averaged total {domain} electrode {phase_name}"
+                    "interfacial current density variable [A.m-2]"
+                ]
+            eta_sei = -j_film_av * L_sei_av * R_sei
         elif self.options["SEI film resistance"] == "distributed":
             R_sei = self.phase_param.R_sei
             L_sei = variables[f"{Domain} {phase_name}SEI thickness [m]"]
@@ -144,12 +162,17 @@ class BaseKinetics(BaseInterface):
             j_tot.print_name = "j_tot"
 
             eta_sei = -j_tot * L_sei * R_sei
-            if self.size_distribution and eta_r.domains["secondary"] != [
-                f"{domain} electrode"
-            ]:
+            if (self.size_distribution or self.x_average) and eta_r.domains[
+                "secondary"
+            ] != [f"{domain} electrode"]:
                 eta_sei = pybamm.x_average(eta_sei)
         else:
             eta_sei = pybamm.Scalar(0)
+        # The averaged drop must be on the electrode to broadcast across sizes
+        if eta_sei.domain == ["current collector"] and eta_r.secondary_domain == [
+            f"{domain} electrode"
+        ]:
+            eta_sei = pybamm.PrimaryBroadcast(eta_sei, f"{domain} electrode")
         eta_r += eta_sei
 
         j0 = self._broadcast_to_eta_r_domain(j0, eta_r)

@@ -562,17 +562,22 @@ class TestCasadiConverter:
     def test_errors(self):
         y = pybamm.StateVector(slice(0, 10))
         with pytest.raises(
-            ValueError, match=r"Must provide a 'y' for converting state vectors"
+            pybamm.ModelError, match=r"Must provide a 'y' for converting state vectors"
         ):
             y.to_casadi()
         y_dot = pybamm.StateVectorDot(slice(0, 10))
         with pytest.raises(
-            ValueError, match=r"Must provide a 'y_dot' for converting state vectors"
+            pybamm.ModelError,
+            match=r"Must provide a 'y_dot' for converting state vectors",
         ):
             y_dot.to_casadi()
         var = pybamm.Variable("var")
         with pytest.raises(TypeError, match=r"Cannot convert symbol of type"):
             var.to_casadi()
+        with pytest.raises(ValueError, match=r"t must be provided"):
+            pybamm.Time().to_casadi()
+        with pytest.raises(KeyError, match=r"Input parameter 'x' not found"):
+            pybamm.InputParameter("x").to_casadi(inputs={})
 
     def test_citation_registered_once(self, mocker):
         spy = mocker.spy(pybamm.citations, "register")
@@ -725,6 +730,23 @@ class TestRepeatedRowMatmulOptimization:
 
         result = try_repeated_row_matmul(scalar, y)
         assert result is None
+
+    def test_non_array_with_entries_returns_none(self):
+        """A non-Array symbol is not treated as a matrix, even with entries."""
+
+        class DuckSymbol(pybamm.Symbol):
+            __slots__ = ("_entries",)
+
+            def __init__(self):
+                super().__init__("duck")
+                self._entries = np.ones((3, 2))
+
+            @property
+            def entries(self):
+                return self._entries
+
+        y = casadi.MX.sym("y", 2)
+        assert try_repeated_row_matmul(DuckSymbol(), y) is None
 
     def test_sparse_identical_rows(self):
         """Test optimization with sparse matrix where all rows are identical."""

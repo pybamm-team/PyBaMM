@@ -79,7 +79,7 @@ def layout(cls: type) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]
     return leaf_fields, state_fields, identity_fields
 
 
-def _hashable(value: Any):
+def _hashable(value: Any) -> Any:
     """
     A hashable stand-in for a static field value. Numbers become their ``str``:
     ``hash(-1) == hash(-2)`` in CPython, so raw numbers would let distinct values
@@ -95,7 +95,7 @@ def _hashable(value: Any):
         return str(value)
     if isinstance(value, dict):
         return tuple((key, _hashable(item)) for key, item in value.items())
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return tuple(_hashable(item) for item in value)
     if isinstance(value, slice):
         return (slice, value.start, value.stop, value.step)
@@ -114,14 +114,14 @@ def leaves_of(symbol: pybamm.Symbol) -> Sequence[pybamm.Symbol]:
         value = getattr(symbol, field, None)
         if isinstance(value, pybamm.Symbol):
             leaves.append(value)
-        elif isinstance(value, list | tuple) and all(
+        elif isinstance(value, (list, tuple)) and all(
             isinstance(item, pybamm.Symbol) for item in value
         ):
             leaves.extend(value)
     return leaves
 
 
-def identity_key(symbol: pybamm.Symbol, leaf_ids: Sequence[int]) -> tuple:
+def identity_key(symbol: pybamm.Symbol, leaf_ids: Sequence[int]) -> tuple[Any, ...]:
     """
     Everything that defines a symbol's identity: its class, its identity-bearing
     static fields and the ids of its leaves.
@@ -162,18 +162,25 @@ class TreeDef:
 
     __slots__ = ("children_container", "leaf_spec", "n_children", "node_type", "state")
 
-    def __init__(self, node_type, n_children, children_container, leaf_spec, state):
-        self.node_type = node_type
-        self.n_children = n_children
-        self.children_container = children_container
-        self.leaf_spec = leaf_spec
-        self.state = state
+    def __init__(
+        self,
+        node_type: type,
+        n_children: int,
+        children_container: type,
+        leaf_spec: tuple[tuple[str, str, int, type | None], ...],
+        state: dict[str, Any],
+    ) -> None:
+        self.node_type: type = node_type
+        self.n_children: int = n_children
+        self.children_container: type = children_container
+        self.leaf_spec: tuple[tuple[str, str, int, type | None], ...] = leaf_spec
+        self.state: dict[str, Any] = state
 
     @property
     def num_leaves(self) -> int:
         return self.n_children + sum(count for _, _, count, _ in self.leaf_spec)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         fields = ", ".join(field for field, _, _, _ in self.leaf_spec)
         return (
             f"TreeDef({self.node_type.__name__}, children={self.n_children}"
@@ -189,15 +196,15 @@ def tree_flatten(symbol: pybamm.Symbol) -> tuple[tuple[pybamm.Symbol, ...], Tree
     """
     leaf_fields = layout(type(symbol))[0]
     state = symbol.__getstate__()
-    leaves: list = list(state.pop("_children"))
-    spec: list = []
+    leaves: list[Any] = list(state.pop("_children"))
+    spec: list[tuple[str, str, int, type | None]] = []
     for field in leaf_fields[1:]:
         # a field that is unset, None or holds plain numbers stays in the state
         value = state.get(field)
         if isinstance(value, pybamm.Symbol):
             leaves.append(state.pop(field))
             spec.append((field, _ONE, 1, None))
-        elif isinstance(value, list | tuple) and all(
+        elif isinstance(value, (list, tuple)) and all(
             isinstance(item, pybamm.Symbol) for item in value
         ):
             leaves.extend(state.pop(field))
@@ -223,6 +230,8 @@ def tree_unflatten(treedef: TreeDef, leaves: Sequence[pybamm.Symbol]) -> pybamm.
         if kind == _ONE:
             state[field] = leaves[position]
         else:
+            if container is None:
+                raise ValueError(f"{treedef} has no container for sequence field")
             state[field] = container(leaves[position : position + count])
         position += count
     new_symbol = object.__new__(treedef.node_type)
@@ -230,7 +239,7 @@ def tree_unflatten(treedef: TreeDef, leaves: Sequence[pybamm.Symbol]) -> pybamm.
     return new_symbol
 
 
-def _same(new, old) -> bool:
+def _same(new: Any, old: Any) -> bool:
     """Whether a rewritten leaf is interchangeable with the original."""
     return new is old or new == old
 
@@ -307,21 +316,33 @@ def tree_map(
     if cache is None:
         cache = {}
 
-    def postprocess(node, _leaves, new_leaves):
+    def postprocess(
+        node: pybamm.Symbol,
+        _leaves: tuple[pybamm.Symbol, ...],
+        new_leaves: tuple[pybamm.Symbol, ...],
+    ) -> pybamm.Symbol:
         return fn(node, new_leaves)
 
     _fold(tree, cache, postprocess, is_leaf=is_leaf)
     return cache[tree]
 
 
-def _fold(tree, cache, postprocess, is_leaf=None):
+def _fold(
+    tree: pybamm.Symbol,
+    cache: MutableMapping[pybamm.Symbol, pybamm.Symbol],
+    postprocess: Callable[
+        [pybamm.Symbol, tuple[pybamm.Symbol, ...], tuple[pybamm.Symbol, ...]],
+        pybamm.Symbol,
+    ],
+    is_leaf: Callable[[pybamm.Symbol], bool] | None = None,
+) -> None:
     """
     Iterative post-order fold for :func:`tree_map`.
 
     Each node is expanded once: its leaves are computed once and kept on the
     stack, then rewritten in one go when all of them are in ``cache``.
     """
-    stack = [(tree, None)]
+    stack: list[tuple[pybamm.Symbol, Sequence[pybamm.Symbol] | None]] = [(tree, None)]
     while stack:
         node, leaves = stack[-1]
         if leaves is None:
@@ -377,7 +398,11 @@ def replace(
     if cache is None:
         cache = {}
 
-    def rebuild_replaced(node, leaves, new_leaves):
+    def rebuild_replaced(
+        node: pybamm.Symbol,
+        leaves: Sequence[pybamm.Symbol],
+        new_leaves: Sequence[pybamm.Symbol],
+    ) -> pybamm.Symbol:
         if node in replacements:
             return pybamm.convert_to_symbol(replacements[node])
         return rebuild(node, new_leaves, simplify)

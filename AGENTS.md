@@ -44,7 +44,7 @@ uv run --group dev pytest -m integration packages/pybamm/tests # integration sui
 uv run --group dev pytest packages/pybamm/tests/unit/test_solvers/test_solution.py   # one file
 uv run --group dev pytest "packages/pybamm/tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model"  # one test
 nox -s unit | nox -s tests | nox -s integration | nox -s doctests   # sessions used in CI
-nox -s type-check   # Pyrefly type check of packages/pybamm/src
+nox -s type-check   # Pyrefly type check of packages/pybamm/src, and per-package type coverage floors
 ```
 
 Lint/format is Ruff via pre-commit; this is the source of truth for style.
@@ -93,6 +93,13 @@ Model (symbolic) -> ParameterValues -> Geometry -> Mesh -> Discretisation -> Sol
   **Read solution values through the interpolating call interface — `solution["Voltage [V]"](t)`
   for a value at time(s) `t` — not the raw `.data` / `.entries` arrays**, which bypass
   interpolation and are tied to the solver's internal time points.
+  **Split solves meet exactly: a part that ends at `t` is followed by one that starts at
+  `np.nextafter(t, np.inf)`** (switches, modulo resets, steps, experiment steps). Fix any other
+  gap where the solve is split, and compare times exactly — a time tolerance (`np.isclose`, ulp
+  counts) only hides the gap. `assert_sub_solutions_meet` in
+  `packages/pybamm/tests/shared.py` checks it. The one exception is a part that would start
+  at a jump in an algebraic state on a solver that cannot restart inside a part
+  (`CasadiSolver`): it starts one float later.
 - **Experiment / Simulation** (`experiment/`, `simulation.py`) — `Experiment` parses
   English-like step instructions; `Simulation` runs the pipeline, drives multi-step experiments,
   and computes summary variables.

@@ -73,16 +73,16 @@ IDAKLUSolverOpenMP<ExprSet>::IDAKLUSolverOpenMP(
   SetMatrix();
 
   // initialise solver
-  IDAInit(ida_mem, residual_eval<ExprSet>, 0, yy, yyp);
+  IDAInit(ida_mem, guarded_residual_eval<ExprSet>, 0, yy, yyp);
 
   // set tolerances
   rtol = SUN_RCONST(rel_tol);
   IDASVtolerances(ida_mem, rtol, avtol);
 
   // Set events
-  IDARootFn events = events_eval<ExprSet>;
+  IDARootFn events = guarded_events_eval<ExprSet>;
   if (!functions->events_read_yp.empty()) {
-    events = events_with_derivatives_eval<ExprSet>;
+    events = guarded_events_with_derivatives_eval<ExprSet>;
   }
   IDARootInit(ida_mem, number_of_events, events);
 
@@ -265,20 +265,20 @@ void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
     CheckErrors(IDABBDPrecInit(
       ida_mem, number_of_states, setup_opts.precon_half_bandwidth,
       setup_opts.precon_half_bandwidth, setup_opts.precon_half_bandwidth_keep,
-      setup_opts.precon_half_bandwidth_keep, 0.0, residual_eval_approx<ExprSet>, NULL), "IDABBDPrecInit");
+      setup_opts.precon_half_bandwidth_keep, 0.0, guarded_residual_eval_approx<ExprSet>, NULL), "IDABBDPrecInit");
   }
 
   if (setup_opts.jacobian == "matrix-free") {
-    CheckErrors(IDASetJacTimes(ida_mem, NULL, jtimes_eval<ExprSet>), "IDASetJacTimes");
+    CheckErrors(IDASetJacTimes(ida_mem, NULL, guarded_jtimes_eval<ExprSet>), "IDASetJacTimes");
   } else if (setup_opts.jacobian != "none") {
-    CheckErrors(IDASetJacFn(ida_mem, jacobian_eval<ExprSet>), "IDASetJacFn");
+    CheckErrors(IDASetJacFn(ida_mem, guarded_jacobian_eval<ExprSet>), "IDASetJacFn");
   }
 
   if (sensitivity) {
     // The simultaneous corrector fails at tight tolerances (#5999), and IDAS
     // only applies the sensitivity error test in the staggered one
     CheckErrors(IDASensInit(ida_mem, number_of_parameters, IDA_STAGGERED,
-      sensitivities_eval<ExprSet>, yyS, yypS), "IDASensInit");
+      guarded_sensitivities_eval<ExprSet>, yyS, yypS), "IDASensInit");
     CheckErrors(IDASensEEtolerances(ida_mem), "IDASensEEtolerances");
     // Set once: IDASensReInit leaves it as it is
     CheckErrors(IDASetSensErrCon(ida_mem, solver_opts.sensitivity_error_control),
@@ -308,7 +308,8 @@ void IDAKLUSolverOpenMP<ExprSet>::Initialize() {
   }
   len_alg_ = number_of_states - len_rhs_;
 
-  if (len_alg_ > 0 && solver_opts.calc_ic) {
+  // The sub-block also gives the algebraic sensitivities, with or without calc_ic
+  if (len_alg_ > 0 && (solver_opts.calc_ic || sensitivity)) {
     BuildAlgebraicSolver(id_val);
   }
 }
@@ -364,6 +365,7 @@ SolutionData IDAKLUSolverOpenMP<ExprSet>::solve(
   const int number_of_evals = t_eval.size();
 
   // setup
+  functions->callback_error = nullptr;
   InitializeSolveStorage(number_of_evals, t_interp.size());
   SetupInitialState(t_eval, y0, yp0, inputs, pbar);
 
@@ -400,6 +402,7 @@ SolutionData IDAKLUSolverOpenMP<ExprSet>::solve(
   // Progress one step before the loop to ensure IDAGetDky works at t0 for dky = 1
   int n_steps = 0;
   int retval = init_event_triggered ? IDA_ROOT_RETURN : FirstStep(t0, tf_perturbed, t_val);
+  RethrowCallbackError();
   if (retval == IDA_ROOT_RETURN && t_val == t0) {
     StoreInitialPoint(t0);
     log_.log_integration_complete(0, t0);
@@ -436,14 +439,25 @@ SolutionData IDAKLUSolverOpenMP<ExprSet>::solve(
     bool hit_adaptive = save_adaptive_steps_ && retval == IDA_SUCCESS;
     bool final_step = hit_final_time || hit_event;
 
+    // At the t_eval point pybamm puts a float after a discontinuity, IDAS returns
+    // the state from before it, so restart there before saving
+    bool const roundoff_step = hit_teval && within_roundoff(t_prev, t_val);
+    if (roundoff_step && final_step) {
+      SaveStats();
+      ConsistentInitialization(t_val, t_val, IDA_YA_YDP_INIT);
+    } else if (roundoff_step) {
+      HandleBreakpoint(t_val, t_eval, i_eval, t_eval_next, no_progression);
+    }
+
     if (save_interp_steps_ && !use_knot_reduction_ && t_interp_next >= t_prev) {
       SaveInterpPoints(i_interp, t_interp_next, t_interp,
                        t_val, t_prev, t_eval_next);
     }
 
     if (hit_adaptive || hit_teval || hit_event || hit_final_time) {
-      // With knot reduction, upsampling waits for the final knots
-      if (use_upsampling_ && !use_knot_reduction_) {
+      // With knot reduction, upsampling waits for the final knots; a round-off
+      // step is too short to upsample
+      if (use_upsampling_ && !use_knot_reduction_ && !roundoff_step) {
         UpsampleStep(t_prev, t_val);
       }
       bool is_breakpoint = (hit_teval || hit_event) && !final_step;
@@ -452,16 +466,19 @@ SolutionData IDAKLUSolverOpenMP<ExprSet>::solve(
 
     if (final_step) {
       break;
-    } else if (hit_teval) {
+    } else if (hit_teval && !roundoff_step) {
       HandleBreakpoint(t_val, t_eval, i_eval, t_eval_next, no_progression);
     }
 
     t_prev = t_val;
     // A breakpoint reinitializes IDA, so the step after it is a first step
     retval = hit_teval ? FirstStep(t_prev, tf_perturbed, t_val) : Step(tf_perturbed, t_val);
+    RethrowCallbackError();
     // An event right at the restart fired on the state FirstStep restored, which
     // replaces the breakpoint saved before its reinitialisation
     if (retval == IDA_ROOT_RETURN && t_val == t_prev) {
+      // Evaluate the breakpoint's staged outputs now, so its replacement overwrites their row
+      FlushOutputBatch();
       // Knot reduction committed that breakpoint as its last knot
       i_save_ = (use_knot_reduction_ ? knot_reducer->GetOutputCount() : i_save_) - 1;
       SetStep(t_val);
@@ -506,9 +523,10 @@ int IDAKLUSolverOpenMP<ExprSet>::FirstStep(
   if (functions->events_read_yp.empty()) {
     return Step(tout, t_val);
   }
-  // Keep IDA's start state, which IDACalcIC corrects and the step overwrites
+  // Keep IDA's start state, which the step overwrites
   CheckErrors(IDAGetConsistentIC(ida_mem, y_cache, nullptr), "IDAGetConsistentIC");
   int retval = Step(tout, t_val);
+  RethrowCallbackError();
   // A step that failed before IDA took any leaves no yp at t_start
   long int number_of_steps = 0;
   IDAGetNumSteps(ida_mem, &number_of_steps);
@@ -534,13 +552,14 @@ int IDAKLUSolverOpenMP<ExprSet>::FirstStep(
   }
   N_VScale(SUN_RCONST(1.0), y_cache, yy);
   N_VScale(SUN_RCONST(1.0), yp_cache, yyp);
-  // IDACalcIC left the sensitivities it solved at t_start inside IDA
-  if (sensitivity) {
-    CheckErrors(IDAGetSensDky(ida_mem, t_start, 0, yyS), "IDAGetSensDky");
-    CheckErrors(IDAGetSensDky(ida_mem, t_start, 1, yypS), "IDAGetSensDky");
-  }
+  // IDASolve does not write yyS and yypS, so they still hold the start sensitivities
+
   // IDA's root search finds only sign changes, so an event at t_start stops there
   if (at_start) {
+    // The stored ypS comes from the step, like yp and as at every other point
+    if (save_hermite_sensitivities_) {
+      CheckErrors(IDAGetSensDky(ida_mem, t_start, 1, yypS), "IDAGetSensDky");
+    }
     t_val = t_start;
     return IDA_ROOT_RETURN;
   }
@@ -548,9 +567,12 @@ int IDAKLUSolverOpenMP<ExprSet>::FirstStep(
   // true events there, returns the time of the crossing. Reinit resets IDA counters
   SaveStats();
   ReinitializeIntegrator(t_start);
-  CheckErrors(IDARootInit(ida_mem, number_of_events, events_eval<ExprSet>), "IDARootInit");
+  CheckErrors(IDARootInit(ida_mem, number_of_events, guarded_events_eval<ExprSet>),
+              "IDARootInit");
+  // A callback error is rethrown by the caller, once the events are restored
   retval = Step(tout, t_val);
-  CheckErrors(IDARootInit(ida_mem, number_of_events, events_with_derivatives_eval<ExprSet>),
+  CheckErrors(IDARootInit(ida_mem, number_of_events,
+                          guarded_events_with_derivatives_eval<ExprSet>),
               "IDARootInit");
   return retval;
 }
@@ -591,6 +613,9 @@ void IDAKLUSolverOpenMP<ExprSet>::InitializeSolveStorage(
 
   length_of_return_vector = ReturnVectorLength();
   i_save_ = 0;
+  stage_out_t_.clear();
+  stage_out_y_.clear();
+  stage_out_first_ = 0;
 
   // Allocate output arrays. Pre-allocate 64 elements for initial storage.
   int est = std::max(n_evals + n_interps, 64);
@@ -690,10 +715,11 @@ void IDAKLUSolverOpenMP<ExprSet>::SetupInitialState(
   // Consistent initialization
   sunrealtype t0 = t_eval.front();
   sunrealtype t_eval_next = t_eval[1];
-  ReinitializeIntegrator(t0);
   int const init_type = solver_opts.init_all_y_ic ? IDA_Y_INIT : IDA_YA_YDP_INIT;
+  // Without calc_ic the states are kept as given, but dy0/dp fixes only the
+  // differential sensitivities
+  ConsistentInitialization(t0, t_eval_next, init_type, /*calc_states=*/solver_opts.calc_ic);
   if (solver_opts.calc_ic) {
-    ConsistentInitialization(t0, t_eval_next, init_type);
     log_.log_consistent_init(t0);
   }
 
@@ -899,14 +925,14 @@ void IDAKLUSolverOpenMP<ExprSet>::HandleBreakpoint(
   // Save stats before reinitializing (reinit resets IDA counters)
   SaveStats();
 
-  // The guess IDASensReInit starts from, unless hermite_sensitivities fetched it
+  // The ypS an ODE restarts from, and IDACalcIC's starting guess, unless
+  // hermite_sensitivities fetched it
   if (sensitivity && !save_hermite_sensitivities_) {
     CheckErrors(IDAGetSensDky(ida_mem, t_val, 1, yypS), "IDAGetSensDky");
   }
-  // Reinitialize the solver to deal with the discontinuity at t = t_val
-  ReinitializeIntegrator(t_val);
   // Algebraic states can jump here, so the next step starts afresh
   upsample_f_prev_valid_ = false;
+  // Reinitialize the solver to deal with the discontinuity at t = t_val
   ConsistentInitialization(t_val, t_eval_next, IDA_YA_YDP_INIT);
   log_.log_consistent_init(t_val);
 
@@ -921,6 +947,11 @@ SolutionData IDAKLUSolverOpenMP<ExprSet>::BuildSolutionData(int retval) {
   SaveStats();
   if (solver_opts.print_stats) {
     CaptureStats();
+  }
+
+  // Evaluate any tail of staged batched-output points before y is finalized.
+  if (save_outputs_only) {
+    FlushOutputBatch();
   }
 
   // Finalize output arrays
@@ -1054,11 +1085,12 @@ void IDAKLUSolverOpenMP<ExprSet>::ExtendAdaptiveArrays() {
 }
 
 template <class ExprSet>
-void IDAKLUSolverOpenMP<ExprSet>::ReinitializeIntegrator(const sunrealtype& t_val) {
+void IDAKLUSolverOpenMP<ExprSet>::ReinitializeIntegrator(
+  const sunrealtype& t_val, int ism) {
   DEBUG("IDAKLUSolver::ReinitializeIntegrator");
   CheckErrors(IDAReInit(ida_mem, t_val, yy, yyp), "IDAReInit");
   if (sensitivity) {
-    CheckErrors(IDASensReInit(ida_mem, IDA_STAGGERED, yyS, yypS), "IDASensReInit");
+    CheckErrors(IDASensReInit(ida_mem, ism, yyS, yypS), "IDASensReInit");
     ApplySensitivityScales();
   }
 }
@@ -1077,14 +1109,31 @@ template <class ExprSet>
 void IDAKLUSolverOpenMP<ExprSet>::ConsistentInitialization(
   const sunrealtype& t_val,
   const sunrealtype& t_next,
-  const int& icopt) {
+  const int& icopt,
+  bool calc_states) {
   DEBUG("IDAKLUSolver::ConsistentInitialization");
 
-  if (is_ODE && icopt == IDA_YA_YDP_INIT) {
-    ConsistentInitializationODE(t_val);
-  } else {
-    ConsistentInitializationDAE(t_val, t_next, icopt);
+  // Without the algebraic sub-block, or under IDA_Y_INIT, which refits every
+  // state, IDACalcIC solves the sensitivities with the states
+  bool const solve_sensitivities =
+    sensitivity && icopt == IDA_YA_YDP_INIT && alg_state_ && alg_state_->sub;
+
+  // An ODE's states and sensitivities are given, and IDAS keeps its yp and ypS
+  if (calc_states && !(is_ODE && icopt == IDA_YA_YDP_INIT)) {
+    ConsistentInitializationDAE(t_val, t_next, icopt,
+                                /*with_sensitivities=*/sensitivity && !solve_sensitivities);
   }
+
+  if (solve_sensitivities && !SensitivityConsistentInitialization(t_val)) {
+    log_.log_sensitivity_ic_failed(t_val);
+    // IDACalcIC also refits the states, which calc_ic = False keeps as given
+    if (calc_states) {
+      CalcICWithIDAS(t_val, t_next, icopt, /*with_sensitivities=*/true);
+    }
+  }
+
+  // IDAReInit copies the vectors, so IDAS only sees the values they hold now
+  ReinitializeIntegrator(t_val);
 }
 
 template <class ExprSet>
@@ -1104,16 +1153,18 @@ bool IDAKLUSolverOpenMP<ExprSet>::NonlinearSolverInitialConditions(
   NonlinearResult result = as.solver->solve_single(t_val, solve_ptr);
   const bool success = nonlinear_success(result);
 
-  // Keep the solved state if it is no worse than the guess: the Newton can
-  // reduce the residual yet still fail the WRMS step-norm test at tiny atol.
-  if (success || as.solver->final_res_norm() <= as.solver->initial_res_norm()) {
+  // Keep a state no worse than the guess, which tiny atols can stop short of the WRMS
+  // step test, unless every step from it was NaN: IDACalcIC would retry those steps
+  const bool keep = success ||
+    (result != NonlinearResult::NONFINITE_RESIDUAL &&
+     as.solver->final_res_norm() <= as.solver->initial_res_norm());
+  if (keep) {
     RecoverYp(t_val);
   } else {
     std::memcpy(y_val, as.y_backup.data(), number_of_states * sizeof(sunrealtype));
     std::memcpy(yp_val, as.yp_backup.data(), number_of_states * sizeof(sunrealtype));
   }
 
-  ReinitializeIntegrator(t_val);
   return success;
 }
 
@@ -1121,23 +1172,59 @@ template <class ExprSet>
 void IDAKLUSolverOpenMP<ExprSet>::ConsistentInitializationDAE(
   const sunrealtype& t_val,
   const sunrealtype& t_next,
-  const int& icopt) {
+  const int& icopt,
+  bool with_sensitivities) {
   DEBUG("IDAKLUSolver::ConsistentInitializationDAE");
-
-  const bool increasing = (t_next > t_val);
-  sunrealtype t_next_perturbed = perturb_time(t_next, increasing);
 
   // If the model is a standard-form DAE, we can use the Newton solver
   // to solve for the consistent initialization
   if (alg_state_ && alg_state_->solver && icopt == IDA_YA_YDP_INIT) {
     const bool newton_success = NonlinearSolverInitialConditions(t_val);
-    // Sensitivity requires IDACalcIC to compute its initial conditions
-    if (newton_success && !sensitivity) {
+    if (newton_success && !with_sensitivities) {
       return;
     }
   }
 
-  IDACalcIC(ida_mem, icopt, t_next_perturbed);
+  CalcICWithIDAS(t_val, t_next, icopt, with_sensitivities);
+}
+
+template <class ExprSet>
+void IDAKLUSolverOpenMP<ExprSet>::RethrowCallbackError() {
+  if (std::exception_ptr error = std::exchange(functions->callback_error, nullptr)) {
+    std::rethrow_exception(error);
+  }
+}
+
+template <class ExprSet>
+void IDAKLUSolverOpenMP<ExprSet>::CalcICWithIDAS(
+  const sunrealtype& t_val,
+  const sunrealtype& t_next,
+  int icopt,
+  bool with_sensitivities) {
+  DEBUG("IDAKLUSolver::CalcICWithIDAS");
+
+  // IDACalcIC starts from IDAS's copy of the vectors. Under IDA_Y_INIT, IDAS's
+  // staggered IC reads ypS from leftover workspace; its simultaneous IC sets it
+  bool const simultaneous = with_sensitivities && icopt == IDA_Y_INIT;
+  ReinitializeIntegrator(t_val, simultaneous ? IDA_SIMULTANEOUS : IDA_STAGGERED);
+  if (sensitivity && !with_sensitivities) {
+    CheckErrors(IDASensToggleOff(ida_mem), "IDASensToggleOff");
+  }
+
+  const bool increasing = !(t_next < t_val);
+  int const flag = IDACalcIC(ida_mem, icopt, perturb_time(t_next, increasing));
+  RethrowCallbackError();
+  // Count IDACalcIC's work before the next reinitialization resets the counters
+  SaveStats();
+
+  if (flag != IDA_SUCCESS) {
+    log_.log_calc_ic_failed(t_val, sundials_error_message(flag));
+  }
+  // A failed IDACalcIC still leaves its input, or a pass it completed, in IDAS
+  CheckErrors(IDAGetConsistentIC(ida_mem, yy, yyp), "IDAGetConsistentIC");
+  if (sensitivity && with_sensitivities) {
+    CheckErrors(IDAGetSensConsistentIC(ida_mem, yyS, yypS), "IDAGetSensConsistentIC");
+  }
 }
 
 template <class ExprSet>
@@ -1160,6 +1247,52 @@ void IDAKLUSolverOpenMP<ExprSet>::RecoverYp(const sunrealtype& t_val) {
   ConsistentInitializationODE(t_val);
   sunrealtype* yp_val = N_VGetArrayPointer(yyp);
   for (int i : alg_state_->alg_idx) yp_val[i] = SUN_RCONST(0.0);
+}
+
+template <class ExprSet>
+bool IDAKLUSolverOpenMP<ExprSet>::SensitivityConsistentInitialization(
+  const sunrealtype& t_val) {
+  DEBUG("IDAKLUSolver::SensitivityConsistentInitialization");
+  N_Vector* sens_res = alg_state_->sub->sens_res;
+
+  // F_y s + F_p at s' = 0, whose algebraic rows hold neither s'_diff nor M
+  auto residuals = [this, &t_val, sens_res]() {
+    for (int p = 0; p < number_of_parameters; p++) {
+      N_VConst(SUN_RCONST(0.0), yypS[p]);
+    }
+    sensitivities_eval<ExprSet>(
+      number_of_parameters, t_val, yy, yyp, y_cache, yyS, yypS, sens_res,
+      functions.get(), y_cache, y_cache, y_cache);
+  };
+  residuals();
+
+  // g_y s + g_p = 0 is linear in s_alg, with one factorisation for every p
+  if (FactorizeAlgebraicJacobian(t_val) != 0) {
+    return false;
+  }
+  for (int p = 0; p < number_of_parameters; p++) {
+    sunrealtype* res_alg = N_VGetArrayPointer(sens_res[p]) + len_rhs_;
+    if (SolveAlgebraicJacobian(res_alg, res_alg) != 0 ||
+        !all_finite(len_alg_, res_alg)) {
+      return false;
+    }
+    sunrealtype* s_alg = N_VGetArrayPointer(yyS[p]) + len_rhs_;
+    for (int i = 0; i < len_alg_; i++) {
+      s_alg[i] -= res_alg[i];
+    }
+  }
+  residuals();
+
+  // The sub-block is built only for M = I, so s'_diff = f_y s + f_p
+  for (int p = 0; p < number_of_parameters; p++) {
+    sunrealtype* sp = N_VGetArrayPointer(yypS[p]);
+    N_VScale(SUN_RCONST(1.0), sens_res[p], yypS[p]);
+    std::fill(sp + len_rhs_, sp + number_of_states, SUN_RCONST(0.0));
+    if (!all_finite(number_of_states, sp)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Step storage methods (use member state: y_val_, yp_val_, yS_val_, ypS_val_, i_save_)
@@ -1247,6 +1380,9 @@ void IDAKLUSolverOpenMP<ExprSet>::SetStepFullSensitivities(
   }
 }
 
+// Points per batched output evaluation, bounding the staged state copy.
+static constexpr size_t kOutputBatchPoints = 128;
+
 template <class ExprSet>
 void IDAKLUSolverOpenMP<ExprSet>::SetStepOutput(
     sunrealtype &tval
@@ -1254,17 +1390,52 @@ void IDAKLUSolverOpenMP<ExprSet>::SetStepOutput(
   DEBUG("IDAKLUSolver::SetStepOutput");
   // FLAT STORAGE: Write output variables to y[i_save_ * stride + j]
 
-  sunrealtype* y_dest = &y[i_save_ * length_of_return_vector];
-  size_t j = 0;
-  for (auto& var_fcn : functions->var_fcns) {
-    (*var_fcn)({&tval, y_val_, functions->inputs.data()}, {&res[0]});
-    for (size_t jj = 0; jj < var_fcn->nnz_out(); jj++) {
-      y_dest[j++] = res[jj];
+  if constexpr (ExprSet::kNativeKernels) {
+    // Outputs read only y, so they are staged even when the sensitivities below run per point.
+    if (stage_out_t_.empty()) {
+      stage_out_first_ = i_save_;
+      stage_out_t_.reserve(kOutputBatchPoints);
+      stage_out_y_.reserve(kOutputBatchPoints * number_of_states);
+    }
+    stage_out_t_.push_back(tval);
+    stage_out_y_.insert(stage_out_y_.end(), y_val_, y_val_ + number_of_states);
+    if (stage_out_t_.size() == kOutputBatchPoints) {
+      FlushOutputBatch();
+    }
+  } else {
+    sunrealtype* y_dest = &y[i_save_ * length_of_return_vector];
+    size_t j = 0;
+    for (auto& var_fcn : functions->var_fcns) {
+      (*var_fcn)({&tval, y_val_, functions->inputs.data()}, {&res[0]});
+      for (size_t jj = 0; jj < var_fcn->nnz_out(); jj++) {
+        y_dest[j++] = res[jj];
+      }
     }
   }
 
   if (sensitivity) {
-    SetStepOutputSensitivities(tval);
+    if constexpr (ExprSet::kNativeKernels) {
+      NativeSetStepOutputSensitivities(tval);
+    } else {
+      SetStepOutputSensitivities(tval);
+    }
+  }
+}
+
+template <class ExprSet>
+void IDAKLUSolverOpenMP<ExprSet>::FlushOutputBatch() {
+  if constexpr (ExprSet::kNativeKernels) {
+    const size_t k = stage_out_t_.size();
+    if (k == 0) {
+      return;
+    }
+    DEBUG("IDAKLUSolver::FlushOutputBatch");
+    // The staged points' y rows are contiguous from stage_out_first_.
+    functions->eval_outputs_batch(
+      stage_out_t_.data(), stage_out_y_.data(), static_cast<int>(k),
+      &y[stage_out_first_ * length_of_return_vector]);
+    stage_out_t_.clear();
+    stage_out_y_.clear();
   }
 }
 
@@ -1331,6 +1502,32 @@ void IDAKLUSolverOpenMP<ExprSet>::SetStepOutputSensitivities(
         // FLAT STORAGE (final layout (i, j, p)): yS[(i * stride + out) * n_params + p]
         yS[yS_base + global_out_idx * number_of_parameters + paramk] = sens;
       }
+    }
+  }
+}
+
+template <class ExprSet>
+void IDAKLUSolverOpenMP<ExprSet>::NativeSetStepOutputSensitivities(
+  sunrealtype &tval
+) {
+  DEBUG("IDAKLUSolver::NativeSetStepOutputSensitivities");
+  const size_t n_params = static_cast<size_t>(number_of_parameters);
+  const size_t stride = length_of_return_vector;
+  const size_t yS_base = i_save_ * n_params * stride;
+
+  yS_flat_.resize(n_params * number_of_states);
+  for (size_t p = 0; p < n_params; ++p) {
+    std::copy(yS_val_[p], yS_val_[p] + number_of_states,
+              yS_flat_.begin() + p * number_of_states);
+  }
+  out_sens_flat_.resize(n_params * stride);
+  functions->project_output_sensitivities(
+      tval, y_val_, functions->inputs.data(),
+      yS_flat_.data(), out_sens_flat_.data());
+  // The projection emits (param, output); yS is (output, param), as the CasADi path writes it.
+  for (size_t p = 0; p < n_params; ++p) {
+    for (size_t o = 0; o < stride; ++o) {
+      yS[yS_base + o * n_params + p] = out_sens_flat_[p * stride + o];
     }
   }
 }

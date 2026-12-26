@@ -128,6 +128,17 @@ ruff is configured inside the file `pre-commit-config.yaml`, allowing us to igno
 
 When you commit your changes they will be checked against ruff automatically (see [Pre-commit checks](#pre-commit-checks)).
 
+### Type checking
+
+`nox -s type-check` checks `packages/pybamm/src` with [Pyrefly](https://pyrefly.org), and fails if:
+
+- the code has a type error;
+- a package's type coverage falls below its floor in `packages/pybamm/type-coverage.json`.
+
+Fix errors in the code. Silence one only when the code is right and the types cannot say so, for example where a third-party stub is incomplete. Name the error, as in `# pyrefly: ignore[missing-attribute]`, and give the reason in a comment beside it; never use a bare `# pyrefly: ignore`.
+
+Type coverage is the share of parameters, return values and attributes annotated with a type other than `Any`. When your change raises a package's coverage, record it with `nox -s type-check -- --update-coverage`, which raises floors and never lowers them.
+
 ### Naming
 
 Naming is hard. In general, we aim for descriptive class, method, and argument names. Avoid abbreviations when possible without making names overly long, so `mean` is better than `mu`, but a class name like `MyClass` is fine.
@@ -450,7 +461,7 @@ And then visit the webpage served at `http://127.0.0.1:8000`. Each time a change
 
 Major PyBaMM features are showcased in [Jupyter notebooks](https://jupyter.org/) stored in the [docs/source/examples directory](https://github.com/pybamm-team/PyBaMM/tree/main/docs/source/examples). Which features are "major" is of course wholly subjective, so please discuss on GitHub first!
 
-All example notebooks should be listed in [docs/source/examples/index.rst](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/index.rst). Please follow the (naming and writing) style of existing notebooks where possible.
+List every example notebook in [docs/source/examples/gallery.toml](https://github.com/pybamm-team/PyBaMM/blob/main/docs/source/examples/gallery.toml), as a `[[section.notebook]]` with its `path` and a one-line `summary`, under the section it belongs to. The docs build fails if a notebook is missing from that file or listed twice. Please follow the (naming and writing) style of existing notebooks where possible.
 
 All the notebooks are tested daily.
 
@@ -492,7 +503,9 @@ uv.lock
 
 Each change pushed to the PyBaMM GitHub repository will trigger the test and benchmark suites to be run, using [GitHub Actions](https://github.com/features/actions).
 
-Tests are run for different operating systems, and for all Python versions officially supported by PyBaMM. If you opened a Pull Request, feedback is directly available on the corresponding page. If all tests pass, a green tick will be displayed next to the corresponding test run. If one or more test(s) fail, a red cross will be displayed instead.
+Pull requests are tested on Linux: the unit tests run on the oldest and newest Python versions supported by PyBaMM, and the other test sessions on Python 3.13. A pull request that changes platform-sensitive code is also tested on Windows, macOS and Linux ARM; these runs are advisory and do not block a merge. Unless a pull request changes the example notebooks or `noxfile.py`, only a few getting-started notebooks are run. On a draft pull request, or one that targets a branch other than `main`, the style checks run first and the tests start only if they pass. A scheduled workflow tests every supported operating system and Python version each night.
+
+If you opened a Pull Request, feedback is directly available on the corresponding page. If all tests pass, a green tick will be displayed next to the corresponding test run. If one or more test(s) fail, a red cross will be displayed instead.
 
 Similarly, the benchmark suite is automatically run for the most recently pushed commit. Benchmark results are compared to the results available for the latest commit on the `main` branch. Should any significant performance regression be found, a red cross will be displayed next to the benchmark run.
 

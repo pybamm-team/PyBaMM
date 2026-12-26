@@ -170,7 +170,8 @@ class OneDimensionalX(BaseThermal):
         T_cn = variables["Negative current collector temperature [K]"]
         T_cp = variables["Positive current collector temperature [K]"]
 
-        self.boundary_conditions = {
+        super().set_boundary_conditions(variables)
+        self.boundary_conditions |= {
             T: {"left": (T_cn, "Dirichlet"), "right": (T_cp, "Dirichlet")}
         }
 

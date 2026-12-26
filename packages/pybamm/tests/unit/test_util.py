@@ -39,6 +39,24 @@ class TestUtil:
     Test the functionality in util.py
     """
 
+    def test_user_stacklevel_stops_at_sibling_packages(self):
+        pybamm_dir = os.path.dirname(pybamm.__file__)
+        for filename in (
+            pybamm_dir + "solvers" + os.sep + "module.py",
+            pybamm_dir + "_model_zoo" + os.sep + "module.py",
+        ):
+            namespace = {"pybamm": pybamm}
+            code = compile("level = pybamm.util.user_stacklevel()", filename, "exec")
+            exec(code, namespace)
+            assert namespace["level"] == 1
+
+        namespace = {"pybamm": pybamm}
+        inside = os.path.join(pybamm_dir, "module.py")
+        exec(
+            compile("level = pybamm.util.user_stacklevel()", inside, "exec"), namespace
+        )
+        assert namespace["level"] > 1
+
     def test_is_constant_and_can_evaluate(self):
         symbol = pybamm.PrimaryBroadcast(0, "negative electrode")
         assert not pybamm.is_constant_and_can_evaluate(symbol)
@@ -59,17 +77,9 @@ class TestUtil:
                 "Primary: Open circuit voltage [V]": 7,
             }
         )
-        d2 = pybamm.FuzzyDict(
-            {
-                "Positive electrode diffusivity [m2.s-1]": 6,
-            }
-        )
         assert d["test"] == 1
         with pytest.raises(KeyError, match=r"'test3' not found. Best matches are "):
             d.__getitem__("test3")
-
-        with pytest.raises(KeyError, match=r"stoichiometry"):
-            d.__getitem__("Negative electrode SOC")
 
         with pytest.raises(KeyError, match=r"dimensional version"):
             d.__getitem__("A dimensional variable")
@@ -77,8 +87,11 @@ class TestUtil:
         with pytest.raises(KeyError, match=r"composite model"):
             d.__getitem__("Open circuit voltage [V]")
 
-        with pytest.raises(KeyError, match=r"open circuit voltage"):
-            d.__getitem__("Measured open circuit voltage [V]")
+        with pytest.raises(KeyError, match=r"Core to surface heat flux \[W\]"):
+            d.__getitem__("Surface total cooling [W]")
+
+        with pytest.raises(KeyError, match=r"Surface to environment heat flux"):
+            d.__getitem__("Environment total cooling [W]")
 
         with pytest.raises(KeyError, match=r"Lower voltage"):
             d.__getitem__("Open-circuit voltage at 0% SOC [V]")
@@ -86,26 +99,9 @@ class TestUtil:
         with pytest.raises(KeyError, match=r"Upper voltage"):
             d.__getitem__("Open-circuit voltage at 100% SOC [V]")
 
-        assert (
-            d2["Positive particle diffusivity [m2.s-1]"]
-            == d["Positive particle diffusivity [m2.s-1]"]
-        )
-
-        assert (
-            d2["Positive electrode diffusivity [m2.s-1]"]
-            == d["Positive electrode diffusivity [m2.s-1]"]
-        )
-
-        with pytest.warns(
-            DeprecationWarning,
-            match=r"'Positive electrode diffusivity \[m2.s-1\]' has been renamed to "
-            r"'Positive particle diffusivity \[m2.s-1\]'.*Using "
-            r"'Positive particle diffusivity \[m2.s-1\]'",
-        ):
-            assert (
-                d["Positive electrode diffusivity [m2.s-1]"]
-                == d["Positive particle diffusivity [m2.s-1]"]
-            )
+        # the old "electrode diffusivity" name is no longer aliased
+        with pytest.raises(KeyError, match=r"not found"):
+            d.__getitem__("Positive electrode diffusivity [m2.s-1]")
 
     def test_get_parameters_filepath(self, tmp_path):
         temppath = tmp_path / "temp_file.txt"

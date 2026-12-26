@@ -48,6 +48,14 @@ class TestSubMesh1D:
         with pytest.raises(pybamm.GeometryError):
             pybamm.SubMesh1D(edges, None, tabs=tabs)
 
+    def test_interpolation_defaults(self):
+        edges = np.linspace(0, 1, 10)
+        submesh = pybamm.SubMesh1D(edges, None)
+        assert submesh.n_edges == submesh.npts + 1
+        assert submesh.basis is None
+        assert submesh.plot_points is submesh.edges
+        assert pybamm.SubMesh0D({"x": {"position": 0}}).n_edges == 2
+
     def test_to_json(self):
         edges = np.linspace(0, 1, 10)
         tabs = {"negative": {"z_centre": 0}, "positive": {"z_centre": 1}}
@@ -399,3 +407,60 @@ class TestSpectralVolume1DSubMesh:
             strict=False,
         ):
             assert a == pytest.approx(b)
+
+
+class TestSymmetricPolynomialGalerkin1DSubMesh:
+    def test_exceptions(self):
+        mesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh
+        with pytest.raises(pybamm.GeometryError, match="sphere"):
+            mesh({"x_n": {"min": 0, "max": 1}}, {"x_n": 6})
+        with pytest.raises(pybamm.GeometryError, match="sphere"):
+            mesh({"r_n": {"min": 0.1, "max": 1}}, {"r_n": 6})
+        with pytest.raises(pybamm.GeometryError, match="at least 2"):
+            mesh({"r_n": {"min": 0, "max": 1}}, {"r_n": 1})
+
+    @pytest.mark.parametrize("npts", [2, 6, 11])
+    def test_mesh_creation(self, r, npts):
+        geometry = {"negative particle": {r: {"min": 0, "max": 2}}}
+        submesh_types = {
+            "negative particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh
+        }
+        submesh = pybamm.Mesh(geometry, submesh_types, {r: npts})["negative particle"]
+
+        assert submesh.npts == npts
+        assert submesh.nodes.size == npts
+        assert submesh.edges.size == submesh.n_edges == 2 * npts - 1
+        assert submesh.nodes[-1] == submesh.edges[-1] == 2
+        assert np.all(np.diff(submesh.nodes) > 0)
+        assert np.all(np.diff(submesh.edges) > 0)
+        x, _ = pybamm.SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(npts - 1)
+        np.testing.assert_allclose(submesh.nodes[:-1], 2 * x, rtol=1e-15)
+
+    @pytest.mark.parametrize("n", range(1, 11))
+    def test_gauss_rule_averages_even_polynomials_exactly(self, n):
+        x, w = pybamm.SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(n)
+        k = np.arange(2 * n)
+        averages = (w[:, None] * x[:, None] ** (2 * k)).sum(axis=0)
+        np.testing.assert_allclose(averages, 3 / (2 * k + 3), rtol=1e-12)
+
+    def test_gauss_rule_is_cached_and_read_only(self):
+        x, w = pybamm.SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(5)
+        assert pybamm.SymmetricPolynomialGalerkin1DSubMesh.gauss_rule(5)[0] is x
+        assert not x.flags.writeable
+        assert not w.flags.writeable
+
+    def test_to_json_round_trip(self, r):
+        geometry = {"negative particle": {r: {"min": 0, "max": 2}}}
+        submesh_types = {
+            "negative particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh
+        }
+        submesh = pybamm.Mesh(geometry, submesh_types, {r: 6})["negative particle"]
+
+        new_submesh = pybamm.SymmetricPolynomialGalerkin1DSubMesh._from_json(
+            submesh.to_json()
+        )
+
+        np.testing.assert_array_equal(new_submesh.edges, submesh.edges)
+        np.testing.assert_array_equal(new_submesh.nodes, submesh.nodes)
+        assert new_submesh.npts == submesh.npts
+        assert new_submesh.coord_sys == "spherical polar"

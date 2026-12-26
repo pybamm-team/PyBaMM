@@ -3,8 +3,10 @@
 #
 
 import itertools
+import warnings
 from decimal import Decimal, localcontext
 
+import casadi
 import numpy as np
 import pytest
 import sympy
@@ -332,6 +334,35 @@ class TestFunction:
                 x = Decimal(b) / Decimal(scale)
                 exact = x / (x * x + delta_sq).sqrt().sqrt() * Decimal(scale).sqrt()
                 assert abs(Decimal(value) - exact) <= 6 * unit_roundoff * exact, b
+
+    def test_casadi_uses_overridden_function_evaluate_with_warning(self):
+        class Squared(pybamm.Function):
+            __slots__ = ()
+
+            def __init__(self, child):
+                super().__init__(lambda value: value, child)
+
+            def _function_evaluate(self, evaluated_children):
+                return evaluated_children[0] ** 2
+
+        np.testing.assert_allclose(Squared(pybamm.Scalar(3)).evaluate(), 9.0)
+
+        child = pybamm.Symbol("x")
+        squared = Squared(child)
+        x = casadi.MX.sym("x")
+        with pytest.warns(
+            DeprecationWarning, match=r"_casadi_evaluate.*27\.2"
+        ) as caught:
+            expr = squared.to_casadi(casadi_symbols={child: x})
+        assert caught[0].filename == __file__
+        result = casadi.Function("f", [x], [expr])(3.0)
+        np.testing.assert_allclose(float(result), 9.0)
+
+        # A plain Function stays silent and uses its callable
+        plain = pybamm.Function(lambda value: value, child)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            plain.to_casadi(casadi_symbols={child: x})
 
 
 class TestSpecificFunctions:

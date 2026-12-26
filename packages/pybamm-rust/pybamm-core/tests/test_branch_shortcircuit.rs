@@ -5,7 +5,7 @@ use pybamm_core::arena::{Arena, NodeId};
 use pybamm_core::eval::{CompiledExpr, TangentInputs};
 use pybamm_core::ir::{Instruction, TypedIr};
 use pybamm_core::node::{CsrData, Node, Shape};
-use pybamm_core::{DagRef, SplitCompiledExpr, simplify, tangent_wrt_states};
+use pybamm_core::{DagRef, SplitCompiledExpr, Wrt, simplify, tangent_wrt};
 
 /// `cond(sel, [chain(y, 1), chain(y, 8), chain(y, 16)])` over an `InputParameter` selector.
 fn uneven_branches() -> (Arena, NodeId, Vec<usize>) {
@@ -372,6 +372,63 @@ fn batch_eval_over_dispatched_blocks_matches_per_lane_eval() {
     }
 }
 
+/// More branches than one pass over the lanes marks, taken out of order and more than once.
+#[test]
+fn batch_eval_matches_per_lane_eval_across_many_branches() {
+    let n_branches = 2500;
+    let mut arena = Arena::new();
+    let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
+    let sel = arena.alloc(Node::StateVector { start: 1, end: 2 });
+    let branches = (0..n_branches)
+        .map(|i| {
+            let scale = arena.alloc(Node::Scalar(1.0 + i as f64));
+            let scaled = arena.alloc(Node::Mul(y, scale));
+            arena.alloc(Node::Sin(scaled))
+        })
+        .collect();
+    let cond = arena.alloc(Node::Conditional {
+        selector: sel,
+        branches,
+    });
+    let expr = CompiledExpr::new(DagRef::new(&arena, cond));
+    assert_eq!(expr.ir().branch_block_lens().len(), n_branches);
+
+    // The last three match nothing: a half-integer, a NaN and one past the last branch.
+    let selectors = [
+        2400.0,
+        1.0,
+        1025.0,
+        1024.0,
+        2500.0,
+        1.0,
+        1700.4,
+        2048.0,
+        1024.5,
+        f64::NAN,
+        2501.0,
+    ];
+    let (k, n_states) = (selectors.len(), 2);
+    let ts = vec![0.0; k];
+    let y_cols: Vec<f64> = selectors
+        .iter()
+        .enumerate()
+        .flat_map(|(lane, &selector)| [0.001 * (lane + 1) as f64, selector])
+        .collect();
+
+    let mut scratch = vec![0.0; expr.scratch_len()];
+    let mut batch_scratch = vec![0.0; expr.scratch_len() * k];
+    let batched = expr
+        .eval_batch(&mut batch_scratch, k, &ts, &y_cols, n_states, &[])
+        .expect("primal tape batches");
+    for (lane, y_lane) in y_cols.chunks_exact(n_states).enumerate() {
+        let scalar = expr.eval(&mut scratch, 0.0, y_lane, &[], &[])[0];
+        let expected = branch_window(y_lane[1], n_branches)
+            .map_or(0.0, |branch| (y_lane[0] * (1.0 + branch as f64)).sin());
+        assert_eq!(scalar.to_bits(), expected.to_bits(), "lane {lane}");
+        assert_eq!(batched[lane].to_bits(), scalar.to_bits(), "lane {lane}");
+    }
+}
+
 /// Two sibling top-level conditionals, the shape `PyBaMM`'s unified experiment model builds.
 #[test]
 fn two_independent_conditionals_get_one_dispatch_each() {
@@ -481,7 +538,7 @@ fn jvp_over_dispatched_blocks_matches_the_split_eval_tape() {
         selector: sel,
         branches: vec![b0, b1, b2],
     });
-    let jac = tangent_wrt_states(&mut arena, cond);
+    let jac = tangent_wrt(&mut arena, cond, Wrt::States);
     let jac = simplify(&mut arena, jac);
 
     let scheduled = CompiledExpr::new(DagRef::new(&arena, jac));
@@ -566,7 +623,7 @@ fn split_eval_blocks_respect_the_primal_tangent_partition() {
         selector: sel,
         branches: vec![b1, b2],
     });
-    let tangent_root = tangent_wrt_states(&mut arena, cond);
+    let tangent_root = tangent_wrt(&mut arena, cond, Wrt::States);
 
     let compiled = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));
     let (ir, split) = (compiled.ir(), compiled.split_info());
@@ -641,7 +698,7 @@ fn split_eval_matches_monolithic_for_every_selector() {
         selector: sel,
         branches: vec![b1, b2, b3],
     });
-    let tangent_root = tangent_wrt_states(&mut arena, cond);
+    let tangent_root = tangent_wrt(&mut arena, cond, Wrt::States);
 
     let mono = CompiledExpr::new(DagRef::new(&arena, tangent_root));
     let split = SplitCompiledExpr::compile(DagRef::new(&arena, tangent_root));

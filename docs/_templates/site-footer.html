@@ -1,0 +1,34 @@
+{#- The pybamm.org footer, from site_navigation.json. #}
+{%- set site = pybamm_site %}
+<footer class="site-footer d-print-none">
+  <div class="site-width">
+    <div class="footer-identity">
+      <a class="brand" href="{{ site.home }}">
+        <img width="29" height="34" src="{{ pathto('_static/pybamm_icon.svg', 1) }}" alt="">
+        PyBaMM
+      </a>
+      <div class="social-links">
+        {%- for item in site.socialmedia %}
+          <a href="{{ item.link }}" aria-label="PyBaMM on {{ item.text }}">{% include "icons/" ~ item.icon ~ ".svg" %}</a>
+        {%- endfor %}
+      </div>
+      <small>
+        &copy; {{ site.year }} PyBaMM Team<br>
+        A <a href="https://numfocus.org/project/pybamm">NumFOCUS</a> Sponsored&nbsp;Project
+      </small>
+      <a class="to-top" href="#">Back to top <span aria-hidden="true">↑</span></a>
+    </div>
+    <nav aria-label="Footer">
+      {%- for group in site.quicklinks %}
+        <div>
+          <h2>{{ group.title }}</h2>
+          <ul>
+            {%- for link in group.links %}
+              <li><a href="{{ pathto(link.doc) if link.doc else link.url }}">{{ link.text }}</a></li>
+            {%- endfor %}
+          </ul>
+        </div>
+      {%- endfor %}
+    </nav>
+  </div>
+</footer>

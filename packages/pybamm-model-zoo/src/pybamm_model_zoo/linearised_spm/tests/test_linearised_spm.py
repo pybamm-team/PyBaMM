@@ -14,7 +14,7 @@ import pybamm_model_zoo as zoo
 FARADAY = 96485.33212
 PULSE = 60.0
 #: Radial points needed to resolve the sqrt(D t) boundary layer of a short pulse.
-PARTICLE_POINTS = 200
+PARTICLE_POINTS = 20
 #: Option sets `pybamm.lithium_ion.SPM` accepts, which a subclass must not break.
 INHERITED_OPTIONS = [
     {},
@@ -37,6 +37,10 @@ def half_cell(diffusivity, pulse=PULSE, particle_points=PARTICLE_POINTS):
         model,
         parameter_values=parameter_values,
         var_pts={**model.default_var_pts, "r_p": particle_points},
+        submesh_types={
+            **model.default_submesh_types,
+            "positive particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+        },
     )
     return parameter_values, simulation.solve([0, pulse])
 

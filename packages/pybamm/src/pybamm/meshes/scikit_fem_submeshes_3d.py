@@ -34,6 +34,17 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
         self.geom_type = geom_type
         self.gen_params = gen_params
 
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        Returns
+        -------
+        dict
+            ``geom_type`` and the geometry parameters.
+        """
+        return {"geom_type": self.geom_type, **self.gen_params}
+
     def _make_pouch_mesh(self, x_lim, y_lim, z_lim, h):
         """
         Create a structured pouch mesh.
@@ -303,6 +314,20 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
                 self.coord_sys = "cylindrical polar"
             else:
                 self.coord_sys = "cartesian"
+
+    def generator_params(self) -> dict:
+        """
+        Refuse to serialise: the mesh lives in an external file.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            Always, since a saved file path need not exist where it is loaded.
+        """
+        raise pybamm.SerialisationError(
+            f"UserSuppliedSubmesh3D reads its mesh from '{self.file_path}', which "
+            "is not stored with the serialised model, so it cannot be serialised."
+        )
 
     def __call__(self, lims, npts):
         skfem_mesh = ScikitFemSubMesh3D.load_mesh_from_file(

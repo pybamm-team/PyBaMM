@@ -379,9 +379,9 @@ class TestExperiment:
             "x_p": 20,
             "r_n": 30,
             "r_p": 30,
-            "x": None,
-            "y": None,
-            "z": None,
+            "x": 3,
+            "y": 10,
+            "z": 10,
         }
 
         all_solutions = {}

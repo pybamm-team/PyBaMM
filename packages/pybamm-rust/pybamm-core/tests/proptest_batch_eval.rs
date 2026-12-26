@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use pybamm_core::ir::{BinaryOp, UnaryOp};
 use pybamm_core::{
     Arena, ArrayData, BatchEvalError, CompiledExpr, CsrData, CubicInterpolantData, DagRef,
-    InterpolantData, NdInterpolantData, Node, NodeId, Shape, tangent_wrt_states,
+    InterpolantData, NdInterpolantData, Node, NodeId, Shape, Wrt, tangent_wrt,
 };
 
 /// Assert `eval_batch` over `k` lanes equals `k` scalar `eval`s, bit for bit.
@@ -353,7 +353,7 @@ fn tangent_load_returns_error() {
     let y = arena.alloc(Node::StateVector { start: 0, end: 1 });
     let two = arena.alloc(Node::Scalar(2.0));
     let root = arena.alloc(Node::Mul(y, two));
-    let troot = tangent_wrt_states(&mut arena, root);
+    let troot = tangent_wrt(&mut arena, root, Wrt::States);
     let expr = CompiledExpr::new(DagRef::new(&arena, troot));
     let mut scratch = vec![0.0_f64; expr.scratch_len() * 2];
     let err = expr.eval_batch(&mut scratch, 2, &[0.0, 0.0], &[1.0, 2.0], 1, &[]);

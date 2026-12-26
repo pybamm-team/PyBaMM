@@ -132,6 +132,11 @@ class TestSummaryVariables:
 
         assert "x_100" in sum_vars_esoh._esoh_variables
 
+        # The energy is readable before any other eSOH variable
+        energy = "Maximum theoretical energy [W.h]"
+        assert energy in sum_vars_esoh.all_variables
+        assert sum_vars_esoh[energy] > 0
+
     def test_get_with_cycle_summary_variables(self):
         model = pybamm.BaseModel()
         c = pybamm.Variable("c")

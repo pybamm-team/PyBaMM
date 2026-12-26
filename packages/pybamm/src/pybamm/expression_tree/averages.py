@@ -3,13 +3,13 @@
 #
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import ClassVar, cast
+from collections.abc import Callable, Sequence
+from typing import Any, ClassVar, Self, cast
 
 import pybamm
 
 
-def _varying_domains(node: pybamm.Symbol) -> list[str]:
+def _varying_domains(node: pybamm.Symbol) -> Sequence[str]:
     """Domains over which ``node`` itself introduces variation, beyond any
     variation inherited from its children.
     """
@@ -48,12 +48,14 @@ class _BaseAverage(pybamm.Integral):
 
     __slots__ = ()
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         # the integration variable is derived from the child, so only it is stored
         return pybamm.Symbol.to_json(self)
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
+        # Every concrete average takes the child alone, not this base's three arguments
+        # pyrefly: ignore[missing-argument]
         return cls(snippet["children"][0])
 
     def __init__(
@@ -80,7 +82,7 @@ class _BaseAverage(pybamm.Integral):
     def _try_separable(
         cls,
         symbol: pybamm.Symbol,
-        average_fn,
+        average_fn: Callable[[pybamm.Symbol], pybamm.Symbol],
     ) -> pybamm.Symbol | None:
         """Rewrite ``avg(symbol)`` using linearity and constant-factor pull-out.
 
@@ -91,17 +93,16 @@ class _BaseAverage(pybamm.Integral):
 
         Returns ``None`` when no rule applies.
         """
-        operator = type(symbol)
         if isinstance(symbol, pybamm.Addition | pybamm.Subtraction):
             left, right = symbol.orphans
-            return operator(average_fn(left), average_fn(right))
+            return type(symbol)(average_fn(left), average_fn(right))
         if isinstance(symbol, pybamm.Multiplication | pybamm.Division):
             left, right = symbol.orphans
             if cls.symbol_is_constant(right) or (
                 isinstance(symbol, pybamm.Multiplication)
                 and cls.symbol_is_constant(left)
             ):
-                return operator(average_fn(left), average_fn(right))
+                return type(symbol)(average_fn(left), average_fn(right))
         return None
 
     @classmethod
@@ -129,7 +130,7 @@ class XAverage(_BaseAverage):
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         if perform_simplifications:
             return self.from_symbol(child)
         return XAverage(child)
@@ -230,7 +231,7 @@ class ZAverage(_BaseAverage):
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         if perform_simplifications:
             return self.from_symbol(child)
         return ZAverage(child)
@@ -278,7 +279,7 @@ class YZAverage(_BaseAverage):
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         if perform_simplifications:
             return self.from_symbol(child)
         return YZAverage(child)
@@ -320,7 +321,7 @@ class RAverage(_BaseAverage):
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         if perform_simplifications:
             return self.from_symbol(child)
         return RAverage(child)
@@ -374,6 +375,7 @@ class SizeAverage(_BaseAverage):
 
     __slots__ = ("f_a_dist",)
     _leaf_fields = ("f_a_dist",)
+    f_a_dist: pybamm.Symbol | None
 
     DOMAINS: ClassVar[tuple[list[str], ...]] = (
         ["negative particle size"],
@@ -384,13 +386,13 @@ class SizeAverage(_BaseAverage):
         ["positive secondary particle size"],
     )
 
-    def __init__(self, child: pybamm.Symbol, f_a_dist) -> None:
+    def __init__(self, child: pybamm.Symbol, f_a_dist: pybamm.Symbol | None) -> None:
         R = pybamm.SpatialVariable("R", domains=child._domains, coord_sys="cartesian")
         integration_variable: list[pybamm.IndependentVariable] = [R]
         super().__init__(child, "size-average", integration_variable)
         self.f_a_dist = f_a_dist
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "domains": self.domains,
@@ -398,12 +400,12 @@ class SizeAverage(_BaseAverage):
         }
 
     @classmethod
-    def _from_json(cls, snippet):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         return cls(snippet["children"][0], snippet["children"][1])
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
-    ):
+    ) -> pybamm.Symbol:
         if perform_simplifications:
             return self.from_symbol(child, f_a_dist=self.f_a_dist)
         return SizeAverage(child, f_a_dist=self.f_a_dist)
