@@ -174,15 +174,17 @@ class ParameterSubstitutor:
                 ) from err
             raise
         if isinstance(value, numbers.Number):
-            # Check not NaN (parameter in csv file but no value given)
+            # Check not NaN
             if np.isnan(value):
-                raise ValueError(f"Parameter '{symbol.name}' not found")
+                raise ValueError(f"Parameter '{symbol.name}' has a NaN value")
             # Scalar inherits name
             return pybamm.Scalar(cast("Numeric", value), name=symbol.name)
         elif isinstance(value, pybamm.Symbol):
             return self.process_symbol(value).with_domains(symbol)
         else:
-            raise TypeError(f"Cannot process parameter '{value}'")
+            raise TypeError(
+                f"Cannot process parameter '{symbol.name}' with value '{value}'"
+            )
 
     def _process_callable_function_parameter(
         self, symbol: pybamm.FunctionParameter, new_leaves
@@ -229,11 +231,9 @@ class ParameterSubstitutor:
                 raise ValueError(f"Invalid function name length: {len(function_name)}")
 
         elif isinstance(function_name, numbers.Number):
-            # Check not NaN (parameter in csv file but no value given)
+            # Check not NaN
             if np.isnan(function_name):
-                raise ValueError(
-                    f"Parameter '{symbol.name}' (possibly a function) not found"
-                )
+                raise ValueError(f"Parameter '{symbol.name}' has a NaN value")
             # If the "function" is provided is actually a scalar, return a Scalar
             # object instead of throwing an error.
             function = pybamm.Scalar(cast("Numeric", function_name), name=symbol.name)
