@@ -31,7 +31,7 @@ class RandomOverlappingCylinders(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = 1 - pybamm.Log(eps_k)
+                tor_k = eps_k / (1 - pybamm.Log(eps_k))
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +41,7 @@ class RandomOverlappingCylinders(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = 1 - pybamm.Log(phi_k)
+                    tor_k = phi_k / (1 - pybamm.Log(phi_k))
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 
