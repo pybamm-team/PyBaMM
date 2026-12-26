@@ -2,6 +2,7 @@
 # Tests for the Thevenin equivalant circuit model
 #
 
+import numpy as np
 import pytest
 
 import pybamm
@@ -108,6 +109,19 @@ class TestThevenin:
 
         model = pybamm.equivalent_circuit.Thevenin(options=options)
         model.check_well_posedness()
+
+    @pytest.mark.parametrize(
+        ("variable", "target"), [("Voltage [V]", 3.6), ("Power [W]", 300)]
+    )
+    def test_external_circuit_function_is_algebraic(self, variable, target):
+        def residual(variables):
+            return variables[variable] - target
+
+        model = pybamm.equivalent_circuit.Thevenin(options={"operating mode": residual})
+        solution = pybamm.Simulation(model).solve([0, 600])
+
+        t = np.linspace(0, 600, 11)
+        np.testing.assert_allclose(solution[variable](t), target, rtol=1e-4)
 
     def test_raise_option_error(self):
         options = {"not an option": "something"}
