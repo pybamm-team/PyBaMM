@@ -1,7 +1,7 @@
 {
   "pybamm": 75.7,
   "pybamm.codegen": 0.0,
-  "pybamm.discretisations": 0.0,
+  "pybamm.discretisations": 100.0,
   "pybamm.dispatch": 9.5,
   "pybamm.experiment": 5.0,
   "pybamm.expression_tree": 97.4,
