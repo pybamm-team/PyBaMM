@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import Literal, TypeAlias
 
 import pybamm
-
-if TYPE_CHECKING:
-    from pybamm.equations.names import SymbolNames
+from pybamm.equations.names import SymbolNames, strip_broadcasts
 
 NoteKind: TypeAlias = Literal[
     "scaling", "limit", "smoothing", "asymptote", "mass matrix"
@@ -50,13 +48,6 @@ class Folded:
         yield self
         for child in self.children:
             yield from child.pre_order()
-
-
-def strip_broadcasts(symbol: pybamm.Symbol) -> pybamm.Symbol:
-    """Remove the broadcasts around a symbol."""
-    while isinstance(symbol, pybamm.Broadcast):
-        symbol = symbol.child
-    return symbol
 
 
 def displayed_children(symbol: pybamm.Symbol) -> tuple[pybamm.Symbol, ...]:

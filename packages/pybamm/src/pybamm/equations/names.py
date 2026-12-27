@@ -7,7 +7,6 @@ from collections.abc import Iterator, Mapping
 
 import pybamm
 from pybamm.equations.battery_symbols import battery_symbol
-from pybamm.equations.fold import strip_broadcasts
 from pybamm.expression_tree.printing.print_name import (
     GREEK_LETTERS,
     prettify_print_name,
@@ -37,6 +36,13 @@ SPECIAL_CHARACTERS = {
     "^": r"\textasciicircum{}",
     **{character: "\\" + character for character in "_%&#${}"},
 }
+
+
+def strip_broadcasts(symbol: pybamm.Symbol) -> pybamm.Symbol:
+    """Remove the broadcasts around a symbol."""
+    while isinstance(symbol, pybamm.Broadcast):
+        symbol = symbol.child
+    return symbol
 
 
 def split_units(name: str) -> tuple[str, str]:

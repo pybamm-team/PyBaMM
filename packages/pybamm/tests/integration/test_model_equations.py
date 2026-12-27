@@ -8,8 +8,7 @@ import pytest
 import pybamm
 from pybamm.equations.battery_symbols import battery_symbol
 from pybamm.equations.collect import _Collector
-from pybamm.equations.fold import strip_broadcasts
-from pybamm.equations.names import SHORT_NAME
+from pybamm.equations.names import SHORT_NAME, strip_broadcasts
 from pybamm.equations.typeset import equation_latex, to_latex
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.full_battery_models.lithium_ion.electrode_soh import _ElectrodeSOH

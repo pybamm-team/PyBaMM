@@ -14,9 +14,13 @@ from pybamm.equations.fold import (
     Note,
     is_leaf,
     leaf_label,
+)
+from pybamm.equations.names import (
+    SymbolNames,
+    maths_text,
+    split_units,
     strip_broadcasts,
 )
-from pybamm.equations.names import SymbolNames, maths_text, split_units
 from pybamm.equations.typeset import to_latex
 
 ParameterKind: TypeAlias = Literal["constant", "function", "input", "fixed"]
