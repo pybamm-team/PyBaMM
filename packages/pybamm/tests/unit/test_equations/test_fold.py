@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import pybamm
-from pybamm.equations.fold import Folder
+from pybamm.equations.fold import MAX_SIZE, Folder
 from pybamm.equations.names import SymbolNames
 from pybamm.equations.typeset import to_latex
 from pybamm.parameters.lithium_ion_parameters import U_asymptotes
@@ -138,6 +138,14 @@ class TestFolder:
         assert "L^{2}" in to_latex(folder.fold(root))
         assert folder.notes == []
 
+    def test_scaling_on_the_right(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        root = (a - b) * pybamm.Parameter("L")
+        folder = make_folder(root)
+        assert to_latex(folder.fold_algebraic(root)) == "a - b"
+        (note,) = folder.notes
+        assert [child.symbol for child in note.exact.children] == root.children
+
     def test_arcsinh2(self):
         a, b = pybamm.Variable("a"), pybamm.Variable("b")
         root = pybamm.arcsinh2(a, b)
@@ -200,6 +208,22 @@ class TestFolder:
         assert r"\partial_{x} U" in to_latex(folder.fold(root))
         assert len(folder.definitions) == 2
 
+    @pytest.mark.parametrize("derivative_first", [True, False])
+    def test_derivative_does_not_rename_its_function(self, derivative_first):
+        x = pybamm.Variable("x")
+        u = pybamm.FunctionParameter("U [V]", {"x": x}, print_name="U")
+        roots = [u.diff(x), u] if derivative_first else [u, u.diff(x)]
+        folder = make_folder(*roots)
+        shown = {to_latex(folder.fold(root)) for root in roots}
+        assert shown == {r"U\left(x\right)", r"\partial_{x} U\left(x\right)"}
+
+    def test_derivative_by_an_unnamed_argument_gives_its_place(self):
+        a, b = pybamm.Variable("a"), pybamm.Variable("b")
+        u = pybamm.FunctionParameter("U [V]", {"x": b, "y": 2 * a}, print_name="U")
+        root = u.diff(2 * a)
+        latex = to_latex(make_folder(root).fold(root))
+        assert latex == r"\partial_{2} U\left(b, 2 a\right)"
+
     def test_function_of_position_is_bare(self):
         x = pybamm.SpatialVariable("x_n", domain="negative electrode")
         a = pybamm.Variable("a", domain="negative electrode")
@@ -231,6 +255,19 @@ class TestFolder:
         shown = [folder.fold(root) for root in roots]
         for folded, root in zip(shown, roots, strict=True):
             assert_lossless(folded, root, folder)
+
+    def test_long_sum_of_small_terms_is_not_split(self):
+        root = sum(pybamm.Variable(f"v_{i}") for i in range(1, MAX_SIZE + 1))
+        folder = make_folder(root)
+        assert to_latex(folder.fold(root)).count("v_") == MAX_SIZE
+        assert folder.definitions == {}
+
+    def test_large_argument_is_split_off(self):
+        argument = sum(pybamm.Variable(f"v_{i}") for i in range(1, MAX_SIZE + 1))
+        root = pybamm.exp(argument)
+        folder = make_folder(root)
+        assert to_latex(folder.fold(root)) == "e^{q_{1}}"
+        assert list(folder.definitions) == [argument]
 
     def test_lossless_check_finds_a_missing_term(self):
         a, b, c = (pybamm.Variable(name) for name in "abc")

@@ -49,6 +49,7 @@ class TestBatterySymbol:
             ("x_100", r"x_{\mathrm{100}}"),
             ("y_0_1", r"y_{\mathrm{0,1}}"),
             ("Un(x_100)", r"U_{\mathrm{n,100}}"),
+            ("y_init_2", r"y_{\mathrm{2}}^{\mathrm{init}}"),
             ("Open-circuit voltage at 0% SOC [V]", r"U_{\mathrm{0}}"),
             ("Negative electrode overpotential [V]", r"\eta_{\mathrm{n}}"),
             ("j0_p_3 [A.m-2]", r"j_{\mathrm{p,3}}^{\mathrm{0}}"),

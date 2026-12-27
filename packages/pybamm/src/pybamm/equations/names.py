@@ -215,7 +215,11 @@ class SymbolNames:
             yield known
         # A variable's print name defaults to its name, which is not a symbol
         if symbol.print_name is not None and symbol._raw_print_name != symbol.name:
-            latex = _symbol_from(symbol.print_name)
+            print_name = symbol.print_name
+            if getattr(symbol, "diff_variable", None) is not None:
+                # The derivative of a function shares the symbol of the function
+                print_name = print_name.removesuffix("'")
+            latex = _symbol_from(print_name)
             if latex is not None:
                 yield latex
         # A parameter with the name of a variable is its initial value

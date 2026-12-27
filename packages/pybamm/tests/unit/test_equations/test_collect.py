@@ -120,6 +120,26 @@ class TestCollect:
         latex = [condition.lhs for condition in all_conditions(page)]
         assert any(r"c_{\mathrm{e,sep}}" in lhs for lhs in latex)
 
+    @pytest.mark.parametrize("has_conditions", [True, False])
+    def test_conditions_on_an_unnamed_expression(self, has_conditions):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u", domain="rod")
+        model.rhs = {u: pybamm.div(pybamm.grad(u**2))}
+        model.initial_conditions = {u: 1}
+        if has_conditions:
+            sides = {"left": (0, "Neumann"), "right": (1, "Dirichlet")}
+            model.boundary_conditions = {u**2: sides}
+        shown = [condition.lhs for condition in all_conditions(collect_page(model))]
+        expected = [r"\nabla \left(u^{2}\right)", "u^{2}"] if has_conditions else []
+        assert shown == [*expected, "u"]
+
+    def test_algebraic_equation_without_initial_guess(self):
+        model = pybamm.BaseModel()
+        a = pybamm.Variable("a")
+        model.algebraic = {a: a - 1}
+        (equation,) = all_equations(collect_page(model))
+        assert equation.conditions == ()
+
     def test_blocks_are_submodels(self, dfn_page):
         assert all(block.submodel for block in dfn_page.blocks)
         assert "FickianDiffusion" in {block.submodel for block in dfn_page.blocks}

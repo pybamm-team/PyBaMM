@@ -3,6 +3,8 @@
 import json
 import re
 import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -94,6 +96,28 @@ class TestModelEquations:
         path = tmp_path / "page.pdf"
         (awkward_model().equations() if awkward else equations).save(path)
         assert path.read_bytes().startswith(b"%PDF")
+
+    def test_repr(self, equations):
+        assert repr(equations) == "<ModelEquations of 'Doyle-Fuller-Newman model'>"
+
+    @pytest.mark.parametrize("succeeds", [True, False])
+    def test_save_pdf_runs_pdflatex(self, equations, mocker, tmp_path, succeeds):
+        def run(command, cwd, **kwargs):
+            assert (Path(cwd) / command[-1]).read_text("utf-8").startswith(r"\document")
+            if succeeds:
+                (Path(cwd) / "equations.pdf").write_bytes(b"%PDF")
+            return subprocess.CompletedProcess(command, not succeeds, "! Bad maths")
+
+        mocker.patch("shutil.which", return_value="pdflatex")
+        mocker.patch("subprocess.run", side_effect=run)
+        path = tmp_path / "dfn.pdf"
+        if succeeds:
+            equations.save(path)
+            assert path.read_bytes() == b"%PDF"
+        else:
+            with pytest.raises(pybamm.ModelError, match="! Bad maths"):
+                equations.save(path)
+            assert not path.exists()
 
     def test_save_pdf_without_latex(self, equations, mocker, tmp_path):
         mocker.patch("shutil.which", return_value=None)

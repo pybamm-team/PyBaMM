@@ -44,6 +44,13 @@ class TestTypeset:
         latex = to_latex(plain_fold(2.0 * pybamm.Variable("a")))
         assert latex == "2 a"
 
+    def test_infinity(self):
+        assert to_latex(plain_fold(pybamm.Scalar(np.inf))) == r"\infty"
+
+    def test_vector_shows_its_entries(self):
+        latex = to_latex(plain_fold(pybamm.Vector([1.5, 2.5])))
+        assert "matrix" in latex and r"1.5\\2.5" in latex
+
     def test_simple_fraction(self):
         latex = to_latex(plain_fold(0.5 * pybamm.Variable("a")))
         assert latex == r"\frac{a}{2}"
