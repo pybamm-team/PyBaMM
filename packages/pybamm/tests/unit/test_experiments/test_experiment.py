@@ -166,6 +166,22 @@ class TestExperiment:
         assert experiment.search_tag("tag5") == [3]
         assert experiment.search_tag("no_tag") == []
 
+    def test_search_tag_with_string_steps(self):
+        experiment = pybamm.Experiment(
+            [
+                "Discharge at 1C for 0.5 hours",
+                pybamm.step.rest("1 hour", tags="relax"),
+                (
+                    "Charge at 1C for 10 minutes",
+                    pybamm.step.rest("10 minutes", tags=["relax", "short"]),
+                ),
+            ]
+        )
+
+        assert experiment.search_tag("relax") == [1, 2]
+        assert experiment.search_tag("short") == [2]
+        assert experiment.search_tag("Discharge") == []
+
     def test_no_initial_start_time(self):
         s = pybamm.step.string
         with pytest.raises(ValueError, match=r"first step must have a `start_time`"):

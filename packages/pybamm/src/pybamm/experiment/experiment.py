@@ -270,7 +270,7 @@ class Experiment:
         cycles = []
         for i, cycle in enumerate(self.cycles):
             for step in cycle:
-                if tag in step.tags:
+                if isinstance(step, BaseStep) and tag in step.tags:
                     cycles.append(i)
                     break
 
