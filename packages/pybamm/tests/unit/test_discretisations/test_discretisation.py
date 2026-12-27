@@ -1621,3 +1621,41 @@ class TestDiscretise:
         np.testing.assert_array_equal(
             integral.evaluate(y=np.array([7.0]), y_dot=np.array([3.0])), [[3.0]]
         )
+
+    def test_missing_mesh_and_spatial_method_errors(self):
+        mesh = get_mesh_for_testing()
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"spatial_methods must be provided when mesh is not None",
+        ):
+            pybamm.Discretisation(mesh=mesh, spatial_methods=None)
+
+        disc = pybamm.Discretisation()
+        var = pybamm.Variable("c", domain="negative electrode")
+        model = pybamm.BaseModel()
+        model.boundary_conditions = {
+            var: {
+                "left": (pybamm.Scalar(0), "Neumann"),
+                "right": (pybamm.Scalar(0), "Neumann"),
+            }
+        }
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.process_boundary_conditions(model)
+
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.check_tab_conditions(
+                var,
+                {"negative tab": (pybamm.Scalar(0), "Neumann")},
+            )
+
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Spatial method has not been given",
+        ):
+            disc._require_spatial_method(pybamm.Scalar(1))
+
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"SizeAverage requires a particle-size distribution weight",
+        ):
+            disc.process_symbol(pybamm.SizeAverage(var, f_a_dist=None))

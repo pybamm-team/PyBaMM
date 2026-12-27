@@ -7,7 +7,7 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -26,6 +26,7 @@ BoundaryConditions: TypeAlias = dict[pybamm.Symbol, dict[str, BoundaryCondition]
 _Handler: TypeAlias = Callable[
     ["Discretisation", Any, Sequence[pybamm.Symbol]], pybamm.Symbol
 ]
+_KeyT = TypeVar("_KeyT", bound=pybamm.Symbol | str)
 
 
 def has_bc_of_form(
@@ -39,7 +40,7 @@ def has_bc_of_form(
 
 def _evaluate_bound(
     bound: pybamm.Symbol, unbounded: float
-) -> float | Numeric | npt.NDArray[np.float64] | SparseMatrix:
+) -> Numeric | npt.NDArray[np.float64] | SparseMatrix:
     """The value of a variable bound, or ``unbounded`` if it depends on inputs."""
     if bound.has_symbol_of_classes(pybamm.InputParameter):
         return unbounded
@@ -289,7 +290,7 @@ class Discretisation:
         # Keep a record of y_slices in the model
         model_disc.y_slices = self.y_slices_explicit
         # Keep a record of the bounds in the model
-        model_disc.bounds = self.bounds  # pyrefly: ignore[missing-attribute]  # set on discretisation; BaseModel is untyped
+        model_disc.bounds = self.bounds  # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
         # Discretised scale and reference of each state variable, which may vary in
         # space and so cannot be evaluated undiscretised
         model_disc.state_scales = {
@@ -297,7 +298,7 @@ class Discretisation:
             for var in self.y_slices_explicit
         }
 
-        model_disc.bcs = self.bcs  # pyrefly: ignore[missing-attribute]  # set on discretisation; BaseModel is untyped
+        model_disc.bcs = self.bcs  # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
 
         pybamm.logger.verbose(f"Discretise initial conditions for {model.name}")
         ics, concat_ics = self.process_initial_conditions(model)
@@ -750,18 +751,19 @@ class Discretisation:
 
             # check if the boundary condition at the origin for sphere domains is other
             # than no flux
-            for subdomain in key.domain:
+            if key.domain:
                 mesh = self._require_mesh()
-                if (
-                    mesh[subdomain].coord_sys
-                    in ["spherical polar", "cylindrical polar"]
-                    and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
-                    and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
-                ):
-                    raise pybamm.ModelError(
-                        "Boundary condition at r = 0 must be a homogeneous "
-                        f"Neumann condition for {mesh[subdomain].coord_sys} coordinates"
-                    )
+                for subdomain in key.domain:
+                    if (
+                        mesh[subdomain].coord_sys
+                        in ["spherical polar", "cylindrical polar"]
+                        and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
+                        and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
+                    ):
+                        raise pybamm.ModelError(
+                            "Boundary condition at r = 0 must be a homogeneous "
+                            f"Neumann condition for {mesh[subdomain].coord_sys} coordinates"
+                        )
 
             # Handle legacy tab boundary conditions ("negative tab", etc.)
             if LEGACY_TAB_SIDES & set(bcs.keys()):
@@ -804,7 +806,7 @@ class Discretisation:
         """
         # Check symbol domain
         domain = symbol.domain[0]
-        mesh = self.mesh[domain]
+        mesh = self._require_mesh()[domain]
 
         if domain != "current collector":
             raise pybamm.ModelError(
@@ -988,8 +990,8 @@ class Discretisation:
         return new_variables
 
     def process_dict(
-        self, var_eqn_dict: Mapping[Any, pybamm.Symbol], ics: bool = False
-    ) -> dict[Any, pybamm.Symbol]:
+        self, var_eqn_dict: Mapping[_KeyT, pybamm.Symbol], ics: bool = False
+    ) -> dict[_KeyT, pybamm.Symbol]:
         """Discretise a dictionary of {variable: equation}, broadcasting if necessary
         (can be model.rhs, model.algebraic, model.initial_conditions or
         model.variables).
@@ -1181,7 +1183,7 @@ class Discretisation:
         if isinstance(spatial_method, pybamm.FiniteVolume2D):
             n_components = 2
         elif isinstance(spatial_method, pybamm.FiniteVolumeUnstructured):
-            n_components = self.mesh[symbol.domain[0]].dimension
+            n_components = self._require_mesh()[symbol.domain[0]].dimension
         else:
             n_components = None
         if n_components is not None:
@@ -1394,7 +1396,7 @@ class Discretisation:
         # if boundary operator applied on "negative tab" or "positive tab" *and*
         # the mesh is 1D then change side to "left" or "right" as appropriate
         if symbol.side in ["negative tab", "positive tab"]:
-            mesh = self.mesh[symbol.children[0].domain[0]]
+            mesh = self._require_mesh()[symbol.children[0].domain[0]]
             if isinstance(mesh, pybamm.SubMesh1D):
                 symbol = symbol._replace(side=mesh.tabs[symbol.side])
         spatial_method = self._child_spatial_method(symbol)
