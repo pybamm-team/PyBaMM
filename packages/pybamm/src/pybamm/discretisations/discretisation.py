@@ -27,6 +27,7 @@ _Handler: TypeAlias = Callable[
     ["Discretisation", Any, Sequence[pybamm.Symbol]], pybamm.Symbol
 ]
 _KeyT = TypeVar("_KeyT", bound=pybamm.Symbol | str)
+_SymbolKeyT = TypeVar("_SymbolKeyT", bound=pybamm.Symbol)
 
 
 def has_bc_of_form(
@@ -84,7 +85,7 @@ class Discretisation:
     def __init__(
         self,
         mesh: pybamm.Mesh | None = None,
-        spatial_methods: dict[str, pybamm.SpatialMethod] | None = None,
+        spatial_methods: Mapping[str, pybamm.SpatialMethod] | None = None,
         check_model: bool = True,
         remove_independent_variables_from_rhs: bool = False,
         resolve_coupled_variables: bool = True,
@@ -98,14 +99,15 @@ class Discretisation:
                 raise pybamm.DiscretisationError(
                     "spatial_methods must be provided when mesh is not None"
                 )
+            methods = dict(spatial_methods)
             # Unpack macroscale to the constituent subdomains
-            if "macroscale" in spatial_methods:
-                method = spatial_methods["macroscale"]
-                spatial_methods["negative electrode"] = method
-                spatial_methods["separator"] = method
-                spatial_methods["positive electrode"] = method
+            if "macroscale" in methods:
+                method = methods["macroscale"]
+                methods["negative electrode"] = method
+                methods["separator"] = method
+                methods["positive electrode"] = method
 
-            self._spatial_methods = spatial_methods
+            self._spatial_methods = methods
             for domain, method in self._spatial_methods.items():
                 method.build(mesh)
                 submesh = mesh.get((domain,))
@@ -173,11 +175,11 @@ class Discretisation:
         return self._y_slices
 
     @y_slices.setter
-    def y_slices(self, value: dict[pybamm.Symbol, list[slice]]) -> None:
+    def y_slices(self, value: Mapping[_SymbolKeyT, list[slice]]) -> None:
         if not isinstance(value, dict):
             raise TypeError(f"y_slices should be dict, not {type(value)}")
 
-        self._y_slices = value
+        self._y_slices = {k: v for k, v in value.items()}
 
     @property
     def spatial_methods(self) -> dict[str, pybamm.SpatialMethod]:
@@ -188,8 +190,8 @@ class Discretisation:
         return self._bcs
 
     @bcs.setter
-    def bcs(self, value: BoundaryConditions) -> None:
-        self._bcs = value
+    def bcs(self, value: Mapping[_SymbolKeyT, Mapping[str, BoundaryCondition]]) -> None:
+        self._bcs = {k: dict(v) for k, v in value.items()}
         # reset discretised_symbols
         self._discretised_symbols = {}
 
@@ -1145,20 +1147,23 @@ class Discretisation:
         discretised_symbol.test_shape()
         # a discretised node keeps its symbol's domains, and processed variables read
         # the meshes of those domains off the result
-        return (
-            discretised_symbol.with_domains(symbol).with_meshes(
-                self._mesh, symbol._domains
-            )
-            if self._mesh is not None
-            else discretised_symbol.with_domains(symbol)
-        )
+        result = discretised_symbol.with_domains(symbol)
+        if any(symbol._domains.values()):
+            return result.with_meshes(self._require_mesh(), symbol._domains)
+        return result
 
     def _spatial_method_of(self, symbol: pybamm.Symbol) -> pybamm.SpatialMethod | None:
         """The spatial method of a symbol's primary domain (None if it has none)."""
         domain = symbol._domains["primary"]
         if not domain:
             return None
-        return self.spatial_methods[domain[0]]
+        method = self.spatial_methods.get(domain[0])
+        if method is None:
+            raise pybamm.DiscretisationError(
+                f"Spatial method has not been given for symbol '{symbol.name}' "
+                f"with domain {symbol.domain}"
+            )
+        return method
 
     # -- handlers ---------------------------------------------------------
 
@@ -1205,7 +1210,12 @@ class Discretisation:
             return pybamm.simplify_if_constant(
                 symbol.create_copy(new_children=[disc_left, disc_right])
             )
-        return self._require_spatial_method(symbol).process_binary_operators(
+        if spatial_method is None:
+            raise pybamm.DiscretisationError(
+                f"Spatial method has not been given for symbol '{symbol.name}' "
+                f"with domain {symbol.domain}"
+            )
+        return spatial_method.process_binary_operators(
             symbol, left, right, disc_left, disc_right
         )
 

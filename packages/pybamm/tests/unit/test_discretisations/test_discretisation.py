@@ -1642,20 +1642,25 @@ class TestDiscretise:
         with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
             disc.process_boundary_conditions(model)
 
+        cc_var = pybamm.Variable("phi_s_cn", domain="current collector")
         with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
             disc.check_tab_conditions(
-                var,
+                cc_var,
                 {"negative tab": (pybamm.Scalar(0), "Neumann")},
             )
+
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.process_symbol(pybamm.Vector([1, 2, 3], domain="negative electrode"))
 
         with pytest.raises(
             pybamm.DiscretisationError,
             match=r"Spatial method has not been given",
         ):
-            disc._require_spatial_method(pybamm.Scalar(1))
+            disc.process_symbol(pybamm.standard_spatial_vars.x_n)
 
+        size_var = pybamm.Variable("c_s", domain="negative particle size")
         with pytest.raises(
             pybamm.DiscretisationError,
             match=r"SizeAverage requires a particle-size distribution weight",
         ):
-            disc.process_symbol(pybamm.SizeAverage(var, f_a_dist=None))
+            disc.process_symbol(pybamm.SizeAverage(size_var, f_a_dist=None))
