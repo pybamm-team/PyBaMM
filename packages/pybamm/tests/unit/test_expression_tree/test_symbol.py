@@ -8,15 +8,21 @@ import re
 import numpy as np
 import pytest
 import sympy
+from hypothesis import given
 from scipy.sparse import coo_matrix, csr_matrix
 
 import pybamm
 from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise_kernel import decode, encode
 from pybamm.expression_tree.symbol import domain_size
+from tests.strategies.symbols import symbols
 
 
 class TestDomainSize:
+    def test_unknown_shape_type(self):
+        with pytest.raises(pybamm.ShapeError, match="tensor"):
+            pybamm.create_object_of_size(3, typ="tensor")
+
     def test_empty_domain(self):
         assert domain_size([]) == 1
         assert domain_size(()) == 1
@@ -136,8 +142,7 @@ class TestSymbol:
                 auxiliary_domains={"secondary": ["test sec"], "tertiary": ["test sec"]},
             )
 
-        with pytest.raises(NotImplementedError, match=r"auxiliary_domains"):
-            a.auxiliary_domains
+        assert not hasattr(a, "auxiliary_domains")
 
     def test_symbol_methods(self):
         a = pybamm.Symbol("a")
@@ -281,6 +286,38 @@ class TestSymbol:
             assert node.name == expect
         for node, expect in zip(exp.post_order(), expected_postorder, strict=False):
             assert node.name == expect
+
+    def test_pre_order_unique_yields_each_node_once_in_first_order(self):
+        a = pybamm.Symbol("a")
+        b = pybamm.Symbol("b")
+        shared = pybamm.Addition(a, b)
+        difference = pybamm.Subtraction(a, shared)
+        expr = pybamm.Multiplication(shared, difference)
+        assert [node.name for node in expr.pre_order()] == [
+            "*",
+            "+",
+            "a",
+            "b",
+            "-",
+            "a",
+            "+",
+            "a",
+            "b",
+        ]
+        unique = list(expr.pre_order(unique=True))
+        assert [id(node) for node in unique] == [
+            id(node) for node in (expr, shared, a, b, difference)
+        ]
+
+    @given(symbols(max_leaves=4), symbols(max_leaves=4))
+    def test_pre_order_unique_is_the_full_pre_order_without_repeats(self, left, right):
+        # Repeating a whole subtree repeats every node in it
+        root = pybamm.Symbol("root", children=[left, right, left])
+        first_occurrences = {}
+        for node in root.pre_order():
+            first_occurrences.setdefault(id(node), node)
+        unique = [id(node) for node in root.pre_order(unique=True)]
+        assert unique == list(first_occurrences)
 
     def test_symbol_diff(self):
         a = pybamm.Symbol("a")
@@ -468,6 +505,24 @@ class TestSymbol:
         assert not algebraic_eqn.has_symbol_of_classes(pybamm.Gradient)
         assert not algebraic_eqn.has_symbol_of_classes(pybamm.Divergence)
 
+    def test_has_symbol_of_classes_checks_a_shared_subtree_once(self):
+        visited = []
+
+        class CountInstances(type):
+            def __instancecheck__(cls, instance):
+                visited.append(instance.name)
+                return False
+
+        class UnmatchedSymbol(pybamm.Symbol, metaclass=CountInstances):
+            pass
+
+        leaf = pybamm.Symbol("leaf")
+        shared = pybamm.Symbol("shared", children=[leaf])
+        root = pybamm.Symbol("root", children=[shared, shared])
+
+        assert not root.has_symbol_of_classes(UnmatchedSymbol)
+        assert visited == ["root", "shared", "leaf"]
+
     def test_orphans(self):
         a = pybamm.Scalar(1)
         b = pybamm.Parameter("b")
@@ -487,6 +542,10 @@ class TestSymbol:
         assert state.size == 10
         state = pybamm.StateVector(slice(10, 25))
         assert state.shape == (15, 1)
+
+        # a count, also for a scalar, whose shape has no dimensions
+        for symbol in [scal, state, pybamm.Vector(np.ones(3))]:
+            assert type(symbol.size) is int
 
         # test with big object
         state = 2 * pybamm.StateVector(slice(100000))
@@ -678,6 +737,28 @@ class TestSymbol:
 
     def test_domain_interning_is_not_public(self):
         assert not hasattr(pybamm, "intern_domains")
+
+    def test_equality_with_complex_number(self):
+        assert pybamm.Scalar(2) == 2 + 0j
+        assert pybamm.Scalar(2) != 2 + 1j
+
+    def test_custom_symbol_scale_and_reference(self):
+        class ScaledSymbol(pybamm.Symbol):
+            __slots__ = ("_reference", "_scale")
+
+            def __init__(self):
+                super().__init__("scaled")
+                self._scale = pybamm.Scalar(2)
+                self._reference = pybamm.Scalar(3)
+
+        symbol = ScaledSymbol()
+        assert symbol.scale == pybamm.Scalar(2)
+        assert symbol.reference == pybamm.Scalar(3)
+        scalar = pybamm.Scalar(2)
+        with pytest.raises(AttributeError, match=r"no attribute 'scale'"):
+            scalar.scale
+        with pytest.raises(AttributeError, match=r"no attribute 'reference'"):
+            scalar.reference
 
     def test_create_copy_with_new_scale(self):
         a = pybamm.Variable("a", domain="negative electrode", scale=2, reference=1)

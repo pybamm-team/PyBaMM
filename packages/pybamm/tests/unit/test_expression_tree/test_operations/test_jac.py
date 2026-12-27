@@ -2,6 +2,9 @@
 # Tests for the jacobian methods
 #
 
+import math
+
+import casadi
 import numpy as np
 import pytest
 from scipy.sparse import eye
@@ -346,6 +349,32 @@ class TestJacobian:
             (((y + 1) ** 2 % y) * y**2).jac(y).evaluate(y=5 * np.ones(5)).toarray(),
             135 * np.eye(5),
         )
+
+    @pytest.mark.parametrize(
+        ("left", "right"), [(7.0, 2.5), (-7.0, 2.5), (7.0, -2.5), (-7.0, -2.5)]
+    )
+    def test_jac_of_modulo_wrt_divisor_truncates_toward_zero(self, left, right):
+        divisor = pybamm.StateVector(slice(0, 1))
+        expr = pybamm.Modulo(pybamm.Scalar(left), divisor)
+        y = np.array([right])
+        jac = expr.jac(divisor).evaluate(y=y)
+        if hasattr(jac, "toarray"):
+            jac = jac.toarray()
+        step = 1e-6
+        finite_difference = (
+            math.fmod(left, right + step) - math.fmod(left, right - step)
+        ) / (2 * step)
+        np.testing.assert_allclose(jac, [[finite_difference]])
+        np.testing.assert_allclose(jac, [[-math.trunc(left / right)]])
+
+        casadi_divisor = casadi.MX.sym("divisor", 1)
+        converted = expr.to_casadi(y=casadi_divisor)
+        casadi_jac = casadi.Function(
+            "modulo_jac",
+            [casadi_divisor],
+            [casadi.jacobian(converted, casadi_divisor)],
+        )
+        np.testing.assert_allclose(jac, casadi_jac(right).full())
 
     def test_jac_of_minimum_maximum(self):
         y = pybamm.StateVector(slice(0, 10))

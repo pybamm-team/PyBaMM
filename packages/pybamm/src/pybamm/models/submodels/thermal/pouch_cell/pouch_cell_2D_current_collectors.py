@@ -118,7 +118,8 @@ class CurrentCollector2D(BaseThermal):
             (q_tab_p - q_edge) / self.param.p.lambda_cc(T_av), "positive tab"
         )
 
-        self.boundary_conditions = {
+        super().set_boundary_conditions(variables)
+        self.boundary_conditions |= {
             T_av: {
                 "negative tab": (negative_tab_bc, "Neumann"),
                 "positive tab": (positive_tab_bc, "Neumann"),

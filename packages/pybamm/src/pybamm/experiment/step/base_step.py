@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import numbers
-import os
-import sys
 from datetime import datetime
 from enum import StrEnum
 from warnings import catch_warnings, filterwarnings, warn
@@ -179,7 +177,7 @@ class BaseStep:
                     f"operator, e.g. 'until > {term.value} V' or "
                     f"'until < {term.value} V'.",
                     UserWarning,
-                    stacklevel=_user_stacklevel(),
+                    stacklevel=pybamm.util.user_stacklevel(),
                 )
 
         self.temperature = _convert_temperature_to_kelvin(temperature)
@@ -197,8 +195,7 @@ class BaseStep:
         self.next_start_time = None
         self.end_time = None
 
-    @staticmethod
-    def is_implicit() -> bool:
+    def is_implicit(self) -> bool:
         return False
 
     def _has_drive_cycle(self):
@@ -303,7 +300,7 @@ class BaseStep:
 
     #: Variable that ``upsampling_tolerance`` resolves; the model's own
     #: ``upsampling_variable`` is used if the model lacks it.
-    upsampling_variable = "Voltage [V]"
+    upsampling_variable: str | None = "Voltage [V]"
 
     def get_control_residual(self, variables, target=None):
         """Control residual. ``target`` is the per-step input that collapsible steps
@@ -606,8 +603,7 @@ class BaseStepImplicit(BaseStep):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-    @staticmethod
-    def is_implicit():
+    def is_implicit(self) -> bool:
         return True
 
     def get_parameter_values(self, variables):
@@ -654,18 +650,6 @@ _type_to_units = {
     "power": "[W]",
     "resistance": "[Ohm]",
 }
-
-
-def _user_stacklevel():
-    """Stack level of the first frame outside PyBaMM, so that a warning raised while
-    building a step points at the user's code whichever subclass built it."""
-    pybamm_dir = os.path.dirname(pybamm.__file__)
-    level = 1
-    frame = sys._getframe(1)
-    while frame is not None and frame.f_code.co_filename.startswith(pybamm_dir):
-        frame = frame.f_back
-        level += 1
-    return level
 
 
 def _constant_value(parameter_values, target):

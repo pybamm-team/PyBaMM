@@ -50,6 +50,8 @@ class Mesh(dict):
     """
     Mesh contains a list of submeshes on each subdomain.
 
+    Submeshes are read with square brackets, e.g. ``mesh["negative electrode"]``.
+
     Parameters
     ----------
 
@@ -100,16 +102,14 @@ class Mesh(dict):
         else:
             self.geometry = geometry
 
-        # Preprocess var_pts
-        var_pts_input = var_pts
-        var_pts = {}
-        for key, value in var_pts_input.items():
+        # A string key that is not a standard spatial variable names a custom one
+        var_name_pts = {}
+        for key, pts in var_pts.items():
             if isinstance(key, str):
-                key = getattr(pybamm.standard_spatial_vars, key)
-            var_pts[key] = value
-
-        # convert var_pts to an id dict
-        var_name_pts = {var.name: pts for var, pts in var_pts.items()}
+                standard = getattr(pybamm.standard_spatial_vars, key, None)
+                if isinstance(standard, pybamm.SpatialVariable):
+                    key = standard
+            var_name_pts[key if isinstance(key, str) else key.name] = pts
 
         for domain, generator in submesh_types.items():
             if isinstance(generator, pybamm.ScikitFemGenerator3D):
@@ -274,17 +274,55 @@ class Mesh(dict):
             )
 
     def __getitem__(self, domains):
+        """
+        Get the submesh of a domain, or of several adjacent domains combined.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+
+        Returns
+        -------
+        :class:`pybamm.SubMesh`
+            The submesh, combined across ``domains`` if there are several.
+
+        Raises
+        ------
+        KeyError
+            If a domain is not in the mesh.
+        :class:`pybamm.DomainError`
+            If the domains cannot be combined because they are not adjacent.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         domains = tuple(domains)
         try:
             return super().__getitem__(domains)
         except KeyError:
+            if len(domains) == 1 and isinstance(domains[0], str):
+                # Combining a single missing domain would look it up again forever
+                names = [
+                    key[0] for key in self if len(key) == 1 and isinstance(key[0], str)
+                ]
+                raise KeyError(
+                    f"'{domains[0]}' is not a domain of the mesh. Domains are {names}"
+                ) from None
             value = self.combine_submeshes(*domains)
             self[domains] = value
             return value
 
     def __setitem__(self, domains, value):
+        """
+        Set the submesh of a domain or of several domains.
+
+        Parameters
+        ----------
+        domains : str or iterable of str
+            The domain or domains.
+        value : :class:`pybamm.SubMesh`
+            The submesh.
+        """
         if isinstance(domains, str):
             domains = (domains,)
         super().__setitem__(domains, value)
@@ -464,6 +502,11 @@ class Mesh(dict):
         appear in the geometry dict: two domains abut when the plane of one's
         ``"right"`` boundary faces coincides with the other's ``"left"``.
         """
+        from pybamm.meshes.unstructured_submesh import (
+            _geometric_tolerance,
+            _share_coordinate_frame,
+        )
+
         unstructured_domains = [
             d
             for d in self.base_domains
@@ -482,11 +525,11 @@ class Mesh(dict):
                 right_mesh = self[right_name]
                 if "left" not in right_mesh.boundary_faces:
                     continue
+                if not _share_coordinate_frame(left_mesh, right_mesh):
+                    continue
                 left_x = right_mesh.face_centroids[
                     right_mesh.boundary_faces["left"], 0
                 ].mean()
-                from pybamm.meshes.unstructured_submesh import _geometric_tolerance
-
                 if abs(right_x - left_x) > _geometric_tolerance(
                     [left_mesh, right_mesh]
                 ):
@@ -583,7 +626,42 @@ class Mesh(dict):
             snippet["sub_mesh_domains"], snippet["children"], strict=True
         ):
             instance[domain] = submesh
+        # Interface data links two submeshes, so it is not serialised with either
+        instance._compute_unstructured_interfaces()
+        instance._relink_paired_interfaces()
         return instance
+
+    def _relink_paired_interfaces(self):
+        """Rebuild interfaces that graph auto-pairing found before the mesh was saved.
+
+        Auto-pairing (``FiniteVolumeUnstructured``) tags matched faces
+        ``iface_<other>`` on both submeshes, in matching order, and removes them from
+        the ``left``/``right`` tags the 1D-stack recompute reads.
+        """
+        unstructured = {
+            d: self[d]
+            for d in self.base_domains
+            if isinstance(self[d], pybamm.UnstructuredSubMesh)
+        }
+        for a_name, a_mesh in unstructured.items():
+            for tag, a_faces in a_mesh.boundary_faces.items():
+                b_name = tag.removeprefix("iface_")
+                b_mesh = unstructured.get(b_name)
+                if (
+                    tag == b_name
+                    or b_mesh is None
+                    or b_name in a_mesh.interface_data
+                    or f"iface_{a_name}" not in b_mesh.boundary_faces
+                ):
+                    continue
+                pybamm.meshes.unstructured_submesh.link_paired_interface(
+                    a_mesh,
+                    b_mesh,
+                    a_faces,
+                    b_mesh.boundary_faces[f"iface_{a_name}"],
+                    a_name,
+                    b_name,
+                )
 
 
 class SubMesh:
@@ -596,6 +674,9 @@ class SubMesh:
 
     supports_symbolic_limits = False
 
+    # Set by each subclass
+    npts: int
+
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
     # is handled by the kernel guard's missing-defaulted grace.
@@ -603,6 +684,11 @@ class SubMesh:
 
     def __init__(self):
         pass
+
+    @property
+    def n_edges(self) -> int:
+        """The number of edges, where fluxes are evaluated."""
+        return self.npts + 1
 
     @classmethod
     def to_config(cls) -> dict:
@@ -637,6 +723,51 @@ class MeshGenerator:
 
     def __repr__(self):
         return f"Generator for {self.submesh_type.__name__}"
+
+    def generator_params(self) -> dict:
+        """
+        Return the constructor arguments that rebuild this generator.
+
+        A subclass with its own constructor must define its own
+        ``generator_params`` and, if its constructor does not take these as
+        keyword arguments, :meth:`from_generator_params`.
+
+        Returns
+        -------
+        dict
+            Keyword arguments for the generator's constructor. Empty for a
+            generator built by ``MeshGenerator.__init__``, whose state is its
+            submesh type and params.
+
+        Raises
+        ------
+        pybamm.SerialisationError
+            If the generator has its own constructor but does not define
+            ``generator_params``.
+        """
+        if type(self).__init__ is not MeshGenerator.__init__:
+            raise pybamm.SerialisationError(
+                f"{type(self).__module__}.{type(self).__qualname__} does not "
+                "define generator_params, so its settings cannot be serialised."
+            )
+        return {}
+
+    @classmethod
+    def from_generator_params(cls, params: dict) -> MeshGenerator:
+        """
+        Rebuild a generator from the output of :meth:`generator_params`.
+
+        Parameters
+        ----------
+        params : dict
+            Keyword arguments for the generator's constructor.
+
+        Returns
+        -------
+        MeshGenerator
+            The rebuilt generator.
+        """
+        return cls(**params)
 
     def to_config(self) -> dict:
         """Serialise this MeshGenerator to a JSON-serialisable dict (for submesh_types)."""

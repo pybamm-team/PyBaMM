@@ -5,18 +5,35 @@ from __future__ import annotations
 
 import numbers
 from collections import OrderedDict
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
+import numpy.typing as npt
+
+# The generated code calls scipy.sparse through this module's namespace
 import scipy.sparse
 from numpy.typing import ArrayLike
 
 import pybamm
+from pybamm.util import is_sparse
+
+if TYPE_CHECKING:
+    import jax
+
+    from pybamm.type_definitions import ChildValue, SparseMatrix
+
+# A constant in a generated function: an array, sparse matrix, user callable or,
+# only for JAX output, a device array or the converted COO matrix.
+ConstantValue: TypeAlias = (
+    "npt.NDArray[Any] | SparseMatrix | Callable[..., Any] | JaxCooMatrix | jax.Array"
+)
 
 if pybamm.has_jax():
     import jax
     import jax.extend
 
-    platform = jax.extend.backend.get_backend().platform.casefold()
+    platform: str = jax.extend.backend.get_backend().platform.casefold()
     if platform != "metal":
         jax.config.update("jax_enable_x64", True)
 
@@ -42,9 +59,15 @@ class JaxCooMatrix:
         where x is the number of rows, and y the number of columns of the matrix
     """
 
+    row: jax.Array
+    col: jax.Array
+    data: jax.Array
+    shape: tuple[int, int]
+    nnz: int
+
     def __init__(
         self, row: ArrayLike, col: ArrayLike, data: ArrayLike, shape: tuple[int, int]
-    ):
+    ) -> None:
         if not pybamm.has_jax():  # pragma: no cover
             raise ModuleNotFoundError(
                 "Jax or jaxlib is not installed, please see https://docs.pybamm.org/en/latest/source/user_guide/installation/index.html#optional-jaxsolver"
@@ -56,12 +79,12 @@ class JaxCooMatrix:
         self.shape = shape
         self.nnz = len(self.data)
 
-    def toarray(self):
+    def toarray(self) -> jax.Array:
         """convert sparse matrix to a dense 2D array"""
         result = jax.numpy.zeros(self.shape, dtype=self.data.dtype)
         return result.at[self.row, self.col].add(self.data)
 
-    def dot_product(self, b):
+    def dot_product(self, b: jax.Array) -> jax.Array:
         """
         dot product of matrix with a dense column vector b
 
@@ -74,7 +97,7 @@ class JaxCooMatrix:
         result = jax.numpy.zeros((self.shape[0], 1), dtype=b.dtype)
         return result.at[self.row].add(self.data.reshape(-1, 1) * b[self.col])
 
-    def scalar_multiply(self, b: float):
+    def scalar_multiply(self, b: float | jax.Array) -> JaxCooMatrix:
         """
         multiply of matrix with a scalar b
 
@@ -86,18 +109,18 @@ class JaxCooMatrix:
         # assume b is a scalar or ndarray with 1 element
         return JaxCooMatrix(self.row, self.col, (self.data * b).reshape(-1), self.shape)
 
-    def multiply(self, b):
+    def multiply(self, b: jax.Array) -> None:
         """
         general matrix multiply not supported
         """
         raise NotImplementedError
 
-    def __matmul__(self, b):
+    def __matmul__(self, b: jax.Array) -> jax.Array:
         """see self.dot_product"""
         return self.dot_product(b)
 
 
-def create_jax_coo_matrix(value: scipy.sparse.spmatrix | scipy.sparse.sparray):
+def create_jax_coo_matrix(value: SparseMatrix) -> JaxCooMatrix:
     """
     Creates a JaxCooMatrix from a scipy.sparse matrix
 
@@ -114,7 +137,7 @@ def create_jax_coo_matrix(value: scipy.sparse.spmatrix | scipy.sparse.sparray):
     return JaxCooMatrix(row, col, data, value.shape)
 
 
-def id_to_python_variable(symbol_id, constant=False):
+def id_to_python_variable(symbol_id: int, constant: bool = False) -> str:
     """
     This function defines the format for the python variable names used in find_symbols
     and to_python. Variable names are based on a nodes' id to make them unique
@@ -129,20 +152,19 @@ def id_to_python_variable(symbol_id, constant=False):
     return var_format.format(symbol_id).replace("-", "m")
 
 
-def is_scalar(arg):
-    is_number = isinstance(arg, numbers.Number)
-    if is_number:
-        return True
-    else:
-        return np.all(np.array(arg.shape) == 1)
+def is_scalar(arg: ChildValue) -> bool:
+    # numbers have no shape; dense and sparse values are scalar when all axes are 1
+    if isinstance(arg, np.ndarray | scipy.sparse.sparray | scipy.sparse.spmatrix):
+        return bool(np.all(np.array(arg.shape) == 1))
+    return True
 
 
 def find_symbols(
     symbol: pybamm.Symbol,
-    constant_symbols: OrderedDict,
-    variable_symbols: OrderedDict,
-    output_jax=False,
-):
+    constant_symbols: OrderedDict[int, ConstantValue],
+    variable_symbols: OrderedDict[int, str],
+    output_jax: bool = False,
+) -> None:
     """
     This function converts an expression tree to a dictionary of node id's and strings
     specifying valid python code to calculate that nodes value, given y and t.
@@ -180,7 +202,7 @@ def find_symbols(
     if symbol.is_constant():
         value = symbol.evaluate()
         if not isinstance(value, numbers.Number):
-            if output_jax and scipy.sparse.issparse(value):
+            if output_jax and is_sparse(value):
                 # convert any remaining sparse matrices to our custom coo matrix
                 constant_symbols[symbol.id] = create_jax_coo_matrix(value)
             else:
@@ -193,7 +215,7 @@ def find_symbols(
 
     # calculate the variable names that will hold the result of calculating the
     # children variables
-    children_vars = []
+    children_vars: list[str] = []
     for child in symbol.children:
         if child.is_constant():
             child_eval = child.evaluate()
@@ -221,21 +243,21 @@ def find_symbols(
         if isinstance(symbol, pybamm.Multiplication):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply({children_vars[1]})"
                     )
                 else:
                     symbol_str = f"{children_vars[0]}.multiply({children_vars[1]})"
-            elif scipy.sparse.issparse(dummy_eval_right):
+            elif is_sparse(dummy_eval_right):
                 symbol_str = f"{children_vars[1]}.multiply({children_vars[0]})"
             else:
                 symbol_str = f"{children_vars[0]} * {children_vars[1]}"
         elif isinstance(symbol, pybamm.Division):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply(1/{children_vars[1]})"
@@ -248,14 +270,14 @@ def find_symbols(
         elif isinstance(symbol, pybamm.Inner):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
-            if scipy.sparse.issparse(dummy_eval_left):
+            if is_sparse(dummy_eval_left):
                 if output_jax and is_scalar(dummy_eval_right):
                     symbol_str = (
                         f"{children_vars[0]}.scalar_multiply({children_vars[1]})"
                     )
                 else:
                     symbol_str = f"{children_vars[0]}.multiply({children_vars[1]})"
-            elif scipy.sparse.issparse(dummy_eval_right):
+            elif is_sparse(dummy_eval_right):
                 if output_jax and is_scalar(dummy_eval_left):
                     symbol_str = (
                         f"{children_vars[1]}.scalar_multiply({children_vars[0]})"
@@ -265,17 +287,24 @@ def find_symbols(
             else:
                 symbol_str = f"{children_vars[0]} * {children_vars[1]}"
 
+        elif isinstance(symbol, pybamm.Equality):
+            left, right = (
+                f"{var}.toarray()" if is_sparse(child.evaluate_for_shape()) else var
+                for var, child in zip(children_vars, symbol.children, strict=True)
+            )
+            symbol_str = f"1.0 * ({left} == {right})"
         elif isinstance(symbol, pybamm.Minimum):
             symbol_str = f"np.minimum({children_vars[0]},{children_vars[1]})"
         elif isinstance(symbol, pybamm.Maximum):
             symbol_str = f"np.maximum({children_vars[0]},{children_vars[1]})"
+        elif isinstance(symbol, pybamm.Modulo):
+            symbol_str = f"np.fmod({children_vars[0]},{children_vars[1]})"
 
         elif isinstance(symbol, pybamm.MatrixMultiplication):
             dummy_eval_left = symbol.children[0].evaluate_for_shape()
             dummy_eval_right = symbol.children[1].evaluate_for_shape()
             if output_jax and (
-                scipy.sparse.issparse(dummy_eval_left)
-                and scipy.sparse.issparse(dummy_eval_right)
+                is_sparse(dummy_eval_left) and is_sparse(dummy_eval_right)
             ):
                 raise NotImplementedError(
                     "sparse mat-mat multiplication not supported for output_jax == True"
@@ -290,7 +319,10 @@ def find_symbols(
     elif isinstance(symbol, pybamm.UnaryOperator):
         # Index has a different syntax than other univariate operations
         if isinstance(symbol, pybamm.Index):
-            symbol_str = f"{children_vars[0]}[{symbol.slice.start}:{symbol.slice.stop}]"
+            child = children_vars[0]
+            if symbol.child.evaluates_to_number():
+                child = f"np.atleast_1d({child})"
+            symbol_str = f"{child}[{symbol.slice.start}:{symbol.slice.stop}]"
         else:
             symbol_str = symbol.name + "(" + children_vars[0] + ")"
 
@@ -339,10 +371,10 @@ def find_symbols(
         # DomainConcatenation specifies a particular ordering for the concatenation,
         # which we must follow
         elif isinstance(symbol, pybamm.DomainConcatenation):
-            slice_starts = []
-            all_child_vectors = []
+            slice_starts: list[int] = []
+            all_child_vectors: list[str] = []
             for i in range(symbol.secondary_dimensions_npts):
-                child_vectors = []
+                child_vectors: list[str] = []
                 for child_var, slices in zip(
                     children_vars, symbol._children_slices, strict=False
                 ):
@@ -393,8 +425,8 @@ def find_symbols(
 
 
 def to_python(
-    symbol: pybamm.Symbol, debug=False, output_jax=False
-) -> tuple[OrderedDict, str]:
+    symbol: pybamm.Symbol, debug: bool = False, output_jax: bool = False
+) -> tuple[OrderedDict[int, ConstantValue], str]:
     """
     This function converts an expression tree into a dict of constant input values, and
     valid python code that acts like the tree's :func:`pybamm.Symbol.evaluate` function
@@ -420,8 +452,8 @@ def to_python(
         operations are used
 
     """
-    constant_values: OrderedDict = OrderedDict()
-    variable_symbols: OrderedDict = OrderedDict()
+    constant_values: OrderedDict[int, ConstantValue] = OrderedDict()
+    variable_symbols: OrderedDict[int, str] = OrderedDict()
     find_symbols(symbol, constant_values, variable_symbols, output_jax)
 
     line_format = "{} = {}"
@@ -458,7 +490,13 @@ class EvaluatorPython:
 
     """
 
-    def __init__(self, symbol: pybamm.Symbol):
+    _constants: list[ConstantValue]
+    _python_str: str
+    _result_var: str
+    _symbol: pybamm.Symbol
+    _evaluate: Callable[..., Any]
+
+    def __init__(self, symbol: pybamm.Symbol) -> None:
         constants, python_str = pybamm.to_python(symbol, debug=False)
 
         # extract constants in generated function
@@ -480,15 +518,16 @@ class EvaluatorPython:
 
         # calculate the final variable that will output the result of calling `evaluate`
         # on `symbol`
-        result_var = id_to_python_variable(symbol.id, symbol.is_constant())
-        if symbol.is_constant():
+        is_constant = symbol.is_constant()
+        result_var = id_to_python_variable(symbol.id, is_constant)
+        return_line = "return " + result_var
+        if is_constant:
             result_value = symbol.evaluate()
+            if isinstance(result_value, numbers.Number):
+                return_line = "return " + str(result_value)
 
         # add return line
-        if symbol.is_constant() and isinstance(result_value, numbers.Number):
-            python_str = python_str + "\n   return " + str(result_value)
-        else:
-            python_str = python_str + "\n   return " + result_var
+        python_str = python_str + "\n   " + return_line
 
         # store a copy of examine_jaxpr
         python_str = python_str + "\nself._evaluate = evaluate"
@@ -499,9 +538,17 @@ class EvaluatorPython:
 
         # compile and run the generated python code,
         compiled_function = compile(python_str, result_var, "exec")
-        exec(compiled_function)
+        # The generated code also sets the attribute, which __setstate__ relies on
+        namespace: dict[str, Any] = {"self": self}
+        exec(compiled_function, globals(), namespace)
+        self._evaluate = namespace["evaluate"]
 
-    def __call__(self, t=None, y=None, inputs=None):
+    def __call__(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> ChildValue:
         """
         evaluate function
         """
@@ -513,7 +560,7 @@ class EvaluatorPython:
 
         return result
 
-    def __getstate__(self):
+    def __getstate__(self) -> dict[str, Any]:
         # Control the state of instances of EvaluatorPython
         # before pickling. Method "_evaluate" cannot be pickled.
         # See https://github.com/pybamm-team/PyBaMM/issues/1283
@@ -521,7 +568,7 @@ class EvaluatorPython:
         del state["_evaluate"]
         return state
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, Any]) -> None:
         # Restore pickled attributes and
         # compile code from "python_str"
         # Execution of bytecode (re)adds attribute
@@ -550,7 +597,16 @@ class EvaluatorJax:
 
     """
 
-    def __init__(self, symbol: pybamm.Symbol):
+    _arg_list: list[str]
+    _python_str: str
+    _static_argnums: tuple[int, ...]
+    _evaluate_jax: Callable[..., Any]
+    _jit_evaluate: Callable[..., Any]
+    _jac_evaluate: Callable[..., Any] | None = None
+    _sens_evaluate: Callable[..., Any] | None = None
+    __constants: tuple[ConstantValue, ...]
+
+    def __init__(self, symbol: pybamm.Symbol) -> None:
         if not pybamm.has_jax():  # pragma: no cover
             raise ModuleNotFoundError(
                 "Jax or jaxlib is not installed, please see https://docs.pybamm.org/en/latest/source/user_guide/installation/index.html#optional-jaxsolver"
@@ -573,14 +629,14 @@ class EvaluatorJax:
 
         # get a list of hashable arguments to make static
         # a jax device array is not hashable
-        static_argnums = (
+        static_argnums = tuple(
             i
             for i, c in enumerate(constants.values())
             if not (isinstance(c, jax.Array))
         )
 
         # store constants
-        self._constants = tuple(constants.values())
+        self.__constants = tuple(constants.values())
 
         # indent code
         python_str = "   " + python_str
@@ -594,15 +650,16 @@ class EvaluatorJax:
 
         # calculate the final variable that will output the result of calling `evaluate`
         # on `symbol`
-        result_var = id_to_python_variable(symbol.id, symbol.is_constant())
-        if symbol.is_constant():
+        is_constant = symbol.is_constant()
+        result_var = id_to_python_variable(symbol.id, is_constant)
+        return_line = "return " + result_var
+        if is_constant:
             result_value = symbol.evaluate()
+            if isinstance(result_value, numbers.Number):
+                return_line = "return " + str(result_value)
 
         # add return line
-        if symbol.is_constant() and isinstance(result_value, numbers.Number):
-            python_str = python_str + "\n   return " + str(result_value)
-        else:
-            python_str = python_str + "\n   return " + result_var
+        python_str = python_str + "\n   " + return_line
 
         # store a copy of examine_jaxpr
         python_str = python_str + "\nself._evaluate_jax = evaluate_jax"
@@ -612,50 +669,55 @@ class EvaluatorJax:
 
         # compile and run the generated python code,
         compiled_function = compile(python_str, result_var, "exec")
-        exec(compiled_function)
+        namespace: dict[str, Any] = {"self": self}
+        exec(compiled_function, globals(), namespace)
+        self._evaluate_jax = namespace["evaluate_jax"]
 
-        self._static_argnums = tuple(static_argnums)
+        self._static_argnums = static_argnums
         self._jit_evaluate = jax.jit(
-            self._evaluate_jax,  # type:ignore[attr-defined]
+            self._evaluate_jax,
             static_argnums=self._static_argnums,
         )
 
     @property
-    def _constants(self):
+    def _constants(self) -> tuple[ConstantValue, ...]:
         return self.__constants
 
     @_constants.setter
-    def _constants(self, value):
+    def _constants(self, value: tuple[ConstantValue, ...]) -> None:
         self.__constants = value
 
-    def get_jacobian(self):
+    def get_jacobian(self) -> EvaluatorJaxJacobian:
         n = len(self._arg_list)
 
         # forward mode autodiff  wrt y, which is argument 1 after arg_list
         jacobian_evaluate = jax.jacfwd(self._evaluate_jax, argnums=1 + n)
 
-        self._jac_evaluate = jax.jit(
-            jacobian_evaluate, static_argnums=self._static_argnums
-        )
+        jac_evaluate = jax.jit(jacobian_evaluate, static_argnums=self._static_argnums)
+        self._jac_evaluate = jac_evaluate
 
-        return EvaluatorJaxJacobian(self._jac_evaluate, self._constants)
+        return EvaluatorJaxJacobian(jac_evaluate, self._constants)
 
-    def get_jacobian_action(self):
+    def get_jacobian_action(self) -> Callable[..., Any]:
         return self.jvp
 
-    def get_sensitivities(self):
+    def get_sensitivities(self) -> EvaluatorJaxSensitivities:
         n = len(self._arg_list)
 
         # forward mode autodiff wrt inputs, which is argument 2 after arg_list
         jacobian_evaluate = jax.jacfwd(self._evaluate_jax, argnums=2 + n)
 
-        self._sens_evaluate = jax.jit(
-            jacobian_evaluate, static_argnums=self._static_argnums
-        )
+        sens_evaluate = jax.jit(jacobian_evaluate, static_argnums=self._static_argnums)
+        self._sens_evaluate = sens_evaluate
 
-        return EvaluatorJaxSensitivities(self._sens_evaluate, self._constants)
+        return EvaluatorJaxSensitivities(sens_evaluate, self._constants)
 
-    def debug(self, t=None, y=None, inputs=None):
+    def debug(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> None:
         # generated code assumes y is a column vector
         if y is not None and y.ndim == 1:
             y = y.reshape(-1, 1)
@@ -670,7 +732,12 @@ class EvaluatorJax:
         print()
         print("jaxpr:", jaxpr)
 
-    def __call__(self, t=None, y=None, inputs=None):
+    def __call__(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> jax.Array | float:
         """
         evaluate function
         """
@@ -682,7 +749,13 @@ class EvaluatorJax:
 
         return result
 
-    def jvp(self, t=None, y=None, v=None, inputs=None):
+    def jvp(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        v: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> jax.Array:
         """
         evaluate jacobian vector product of function
         """
@@ -693,18 +766,28 @@ class EvaluatorJax:
         if v is not None and v.ndim == 1:
             v = v.reshape(-1, 1)
 
-        def bind_t_and_inputs(the_y):
+        def bind_t_and_inputs(the_y: npt.NDArray[np.float64]) -> Any:
             return self._jit_evaluate(*self._constants, t, the_y, inputs)
 
         return jax.jvp(bind_t_and_inputs, (y,), (v,))[1]
 
 
 class EvaluatorJaxJacobian:
-    def __init__(self, jac_evaluate, constants):
+    _jac_evaluate: Callable[..., Any]
+    _constants: tuple[ConstantValue, ...]
+
+    def __init__(
+        self, jac_evaluate: Callable[..., Any], constants: tuple[ConstantValue, ...]
+    ) -> None:
         self._jac_evaluate = jac_evaluate
         self._constants = constants
 
-    def __call__(self, t=None, y=None, inputs=None):
+    def __call__(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> jax.Array:
         """
         evaluate function
         """
@@ -720,11 +803,21 @@ class EvaluatorJaxJacobian:
 
 
 class EvaluatorJaxSensitivities:
-    def __init__(self, jac_evaluate, constants):
+    _jac_evaluate: Callable[..., Any]
+    _constants: tuple[ConstantValue, ...]
+
+    def __init__(
+        self, jac_evaluate: Callable[..., Any], constants: tuple[ConstantValue, ...]
+    ) -> None:
         self._jac_evaluate = jac_evaluate
         self._constants = constants
 
-    def __call__(self, t=None, y=None, inputs=None):
+    def __call__(
+        self,
+        t: float | None = None,
+        y: npt.NDArray[np.float64] | None = None,
+        inputs: dict[str, Any] | None = None,
+    ) -> dict[str, jax.Array]:
         """
         evaluate function
         """

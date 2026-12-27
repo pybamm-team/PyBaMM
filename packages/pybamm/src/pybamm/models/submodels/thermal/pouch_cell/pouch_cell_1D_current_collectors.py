@@ -135,7 +135,8 @@ class CurrentCollector1D(BaseThermal):
         # left = bottom of cell (z=0)
         # right = top of cell (z=L_z)
         lambda_eff = self.param.lambda_eff(T_av)
-        self.boundary_conditions = {
+        super().set_boundary_conditions(variables)
+        self.boundary_conditions |= {
             T_av: {
                 "left": (
                     pybamm.boundary_value(-q_bottom / lambda_eff, "left"),

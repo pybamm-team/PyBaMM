@@ -1,6 +1,12 @@
 #include "StandaloneNewtonSolver.hpp"
 
+#include "Expressions/Rust/RustFunctions.hpp"
+
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
 
 // ────────────────────── StandaloneAlgebraicSystem ──────────────────────
 
@@ -208,6 +214,45 @@ StandaloneNewtonSolver::StandaloneNewtonSolver(
   solver_.set_log(&log_);
 }
 
+namespace {
+
+// `solver_` reads one tolerance per algebraic variable as it initialises.
+int checked_atol_width(const std::vector<sunrealtype>& atol, int n_alg) {
+  if (atol.size() != static_cast<size_t>(n_alg)) {
+    throw std::invalid_argument(
+      "pybammsolvers: atol has length " + std::to_string(atol.size()) +
+      " but the Rust model has " + std::to_string(n_alg) + " algebraic states.");
+  }
+  return n_alg;
+}
+
+}  // namespace
+
+StandaloneNewtonSolver::StandaloneNewtonSolver(
+  const py::object& rust_evaluator,
+  const std::vector<sunrealtype>& atol,
+  sunrealtype rtol,
+  sunrealtype step_tol,
+  int max_iter,
+  int max_backtracks,
+  sunrealtype epsNewt,
+  bool use_sparse,
+  sunrealtype klu_pivot_tolerance)
+  : rust_evaluator_(pybamm_rust_detail::claim_evaluator(rust_evaluator)),
+    system_(
+      std::make_unique<RustNewtonResExpression>(borrow(rust_evaluator_)),
+      std::make_unique<RustNewtonJacExpression>(borrow(rust_evaluator_)),
+      checked_atol_width(atol, RustNewtonExpression::block_size(borrow(rust_evaluator_))),
+      use_sparse,
+      klu_pivot_tolerance),
+    solver_(system_, system_.n_vars(), atol.data(), rtol, step_tol,
+            max_iter, max_backtracks, epsNewt),
+    n_vars_(system_.n_vars()),
+    y_work_(n_vars_)
+{
+  solver_.set_log(&log_);
+}
+
 std::pair<bool, np_array> StandaloneNewtonSolver::solve(
   sunrealtype t,
   const np_array& y0_np,
@@ -249,10 +294,14 @@ StandaloneNewtonSolver::solve_batch(
 
   for (int i = 0; i < n_times; i++) {
     NonlinearResult result = solver_.solve_single(t_eval(i), y_work_.data());
-    if (!nonlinear_success(result))
-      return {false, std::move(out)};
     std::memcpy(out_data + i * n_vars_, y_work_.data(),
                 n_vars_ * sizeof(sunrealtype));
+    if (!nonlinear_success(result)) {
+      // The batch stops here, so the later times have no solution
+      std::fill(out_data + (i + 1) * n_vars_, out_data + n_times * n_vars_,
+                std::numeric_limits<sunrealtype>::quiet_NaN());
+      return {false, std::move(out)};
+    }
   }
 
   return {true, std::move(out)};

@@ -51,15 +51,29 @@ class TestStateVector:
         )
         assert sv.name == "y[0:10,20:30,...,60:70]"
 
-    def test_evaluation_array_argument_deprecated(self):
-        with pytest.warns(DeprecationWarning, match=r"evaluation_array"):
-            sv = pybamm.StateVector(slice(0, 3), evaluation_array=[True, False, True])
+    @pytest.mark.parametrize("cls", [pybamm.StateVector, pybamm.StateVectorDot])
+    def test_evaluation_array_argument_deprecated(self, cls):
+        with pytest.warns(DeprecationWarning, match=r"evaluation_array") as caught:
+            sv = cls(slice(0, 3), evaluation_array=[True, False, True])
+        # Attributed to the caller, so the default filters show it
+        assert caught[0].filename == __file__
         # The slices define the entries read
         assert sv.evaluation_array == [True, True, True]
 
     def test_failure(self):
         with pytest.raises(TypeError, match=r"all y_slices must be slice objects"):
             pybamm.StateVector(slice(0, 10), 1)
+
+    @pytest.mark.parametrize("cls", [pybamm.StateVector, pybamm.StateVectorDot])
+    def test_jac_of_a_variable_that_is_not_a_state_vector(self, cls):
+        with pytest.raises(TypeError, match=r"'StateVector' or 'StateVectorDot'"):
+            pybamm.Jacobian().jac(cls(slice(0, 1)), pybamm.Variable("x"))
+
+    def test_slice_without_start(self):
+        y = pybamm.StateVector(slice(3))
+        assert y.first_point == 0
+        assert y.y_slices == (slice(0, 3),)
+        np.testing.assert_array_equal(y.jac(y).evaluate().toarray(), np.eye(3))
 
     def test_to_from_json(self):
         sv = pybamm.StateVector(slice(0, 3))

@@ -65,7 +65,7 @@ if(NOT WIN32 AND NOT DEFINED VCPKG_ROOT_DIR AND NOT DEFINED ENV{CONDA_BUILD})
         if(_idaklu_rc)
             message(FATAL_ERROR
                 "install_KLU_Sundials.py failed (exit ${_idaklu_rc}); "
-                "check that make, cmake, and a C/Fortran compiler are installed.")
+                "check that make, cmake, and a C compiler are installed.")
         endif()
     endif()
 endif()
@@ -124,6 +124,9 @@ pybind11_add_module(idaklu
         src/pybammsolvers/idaklu_source/Expressions/Base/Expression.hpp
         src/pybammsolvers/idaklu_source/Expressions/Base/ExpressionSet.hpp
         src/pybammsolvers/idaklu_source/Expressions/Base/ExpressionTypes.hpp
+        # IDAKLU expressions - Rust backend (header-only)
+        src/pybammsolvers/idaklu_source/Expressions/Rust/RustFunctions.hpp
+        src/pybammsolvers/idaklu_source/Expressions/Rust/pybamm_rust_ffi.h
         # IDAKLU expressions - concrete implementations
         ${IDAKLU_EXPR_CASADI_SOURCE_FILES}
 )

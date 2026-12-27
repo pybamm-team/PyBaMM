@@ -6,7 +6,8 @@ from hypothesis import given
 from scipy.interpolate import RegularGridInterpolator
 
 import pybamm
-from pybamm.solvers.grid_interpolation import RectilinearGrid
+from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh, _make_quad_grid
+from pybamm.solvers.grid_interpolation import Basis, RectilinearGrid, UnstructuredGrid
 from tests.strategies.grids import grid_interpolation_cases
 
 
@@ -251,3 +252,120 @@ class TestRectilinearGrid:
         )
         assert grid._increasing["t"] is checked
         assert "x" not in grid._increasing
+
+    def test_basis_axis_is_evaluated_through_its_matrix(self):
+        nodes = np.array([0.0, 0.5, 1.0])
+        basis = Basis(
+            nodes, lambda r: np.vander(r, 3) @ np.linalg.inv(np.vander(nodes)), (0, 1)
+        )
+        t = np.array([0.0, 1.0])
+        values = (nodes**2)[:, None] + t
+        grid = RectilinearGrid({"r": basis, "t": t})
+        r = np.array([-0.1, 0.0, 0.25, 0.75, 1.0, 1.1])
+        np.testing.assert_allclose(
+            grid.interpolate(values, {"r": r, "t": 0.5}),
+            [np.nan, 0.5, 0.5625, 1.0625, 1.5, np.nan],
+        )
+        assert grid.interpolate(values, {"r": 0.25, "t": 0.5}).shape == ()
+        np.testing.assert_allclose(
+            grid.interpolate(values, {"r": r}, "extrapolate")[[0, -1], 0], [0.01, 1.21]
+        )
+
+
+def _y_z_mesh():
+    """A 2 x 1 y-z quad mesh, 8 x 4 cells."""
+    nodes, elements = _make_quad_grid(np.linspace(0, 2, 9), np.linspace(0, 1, 5))
+    mesh = UnstructuredSubMesh(nodes, elements, axis_names=["y", "z"])
+    mesh.detect_box_boundaries()
+    return mesh
+
+
+class TestUnstructuredGrid:
+    def test_linear_field_is_exact_between_centroids(self):
+        mesh = _y_z_mesh()
+        y, z = mesh.cell_centroids.T
+        # two time columns
+        values = np.column_stack([1 + 2 * y - 3 * z, 4 * z])
+        y_query = np.array([0.3, 1.0, 1.7])
+        z_query = np.array([0.2, 0.75])
+        result = UnstructuredGrid(mesh).interpolate(
+            values, {"y": y_query, "z": z_query}
+        )
+        assert result.shape == (3, 2, 2)
+        Y, Z = np.meshgrid(y_query, z_query, indexing="ij")
+        np.testing.assert_allclose(result[..., 0], 1 + 2 * Y - 3 * Z)
+        np.testing.assert_allclose(result[..., 1], 4 * Z)
+
+    def test_unqueried_axis_defaults_to_the_middle(self):
+        mesh = _y_z_mesh()
+        y, _ = mesh.cell_centroids.T
+        result = UnstructuredGrid(mesh).interpolate(y[:, np.newaxis], {"z": [0.5]})
+        np.testing.assert_allclose(result, [[[1.0]]])
+
+    def test_no_query_returns_values(self):
+        mesh = _y_z_mesh()
+        values = np.ones((mesh.npts, 3))
+        result = UnstructuredGrid(mesh).interpolate(values, {"y": None})
+        np.testing.assert_array_equal(result, values)
+
+    def test_outside_the_domain_takes_fill_value(self):
+        mesh = _y_z_mesh()
+        values = np.ones((mesh.npts, 1))
+        result = UnstructuredGrid(mesh).interpolate(
+            values, {"y": [1.0, 3.0], "z": [0.5]}, fill_value=-1.0
+        )
+        np.testing.assert_array_equal(result[:, 0, 0], [1.0, -1.0])
+
+    def test_primary_axis(self):
+        mesh = _y_z_mesh()
+        y, z = mesh.cell_centroids.T
+        x = np.array([0.0, 1.0, 2.0])
+        # (n_primary, n_cells, n_t): bilinear in x and the cell field
+        values = (x[:, None] * (1 + y - z)[None, :])[..., np.newaxis]
+        grid = UnstructuredGrid(mesh, primary=("x", x))
+        assert grid.axis_names == ["x", "y", "z"]
+        result = grid.interpolate(values, {"x": [0.5, 1.5], "y": [1.0], "z": [0.25]})
+        assert result.shape == (2, 1, 1, 1)
+        np.testing.assert_allclose(result[:, 0, 0, 0], [0.5, 1.5] * np.array(1.75))
+
+    def test_with_primary_picks_nodes_or_edges(self):
+        mesh = _y_z_mesh()
+        primary_mesh = pybamm.Uniform1DSubMesh(
+            {"x_n": {"min": 0.0, "max": 1.0}}, {"x_n": 4}
+        )
+        nodes = UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 4 * mesh.npts)
+        np.testing.assert_array_equal(nodes.primary[1], primary_mesh.nodes)
+        edges = UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 5 * mesh.npts)
+        np.testing.assert_array_equal(edges.primary[1], primary_mesh.edges)
+        with pytest.raises(pybamm.ShapeError, match="primary mesh size"):
+            UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 7 * mesh.npts)
+
+    def test_primary_axis_extrapolates_to_its_bounds(self):
+        mesh = _y_z_mesh()
+        primary_mesh = pybamm.Uniform1DSubMesh(
+            {"x_n": {"min": 0.0, "max": 1.0}}, {"x_n": 4}
+        )
+        grid = UnstructuredGrid.with_primary(mesh, "x", primary_mesh, 4 * mesh.npts)
+        values = np.repeat(primary_mesh.nodes[:, None, None], mesh.npts, axis=1)
+        result = grid.interpolate(
+            values, {"x": [0.0, 1.0, 1.5], "y": [1.0], "z": [0.5]}, fill_value=-1.0
+        )
+        np.testing.assert_allclose(result[:, 0, 0, 0], [0.0, 1.0, -1.0], atol=1e-14)
+
+    def test_one_point_primary_axis_is_constant_across_its_bounds(self):
+        mesh = _y_z_mesh()
+        y, z = mesh.cell_centroids.T
+        values = (1 + y - z)[None, :, None]
+        grid = UnstructuredGrid(mesh, primary=("x", [0.5], (0.0, 1.0)))
+        result = grid.interpolate(
+            values, {"x": [0.0, 0.5, 1.0, 1.5], "y": [1.0], "z": [0.25]}
+        )
+        np.testing.assert_allclose(result[:, 0, 0, 0], [1.75, 1.75, 1.75, np.nan])
+
+    def test_errors(self):
+        grid = UnstructuredGrid(_y_z_mesh())
+        values = np.ones((grid.mesh.npts, 1))
+        with pytest.raises(ValueError, match="no x coordinate"):
+            grid.interpolate(values, {"x": [0.5]})
+        with pytest.raises(ValueError, match="no r or R"):
+            grid.interpolate(values, {"r": [0.5]})

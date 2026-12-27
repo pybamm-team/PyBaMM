@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_matrix
 
 import pybamm
 from pybamm.parameters.parameter_store import ParameterStore
@@ -136,6 +137,16 @@ class TestProcessSymbol:
         np.testing.assert_allclose(
             processed_interpolant.evaluate(t=0.5), 298.65, rtol=1e-12
         )
+
+    def test_process_variable_with_sparse_reference(self):
+        store = ParameterStore({})
+        processor = ParameterSubstitutor(store)
+        variable = pybamm.Variable("a", reference=pybamm.Vector(csr_matrix([[2.0]])))
+
+        result = processor.process_symbol(variable)
+
+        assert isinstance(result.reference, pybamm.Scalar)
+        np.testing.assert_allclose(result.reference.evaluate(), 2.0)
 
     def test_process_missing_parameter(self):
         store = ParameterStore({"a": 1})

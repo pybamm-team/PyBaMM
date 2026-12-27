@@ -64,6 +64,9 @@ fn entry_points<'a>(model: &'a CompiledModel, y: &'a [f64], inputs: &'a [f64]) -
     entries.add("jac_action", n, move |ws, out| {
         model.jac_action(ws, T, y, inputs, &wave(n, 0.1), out);
     });
+    entries.add("eval_time_derivative", n, move |ws, out| {
+        model.eval_time_derivative(ws, T, y, inputs, out);
+    });
     // Scalar, part-empty, full-width and multi-walk batches.
     for count in [1, 3, 5, 8, 11] {
         entries.add(
@@ -95,24 +98,16 @@ fn entry_points<'a>(model: &'a CompiledModel, y: &'a [f64], inputs: &'a [f64]) -
             continue;
         }
         entries.add(format!("eval_observables {kind:?}"), len, move |ws, out| {
-            model.eval_observables(ws, kind, T, y, inputs, out);
+            model.eval_observables(ws, kind, T, y, &[], inputs, out);
         });
         // Only outputs carry tangents.
         if k > 0 && kind == ObservableKind::Outputs {
-            entries.add(
-                format!("observable_sens_action {kind:?}"),
-                len,
-                move |ws, out| {
-                    model.observable_sens_action(ws, kind, T, y, inputs, &wave(k, 0.5), out);
-                },
-            );
-            entries.add(
-                format!("observable_jac_action {kind:?}"),
-                len,
-                move |ws, out| {
-                    model.observable_jac_action(ws, kind, T, y, inputs, &wave(n, 0.1), out);
-                },
-            );
+            entries.add("output_sens_action", len, move |ws, out| {
+                model.output_sens_action(ws, T, y, inputs, &wave(k, 0.5), out);
+            });
+            entries.add("output_jac_action", len, move |ws, out| {
+                model.output_jac_action(ws, T, y, inputs, &wave(n, 0.1), out);
+            });
         }
     }
     let n_out = model.total_output_len();
@@ -120,7 +115,7 @@ fn entry_points<'a>(model: &'a CompiledModel, y: &'a [f64], inputs: &'a [f64]) -
         let ts = [0.1, 0.2, 0.3];
         entries.add("eval_outputs_batch", ts.len() * n_out, move |ws, out| {
             let y_cols: Vec<f64> = ts.iter().flat_map(|_| y.iter().copied()).collect();
-            model.eval_outputs_batch(ws, ts.len(), &ts, &y_cols, inputs, out);
+            model.eval_outputs_batch(ws, &ts, &y_cols, inputs, out);
         });
     }
     if n_out > 0 && k > 0 {
@@ -232,24 +227,19 @@ fn batched_output_sensitivities_ignore_a_poisoned_workspace() {
     }
     let rhs = arena.alloc(Node::Add(rhs, p[3]));
     let rhs = arena.alloc(Node::Sub(rhs, p[4]));
-    let sens: Vec<_> = (0..5_u32).map(ParamIdx::new).collect();
-    let options = CompiledModelOptions {
-        sensitivities: &sens,
-        algebraic: None,
-    };
-    let mut model = compile_with(&arena, rhs, identity_mass_matrix(N), N, 5, options);
-
     let y0 = element(&mut arena, y, 0);
     let scaled = arena.alloc(Node::Mul(p[0], y0));
     let shifted = arena.alloc(Node::Add(tail, p[1]));
     let half = arena.alloc(Node::Scalar(0.5));
     let crossing = arena.alloc(Node::Sub(y0, half));
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[scaled, sin, shifted])
-        .expect("valid outputs");
-    model
-        .set_observables(ObservableKind::Events, &arena, &[crossing])
-        .expect("a valid event");
+    let sens: Vec<_> = (0..5_u32).map(ParamIdx::new).collect();
+    let options = CompiledModelOptions {
+        sensitivities: &sens,
+        outputs: &[scaled, sin, shifted],
+        events: &[crossing],
+        ..CompiledModelOptions::default()
+    };
+    let model = compile_with(&arena, rhs, identity_mass_matrix(N), N, 5, options);
     assert!(
         model.observables(ObservableKind::Outputs).widest_jac_walk() > 1,
         "the output projection must batch"
@@ -258,7 +248,8 @@ fn batched_output_sensitivities_ignore_a_poisoned_workspace() {
     assert_poison_changes_nothing("batched outputs", &model, &y, &[0.9, -0.4, 1.3, 0.2, 2.0]);
 }
 
-/// Fused outputs and events, a sensitivity and an algebraic block, behind a selector mass.
+/// Fused outputs and events, a sensitivity, a time derivative and an algebraic block, behind a
+/// selector mass.
 #[test]
 fn a_dae_with_every_artifact_ignores_a_poisoned_workspace() {
     let mut arena = Arena::new();
@@ -266,7 +257,9 @@ fn a_dae_with_every_artifact_ignores_a_poisoned_workspace() {
     let k = input(&mut arena, "k", 0, 0, 1);
     let [y0, y1, y2] = [0, 1, 2].map(|i| element(&mut arena, y, i));
     let sin = arena.alloc(Node::Sin(y));
-    let rhs = arena.alloc(Node::Mul(k, sin));
+    let t = arena.alloc(Node::Time);
+    let t_sin = arena.alloc(Node::Mul(t, sin));
+    let rhs = arena.alloc(Node::Mul(k, t_sin));
     let product = arena.alloc(Node::Mul(y1, y2));
     let g0 = arena.alloc(Node::Add(y0, product));
     let scaled = arena.alloc(Node::Mul(k, y2));
@@ -278,22 +271,20 @@ fn a_dae_with_every_artifact_ignores_a_poisoned_workspace() {
         indices: vec![0],
         data: vec![1.0],
     };
-    let options = CompiledModelOptions {
-        sensitivities: &[ParamIdx::new(0)],
-        ..algebraic_options(residual, &[1, 2])
-    };
-    let mut model = compile_with(&arena, rhs, mass, 3, 1, options);
     let output = arena.alloc(Node::Mul(y0, y1));
     let half = arena.alloc(Node::Scalar(0.5));
     let crossing = arena.alloc(Node::Sub(y0, half));
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &[output, scaled, y])
-        .expect("valid outputs");
-    model
-        .set_observables(ObservableKind::Events, &arena, &[crossing, output])
-        .expect("valid events");
-    model
-        .set_observables(ObservableKind::Upsampling, &arena, &[output])
-        .expect("a valid upsampling output");
+    let options = CompiledModelOptions {
+        sensitivities: &[ParamIdx::new(0)],
+        outputs: &[output, scaled, y],
+        events: &[crossing, output],
+        upsampling: Some(output),
+        ..algebraic_options(residual, &[1, 2])
+    };
+    let model = compile_with(&arena, rhs, mass, 3, 1, options);
+    assert!(
+        model.time_derivative.is_some(),
+        "the rhs must compile df/dt"
+    );
     assert_poison_changes_nothing("every artifact", &model, &[0.4, 1.3, -0.8], &[2.5]);
 }

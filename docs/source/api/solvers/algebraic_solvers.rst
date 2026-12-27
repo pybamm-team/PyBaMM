@@ -1,8 +1,5 @@
-Algebraic Solvers
-=================
+Algebraic Solver
+================
 
 .. autoclass:: pybamm.AlgebraicSolver
-  :members:
-
-.. autoclass:: pybamm.CasadiAlgebraicSolver
   :members:

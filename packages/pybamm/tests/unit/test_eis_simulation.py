@@ -20,7 +20,7 @@ class TestEISSimulationClassHierarchy:
         original_initial_conditions = dict(model.initial_conditions)
 
         simulation = pybamm.EISSimulation(model)
-        simulation.set_parameters()
+        simulation._set_parameters()
         result = simulation.model_with_set_params
 
         parameters = simulation.parameter_values
@@ -47,7 +47,7 @@ class TestEISSimulationClassHierarchy:
         )
         original_algebraic = dict(model.algebraic)
         simulation = pybamm.EISSimulation(model)
-        simulation.set_parameters()
+        simulation._set_parameters()
         result = simulation.model_with_set_params
         assert result is not model
         assert model.algebraic == original_algebraic
@@ -309,7 +309,7 @@ class TestEISSimulationSolve:
         frequencies = np.logspace(-2, 4, 12)
         reference = pybamm.EISSimulation(model).solve(frequencies).impedance
         simulation = pybamm.EISSimulation(model)
-        simulation.set_parameters()
+        simulation._set_parameters()
         simulation._model.algebraic = dict(
             reversed(list(simulation._model.algebraic.items()))
         )

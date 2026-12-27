@@ -16,6 +16,7 @@ from pybamm.plotting.plot_vtk import (
     _variable_kind,
     _viridis_lut,
 )
+from tests import get_secondary_unstructured_solution_for_testing
 
 vtk = pytest.importorskip("vtk")
 
@@ -61,14 +62,15 @@ def _cell_solution():
     return pybamm.Solution(t, y, model, {}), mesh
 
 
-def _triangle_solution():
+def _triangle_solution(axis_names=("x", "z")):
     mesh = pybamm.UnstructuredSubMesh(
         np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 1.0]]),
         np.array([[0, 1, 2]]),
+        axis_names=axis_names,
     )
     model = pybamm.BaseModel()
-    x = pybamm.SpatialVariable("x", domain="mesh")
-    z = pybamm.SpatialVariable("z", domain="mesh")
+    x = pybamm.SpatialVariable(axis_names[0], domain="mesh")
+    z = pybamm.SpatialVariable(axis_names[1], domain="mesh")
     x_line = pybamm.SpatialVariable("x", domain="line")
     model._geometry = {
         "mesh": {
@@ -315,6 +317,12 @@ class TestVTKHelpers:
 
 
 class TestVTKQuickPlot:
+    def test_secondary_unstructured_variable_raises(self):
+        solution = get_secondary_unstructured_solution_for_testing()
+        assert _variable_kind(solution["field"]) is None
+        with pytest.raises(pybamm.OptionError, match=r"secondary unstructured"):
+            pybamm.VTKQuickPlot(solution, "field")
+
     def test_initialisation_accepts_solution_simulation_and_options(self, monkeypatch):
         solution, _ = _cell_solution()
 
@@ -543,6 +551,30 @@ class TestVTKQuickPlot:
         with pytest.raises(pybamm.OptionError, match="coordinates x, z"):
             VTKQuickPlot(
                 solution, "field", options={"field": {"plot_type": "slice", "y": 0.5}}
+            ).dynamic_plot(show_plot=False)
+
+    def test_2d_slice_on_a_y_z_mesh(self):
+        solution = _triangle_solution(axis_names=("y", "z"))
+        plot = VTKQuickPlot(
+            solution,
+            "field",
+            options={"field": {"plot_type": "slice", "y": 0.5, "scale": None}},
+        )
+        plot.dynamic_plot(show_plot=False)
+        renderers = plot._window.GetRenderers()
+        renderers.InitTraversal()
+        renderer = renderers.GetNextItem()
+        cut = _first_actor(renderer).GetMapper().GetInput()
+        assert cut.GetNumberOfCells() > 0
+        # y spans [0, 2], so the halfway slice is at y = 1, on VTK's x axis
+        np.testing.assert_allclose(cut.GetBounds()[:2], [1.0, 1.0])
+        cube_axes = _cube_axes(renderer)
+        assert cube_axes.GetXTitle() == "y [m]"
+        assert cube_axes.GetYTitle() == "z [m]"
+
+        with pytest.raises(pybamm.OptionError, match="coordinates y, z"):
+            VTKQuickPlot(
+                solution, "field", options={"field": {"plot_type": "slice", "x": 0.5}}
             ).dynamic_plot(show_plot=False)
 
     def test_dynamic_plot_2d_panels_share_camera(self):

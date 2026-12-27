@@ -40,7 +40,7 @@ class TestLeadAcidLOQS:
         "dimensionality, spatial_method, submesh_type",
         [
             (1, pybamm.FiniteVolume, pybamm.Uniform1DSubMesh),
-            (2, pybamm.ScikitFiniteElement, pybamm.ScikitUniform2DSubMesh),
+            (2, pybamm.FiniteVolumeUnstructured, pybamm.UnstructuredMeshGenerator),
         ],
         ids=["1plus1_d", "2plus1_d"],
     )
@@ -58,9 +58,11 @@ class TestLeadAcidLOQS:
         assert isinstance(
             model.default_spatial_methods["current collector"], spatial_method
         )
-        assert issubclass(
-            model.default_submesh_types["current collector"], submesh_type
-        )
+        submesh = model.default_submesh_types["current collector"]
+        if isinstance(submesh, type):
+            assert issubclass(submesh, submesh_type)
+        else:
+            assert isinstance(submesh, submesh_type)
 
 
 class TestLeadAcidLOQSWithSideReactions:

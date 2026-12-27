@@ -2,6 +2,8 @@
 # Test for the evaluate-to-python functions
 #
 
+import math
+import pickle
 import re
 from collections import OrderedDict
 
@@ -484,6 +486,31 @@ class TestEvaluate:
         result = reg._casadi_evaluate(4, 0.5, 1.0)
         assert float(result) == pytest.approx(2.0)
 
+    def test_evaluator_python_pickle_roundtrip(self):
+        a = pybamm.StateVector(slice(0, 1))
+        expr = a**2 + pybamm.Scalar(2)
+        evaluator = pybamm.EvaluatorPython(expr)
+        restored = pickle.loads(pickle.dumps(evaluator))
+        y = np.array([[3.0]])
+        np.testing.assert_allclose(restored(y=y), evaluator(y=y))
+
+    @pytest.mark.skipif(not pybamm.has_jax(), reason="JAX is not available")
+    def test_jax_index_and_equality(self):
+        value = pybamm.Index(pybamm.InputParameter("value"), 0)
+        state = pybamm.StateVector(slice(0, 2))
+        total = pybamm.Equality(state, 1) + pybamm.Equality(state, value)
+        result = pybamm.EvaluatorJax(total)(
+            y=np.array([1.0, 2.0]), inputs={"value": 1.0}
+        )
+        np.testing.assert_array_equal(result, [[2.0], [0.0]])
+
+    def test_evaluator_python_modulo_truncates_toward_zero(self):
+        expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
+        evaluator = pybamm.EvaluatorPython(expr)
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            result = evaluator(inputs={"a": left, "b": right})
+            assert result == pytest.approx(math.fmod(left, right))
+
     @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
     def test_find_symbols_jax(self):
         # test sparse conversion
@@ -665,6 +692,14 @@ class TestEvaluate:
             for t, y in zip(t_tests, y_tests, strict=False):
                 result = evaluator(t=t, y=y)
                 np.testing.assert_allclose(result, expr.evaluate(t=t, y=y))
+
+    @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
+    def test_evaluator_jax_modulo_truncates_toward_zero(self):
+        expr = pybamm.Modulo(pybamm.InputParameter("a"), pybamm.InputParameter("b"))
+        evaluator = pybamm.EvaluatorJax(expr)
+        for left, right in [(7, 3), (-7, 3), (7, -3), (-7, -3)]:
+            result = evaluator(inputs={"a": left, "b": right})
+            np.testing.assert_allclose(result, math.fmod(left, right))
 
     @pytest.mark.skipif(not pybamm.has_jax(), reason="jax or jaxlib is not installed")
     def test_evaluator_jax_jacobian(self):

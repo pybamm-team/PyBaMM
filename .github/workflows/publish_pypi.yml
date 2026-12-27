@@ -15,7 +15,8 @@ permissions: {}
 jobs:
   update_stable_docs:
     if: >-
-      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'pybamm-v')) ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'pybamm-v') &&
+      !github.event.release.prerelease) ||
       (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'pybamm-v'))
     runs-on: ubuntu-latest
     permissions:
@@ -33,8 +34,23 @@ jobs:
         run: |
           git show-ref --verify --quiet "refs/tags/$TAG"
           commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          version=${TAG#pybamm-v}
           ref="repos/$GITHUB_REPOSITORY/git/refs/heads/stable"
-          if gh api "$ref" >/dev/null 2>&1; then
+          if stable=$(gh api "$ref" --jq .object.sha 2>/dev/null); then
+            # A release only moves stable forward; a manual dispatch can backfill or roll back
+            if [ "$GITHUB_EVENT_NAME" = release ]; then
+              final="^[0-9]+(\.[0-9]+)*$"
+              if ! [[ "$version" =~ $final ]]; then
+                echo "$TAG is a pre-release, so stable stays where it is"
+                exit 0
+              fi
+              current=$(git tag --points-at "$stable" --list "pybamm-v*" | sed "s/^pybamm-v//" |
+                grep -E "$final" | sort -V | tail -n 1)
+              if [ -n "$current" ] && [ "$(printf "%s\n%s\n" "$current" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+                echo "stable is at pybamm-v$current, newer than $TAG, so it stays there"
+                exit 0
+              fi
+            fi
             gh api --method PATCH "$ref" -f sha="$commit" -F force=true
           else
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
@@ -112,27 +128,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: 3.14
-
-      - name: Build sdist
-        run: pipx run build --sdist packages/pybamm --outdir deploy
-
-      - name: Guard the sdist size
-        # A mis-scoped force-include would vendor the multi-GB Cargo target/ tree.
-        run: |
-          size=$(stat -c%s deploy/*.tar.gz)
-          echo "sdist is $size bytes"
-          test "$size" -lt 52428800 || { echo "sdist over 50 MB - check sdist force-include"; exit 1; }
-          ! tar -tzf deploy/*.tar.gz | grep -q "pybamm-rust/target/"
-
-      - name: Check sdist metadata
-        run: pipx run twine check --strict deploy/*.tar.gz
-
-      - name: Build a wheel from the sdist
-        # PyPy, musllinux and free-threaded installs build from the sdist
-        run: pipx run --spec uv uv build --wheel deploy/*.tar.gz --out-dir sdist-wheel
+      # Shared with the pull-request check in test_on_push.yml.
+      - uses: $/.github/actions/build-sdist
 
       - name: Upload sdist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

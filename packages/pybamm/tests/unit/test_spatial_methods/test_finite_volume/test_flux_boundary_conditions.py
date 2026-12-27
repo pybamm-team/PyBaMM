@@ -144,3 +144,25 @@ class TestFluxBoundaryConditions:
             match="There is no matching flux for the flux boundary condition for",
         ):
             disc.process_model(model, delayed_variable_processing=delayed)
+
+    def test_discretisation_finds_a_shared_flux(self):
+        # Each node is checked once, however many terms share it
+        model, params = self._setup_model(True)
+        geometry = pybamm.Geometry(
+            {"domain": {"x": {"min": pybamm.Scalar(0), "max": pybamm.Scalar(1)}}}
+        )
+        params.process_model(model)
+        params.process_geometry(geometry)
+        u, dudt = next(iter(model.rhs.items()))
+        model.rhs = {u: dudt + 0.5 * dudt}
+        divergences = [
+            symbol
+            for symbol in model.rhs[u].pre_order()
+            if isinstance(symbol, pybamm.Divergence)
+        ]
+        assert len(divergences) == 2
+        assert divergences[0] is divergences[1]
+
+        mesh = pybamm.Mesh(geometry, {"domain": pybamm.Uniform1DSubMesh}, {"x": 20})
+        disc = pybamm.Discretisation(mesh, {"domain": pybamm.FiniteVolume()})
+        disc.process_model(model)

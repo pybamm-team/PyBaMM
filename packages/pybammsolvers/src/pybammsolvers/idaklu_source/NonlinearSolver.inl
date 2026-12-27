@@ -22,6 +22,13 @@ inline NonlinearSolver::NonlinearSolver(
     diff_idx_(diff_idx),
     last_num_iterations_(0)
 {
+  // The line search's first trial is the full step, so zero trials would never step
+  if (max_backtracks_ < 1) {
+    throw std::invalid_argument(
+      "pybammsolvers: max_backtracks must be at least 1, got " +
+      std::to_string(max_backtracks_) + ".");
+  }
+
   atol_.resize(n_vars_);
   std::memcpy(atol_.data(), atol_data, n_vars_ * sizeof(sunrealtype));
 
@@ -51,6 +58,8 @@ inline sunrealtype NonlinearSolver::InfNorm(const sunrealtype* vals) const {
   sunrealtype mx = SUN_RCONST(0.0);
   for (int i = 0; i < n_vars_; i++) {
     sunrealtype a = std::abs(vals[i]);
+    // NaN fails every comparison, so `a > mx` alone would skip it
+    if (std::isnan(a)) return a;
     if (a > mx) mx = a;
   }
   return mx;
@@ -64,6 +73,10 @@ inline void NonlinearSolver::ComputeEwt() {
 
 inline void NonlinearSolver::SaveIterate() {
   std::memcpy(x_save_.data(), x_.data(), n_vars_ * sizeof(sunrealtype));
+}
+
+inline void NonlinearSolver::RestoreIterate() {
+  std::memcpy(x_.data(), x_save_.data(), n_vars_ * sizeof(sunrealtype));
 }
 
 inline void NonlinearSolver::RevertAndApply(sunrealtype alpha) {
@@ -100,15 +113,29 @@ inline int NonlinearSolver::SetupAndSolveLinearSystem(sunrealtype t) {
 inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
   sunrealtype delnorm = std::numeric_limits<sunrealtype>::infinity();
   sunrealtype prev_res_norm = std::numeric_limits<sunrealtype>::infinity();
+  sunrealtype res_norm = std::numeric_limits<sunrealtype>::infinity();
   bool converged = false;
+  // Whether the full step from the last iterate was finite, which a revert to it needs
+  bool prev_full_step_finite = true;
 
   ComputeEwt();
 
   for (int iter = 0; iter < max_iter_; iter++) {
-    sunrealtype res_norm = EvalResidualAndNorm(t);
-    if (iter == 0) initial_res_norm_ = res_norm;
+    // The line search leaves res_ evaluated at x_, so only the guess needs it
+    if (iter == 0) {
+      res_norm = EvalResidualAndNorm(t);
+      initial_res_norm_ = res_norm;
+    }
     final_res_norm_ = res_norm;
     if (log_) log_->log_newton_iteration(iter, res_norm, delnorm);
+
+    // Only the guess can be non-finite here: the line search keeps finite iterates
+    if (!std::isfinite(res_norm)) {
+      last_message_ = nonlinear_result_reason(NonlinearResult::NONFINITE_RESIDUAL);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_failed(iter + 1, res_norm, last_message_.c_str());
+      return NonlinearResult::NONFINITE_RESIDUAL;
+    }
 
     int lsflag = SetupAndSolveLinearSystem(t);
     if (lsflag > 0) {
@@ -125,24 +152,17 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     }
 
     delnorm = WrmsNorm(delta_.data());
+    // Both tests count only once the line search finds the full step's residual finite
+    const bool wrms_converged = delnorm <= epsNewt_;
+    const bool within_step_tol = wrms_converged && delnorm <= step_tol_;
 
-    if (delnorm <= epsNewt_) {
-      converged = true;
-      if (delnorm <= step_tol_) {
-        SaveIterate();
-        RevertAndApply(SUN_RCONST(1.0));
-        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
-        last_num_iterations_ = iter + 1;
-        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
-        return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
-      }
-      if (iter > 0 && res_norm >= prev_res_norm) {
-        RevertAndApply(SUN_RCONST(0.0));
-        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
-        last_num_iterations_ = iter + 1;
-        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
-        return NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED;
-      }
+    if (wrms_converged && !within_step_tol && iter > 0 && res_norm >= prev_res_norm &&
+        prev_full_step_finite) {
+      RevertAndApply(SUN_RCONST(0.0));
+      last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
+      return NonlinearResult::CONVERGED_WRMS_STEP_DIVERGED;
     }
 
     prev_res_norm = res_norm;
@@ -152,15 +172,43 @@ inline NonlinearResult NonlinearSolver::RunNewtonLoop(sunrealtype t) {
     // The 0.5 factor is the standard Armijo parameter (c1 = 0.5) used
     // in SUNDIALS IDA's own Newton iteration (see ida_ic.c).
     sunrealtype alpha = SUN_RCONST(1.0);
+    sunrealtype trial_norm = res_norm;
+    bool full_step_finite = false;
     for (int ls = 0; ls < max_backtracks_; ls++) {
       RevertAndApply(alpha);
-      sunrealtype trial_norm = EvalResidualAndNorm(t);
+      trial_norm = EvalResidualAndNorm(t);
+      if (ls == 0) full_step_finite = std::isfinite(trial_norm);
       if (trial_norm <= (SUN_RCONST(1.0) - alpha * SUN_RCONST(0.5)) * res_norm)
         break;
-      if (alpha * delnorm <= step_tol_)
+      // However small, a NaN trial step must keep halving
+      if (std::isfinite(trial_norm) && alpha * delnorm <= step_tol_)
         break;
       alpha *= SUN_RCONST(0.5);
     }
+
+    // No trial step kept the residual finite: stop at the last finite iterate
+    if (!std::isfinite(trial_norm)) {
+      RestoreIterate();
+      last_message_ = nonlinear_result_reason(NonlinearResult::NONFINITE_RESIDUAL);
+      last_num_iterations_ = iter + 1;
+      if (log_) log_->log_newton_failed(iter + 1, res_norm, last_message_.c_str());
+      return NonlinearResult::NONFINITE_RESIDUAL;
+    }
+
+    // A full step into NaN says delnorm misjudges the distance to the root
+    if (wrms_converged && full_step_finite) {
+      // Within step_tol, the line search takes a finite full step uncut
+      if (within_step_tol) {
+        last_message_ = nonlinear_result_reason(NonlinearResult::CONVERGED_WRMS_AND_STEPTOL);
+        last_num_iterations_ = iter + 1;
+        if (log_) log_->log_newton_converged(iter + 1, last_message_.c_str());
+        return NonlinearResult::CONVERGED_WRMS_AND_STEPTOL;
+      }
+      converged = true;
+    }
+    res_norm = trial_norm;
+    final_res_norm_ = trial_norm;
+    prev_full_step_finite = full_step_finite;
   }
 
   if (converged) {

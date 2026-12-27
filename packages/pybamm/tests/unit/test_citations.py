@@ -213,6 +213,23 @@ class TestCitations:
         assert "Sulzer2019physical" in citations._papers_to_cite
         assert "Sulzer2019physical" in citations._citation_tags
 
+    def test_richardson_2021(self):
+        # only models that compute the heat of mixing cite it
+        citations = pybamm.citations
+
+        citations._reset()
+        pybamm.lithium_ion.SPM()
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped", "particle": "uniform profile"})
+        assert "Richardson2021" not in citations._papers_to_cite
+
+        citations._reset()
+        pybamm.lithium_ion.SPM({"thermal": "lumped"})
+        assert "Richardson2021" in citations._papers_to_cite
+        assert "Richardson2021" in citations._citation_tags
+
     def test_timms_2021(self):
         # Test that calling relevant bits of code adds the right paper to citations
         citations = pybamm.citations
@@ -661,6 +678,21 @@ class TestCitations:
         assert "Downstream2026" in citations._papers_to_cite
         assert "Downstream2026" not in citations._unknown_citations
         assert citations._citation_tags["Downstream2026"] == {"Before loading"}
+
+    def test_parse_citation_known_by_parse_time(self, citation_database):
+        citations = pybamm.citations
+        citations._reset()
+        key = "Downstream2026"
+        citations.register(key)
+        assert key in citations._unknown_citations
+        # Fix the order that print() leaves to set iteration: raw BibTeX first
+        citations._parse_citation("@misc{Downstream2026, title={Example}}")
+        citations._papers_to_cite.discard(key)
+
+        citations._parse_citation(key)
+
+        assert key in citations._papers_to_cite
+        assert key not in citations._unknown_citations
 
     @pytest.mark.parametrize("key_first", [True, False])
     def test_key_and_raw_bibtex_registration_order(self, citation_database, key_first):

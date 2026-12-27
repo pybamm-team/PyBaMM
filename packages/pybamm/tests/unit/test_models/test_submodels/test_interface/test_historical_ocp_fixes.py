@@ -146,7 +146,6 @@ class TestHysteresisOCPFixes:
                 "Initial hysteresis state in positive electrode": 0.0,
                 "Current function [A]": 0,
             },
-            check_already_exists=False,
         )
 
         sim = pybamm.Simulation(model, parameter_values=param)

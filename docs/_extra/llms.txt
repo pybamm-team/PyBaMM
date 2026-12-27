@@ -1,0 +1,83 @@
+# PyBaMM documentation
+
+> The documentation for PyBaMM (Python Battery Mathematical Modelling), an open-source Python package for physics-based battery simulation: installation, a user guide, example notebooks and the API reference. The links below point to the docs for the latest release.
+
+Install with `pip install "pybamm[plot,cite]"` or `uv add "pybamm[plot,cite]"` for plotting and citations. For example, to simulate a discharge and plot the results, run the following Python code.
+
+```python
+import pybamm
+
+model = pybamm.lithium_ion.DFN()
+sim = pybamm.Simulation(model)
+sim.solve([0, 3600])
+sim.plot()
+```
+
+PyBaMM uses calendar versioning (`YY.MM.N.P`) and makes breaking changes, which are listed in the changelog. Code written for older versions may need updating; check the installed version with `pybamm.__version__`. The docs for the development version on `main` are at https://docs.pybamm.org/en/latest/.
+
+For the project as a whole, including battery modelling guides, release notes, citing PyBaMM and the community, see https://pybamm.org/llms.txt.
+
+## User guide
+
+- [Installation](https://docs.pybamm.org/en/stable/source/user_guide/installation/index.html): pip, uv, conda and source installs, and optional dependencies
+- [Getting started](https://docs.pybamm.org/en/stable/source/user_guide/getting_started.html): first simulation, where to go next and how to get help
+- [Fundamentals](https://docs.pybamm.org/en/stable/source/user_guide/fundamentals/index.html): how PyBaMM models, parameters, discretisation and solvers fit together
+- [Battery models](https://docs.pybamm.org/en/stable/source/user_guide/fundamentals/battery_models.html): overview of the models and model options
+- [Common tasks](https://docs.pybamm.org/en/stable/source/user_guide/fundamentals/public_api.html): the supported public interface, arranged by task
+
+## Tutorials
+
+- [Tutorial 1: How to run a model](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-1-how-to-run-a-model.html): run a Doyle-Fuller-Newman simulation in a few lines and plot the results
+- [Tutorial 2: Compare models](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-2-compare-models.html): run the DFN, SPM and SPMe side by side and compare what they predict
+- [Tutorial 3: Basic plotting](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-3-basic-plotting.html): plot any of a model's variables, and break the voltage into its components
+- [Tutorial 4: Setting parameter values](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-4-setting-parameter-values.html): switch parameter sets, change single values, and use functions and input parameters
+- [Tutorial 4b: Parameter introspection](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-4b-parameter-introspection.html): look up what a parameter means, browse parameters by category and compare parameter sets
+- [Tutorial 5: Run experiments](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-5-run-experiments.html): describe a cycling protocol in plain-English steps and simulate it
+- [Tutorial 6: Managing simulation outputs](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-6-managing-simulation-outputs.html): read variables from a solution, observe new ones, and save the data
+- [Tutorial 7: Model options](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-7-model-options.html): add physics, such as a thermal model, to a model through its options
+- [Tutorial 8: Solver options](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-8-solver-options.html): choose a solver and change its options, such as its tolerances
+- [Tutorial 9: Changing the mesh](https://docs.pybamm.org/en/stable/source/examples/notebooks/getting_started/tutorial-9-changing-the-mesh.html): change the number of mesh points and check how the solution converges
+
+## Example notebooks by topic
+
+- [All examples](https://docs.pybamm.org/en/stable/source/examples/index.html): every example notebook, by topic
+- [Battery models](https://docs.pybamm.org/en/stable/source/examples/index.html#battery-models): the models PyBaMM includes, the equations behind them, and the options that extend them
+- [Thermal models and cell geometry](https://docs.pybamm.org/en/stable/source/examples/index.html#thermal): heat generation and temperature, and cells modelled in more than one dimension
+- [Degradation](https://docs.pybamm.org/en/stable/source/examples/index.html#degradation): ageing mechanisms, on their own and coupled, and how to track a cell's state of health
+- [Experiments and simulations](https://docs.pybamm.org/en/stable/source/examples/index.html#experiments): cycling protocols, long experiments, impedance, and running many simulations at once
+- [Parameters and data](https://docs.pybamm.org/en/stable/source/examples/index.html#parameters): setting, finding and fitting parameter values, and loading data
+- [Validation](https://docs.pybamm.org/en/stable/source/examples/index.html#validation): PyBaMM's models compared with measurements and with COMSOL
+- [Outputs and plotting](https://docs.pybamm.org/en/stable/source/examples/index.html#outputs): reading, plotting and saving what a simulation produces
+- [Solvers and numerics](https://docs.pybamm.org/en/stable/source/examples/index.html#solvers): solvers, discretisation, and what to do when a model is hard to solve
+- [Performance](https://docs.pybamm.org/en/stable/source/examples/index.html#performance): making simulations faster and lighter
+- [Creating models](https://docs.pybamm.org/en/stable/source/examples/index.html#creating-models): build models in PyBaMM step by step, from a pair of ODEs to a submodel
+
+## API reference
+
+- [API reference](https://docs.pybamm.org/en/stable/source/api/index.html): full API documentation
+- [Models](https://docs.pybamm.org/en/stable/source/api/models/index.html): lithium-ion, lead-acid and equivalent circuit models, and their submodels
+- [Parameter sets](https://docs.pybamm.org/en/stable/source/api/parameters/parameter_sets.html): the built-in parameter sets and how to load them
+- [Parameter values](https://docs.pybamm.org/en/stable/source/api/parameters/parameter_values.html): `pybamm.ParameterValues`, for loading, changing and inspecting parameters
+- [Experiments](https://docs.pybamm.org/en/stable/source/api/experiment/index.html): cycling protocols with `pybamm.Experiment`
+- [Simulation](https://docs.pybamm.org/en/stable/source/api/simulation/index.html): `pybamm.Simulation`, which builds, solves and plots a model
+- [Solvers](https://docs.pybamm.org/en/stable/source/api/solvers/index.html): `pybamm.IDAKLUSolver` is the default for ODE and DAE models; `ScipySolver` and `CasadiAlgebraicSolver` are deprecated
+- [Solutions](https://docs.pybamm.org/en/stable/source/api/solvers/solution.html): reading results from a `pybamm.Solution`
+- [Plotting](https://docs.pybamm.org/en/stable/source/api/plotting/index.html): `QuickPlot` and other plotting functions
+- [Citations](https://docs.pybamm.org/en/stable/source/api/citations.html): `pybamm.print_citations()` lists the papers for the models and solvers used
+
+## PyBaMM project
+
+- [PyBaMM on pybamm.org](https://pybamm.org/llms.txt): the project's own llms.txt
+- [Battery modelling guide](https://pybamm.org/battery-modelling/): choosing a model, comparing discharge rates and checking a simulation against measurements
+- [Coming back to PyBaMM?](https://pybamm.org/upgrade/): changes that alter results and common API updates for older code
+- [Release notes](https://pybamm.org/changelog/): the latest releases
+- [Citing PyBaMM](https://pybamm.org/publications/): cite Sulzer et al. (2021), Journal of Open Research Software, and the papers `pybamm.print_citations()` lists
+- [GitHub Discussions (Q&A)](https://github.com/pybamm-team/PyBaMM/discussions/categories/q-a): ask usage questions; search existing answers first
+
+## Optional
+
+- [Model zoo](https://docs.pybamm.org/en/stable/source/model_zoo/index.html): community- and partner-contributed models in `pybamm-model-zoo`
+- [Inside PyBaMM](https://docs.pybamm.org/en/stable/source/examples/index.html#inside-pybamm): how PyBaMM represents and processes a model, for when you write your own
+- [Expression tree](https://docs.pybamm.org/en/stable/source/api/expression_tree/index.html): the symbolic classes that models are built from
+- [Discretisation and spatial methods](https://docs.pybamm.org/en/stable/source/api/spatial_methods/index.html): the discretisation and the finite volume, spectral volume and finite element methods
+- [Contributing](https://docs.pybamm.org/en/stable/source/user_guide/contributing.html): how to contribute code and documentation

@@ -3,7 +3,8 @@
 #
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
+from typing import Any
 
 import pybamm
 
@@ -23,20 +24,24 @@ class SymbolUnpacker:
 
     __slots__ = ("_unpacked_symbols", "classes_to_find")
 
+    classes_to_find: type[pybamm.Symbol] | tuple[type[pybamm.Symbol], ...]
+
     def __init__(
         self,
         classes_to_find: type[pybamm.Symbol] | tuple[type[pybamm.Symbol], ...],
-        unpacked_symbols: dict | None = None,
-    ):
+        unpacked_symbols: dict[pybamm.Symbol, set[pybamm.Symbol]] | None = None,
+    ) -> None:
         self.classes_to_find = classes_to_find
-        self._unpacked_symbols: dict = unpacked_symbols or {}
+        self._unpacked_symbols: dict[pybamm.Symbol, set[pybamm.Symbol]] = (
+            unpacked_symbols or {}
+        )
 
     def unpack_list_of_symbols(
         self,
         list_of_symbols: Iterable[pybamm.Symbol],
     ) -> set[pybamm.Symbol]:
         """
-        Unpack a list of symbols. See :meth:`SymbolUnpacker.unpack()`
+        Unpack a list of symbols. See :meth:`SymbolUnpacker.unpack_symbol()`
 
         Parameters
         ----------
@@ -48,18 +53,30 @@ class SymbolUnpacker:
         set of :class:`pybamm.Symbol`
             Set of unpacked symbols with class in `self.classes_to_find`
         """
-        all_instances = set()
-        for symbol in list_of_symbols:
-            new_instances = self.unpack_symbol(symbol)
-            all_instances.update(new_instances)
-
+        # Walk once, stepping into each equal subtree once: unpack_symbol's set per
+        # node would total the square of a running sum's length
+        all_instances: set[pybamm.Symbol] = set()
+        visited: set[pybamm.Symbol] = set()
+        stack = list(list_of_symbols)
+        while stack:
+            symbol = stack.pop()
+            if symbol in visited:
+                continue
+            visited.add(symbol)
+            unpacked = self._unpacked_symbols.get(symbol)
+            if unpacked is not None:
+                all_instances.update(unpacked)
+            elif isinstance(symbol, self.classes_to_find):
+                all_instances.add(symbol)
+            else:
+                stack.extend(symbol.leaves)
         return all_instances
 
     def unpack_parameter_values(
         self,
         parameter_values: pybamm.ParameterValues
         | pybamm.parameters.ParameterStore
-        | dict,
+        | dict[str, Any],
     ) -> set[pybamm.Symbol]:
         """
         Unpack a parameter values object.
@@ -68,17 +85,15 @@ class SymbolUnpacker:
             v for v in parameter_values.values() if isinstance(v, pybamm.Symbol)
         )
 
-    def unpack_symbol(
-        self, symbol: Sequence[pybamm.Symbol] | pybamm.Symbol
-    ) -> set[pybamm.Symbol]:
+    def unpack_symbol(self, symbol: pybamm.Symbol) -> set[pybamm.Symbol]:
         """
         This function recurses down the tree, unpacking the symbols and saving the ones
         that have a class in `self.classes_to_find`.
 
         Parameters
         ----------
-        symbol : list of :class:`pybamm.Symbol`
-            The symbols to unpack
+        symbol : :class:`pybamm.Symbol`
+            The symbol to unpack
 
         Returns
         -------
@@ -94,7 +109,7 @@ class SymbolUnpacker:
         self._unpacked_symbols[symbol] = unpacked
         return unpacked
 
-    def _unpack(self, symbol) -> set[pybamm.Symbol]:
+    def _unpack(self, symbol: pybamm.Symbol) -> set[pybamm.Symbol]:
         """See :meth:`SymbolUnpacker.unpack()`."""
         # found a symbol of the right class -> return it
         if isinstance(symbol, self.classes_to_find):

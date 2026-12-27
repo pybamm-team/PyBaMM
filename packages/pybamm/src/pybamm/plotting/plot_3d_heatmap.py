@@ -17,8 +17,8 @@ def plot_3d_heatmap(
     """
     Creates a 3D scatter plot of a variable from a PyBaMM solution with a 3D mesh.
 
-    This function visualizes the solution directly on the FEM nodes, providing a true
-    representation of the 3D data.
+    Values are plotted at the mesh nodes for scikit-fem meshes and at the cell
+    centroids for unstructured finite-volume meshes, without interpolation.
 
     Parameters
     ----------
@@ -54,8 +54,13 @@ def plot_3d_heatmap(
 
     var_obj = solution[variable]
     mesh = var_obj.mesh
-    nodes = mesh.nodes
-    color_data = var_obj(t=t, x=nodes[:, 0], y=nodes[:, 1], z=nodes[:, 2])
+    if isinstance(mesh, pybamm.UnstructuredSubMesh):
+        # cell-centred values: plot them at the cell centroids, uninterpolated
+        nodes = mesh.cell_centroids
+        color_data = var_obj(t=t)
+    else:
+        nodes = mesh.nodes
+        color_data = var_obj(t=t, x=nodes[:, 0], y=nodes[:, 1], z=nodes[:, 2])
 
     if ax is None:
         fig = plt.figure(figsize=(10, 8))

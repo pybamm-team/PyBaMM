@@ -55,13 +55,15 @@ def _parameterise(R, model):
     return r, geometry
 
 
-def _discretise(r, geometry, model):
-    submesh_types = {"negative particle": pybamm.Uniform1DSubMesh}
-    var_pts = {r: 20}
-    mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
+_DEFAULTS = pybamm.lithium_ion.SPM()
+_SUBMESH = _DEFAULTS.default_submesh_types["negative particle"]
+_POINTS = _DEFAULTS.default_var_pts["r_n"]
+_SPATIAL_METHOD = _DEFAULTS.default_spatial_methods["negative particle"]
 
-    spatial_methods = {"negative particle": pybamm.FiniteVolume()}
-    disc = pybamm.Discretisation(mesh, spatial_methods)
+
+def _discretise(r, geometry, model):
+    mesh = pybamm.Mesh(geometry, {"negative particle": _SUBMESH}, {r: _POINTS})
+    disc = pybamm.Discretisation(mesh, {"negative particle": _SPATIAL_METHOD})
     disc.process_model(model)
 
 

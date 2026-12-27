@@ -37,27 +37,27 @@ GREEK_LETTERS = [
 ]
 
 
-def _has_tag(name, tag):
+def _has_tag(name: str, tag: str) -> bool:
     """Whether ``name`` contains ``_tag`` as a whole part, e.g. ``_p`` but not ``_plus``"""
     return re.search(rf"_{re.escape(tag)}(?=_|$)", name) is not None
 
 
-def _remove_tag(name, tag):
+def _remove_tag(name: str, tag: str) -> str:
     """Remove each ``_tag`` that is a whole part of ``name``"""
     return re.sub(rf"_{re.escape(tag)}(?=_|$)", "", name)
 
 
-def prettify_print_name(name):
+def prettify_print_name(name: str | None) -> str | None:
     """Prettify print_name using regex"""
 
-    # Skip prettify_print_name() for cases like `new_copy()`
+    # Skip prettify_print_name() for cases like `create_copy()`
     if name is None or "{" in name or "\\" in name:
         return name
 
     # Find subscripts, superscripts, and averaging
     # Remove them from the name one by one and add them later in processed form
-    subscripts = []
-    superscripts = []
+    subscripts: list[str] = []
+    superscripts: list[str] = []
     average = False
 
     processing = True
@@ -104,7 +104,7 @@ def prettify_print_name(name):
 
     # Split off the parts of the name after an underscore (e.g. j in X_j), so that they
     # join the other subscripts, since e.g. X_j_{n} is invalid LaTeX
-    name_subscripts = []
+    name_subscripts: list[str] = []
     if re.fullmatch(r"\w+", name) and "_" in name:
         parts = [part for part in name.split("_") if part]
         if parts:

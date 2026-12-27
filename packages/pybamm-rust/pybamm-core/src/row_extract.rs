@@ -411,6 +411,7 @@ const fn is_elementwise(node: &Node) -> bool {
         | Node::Index { .. }
         | Node::Concat(_)
         | Node::Interpolant1DLinear { .. }
+        | Node::InputInterpolant1DLinear { .. }
         | Node::Interpolant1DCubic { .. }
         | Node::InterpolantNd { .. }
         | Node::InterpolantNdPartial { .. }
@@ -420,6 +421,10 @@ const fn is_elementwise(node: &Node) -> bool {
         | Node::TangentStateVector { .. }
         | Node::TangentParameter { .. }
         | Node::Interpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearDeriv { .. }
+        | Node::InputInterpolant1DLinearTangent { .. }
+        | Node::ExprInterpolant1DLinear { .. }
+        | Node::ExprInterpolant1DLinearDeriv { .. }
         | Node::Interpolant1DCubicDeriv { .. } => false,
     }
 }
