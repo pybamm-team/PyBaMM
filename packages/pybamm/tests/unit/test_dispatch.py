@@ -2,6 +2,7 @@
 # Test dispatching mechanism in entry points
 #
 import importlib.metadata
+from collections.abc import ItemsView, ValuesView
 
 import pytest
 
@@ -69,3 +70,20 @@ class TestDispatch:
         options = {"thermal": "isothermal"}
         model = pybamm.Model("SPM", options)
         assert model.__class__.__name__ == "SPM"
+
+    def test_items_and_values_return_mapping_views(self):
+        """Test that items() and values() return Mapping view objects"""
+        assert isinstance(pybamm.parameter_sets.items(), ItemsView)
+        assert isinstance(pybamm.parameter_sets.values(), ValuesView)
+
+    def test_get_docstring_handles_missing_doc(self, monkeypatch):
+        """Test that get_docstring() returns an empty string when __doc__ is None"""
+
+        def undocumented():
+            return {}
+
+        undocumented.__doc__ = None
+        monkeypatch.setitem(
+            pybamm.parameter_sets._all_entries, "Undocumented", undocumented
+        )
+        assert pybamm.parameter_sets.get_docstring("Undocumented") == ""
