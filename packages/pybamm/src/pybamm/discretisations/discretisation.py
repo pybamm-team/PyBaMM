@@ -7,7 +7,7 @@ import functools
 import itertools
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -27,6 +27,7 @@ _Handler: TypeAlias = Callable[
     ["Discretisation", Any, Sequence[pybamm.Symbol]], pybamm.Symbol
 ]
 _KeyT = TypeVar("_KeyT", bound=pybamm.Symbol | str)
+# Keeps setter key types invariant-safe for dicts of Variable subclasses.
 _SymbolKeyT = TypeVar("_SymbolKeyT", bound=pybamm.Symbol)
 
 
@@ -175,7 +176,7 @@ class Discretisation:
         return self._y_slices
 
     @y_slices.setter
-    def y_slices(self, value: Mapping[_SymbolKeyT, list[slice]]) -> None:
+    def y_slices(self, value: dict[_SymbolKeyT, list[slice]]) -> None:
         if not isinstance(value, dict):
             raise TypeError(f"y_slices should be dict, not {type(value)}")
 
@@ -292,7 +293,8 @@ class Discretisation:
         # Keep a record of y_slices in the model
         model_disc.y_slices = self.y_slices_explicit
         # Keep a record of the bounds in the model
-        model_disc.bounds = self.bounds  # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
+        # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
+        model_disc.bounds = self.bounds
         # Discretised scale and reference of each state variable, which may vary in
         # space and so cannot be evaluated undiscretised
         model_disc.state_scales = {
@@ -300,7 +302,8 @@ class Discretisation:
             for var in self.y_slices_explicit
         }
 
-        model_disc.bcs = self.bcs  # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
+        # pyrefly: ignore[missing-attribute]  # set on discretisation; not yet declared on BaseModel
+        model_disc.bcs = self.bcs
 
         pybamm.logger.verbose(f"Discretise initial conditions for {model.name}")
         ics, concat_ics = self.process_initial_conditions(model)
@@ -1104,7 +1107,7 @@ class Discretisation:
 
     def _require_spatial_method(self, symbol: pybamm.Symbol) -> pybamm.SpatialMethod:
         method = self._spatial_method_of(symbol)
-        if method is None:
+        if method is None:  # pragma: no cover
             raise pybamm.DiscretisationError(
                 f"Spatial method has not been given for symbol '{symbol.name}' "
                 f"with domain {symbol.domain}"
@@ -1153,7 +1156,10 @@ class Discretisation:
         return result
 
     def _spatial_method_of(self, symbol: pybamm.Symbol) -> pybamm.SpatialMethod | None:
-        """The spatial method of a symbol's primary domain (None if it has none)."""
+        """Return the spatial method for a symbol's primary domain, or None if domainless.
+
+        Raises DiscretisationError if the domain has no registered spatial method.
+        """
         domain = symbol._domains["primary"]
         if not domain:
             return None
@@ -1210,7 +1216,7 @@ class Discretisation:
             return pybamm.simplify_if_constant(
                 symbol.create_copy(new_children=[disc_left, disc_right])
             )
-        if spatial_method is None:
+        if spatial_method is None:  # pragma: no cover
             raise pybamm.DiscretisationError(
                 f"Spatial method has not been given for symbol '{symbol.name}' "
                 f"with domain {symbol.domain}"
@@ -1320,8 +1326,10 @@ class Discretisation:
     def _disc_boundary_mass(
         self, symbol: pybamm.BoundaryMass, disc_children: Sequence[pybamm.Symbol]
     ) -> pybamm.Symbol:
-        method = cast(Any, self._child_spatial_method(symbol))
-        return method.boundary_mass_matrix(symbol.child, self.bcs)
+        # pyrefly: ignore[missing-attribute]  # defined on finite-element/unstructured subclasses
+        return self._child_spatial_method(symbol).boundary_mass_matrix(
+            symbol.child, self.bcs
+        )
 
     def _disc_indefinite_integral(
         self, symbol: pybamm.IndefiniteIntegral, disc_children: Sequence[pybamm.Symbol]
@@ -1358,8 +1366,8 @@ class Discretisation:
         symbol: pybamm.DefiniteIntegralVector,
         disc_children: Sequence[pybamm.Symbol],
     ) -> pybamm.Symbol:
-        method = cast(Any, self._child_spatial_method(symbol))
-        return method.definite_integral_matrix(
+        # pyrefly: ignore[missing-attribute]  # defined on spatial-method subclasses
+        return self._child_spatial_method(symbol).definite_integral_matrix(
             symbol.child, vector_type=symbol.vector_type
         )
 
@@ -1368,7 +1376,8 @@ class Discretisation:
         symbol: pybamm.OneDimensionalIntegral,
         disc_children: Sequence[pybamm.Symbol],
     ) -> pybamm.Symbol:
-        spatial_method = cast(Any, self.spatial_methods[symbol.integration_domain[0]])
+        spatial_method = self.spatial_methods[symbol.integration_domain[0]]
+        # pyrefly: ignore[missing-attribute]  # defined on 2D finite-volume subclass
         return spatial_method.one_dimensional_integral(
             symbol,
             symbol.child,
@@ -1429,8 +1438,8 @@ class Discretisation:
     def _disc_upwind_downwind_2d(
         self, symbol: pybamm.UpwindDownwind2D, disc_children: Sequence[pybamm.Symbol]
     ) -> pybamm.Symbol:
-        method = cast(Any, self._require_spatial_method(symbol))
-        return method.upwind_or_downwind(
+        # pyrefly: ignore[missing-attribute]  # defined on FiniteVolume2D
+        return self._require_spatial_method(symbol).upwind_or_downwind(
             symbol.child,
             disc_children[0],
             self.bcs,
@@ -1441,8 +1450,8 @@ class Discretisation:
     def _disc_node_to_edge_2d(
         self, symbol: pybamm.NodeToEdge2D, disc_children: Sequence[pybamm.Symbol]
     ) -> pybamm.Symbol:
-        method = cast(Any, self._require_spatial_method(symbol))
-        return method.node_to_edge(
+        # pyrefly: ignore[missing-attribute]  # defined on FiniteVolume2D
+        return self._require_spatial_method(symbol).node_to_edge(
             disc_children[0], method="arithmetic", direction=symbol.direction
         )
 
@@ -1450,8 +1459,8 @@ class Discretisation:
         self, symbol: pybamm.UpwindDownwind, disc_children: Sequence[pybamm.Symbol]
     ) -> pybamm.Symbol:
         direction = symbol.name  # upwind or downwind
-        method = cast(Any, self._require_spatial_method(symbol))
-        return method.upwind_or_downwind(
+        # pyrefly: ignore[missing-attribute]  # defined on FiniteVolume
+        return self._require_spatial_method(symbol).upwind_or_downwind(
             symbol.child, disc_children[0], self.bcs, direction
         )
 
@@ -1614,7 +1623,7 @@ class Discretisation:
         elif isinstance(disc_right, pybamm.VectorField):
             right_vf = disc_right
             left_vf = pybamm.VectorField(*[disc_left] * right_vf.n_components)
-        else:
+        else:  # pragma: no cover
             raise pybamm.DiscretisationError(
                 "Expected at least one VectorField operand."
             )

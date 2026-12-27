@@ -1664,3 +1664,25 @@ class TestDiscretise:
             match=r"SizeAverage requires a particle-size distribution weight",
         ):
             disc.process_symbol(pybamm.SizeAverage(size_var, f_a_dist=None))
+
+    def test_dict_inputs_are_copied(self):
+        mesh = get_mesh_for_testing()
+        methods = {
+            "macroscale": pybamm.FiniteVolume(),
+            "negative particle": pybamm.FiniteVolume(),
+            "positive particle": pybamm.FiniteVolume(),
+            "current collector": pybamm.ZeroDimensionalSpatialMethod(),
+        }
+        disc = pybamm.Discretisation(mesh, methods)
+        assert "negative electrode" not in methods
+        assert "negative electrode" in disc.spatial_methods
+
+        var = pybamm.Variable("c", domain="negative electrode")
+        bcs = {var: {"left": (pybamm.Scalar(0), "Neumann")}}
+        disc.bcs = bcs
+        assert disc.bcs is not bcs
+        assert disc.bcs[var] is not bcs[var]
+
+        y_slices = {var: [slice(0, 1)]}
+        disc.y_slices = y_slices
+        assert disc.y_slices is not y_slices
