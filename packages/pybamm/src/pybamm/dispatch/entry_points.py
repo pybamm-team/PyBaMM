@@ -21,6 +21,18 @@ class _EntryPointItemsView(ItemsView[str, T]):
         super().__init__(mapping)
         self._entry_points = mapping
 
+    def __contains__(self, item: object) -> bool:
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, value = item
+        if not isinstance(key, str):
+            return False
+        try:
+            stored = self._entry_points[key]
+        except (KeyError, ModuleNotFoundError):
+            return False
+        return stored is value or stored == value
+
     def __iter__(self) -> Iterator[tuple[str, T]]:
         for key in self._entry_points:
             try:
@@ -35,6 +47,9 @@ class _EntryPointValuesView(ValuesView[T]):
     def __init__(self, mapping: EntryPoint[T]) -> None:
         super().__init__(mapping)
         self._entry_points = mapping
+
+    def __contains__(self, value: object) -> bool:
+        return any(stored is value or stored == value for stored in self)
 
     def __iter__(self) -> Iterator[T]:
         yield from (value for _, value in self._entry_points.items())
@@ -170,13 +185,21 @@ class EntryPoint(Mapping[str, T], Generic[T]):
         return self._all_entries.__iter__()
 
     def items(self) -> ItemsView[str, T]:
-        """Return a view of ``(name, value)`` pairs, skipping entries whose
-        optional dependencies are not installed."""
+        """Return a view of ``(name, value)`` pairs.
+
+        Iteration and membership checks skip entries whose optional
+        dependencies are not installed, while ``len()`` counts all
+        registered entries without loading them.
+        """
         return _EntryPointItemsView(self)
 
     def values(self) -> ValuesView[T]:
-        """Return a view of values, skipping entries whose optional
-        dependencies are not installed."""
+        """Return a view of values.
+
+        Iteration and membership checks skip entries whose optional
+        dependencies are not installed, while ``len()`` counts all
+        registered entries without loading them.
+        """
         return _EntryPointValuesView(self)
 
     def __len__(self) -> int:

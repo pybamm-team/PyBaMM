@@ -76,6 +76,38 @@ class TestDispatch:
         assert isinstance(pybamm.parameter_sets.items(), ItemsView)
         assert isinstance(pybamm.parameter_sets.values(), ValuesView)
 
+    def test_views_with_unavailable_optional_dependency(self, monkeypatch):
+        """Test view len, iteration, and membership with an unavailable entry"""
+        calls = 0
+
+        def unavailable():
+            nonlocal calls
+            calls += 1
+            raise ModuleNotFoundError("missing optional dependency")
+
+        monkeypatch.setattr(
+            pybamm.parameter_sets,
+            "_all_entries",
+            {"Unloadable": unavailable, "Loadable": lambda: {"a": 1}},
+        )
+
+        items_view = pybamm.parameter_sets.items()
+        values_view = pybamm.parameter_sets.values()
+
+        assert len(items_view) == len(values_view) == len(pybamm.parameter_sets) == 2
+        assert calls == 0
+
+        assert list(items_view) == [("Loadable", {"a": 1})]
+        assert list(values_view) == [{"a": 1}]
+
+        assert ("Loadable", {"a": 1}) in items_view
+        assert ("Unloadable", {"a": 1}) not in items_view
+        assert ("Missing", {"a": 1}) not in items_view
+        assert "not-a-pair" not in items_view
+
+        assert {"a": 1} in values_view
+        assert {"b": 2} not in values_view
+
     def test_get_docstring_handles_missing_doc(self, monkeypatch):
         """Test that get_docstring() returns an empty string when __doc__ is None"""
 
