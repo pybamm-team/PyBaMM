@@ -38,8 +38,10 @@ class Experiment:
         string, the value should be a valid temperature string, e.g. "25 oC". Default
         is None whereby the ambient temperature is taken from the parameter set. This
         value is overwritten if the temperature is specified in a step.
-    termination : list[str], optional
-        List of strings representing the conditions to terminate the experiment. Default is None.
+    termination : str or list[str], optional
+        A single string, or a list of strings, representing the conditions to terminate
+        the experiment. Each can be a capacity (e.g. "80% capacity" or "4 Ah capacity"),
+        a voltage (e.g. "2.5 V") or a time (e.g. "2 hours"). Default is None.
         This is different from the termination for individual steps. Termination for
         individual steps is specified in the step itself, and the simulation moves to
         the next step when the termination condition is met
@@ -53,7 +55,7 @@ class Experiment:
         operating_conditions: Sequence[str | BaseStep | tuple[str | BaseStep, ...]],
         period: str | None = None,
         temperature: float | None = None,
-        termination: list[str] | None = None,
+        termination: str | list[str] | None = None,
     ):
         # Save arguments for copying
         self.args = (
@@ -148,14 +150,14 @@ class Experiment:
         ----------
         termination : str or list[str], optional
            A single string, or a list of strings, representing the conditions to terminate the experiment.
-           Only capacity or voltage can be provided as a termination reason.
-           e.g. '4 Ah capacity' or ['80% capacity', '2.5 V']
+           Only capacity, voltage or time can be provided as a termination reason.
+           e.g. '4 Ah capacity', '2 hours' or ['80% capacity', '2.5 V']
 
         Returns
         -------
         dict
            A dictionary of the termination conditions.
-           e.g. {'capacity': (4.0, 'Ah')} or
+           e.g. {'capacity': (4.0, 'Ah')}, {'time': 7200.0} (in seconds) or
            {'capacity': (80.0, '%'), 'voltage': (2.5, 'V')}
 
         """
@@ -204,8 +206,8 @@ class Experiment:
                 termination_dict["time"] = _convert_time_to_seconds(term)
             else:
                 raise ValueError(
-                    "Only capacity or voltage can be provided as a termination reason, "
-                    "e.g. '80% capacity', '4 Ah capacity', or '2.5 V'"
+                    "Only capacity, voltage or time can be provided as a termination "
+                    "reason, e.g. '80% capacity', '4 Ah capacity', '2.5 V' or '2 hours'"
                 )
         return termination_dict
 

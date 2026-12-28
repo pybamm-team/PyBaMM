@@ -127,7 +127,12 @@ class TestExperiment:
         )
         assert experiment.termination == {"capacity": (4.1, "Ah")}
 
-        with pytest.raises(ValueError, match=r"Only capacity"):
+        experiment = pybamm.Experiment(
+            ["Discharge at 1 C for 20 seconds"], termination="2 hours"
+        )
+        assert experiment.termination == {"time": 7200}
+
+        with pytest.raises(ValueError, match=r"Only capacity, voltage or time"):
             experiment = pybamm.Experiment(
                 ["Discharge at 1 C for 20 seconds"], termination="bla bla capacity bla"
             )
