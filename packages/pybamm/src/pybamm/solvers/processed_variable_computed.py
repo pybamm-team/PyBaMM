@@ -43,13 +43,13 @@ class ProcessedVariableComputed(BaseProcessedVariable):
     base_variables_casadi : list of :class:`casadi.Function`
         A list of casadi functions. When evaluated, returns the same thing as
         `base_Variable.evaluate` (but more efficiently).
-    base_variable_data : list of :numpy:array
+    base_variables_data : list of :class:`numpy.ndarray`
         A list of numpy arrays, the returned evaluations.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
-    warn : bool, optional
-        Whether to raise warnings when trying to evaluate time and length scales.
-        Default is True.
+    cumtrapz_ic : float, optional
+        If given, a 0D variable holds the cumulative trapezoidal integral of its
+        data over time, starting from this value. Default is None.
     time_indep : bool, optional
         Whether the variable is time-independent. Default is False. Used for
         time integral or sum variables

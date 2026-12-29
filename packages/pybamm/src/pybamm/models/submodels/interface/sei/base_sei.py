@@ -62,7 +62,7 @@ class BaseModel(BaseInterface):
 
         Parameters
         ----------
-        c : :class:`pybamm.Symbol`
+        c_sei : :class:`pybamm.Symbol`
             The SEI concentration.
 
         Returns

@@ -19,9 +19,8 @@ class SEIGrowth(BaseModel):
     ----------
     param : parameter class
         The parameters to use for this submodel
-    reaction_loc : str
-        Where the reaction happens: "x-average" (SPM, SPMe, etc),
-        "full electrode" (full DFN), or "interface" (half-cell model)
+    domain : str
+        The electrode where the reaction happens, either "negative" or "positive"
     options : dict
         A dictionary of options to be passed to the model.
     phase : str, optional
