@@ -731,8 +731,42 @@ class DiffSLExport:
                                 lines += [f"  ({sl.start}:{sl.stop}): {eqn_str},"]
                     symbol_to_tensor_name[symbol] = tensor_name
                     diffeq[tensor_name] = new_line.join(lines) + new_line + "}"
+                elif isinstance(symbol, pybamm.NumpyConcatenation):
+                    new_line = "\n"
+                    tensor_name = DiffSLExport._name_tensor(
+                        symbol, tensor_index, is_variable, is_event
+                    )
+                    tensor_index += 1
+                    lines = [f"{tensor_name}_i " + "{"]
+                    offset = 0
+                    for conc_child in symbol.children:
+                        size = conc_child.size_for_testing
+                        eqn_str = equation_to_diffeq(
+                            conc_child,
+                            y_slice_to_label,
+                            symbol_to_tensor_name,
+                            float_precision=self.float_precision,
+                        )
+                        lines += [f"  ({offset}:{offset + size}): {eqn_str},"]
+                        offset += size
+                    symbol_to_tensor_name[symbol] = tensor_name
+                    diffeq[tensor_name] = new_line.join(lines) + new_line + "}"
 
         for symbol in eqn.post_order():
+            if isinstance(symbol, pybamm.Interpolant) and symbol.y is None:
+                # Hoist symbolic ordinates so _symbolic_interpolant_to_diffeq can
+                # index scalar elements as y_tensor_i[k] even for sub-sliced states.
+                y_sym = symbol.children[1]
+                if y_sym not in symbol_to_tensor_name:
+                    tensor_index = self._materialize_expression_tensor(
+                        y_sym,
+                        symbol_to_tensor_name,
+                        tensor_index,
+                        y_slice_to_label,
+                        diffeq,
+                        is_variable=is_variable,
+                        is_event=is_event,
+                    )
             if isinstance(symbol, pybamm.Conditional):
                 tensor_index = self._materialize_conditional_tensor(
                     symbol,
@@ -1302,23 +1336,15 @@ def _interp_tensor_block(name, values, float_precision):
     return "\n".join(lines) + "\n}"
 
 
-def _refuse_symbolic_values(equation):
-    """Raise for an Interpolant whose y is a symbol, which DiffSL cannot hold."""
-    if equation.y is None:
-        raise NotImplementedError(
-            f"DiffSL export does not support Interpolant '{equation.name}', "
-            "whose y is a symbol"
-        )
-
-
 def _check_exportable(equation):
-    """Raise for an Interpolant ``interp1d`` cannot represent exactly."""
-    _refuse_symbolic_values(equation)
+    """Raise for an Interpolant DiffSL cannot represent exactly."""
     dim = equation.dimension
     if dim > 2:
         raise NotImplementedError(
             f"DiffSL export for {dim}D Interpolant not implemented"
         )
+    if equation.y is None:
+        return
     if (dim == 1 and equation.function.c.shape[0] > 2) or (
         dim == 2 and equation.interpolator != "linear"
     ):
@@ -1378,6 +1404,8 @@ def _interpolant_data_tensors(equation, float_precision=20):
     same (content-hashed) names. Higher dimensions have no ``interp2d`` yet, so
     none are declared and the emit path raises.
     """
+    if equation.y is None:
+        return []
     try:
         _check_exportable(equation)
     except NotImplementedError:
@@ -1390,6 +1418,38 @@ def _interpolant_data_tensors(equation, float_precision=20):
         (name, _interp_tensor_block(name, vals, float_precision))
         for name, vals in data.items()
     ]
+
+
+def _symbolic_interpolant_to_diffeq(equation, q, y_tensor_name, float_precision):
+    """1D piecewise-linear interpolation over symbolic ordinates in ``y_tensor_name``.
+
+    DiffSL's ``interp1d`` requires compile-time constant tensors, so symbolic
+    ordinates are blended directly across each knot interval (with ``heaviside``
+    for zero-width steps) to match ``Interpolant._linear_polynomial``.
+    """
+    x = np.asarray(equation.x[0], dtype=np.float64).ravel()
+    n = len(x)
+
+    def y_at(index):
+        return f"{y_tensor_name}_i[{index}]"
+
+    if np.all(np.diff(x) == 0):
+        return y_at(n - 1)
+
+    terms = [y_at(0)]
+    for i in range(n - 1):
+        dx = x[i + 1] - x[i]
+        diff_y = f"({y_at(i + 1)} - {y_at(i)})"
+        if dx == 0:
+            terms.append(f"(heaviside({q} - {x[i]:.{float_precision}g}) * {diff_y})")
+            continue
+        weight = f"(({q} - {x[i]:.{float_precision}g}) / {dx:.{float_precision}g})"
+        if i < n - 2:
+            weight = f"min({weight}, 1)"
+        if i > 0:
+            weight = f"max({weight}, 0)"
+        terms.append(f"({weight} * {diff_y})")
+    return "(" + " + ".join(terms) + ")"
 
 
 def _linear_table_to_diffeq(table, q, float_precision):
@@ -1433,6 +1493,18 @@ def _interpolant_to_diffeq(
     the edge segments continue, as in ``evaluate``.
     """
     _check_exportable(equation)
+    if equation.y is None:
+        q = _equation_to_diffeq(
+            equation.children[0],
+            y_slice_to_label,
+            symbol_to_tensor_name,
+            float_precision=float_precision,
+            transpose=transpose,
+        )
+        y_tensor_name = symbol_to_tensor_name[equation.children[1]]
+        return _symbolic_interpolant_to_diffeq(
+            equation, q, y_tensor_name, float_precision
+        )
     args = [
         _equation_to_diffeq(
             child,
