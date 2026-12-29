@@ -63,10 +63,7 @@ class BaseParameters:
     def __setattr__(self, name: str, value: object) -> None:
         domain = self._domain
         if domain is None:
-            try:
-                domain = self.domain
-            except AttributeError:
-                pass
+            domain = getattr(self, "domain", None)
         if domain is not None:
             print_name = f"{name}_{domain[0]}"
         else:
