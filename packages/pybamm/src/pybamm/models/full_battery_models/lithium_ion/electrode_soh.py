@@ -6,6 +6,7 @@ from __future__ import annotations
 import warnings
 from functools import lru_cache
 
+import casadi
 import numpy as np
 
 import pybamm
@@ -385,6 +386,8 @@ class ElectrodeSOHSolver:
         result["_get_electrode_soh_sims_full"] = None  # Exclude LRU cache
         result["_get_electrode_soh_sims_split"] = None  # Exclude LRU cache
         result["_get_energy_ocv_function"] = None  # Exclude LRU cache
+        result.pop("_var_evaluators", None)
+        result.pop("_last_sol_dict", None)
         return result
 
     def __setstate__(self, state):
@@ -495,7 +498,7 @@ class ElectrodeSOHSolver:
                 # if that didn't raise an error, raise the original error instead
                 raise
 
-        sol_dict = {key: sol[key].data[0] for key in sol.all_models[0].variables}
+        sol_dict = self._evaluate_all_variables(sol)
 
         # Calculate theoretical energy
         # TODO: energy calc for MSMR
@@ -506,10 +509,85 @@ class ElectrodeSOHSolver:
 
         return sol_dict
 
+    def _evaluate_all_variables(self, sol):
+        """Evaluate every scalar model variable of ``sol`` in one CasADi call."""
+        last = getattr(self, "_last_sol_dict", None)
+        if last is not None and last[0] is sol:
+            return dict(last[1])
+        model = sol.all_models[0]
+        ys = sol.all_ys[0]
+        if (
+            len(sol.all_models) != 1
+            or len(sol.all_ts[0]) != 1
+            or not isinstance(ys, np.ndarray)
+            or ys.ndim != 2
+        ):
+            return {key: sol[key].data[0] for key in model.variables}
+
+        inputs = sol.all_inputs[0]
+        cache = self.__dict__.setdefault("_var_evaluators", {})
+        cache_key = (
+            id(model),
+            ys.shape[0],
+            tuple((k, v.size) for k, v in inputs.items()),
+        )
+        entry = cache.get(cache_key)
+        if entry is None or entry[0] is not model:
+            t_mx = casadi.MX.sym("t")
+            y_mx = casadi.MX.sym("y", ys.shape[0])
+            inputs_mx = casadi.MX.sym("p", sum(v.size for v in inputs.values()))
+            inputs_mx_dict, offset = {}, 0
+            for k, v in inputs.items():
+                inputs_mx_dict[k] = inputs_mx[offset : offset + v.size]
+                offset += v.size
+            keys = list(model.variables.keys())
+            exprs = []
+            for k in keys:
+                expr = model.get_processed_variable_or_event(k).to_casadi(
+                    t_mx, y_mx, inputs=inputs_mx_dict
+                )
+                if expr.numel() != 1:
+                    entry = (model, None, None)
+                    break
+                exprs.append(expr)
+            else:
+                batched_fn = casadi.Function(
+                    "esoh_vars", [t_mx, y_mx, inputs_mx], [casadi.vertcat(*exprs)]
+                )
+                try:
+                    batched_fn = batched_fn.expand()
+                except RuntimeError as error:
+                    if "'eval_sx' not defined for" not in str(error):
+                        raise  # pragma: no cover
+                entry = (model, keys, batched_fn)
+            cache[cache_key] = entry
+
+        _, keys, batched_fn = entry
+        if batched_fn is None:
+            return {key: sol[key].data[0] for key in model.variables}
+
+        vals = np.asarray(
+            batched_fn(sol.all_ts[0], ys, sol.all_inputs_stacked[0]), dtype=np.float64
+        ).ravel()
+        sol_dict = dict(zip(keys, vals, strict=True))
+        self._last_sol_dict = (sol, sol_dict)
+        return dict(sol_dict)
+
     def _set_up_solve(self, inputs, direction):
         # Try with full sim
         sim = self._get_electrode_soh_sims_full(direction)
         if sim.solution is not None:
+            last = getattr(self, "_last_sol_dict", None)
+            if last is not None and last[0] is sim.solution:
+                sol_dict = last[1]
+                if self.options["open-circuit potential"] == "MSMR":
+                    return {
+                        k: np.array([sol_dict[k]])
+                        for k in ("Un(x_100)", "Un(x_0)", "Up(y_100)", "Up(y_0)")
+                    }
+                return {
+                    k: np.array([sol_dict[k]]) for k in ("x_100", "x_0", "y_100", "y_0")
+                }
             if self.options["open-circuit potential"] == "MSMR":
                 Un_100_sol = sim.solution["Un(x_100)"].data
                 Un_0_sol = sim.solution["Un(x_0)"].data
@@ -607,11 +685,18 @@ class ElectrodeSOHSolver:
                 "y_0": y0_init,
             }
 
+    def _check_solution_batched(self, sol):
+        sol_dict = self._evaluate_all_variables(sol)
+        _check_stoichiometry_limits(
+            {name: sol_dict[name] for name in ("x_0", "x_100", "y_0", "y_100")}
+        )
+        return sol
+
     def _solve_full(self, inputs, ics, direction):
         sim = self._get_electrode_soh_sims_full(direction)
         sim.build()
         sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        return self._check_solution(sim.solve([0], inputs=inputs))
+        return self._check_solution_batched(sim.solve([0], inputs=inputs))
 
     def _solve_split(self, inputs, ics, direction):
         # Copy, so the 100% SOC solution is not left in the caller's inputs
@@ -628,7 +713,7 @@ class ElectrodeSOHSolver:
             inputs["y_100"] = x100_sol["y_100"].data[0]
         x0_sim.build()
         x0_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        return self._check_solution(x0_sim.solve([0], inputs=inputs))
+        return self._check_solution_batched(x0_sim.solve([0], inputs=inputs))
 
     @staticmethod
     def _check_solution(sol):

@@ -200,6 +200,7 @@ class VariableObserver(ABC):
             "_selector_ts",
             "_selector_gaps",
             "_serialised",
+            "_serialised_stores",
             "_chain_rules",
         ):
             state.pop(key, None)
@@ -292,16 +293,24 @@ class CasadiObserver(VariableObserver):
         default they are kept for one read.
     """
 
-    def __init__(self, leaves: list, chain_rules: list[dict] | None = None):
+    _serialised_stores = None
+
+    def __init__(
+        self,
+        leaves: list,
+        chain_rules: list[dict] | None = None,
+        serialised: list[dict] | None = None,
+    ):
         self._leaves = leaves
         self._chain_rules = chain_rules
+        self._serialised_stores = serialised
 
     @property
     def leaves(self) -> list:
         return self._leaves
 
     def with_leaves(self, leaves: list) -> CasadiObserver:
-        return CasadiObserver(leaves)
+        return CasadiObserver(leaves, serialised=self._serialised_stores)
 
     def _serialise(self, idxs):
         """Serialised leaves for `idxs`, memoised by leaf identity.
@@ -312,13 +321,25 @@ class CasadiObserver(VariableObserver):
         if self._serialised is None:
             self._serialised = {}
         serialised = self._serialised
+        stores = self._serialised_stores
+        use_stores = stores is not None and len(stores) == len(self._leaves)
         funcs = [None] * len(idxs)
         for i, idx in enumerate(idxs):
             leaf = self._leaves[idx]
             key = id(leaf)
-            if key not in serialised:
-                serialised[key] = leaf.serialize()
-            funcs[i] = serialised[key]
+            if use_stores:
+                store = stores[idx]
+                entry = store.get(key)
+                if entry is None or entry[0] is not leaf:
+                    entry = (leaf, leaf.serialize())
+                    store[key] = entry
+                data = entry[1]
+                serialised[key] = data
+                funcs[i] = data
+            else:
+                if key not in serialised:
+                    serialised[key] = leaf.serialize()
+                funcs[i] = serialised[key]
         return funcs
 
     def _setup(self, variable, t, full_range):
@@ -342,9 +363,29 @@ class CasadiObserver(VariableObserver):
 
         return ts, ys, yps, self._serialise(idxs), inputs, is_f_contiguous
 
+    def _observe_raw_direct(self, variable, idx, ts):
+        """Evaluate a single small segment in-memory without serialising."""
+        ys = variable.all_ys[idx]
+        if not (isinstance(ys, np.ndarray) and ys.ndim == 2 and ys.shape[1] == len(ts)):
+            return None
+        leaf = self._leaves[idx]
+        if leaf.n_in() != 3 or leaf.n_out() != 1:
+            return None
+        inp = variable.all_inputs_stacked[idx]
+        result = np.asarray(leaf(np.reshape(ts, (1, -1)), ys, inp), dtype=np.float64)
+        return result.reshape(variable._leaf_shape(ts), order="F")
+
     def observe_raw(self, variable):
         pybamm.logger.debug("Observing the variable raw data")
         t = variable.t_pts
+        idxs = self.segments(variable, t, full_range=True)
+        # Below 3 points, C++ deserialisation in idaklu.observe costs more than direct eval
+        if len(idxs) == 1 and 1 <= len(t) <= 2:
+            ts = variable.all_ts[idxs[0]]
+            if len(ts) == len(t):
+                direct = self._observe_raw_direct(variable, idxs[0], ts)
+                if direct is not None:
+                    return direct
         ts, ys, _, funcs, inputs, is_f_contiguous = self._setup(
             variable, t, full_range=True
         )

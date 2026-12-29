@@ -709,6 +709,46 @@ class TestCasadiObserverCaches:
         variable._observer = restored
         np.testing.assert_allclose(variable(t), expected)
 
+    def test_serialised_leaves_shared_across_solutions_of_same_model(self):
+        model = _decay_model(2)
+        solver = pybamm.IDAKLUSolver()
+        sol1 = solver.solve(model, [0, 1])
+        sol2 = solver.solve(model, [0, 2])
+
+        v1 = sol1["w"]
+        v2 = sol2["w"]
+        v1.entries
+        v2.entries
+        leaf_id = id(v1._observer.leaves[0])
+        assert v1._observer._serialised[leaf_id] is v2._observer._serialised[leaf_id]
+        assert leaf_id in ObserverCache.of(model).serialised
+
+        restored = pickle.loads(pickle.dumps(model))  # nosec B301
+        assert "_serialised" not in restored._observer_cache.__dict__
+
+    def test_small_grid_direct_observe_matches_idaklu(self, spm_solution):
+        for name in (
+            "Terminal voltage [V]",
+            "Negative particle surface concentration [mol.m-3]",
+        ):
+            for n_pts in (1, 2):
+                sub = pybamm.Solution(
+                    spm_solution.t[:n_pts],
+                    spm_solution.all_ys[0][:, :n_pts],
+                    spm_solution.all_models[0],
+                    {},
+                )
+                var = sub[name]
+                direct = var.entries
+                obs = var._observer
+                ts, ys, _, funcs, inputs, is_f = obs._setup(
+                    var, var.t_pts, full_range=True
+                )
+                expected = variable_observer.idaklu.observe(
+                    ts, ys, inputs, funcs, is_f, var._leaf_shape(var.t_pts)
+                )
+                np.testing.assert_allclose(direct, expected, rtol=0, atol=0)
+
 
 class TestCasadiObserverSensitivities:
     @pytest.mark.parametrize("block_size", [4, 64])
