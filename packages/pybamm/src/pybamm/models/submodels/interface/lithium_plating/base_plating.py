@@ -76,11 +76,11 @@ class BasePlating(BaseInterface):
 
         c_plated_Li_xav = pybamm.x_average(c_plated_Li)
         c_plated_Li_av = pybamm.yz_average(c_plated_Li_xav)
-        Q_plated_Li = c_plated_Li_av * L_k * self.param.L_y * self.param.L_z
+        Q_plated_Li = c_plated_Li_av * L_k * self.param.A_cc
 
         c_dead_Li_xav = pybamm.x_average(c_dead_Li)
         c_dead_Li_av = pybamm.yz_average(c_dead_Li_xav)
-        Q_dead_Li = c_dead_Li_av * L_k * self.param.L_y * self.param.L_z
+        Q_dead_Li = c_dead_Li_av * L_k * self.param.A_cc
 
         variables = {
             f"{Domain} {phase_name}lithium plating concentration "
