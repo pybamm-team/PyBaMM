@@ -12,6 +12,15 @@ TORTUOSITY_FACTORS = {
     "heterogeneous catalyst": lambda eps: eps / (1 - (1 - eps) ** (1 / 3)),
     "cation-exchange membrane": lambda eps: ((2 - eps) / eps) ** 2,
 }
+# Transport efficiency of each relation at a volume fraction of 0.25
+FIXED_VALUES = {
+    "ordered packing": 2 / 11,
+    "hyperbola of revolution": 1 / 7,
+    "overlapping spheres": 0.147654,
+    "random overlapping cylinders": 0.104765,
+    "heterogeneous catalyst": 0.0914397,
+    "cation-exchange membrane": 1 / 196,
+}
 # "tortuosity factor" is left out as it takes its factors from the parameter values
 POROSITY_OPTIONS = ["Bruggeman", *TORTUOSITY_FACTORS]
 
@@ -62,6 +71,25 @@ class TestTransportEfficiency:
         for eps, transport_efficiency in results.values():
             np.testing.assert_allclose(
                 transport_efficiency, eps / TORTUOSITY_FACTORS[option](eps), rtol=1e-12
+            )
+
+    @pytest.mark.parametrize("option", FIXED_VALUES)
+    def test_fixed_values(self, option):
+        # Porosities that give a volume fraction of 0.25 in the electrolyte of the
+        # negative electrode and separator, and in the solid of the positive electrode
+        porosities = {
+            "Negative electrode": 0.25,
+            "Separator": 0.25,
+            "Positive electrode": 0.75,
+        }
+        results = evaluate_transport_efficiencies(option, porosities)
+        for phase in [
+            "Negative electrolyte",
+            "Separator electrolyte",
+            "Positive electrode",
+        ]:
+            np.testing.assert_allclose(
+                results[phase][1], FIXED_VALUES[option], rtol=1e-5
             )
 
     @pytest.mark.parametrize("option", POROSITY_OPTIONS)

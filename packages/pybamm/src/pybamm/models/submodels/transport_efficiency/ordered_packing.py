@@ -13,6 +13,11 @@ class OrderedPacking(BaseModel):
     The transport efficiency of a phase with volume fraction ``eps`` is ``eps / tau``,
     with the tortuosity factor ``tau = (3 - eps) / 2``.
 
+    The relation is also applied to the electrode conductivity, which should therefore
+    be a bulk value. If it is already an effective value, use the
+    ``"tortuosity factor"`` option instead, with the electrode tortuosity factor set to
+    ``1 - porosity``.
+
     Parameters
     ----------
     param : parameter class
