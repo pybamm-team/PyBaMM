@@ -642,6 +642,16 @@ class TestCasadiSolver:
             solution.all_ys[0].full()[-1], 2 * np.exp(0.1 * solution.t)
         )
 
+    def test_model_without_mass_matrix(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        pybamm.Discretisation().process_model(model)
+        model.mass_matrix = None
+        with pytest.raises(pybamm.SolverError, match="has no mass matrix"):
+            pybamm.CasadiSolver().solve(model, [0, 1])
+
     def test_dae_solver_algebraic_model(self):
         model = pybamm.BaseModel()
         var = pybamm.Variable("var")

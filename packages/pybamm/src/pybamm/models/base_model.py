@@ -1918,26 +1918,22 @@ class BaseModel:
 
         def _find_matching_variable(
             var: pybamm.Symbol, solution_model: BaseModel
-        ) -> pybamm.Symbol | None:
+        ) -> tuple[pybamm.Symbol, slice] | None:
             y_slices = solution_model.y_slices
             if not solution_model.is_discretised or y_slices is None:
                 return None
             var_id = var.id
-            for sol_var in y_slices:
+            for sol_var, sol_slices in y_slices.items():
                 if sol_var.id == var_id:
-                    return sol_var
+                    return sol_var, sol_slices[0]
             return None
 
         def _extract_from_y_slices(
-            var: pybamm.Symbol,
             solution_var: pybamm.Symbol,
+            solution_y_slice: slice,
             solution_model: BaseModel,
             solution: pybamm.Solution,
         ) -> npt.NDArray[np.float64] | None:
-            y_slices = solution_model.y_slices
-            if y_slices is None:
-                return None
-            solution_y_slice = y_slices[solution_var][0]
             y = np.asarray(solution.all_ys[-1])
             y_last = y[:, -1] if y.ndim > 1 else y
 
@@ -2024,10 +2020,10 @@ class BaseModel:
             ):
                 try:
                     solution_model = solution.all_models[-1]
-                    solution_var = _find_matching_variable(var, solution_model)
-                    if solution_var is not None:
+                    match = _find_matching_variable(var, solution_model)
+                    if match is not None:
                         final_state = _extract_from_y_slices(
-                            var, solution_var, solution_model, solution
+                            *match, solution_model, solution
                         )
                         if final_state is not None:
                             return final_state

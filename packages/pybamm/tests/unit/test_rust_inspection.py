@@ -340,6 +340,18 @@ class TestGraphView:
                 assert node.values.size == node.width
                 assert np.all(np.isfinite(node.values))
 
+    def test_values_are_read_at_a_given_state(self):
+        model = _input_model()
+        state = np.arange(6.0)
+        view = model_views(model, {"k": 2.0}, y=state, stages=("built",))["built"]
+        values = {
+            node.detail: node.values
+            for node in view.nodes.values()
+            if node.kind == "StateVector"
+        }
+        np.testing.assert_array_equal(values["y[0:3]"], state[:3])
+        np.testing.assert_array_equal(values["y[3:6]"], state[3:])
+
     def test_tangent_nodes_are_named_after_their_primal(self, spm_views):
         view = spm_views["jvp_y"]
         seeds = [n for n in view.nodes.values() if n.kind == "TangentStateVector"]

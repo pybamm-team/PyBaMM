@@ -1631,6 +1631,14 @@ class TestDiscretise:
         with pytest.raises(pybamm.ModelError, match=r"Boundary condition at r = 0"):
             disc.process_model(model)
 
+    def test_check_initial_conditions_of_a_key_without_bounds(self):
+        model = pybamm.BaseModel()
+        model.initial_conditions = {pybamm.Parameter("a"): pybamm.Vector([1])}
+        with pytest.raises(
+            pybamm.ModelError, match=r"to check its bounds, not .*Parameter"
+        ):
+            pybamm.Discretisation().check_initial_conditions(model)
+
     def test_check_model_errors(self):
         disc = pybamm.Discretisation()
         model = pybamm.BaseModel()

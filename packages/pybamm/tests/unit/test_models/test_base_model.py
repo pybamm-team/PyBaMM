@@ -16,6 +16,7 @@ import pytest
 from numpy import testing
 
 import pybamm
+from tests import get_discretisation_for_testing
 
 pytest_plugins = ["tests.conftest_rust"]
 
@@ -2008,6 +2009,26 @@ class TestBaseModel:
         model.jacobian_rhs = None
         assert model.param is None
         assert model.jacobian_rhs is None
+
+    def test_bcs_are_set_on_discretisation(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var", domain="negative electrode")
+        model.rhs = {var: pybamm.div(pybamm.grad(var))}
+        model.initial_conditions = {var: 1}
+        side = (pybamm.Scalar(0), "Neumann")
+        model.boundary_conditions = {var: {"left": side, "right": side}}
+        disc = get_discretisation_for_testing()
+        disc.process_model(model)
+        assert model.bcs is disc.bcs
+        assert set(model.bcs[var]) == {"left", "right"}
+
+    def test_default_property_without_a_getter_is_kept(self):
+        default = property(doc="No default geometry")
+
+        class NoDefaultGeometry(pybamm.BaseModel):
+            default_geometry = default
+
+        assert NoDefaultGeometry.__dict__["default_geometry"] is default
 
     def test_y0_list_legacy_state_loads(self):
         state = pybamm.BaseModel().__getstate__()
