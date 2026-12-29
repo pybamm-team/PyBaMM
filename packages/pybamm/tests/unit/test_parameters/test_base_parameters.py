@@ -5,14 +5,20 @@ Tests for the base_parameters.py
 import pytest
 
 import pybamm
-from pybamm.parameters.base_parameters import BaseParameters, NullParameters
+from pybamm.parameters.base_parameters import (
+    BaseParameters,
+    ConditionalParameter,
+    NullParameters,
+)
 from pybamm.parameters.electrical_parameters import ElectricalParameters
 from pybamm.parameters.geometric_parameters import (
     DomainGeometricParameters,
+    ElectrodeGeometricParameters,
     SeparatorGeometricParameters,
 )
 from pybamm.parameters.lead_acid_parameters import (
     DomainLeadAcidParameters,
+    ElectrodeLeadAcidParameters,
     SeparatorLeadAcidParameters,
 )
 from pybamm.parameters.lithium_ion_parameters import (
@@ -95,23 +101,48 @@ class TestBaseParameters:
             DomainLithiumIonParameters("separator", param),
             SeparatorLithiumIonParameters,
         )
+        assert isinstance(
+            DomainLithiumIonParameters("negative", param),
+            ElectrodeLithiumIonParameters,
+        )
 
         geo = pybamm.GeometricParameters()
         assert isinstance(
             DomainGeometricParameters("separator", geo), SeparatorGeometricParameters
+        )
+        assert isinstance(
+            DomainGeometricParameters("positive", geo), ElectrodeGeometricParameters
         )
 
         lead = pybamm.LeadAcidParameters()
         assert isinstance(
             DomainLeadAcidParameters("separator", lead), SeparatorLeadAcidParameters
         )
+        assert isinstance(
+            DomainLeadAcidParameters("negative", lead), ElectrodeLeadAcidParameters
+        )
 
     def test_conditional_parameter_can_be_deleted(self):
-        param = pybamm.LithiumIonParameters()
-        del param.n.L_cc
-        assert not hasattr(param.n, "L_cc")
-        with pytest.raises(AttributeError, match=r"no attribute 'L_cc'"):
-            del param.n.L_cc
+        particle = pybamm.LithiumIonParameters().n.prim
+        assert isinstance(type(particle).c_max, ConditionalParameter)
+        del particle.c_max
+        assert not hasattr(particle, "c_max")
+        with pytest.raises(AttributeError, match=r"no attribute 'c_max'"):
+            del particle.c_max
+
+    def test_state_with_options_under_their_old_name(self):
+        param = pybamm.LithiumIonParameters({"particle phases": ("2", "1")})
+        state = dict(param.__dict__)
+        state["options"] = state.pop("_options")
+        state.pop("_model_options")
+        old_keys = set(state)
+
+        restored = pybamm.LithiumIonParameters.__new__(pybamm.LithiumIonParameters)
+        with pytest.raises(AttributeError, match=r"no attribute 'options'"):
+            _ = restored.options
+        restored.__setstate__(state)
+        assert restored.options is param.options
+        assert set(state) == old_keys
 
     def test_custom_options_object_is_kept(self):
         class CustomOptions(dict):

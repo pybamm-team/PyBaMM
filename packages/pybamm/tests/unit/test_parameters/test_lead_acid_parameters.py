@@ -4,7 +4,10 @@
 import pytest
 
 import pybamm
-from pybamm.parameters.lead_acid_parameters import PhaseLeadAcidParameters
+from pybamm.parameters.lead_acid_parameters import (
+    DomainLeadAcidParameters,
+    PhaseLeadAcidParameters,
+)
 from tests import get_discretisation_for_testing
 
 
@@ -122,3 +125,8 @@ class TestStandardParametersLeadAcid:
         param = pybamm.LeadAcidParameters()
         with pytest.raises(pybamm.OptionError, match="Unknown phase"):
             PhaseLeadAcidParameters("secondary", param.n)
+
+    def test_unknown_electrode_raises(self):
+        param = pybamm.LeadAcidParameters()
+        with pytest.raises(pybamm.DomainError, match="'new' is not an electrode"):
+            DomainLeadAcidParameters("new", param)

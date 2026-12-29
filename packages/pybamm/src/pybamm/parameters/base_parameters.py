@@ -282,4 +282,4 @@ class NullParameters:
         self.__dict__.update(state)
 
     def _set_parameters(self) -> None:
-        pass
+        """Do nothing, as every parameter is set in ``__init__``."""

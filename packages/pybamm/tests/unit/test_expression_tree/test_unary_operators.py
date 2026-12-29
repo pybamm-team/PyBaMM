@@ -527,6 +527,18 @@ class TestUnaryOperators:
         with pytest.raises(pybamm.ModelError, match=r"'row' or 'column', not 'col'"):
             pybamm.DefiniteIntegralVector(a, "col")
 
+    def test_node_to_edge_2d_checks_direction(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        assert pybamm.NodeToEdge2D(a, "tb").direction == "tb"
+        with pytest.raises(ValueError, match=r"must be 'lr' or 'tb', got 'x'"):
+            pybamm.NodeToEdge2D(a, "x")
+
+    @pytest.mark.parametrize("operator", [pybamm.Mass, pybamm.BoundaryMass])
+    def test_mass_shape_is_square(self, operator):
+        a = pybamm.Variable("a", domain="current collector")
+        rows, columns = operator(a).shape_for_testing
+        assert rows == columns == a.shape_for_testing[0]
+
     def test_upwind_downwind(self):
         # upwind of scalar symbol should fail
         a = pybamm.Symbol("a")

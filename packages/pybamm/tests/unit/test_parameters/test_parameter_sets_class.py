@@ -110,6 +110,10 @@ class TestEntryPointRegistry:
         assert entry_points.EntryPoint("pybamm_models") is pybamm.dispatch.models
         assert "Chen2020" in entry_points.EntryPoint("pybamm_parameter_sets")
 
+    def test_unknown_key(self):
+        with pytest.raises(KeyError, match="Unknown parameter set or model: missing"):
+            pybamm.dispatch.models["missing"]
+
 
 class TestBrokenEntryPoint:
     def test_missing_target_raises(self, monkeypatch):

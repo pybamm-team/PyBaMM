@@ -558,15 +558,13 @@ class ElectrodeLeadAcidParameters(
             DeltaVliq = (
                 main.V_minus - main.V_plus
             )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
-        elif domain == "positive":
+        else:  # positive, as the phase parameters above reject any other domain
             DeltaVsurf = (
                 main.V_PbSO4 - main.V_PbO2
             )  # Net Molar Volume consumed in pos electrode [m3.mol-1]
             DeltaVliq = (
                 2 * main.V_w - main.V_minus - 3 * main.V_plus
             )  # Net Molar Volume consumed in electrolyte (neg) [m3.mol-1]
-        else:
-            raise pybamm.DomainError(f"'{domain}' is not an electrode")
 
         self.DeltaVsurf = DeltaVsurf / self.prim.ne_S
         self.DeltaVliq = DeltaVliq / self.prim.ne_S
