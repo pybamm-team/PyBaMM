@@ -59,7 +59,6 @@ IntegrationDimension: TypeAlias = Literal[
     "primary", "secondary", "tertiary", "quaternary"
 ]
 
-# spatial methods
 # The type of a boundary condition: a name, or ("Flux", symbol) for a flux one
 BoundaryConditionType: TypeAlias = "str | tuple[str, pybamm.Symbol]"
 BoundaryCondition: TypeAlias = "tuple[pybamm.Symbol, BoundaryConditionType]"
@@ -68,7 +67,6 @@ MissingBoundaryCondition: TypeAlias = tuple[None, None]
 BoundaryConditionsOf: TypeAlias = "dict[str, BoundaryCondition]"
 BoundaryConditions: TypeAlias = "dict[pybamm.Symbol, BoundaryConditionsOf]"
 IntegrationDirection: TypeAlias = Literal["forward", "backward"]
-# DomainsType, but never None
 SymbolDomains: TypeAlias = Mapping[str, Sequence[str] | str]
 
 
