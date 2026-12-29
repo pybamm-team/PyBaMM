@@ -391,7 +391,7 @@ class ParameterValues:
 
         """
         if isinstance(filename_or_dict, str | Path):
-            with open(filename_or_dict) as f:
+            with open(filename_or_dict, encoding="utf-8") as f:
                 parameter_values_dict = json.load(f)
         elif isinstance(filename_or_dict, dict):
             parameter_values_dict = filename_or_dict.copy()

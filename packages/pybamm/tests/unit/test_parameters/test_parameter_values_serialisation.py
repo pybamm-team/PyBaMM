@@ -9,6 +9,7 @@ import pytest
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import (
+    Serialise,
     convert_symbol_from_json,
     convert_symbol_to_json,
 )
@@ -684,6 +685,23 @@ class TestFileIO:
 
         with pytest.raises(TypeError, match=r"Input must be a filename.*or a dict"):
             pybamm.ParameterValues.from_json([1, 2, 3])
+
+    @pytest.mark.parametrize(
+        "load",
+        [pybamm.ParameterValues.from_json, Serialise.load_parameters],
+        ids=["from_json", "load_parameters"],
+    )
+    def test_non_ascii(self, load, tmp_path):
+        parameters = {"Wałęsa conductivity [S.m-1]": 1.5, "李 radius [m]": 2.5}
+        filename = tmp_path / "parameters.json"
+        filename.write_text(
+            json.dumps(parameters, ensure_ascii=False), encoding="utf-8"
+        )
+
+        parameter_values = load(filename)
+
+        for name, value in parameters.items():
+            assert parameter_values[name] == value
 
 
 # ------------------------------------------------------------------ #

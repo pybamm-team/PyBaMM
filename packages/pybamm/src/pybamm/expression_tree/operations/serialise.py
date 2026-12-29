@@ -1780,7 +1780,7 @@ class Serialise:
         - Decode list items using the parameter-value decoder.
         - Otherwise (float, int, bool, str, dict-without-type), leave it as-is.
         """
-        with open(filename) as f:
+        with open(filename, encoding="utf-8") as f:
             raw_dict = json.load(f)
 
         deserialized = {}
