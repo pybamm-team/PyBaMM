@@ -30,7 +30,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
             increases computation time. Default is 0.3.
     """
 
-    def __init__(self, geom_type: str, **gen_params: Any) -> None:
+    def __init__(self, geom_type: str, **gen_params: float | str) -> None:
         supported_geometries = ["pouch", "cylinder"]
         if geom_type not in supported_geometries:
             raise pybamm.GeometryError(
@@ -38,7 +38,7 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
             )
         super().__init__(ScikitFemSubMesh3D)
         self.geom_type: str = geom_type
-        self.gen_params: dict[str, Any] = gen_params
+        self.gen_params: dict[str, float | str] = gen_params
 
     def generator_params(self) -> dict[str, Any]:
         """

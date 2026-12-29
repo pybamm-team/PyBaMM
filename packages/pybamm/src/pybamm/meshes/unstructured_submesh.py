@@ -302,8 +302,8 @@ class UnstructuredSubMesh(SubMesh):
                 + d1[:, 2] * (d2[:, 0] * d3[:, 1] - d2[:, 1] * d3[:, 0])
             )
             cell_volumes = np.abs(det) / 6.0
-        elif self.element_type == ElementType.HEXAHEDRON:
-            # 5-tet split, exact for planar-faced hexes; signed sum so an
+        else:
+            # Hexahedra: 5-tet split, exact for planar faces; signed sum so an
             # inverted cell cannot cancel into a plausible positive volume
             vol = np.zeros(len(self.elements))
             moment = np.zeros((len(self.elements), 3))
@@ -355,7 +355,7 @@ class UnstructuredSubMesh(SubMesh):
             local = np.array([[1, 2], [0, 2], [0, 1]])  # skip vertex 0, 1, 2
         elif self.element_type == ElementType.TETRAHEDRON:
             local = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
-        elif self.element_type == ElementType.HEXAHEDRON:
+        else:
             local = np.array(self._HEX_FACES)
         n_fpc = len(local)
 
@@ -963,8 +963,7 @@ class UnstructuredMeshGenerator(MeshGenerator):
     def __init__(
         self, coord_sys: str = "cartesian", element_type: str | None = None
     ) -> None:
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
+        super().__init__(UnstructuredSubMesh)
         self.coord_sys: str = coord_sys
         self._element_type = element_type
 
@@ -1148,8 +1147,7 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         coord_sys: str = "cartesian",
         merge_tolerance: float | None = 1e-12,
     ) -> None:
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
+        super().__init__(UnstructuredSubMesh)
         self.filepath: str = filepath
         self.subdomain_mapping: dict[str, int] = subdomain_mapping or {}
         self.boundary_mapping: dict[str, int] = boundary_mapping or {}
@@ -1416,8 +1414,7 @@ class TaggedSubMeshGenerator(MeshGenerator):
         coord_sys: str = "cartesian",
         boundary_mapping: dict[str, str | int] | None = None,
     ) -> None:
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
+        super().__init__(UnstructuredSubMesh)
         self._mesh_path = mesh_path
         self._region = region
         self._scale = float(scale)
