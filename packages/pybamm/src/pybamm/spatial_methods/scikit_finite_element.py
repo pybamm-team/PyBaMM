@@ -377,6 +377,10 @@ class ScikitFiniteElement(pybamm.SpatialMethod):
             return pybamm.Matrix(vector[np.newaxis, :])
         elif vector_type == "column":
             return pybamm.Matrix(vector[:, np.newaxis])
+        raise pybamm.DiscretisationError(
+            f"Cannot build a definite integral vector of type '{vector_type}'; "
+            "expected 'row' or 'column'"
+        )
 
     def indefinite_integral(
         self,

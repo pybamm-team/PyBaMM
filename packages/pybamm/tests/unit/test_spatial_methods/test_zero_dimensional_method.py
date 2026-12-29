@@ -2,6 +2,7 @@
 # Test for the base Spatial Method class
 #
 import numpy as np
+import pytest
 
 import pybamm
 from tests import get_discretisation_for_testing, get_mesh_for_testing
@@ -24,6 +25,14 @@ class TestZeroDimensionalSpatialMethod:
         assert isinstance(mass_matrix, pybamm.Matrix)
         assert mass_matrix.shape == (1, 1)
         np.testing.assert_array_equal(mass_matrix.entries, 1)
+
+    def test_indefinite_integral_unknown_direction(self):
+        spatial_method = pybamm.ZeroDimensionalSpatialMethod()
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"direction 'sideways'; expected 'forward' or 'backward'",
+        ):
+            spatial_method.indefinite_integral(None, pybamm.Symbol("a"), "sideways")
 
     def test_discretise_spatial_variable(self):
         # create discretisation

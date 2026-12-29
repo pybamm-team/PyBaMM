@@ -1312,10 +1312,8 @@ class FiniteVolume(pybamm.SpatialMethod):
     def _get_boundary_submesh_length(
         self, side: Literal["left", "right"], domains: Sequence[str]
     ) -> GeometryLimit:
-        if side == "left":
-            return self._submesh(domains[0], pybamm.SymbolicSubMesh1D).length
-        elif side == "right":
-            return self._submesh(domains[-1], pybamm.SymbolicSubMesh1D).length
+        domain = domains[0] if side == "left" else domains[-1]
+        return self._submesh(domain, pybamm.SymbolicSubMesh1D).length
 
     def _boundary_mesh_size(self, child: pybamm.Symbol, side: str) -> pybamm.Symbol:
         """

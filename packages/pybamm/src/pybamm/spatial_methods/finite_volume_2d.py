@@ -2770,7 +2770,7 @@ class FiniteVolume2D(pybamm.SpatialMethod):
                         pybamm.Matrix(edges_matrix) @ array
                         + pybamm.Matrix(matrix) @ D_eff
                     )
-                elif direction == "tb":
+                else:
                     # Matrix to compute values at the exterior edges
                     # Matrix to compute values at the exterior edges
                     one_fives_top = np.ones(n_lr) * 1.5

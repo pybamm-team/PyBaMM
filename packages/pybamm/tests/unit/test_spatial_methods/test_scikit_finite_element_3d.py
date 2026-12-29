@@ -40,6 +40,21 @@ class TestScikitFiniteElement3D:
         ):
             spatial_method.boundary_integral_vector(["negative electrode"], "x_side")
 
+    def test_definite_integral_matrix_vector_type(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="negative electrode")
+        row = spatial_method.definite_integral_matrix(var, vector_type="row")
+        column = spatial_method.definite_integral_matrix(var, vector_type="column")
+        assert row.shape == (1, mesh["negative electrode"].npts)
+        np.testing.assert_array_equal(column.entries, row.entries.T)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"of type 'diagonal'; expected 'row' or 'column'",
+        ):
+            spatial_method.definite_integral_matrix(var, vector_type="diagonal")
+
     def test_assemble_mass_form_unknown_region(self):
         mesh = get_3d_mesh_for_testing(include_particles=False)
         spatial_method = pybamm.ScikitFiniteElement3D()

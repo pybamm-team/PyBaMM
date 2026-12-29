@@ -31,7 +31,7 @@ from pybamm.type_definitions import (
 from pybamm.util import _is_flux_boundary_condition
 
 # The handler registry is heterogeneous, so each handler keeps its own signature
-DiscretisationHandler: TypeAlias = "Callable[..., pybamm.Symbol]"
+DiscretisationHandler: TypeAlias = Callable[..., pybamm.Symbol]
 
 # A processed equation's key: a state variable, or a name in a variables dict
 _KeyT = TypeVar("_KeyT", "pybamm.Symbol", str)

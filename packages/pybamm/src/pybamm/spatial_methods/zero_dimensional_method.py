@@ -67,6 +67,10 @@ class ZeroDimensionalSpatialMethod(pybamm.SpatialMethod):
             return discretised_child
         elif direction == "backward":
             return -discretised_child
+        raise pybamm.DiscretisationError(
+            f"Cannot take an indefinite integral in direction '{direction}'; "
+            "expected 'forward' or 'backward'"
+        )
 
     def integral(
         self,
