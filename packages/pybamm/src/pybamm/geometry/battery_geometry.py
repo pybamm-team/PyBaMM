@@ -35,9 +35,7 @@ def battery_geometry(
 
     """
     model_options: pybamm.BatteryModelOptions | BatteryModelOptionsLike
-    if options is None or type(options) == dict:
-        model_options = pybamm.BatteryModelOptions(options)
-    elif isinstance(options, BatteryModelOptionsLike):
+    if isinstance(options, BatteryModelOptionsLike):
         model_options = options
     else:
         model_options = pybamm.BatteryModelOptions(options)

@@ -423,6 +423,14 @@ class TestMesh:
         ):
             mesh.combine_submeshes("block")
 
+    def test_submeshes_of_kind_checks_every_submesh(self, submesh_types):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+        names = ("negative electrode",)
+        assert mesh._submeshes_of_kind(names, pybamm.SubMesh1D) == [mesh[names[0]]]
+        with pytest.raises(pybamm.GeometryError, match=r"types \['Uniform1DSubMesh'\]"):
+            mesh._submeshes_of_kind(names, pybamm.SubMesh2D)
+
     def test_limit_that_is_a_dict(self, submesh_types):
         geometry = {"negative electrode": {"x_n": {"min": 0, "max": {"value": 1}}}}
         with pytest.raises(
@@ -799,6 +807,20 @@ class TestMesh:
         mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
         combined = mesh[tuple(x_domains)]
         assert isinstance(combined, pybamm.SymbolicSubMesh1D)
+
+    def test_input_dependent_limit_does_not_meet_a_number(self):
+        geometry = {
+            "negative electrode": {"x_n": {"min": 0, "max": 1}},
+            "positive electrode": {
+                "x_p": {"min": pybamm.InputParameter("L"), "max": 2}
+            },
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"Use pybamm.SymbolicUniform1DSubMesh for \['positive electrode'\]",
+        ):
+            pybamm.Mesh(geometry, submesh_types, {"x_n": 3, "x_p": 3})
 
     def test_input_dependent_geometry_with_array_limit_raises(self):
         x_n = pybamm.SpatialVariable(

@@ -158,6 +158,10 @@ class TestSubMesh1D:
                 r"Tab 'negative'.*must be a dict of positions",
             ),
             (
+                {"negative": {"z_centre": 0}, "positive": {"y_centre": 1}},
+                r"Tab 'positive' has no 'z_centre' position",
+            ),
+            (
                 {"negative tab": "left", "positive tab": 1},
                 r"The sides of the tabs \['positive tab'\] are not strings",
             ),
@@ -267,6 +271,9 @@ class TestSymbolicSubMesh1D:
             {x: {"min": 0, "max": pybamm.InputParameter("L")}}, {"x": 3}
         )
         assert type(no_hook.at_inputs({"L": 2.0})) is pybamm.SubMesh1D
+
+    def test_symbolic_submesh_is_its_own_symbolic_class(self):
+        assert MySymbolicSubMesh._symbolic_class() is MySymbolicSubMesh
 
     def test_ghost_cells(self):
         submesh = self.submesh()
@@ -708,6 +715,8 @@ class TestSymmetricPolynomialGalerkin1DSubMesh:
             mesh({"r_n": {"min": 0.1, "max": 1}}, {"r_n": 6})
         with pytest.raises(pybamm.GeometryError, match="at least 2"):
             mesh({"r_n": {"min": 0, "max": 1}}, {"r_n": 1})
+        with pytest.raises(pybamm.GeometryError, match="a single variable"):
+            mesh({}, {"r_n": 6})
 
     @pytest.mark.parametrize("npts", [2, 6, 11])
     def test_mesh_creation(self, r, npts):
@@ -824,6 +833,15 @@ class TestSymmetricPolynomialGalerkin1DSubMesh:
         assert isinstance(submesh, pybamm.SymbolicSubMesh1D)
         assert submesh.length == pybamm.InputParameter("R")
         assert submesh.edges[-1] == 1
+
+    def test_subclass_that_cannot_be_symbolic(self, r):
+        class Subclass(pybamm.SymmetricPolynomialGalerkin1DSubMesh):
+            def __new__(cls, lims, npts):
+                return object.__new__(cls)
+
+        lims = {r: {"min": 0, "max": pybamm.InputParameter("R")}}
+        with pytest.raises(pybamm.GeometryError, match=r"Subclass needs a radius that"):
+            Subclass(lims, {"r": 6})
 
     def test_old_json_with_length_loads_as_symbolic(self, r):
         # Files from before the symbolic class store an input radius as "length"
