@@ -24,9 +24,9 @@ if TYPE_CHECKING:
         SympyExpression,
     )
 
-# A geometry range such as {"min": 0, "max": L_n}; entries like "tabs" nest.
-GeometryValue: TypeAlias = "GeometryLimit | GeometryLimits | str"
-GeometryRange: TypeAlias = "Mapping[str, GeometryValue]"
+    # A geometry range such as {"min": 0, "max": L_n}; entries like "tabs" nest.
+    GeometryValue: TypeAlias = GeometryLimit | GeometryLimits | str
+    GeometryRange: TypeAlias = Mapping[str, GeometryValue]
 
 
 def get_rng_min_max_name(rng: GeometryRange, min_or_max: str) -> GeometryValue:

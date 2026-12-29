@@ -1380,6 +1380,22 @@ class TestBaseModel:
         with pytest.raises(pybamm.ModelError, match=r"must appear in the solution"):
             model.set_initial_conditions_from({"wrong var": 2})
 
+    def test_set_initial_conditions_return_type(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: pybamm.Scalar(1)}
+        solution = {"var": np.array([2.0, 3.0])}
+        initial_conditions, _ = model.set_initial_conditions_from(
+            solution, return_type="ics"
+        )
+        assert initial_conditions[var].evaluate() == 3
+        with pytest.raises(
+            pybamm.ModelError, match=r"must be 'model' or 'ics', not 'dict'"
+        ):
+            model.set_initial_conditions_from(solution, return_type="dict")
+        assert model.initial_conditions[var] == pybamm.Scalar(1)
+
     def test_set_initial_conditions_4d_array(self):
         # Test 4D array handling in _extract_final_time_step
         model = pybamm.BaseModel()

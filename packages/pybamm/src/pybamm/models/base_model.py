@@ -56,9 +56,9 @@ _EquationValue: TypeAlias = "pybamm.Symbol | numbers.Number"
 InitialConditions: TypeAlias = "dict[pybamm.Symbol, pybamm.Symbol]"
 
 # A boundary condition before conversion, whose equation may still be a number
-RawBoundaryCondition: TypeAlias = (
-    "tuple[pybamm.Symbol | numbers.Number, BoundaryConditionType]"
-)
+RawBoundaryCondition: TypeAlias = tuple[
+    pybamm.Symbol | numbers.Number, BoundaryConditionType
+]
 RawBoundaryConditions: TypeAlias = (
     "Mapping[pybamm.Symbol, Mapping[str, RawBoundaryCondition]]"
 )
@@ -1886,7 +1886,7 @@ class BaseModel:
         inplace: bool = True,
         return_type: str = "model",
         mesh: pybamm.Mesh | None = None,
-    ) -> Self | tuple[InitialConditions, pybamm.Symbol | None] | None:
+    ) -> Self | tuple[InitialConditions, pybamm.Symbol | None]:
         """
         Update initial conditions with the final states from a Solution object or from
         a dictionary.
@@ -1905,6 +1905,11 @@ class BaseModel:
             Whether to return the model (default) or initial conditions ("ics")
         mesh : :class:`pybamm.Mesh`, optional
             The mesh to use to initialize the model
+
+        Raises
+        ------
+        :class:`pybamm.ModelError`
+            If ``return_type`` is neither "model" nor "ics".
         """
         initial_conditions: InitialConditions = {}
         is_dict_input = isinstance(solution, dict)
@@ -2122,6 +2127,9 @@ class BaseModel:
             return model
         elif return_type == "ics":
             return initial_conditions, concatenated_initial_conditions
+        raise pybamm.ModelError(
+            f"return_type must be 'model' or 'ics', not '{return_type}'"
+        )
 
     def build_initial_state_mapper(self, from_model: BaseModel) -> pybamm.Symbol:
         """
@@ -3125,6 +3133,7 @@ def find_symbol_in_tree(tree: pybamm.Symbol, name: str) -> pybamm.Symbol | None:
             child_return = find_symbol_in_tree(child, name)
             if child_return is not None:
                 return child_return
+    return None
 
 
 def find_symbol_in_dict(
@@ -3134,6 +3143,7 @@ def find_symbol_in_dict(
         tree_return = find_symbol_in_tree(tree, name)
         if tree_return is not None:
             return tree_return
+    return None
 
 
 def find_symbol_in_model(model: BaseModel, name: str) -> pybamm.Symbol | None:
@@ -3142,6 +3152,7 @@ def find_symbol_in_model(model: BaseModel, name: str) -> pybamm.Symbol | None:
         dic_return = find_symbol_in_dict(dic, name)
         if dic_return is not None:
             return dic_return
+    return None
 
 
 class EquationDict(dict[_KeyT, pybamm.Symbol]):
