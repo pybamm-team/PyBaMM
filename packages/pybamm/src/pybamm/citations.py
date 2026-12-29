@@ -303,7 +303,7 @@ class Citations:
         if filename is None:
             print(cite_list)
         else:
-            with open(filename, "w") as f:
+            with open(filename, "w", encoding="utf-8") as f:
                 f.write(cite_list)
 
     def format_citations(self, output_format: str, pybtex: Any) -> str:

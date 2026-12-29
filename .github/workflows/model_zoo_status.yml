@@ -60,11 +60,13 @@ jobs:
           submodules: 'recursive'
           persist-credentials: false
 
-      - name: Install Linux system dependencies
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
-        with:
-          packages: gfortran gcc make cmake libopenblas-dev
-          execute_install_scripts: true
+      # Only `main` builds the solver from source. Plain apt, because the cache
+      # action breaks libopenblas-dev's postinst on a cache hit.
+      - name: Install OpenBLAS
+        if: matrix.version == 'main'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev
 
       - name: Set up Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
