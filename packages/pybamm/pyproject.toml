@@ -126,7 +126,7 @@ dev = [
     # hatch_build.py's unit tests import it.
     "hatchling>=1.32.0",
     # `mypy.stubtest` of pybamm/rust/_core.pyi
-    "mypy>=1.14",
+    "mypy>=2.5.0",
     # check_comment_slop.py's unit tests import it; pinned as in .pre-commit-config.yaml.
     "comment-slop==0.3.0",
 ]
