@@ -622,6 +622,50 @@ class TestQuickPlot:
 
         pybamm.close_plots()
 
+    @pytest.mark.parametrize("scales", [(1, 2), (2, 1)])
+    @pytest.mark.parametrize(
+        "parameter, variable_name",
+        [
+            (
+                "Positive electrode thickness [m]",
+                "Electrolyte concentration [mol.m-3]",
+            ),
+            (
+                "Positive particle radius [m]",
+                "X-averaged positive particle concentration [mol.m-3]",
+            ),
+        ],
+    )
+    def test_solutions_with_different_spatial_domains(
+        self, parameter, variable_name, scales
+    ):
+        solutions = []
+        for scale in scales:
+            param = pybamm.ParameterValues("Marquis2019")
+            param[parameter] *= scale
+            sim = pybamm.Simulation(pybamm.lithium_ion.SPMe(), parameter_values=param)
+            solutions.append(sim.solve([0, 100]))
+
+        quick_plot = pybamm.QuickPlot(solutions, [variable_name], time_unit="seconds")
+        key = (variable_name,)
+        variables = [solution[variable_name] for solution in solutions]
+        ends = [var.first_dim_pts[-1] * 1e6 for var in variables]
+        assert ends[0] != pytest.approx(ends[1])
+
+        quick_plot.plot(0)
+        np.testing.assert_allclose(quick_plot.axes[0].get_xlim()[1], max(ends))
+        for t in [0, 100]:
+            quick_plot.slider_update(t)
+            for i, var in enumerate(variables):
+                line = quick_plot.plots[key][i][0]
+                points = var.first_dim_pts
+                np.testing.assert_allclose(line.get_xdata(), points * 1e6)
+                np.testing.assert_allclose(
+                    line.get_ydata(), var(t, **{var.first_dimension: points})
+                )
+
+        pybamm.close_plots()
+
     def test_model_with_inputs(self):
         parameter_values = pybamm.ParameterValues("Chen2020")
         model = pybamm.lithium_ion.SPMe()

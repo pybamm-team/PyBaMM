@@ -311,6 +311,7 @@ class QuickPlot:
         self.variables = {}
         self.spatial_variable_dict = {}
         self.first_spatial_variable = {}
+        self._solution_spatial_variables = {}
         self.second_spatial_variable = {}
         self.x_first_and_y_second = {}
         self.is_y_z = {}
@@ -416,6 +417,11 @@ class QuickPlot:
                 self.first_spatial_variable[variable_tuple] = (
                     spatial_var_value * self.spatial_factor
                 )
+                # Solutions can differ in extent, so each keeps its own points
+                self._solution_spatial_variables[variable_tuple] = [
+                    dict([self._get_spatial_var(variable_tuple, var_list[0], "first")])
+                    for var_list in variables
+                ]
 
             elif first_variable.dimensions == 2:
                 # Don't allow 2D variables if there are multiple solutions
@@ -500,6 +506,12 @@ class QuickPlot:
 
         return spatial_var_name, spatial_var_value
 
+    def _get_spatial_vars(self, key, i):
+        """Return the points at which to evaluate the variables of solution `i`"""
+        if key in self._solution_spatial_variables:
+            return self._solution_spatial_variables[key][i]
+        return self.spatial_variable_dict[key]
+
     def reset_axis(self):
         """
         Reset the axis limits to the default values.
@@ -512,8 +524,12 @@ class QuickPlot:
                 x_min = self.min_t
                 x_max = self.max_t
             elif variable_lists[0][0].dimensions == 1:
-                x_min = self.first_spatial_variable[key][0]
-                x_max = self.first_spatial_variable[key][-1]
+                points = [
+                    next(iter(spatial_vars.values())) * self.spatial_factor
+                    for spatial_vars in self._solution_spatial_variables[key]
+                ]
+                x_min = min(x[0] for x in points)
+                x_max = max(x[-1] for x in points)
             elif variable_lists[0][0].dimensions == 2:
                 # different order based on whether the domains are x-r, x-z or y-z, etc
                 if self.x_first_and_y_second[key] is False:
@@ -547,23 +563,24 @@ class QuickPlot:
             elif self.variable_limits[key] == "fixed":
                 # limits span every time; unstructured variables use their cell
                 # values because a display-grid interpolation would clip extremes
-                spatial_vars = (
+                spatial_vars = [
                     {}
                     if isinstance(
                         variable_lists[0][0], pybamm.ProcessedVariableUnstructuredFVM
                     )
-                    else self.spatial_variable_dict[key]
-                )
+                    else self._get_spatial_vars(key, i)
+                    for i in range(len(variable_lists))
+                ]
                 var_min = np.min(
                     [
-                        ax_min(var(self.ts_seconds[i], **spatial_vars))
+                        ax_min(var(self.ts_seconds[i], **spatial_vars[i]))
                         for i, variable_list in enumerate(variable_lists)
                         for var in variable_list
                     ]
                 )
                 var_max = np.max(
                     [
-                        ax_max(var(self.ts_seconds[i], **spatial_vars))
+                        ax_max(var(self.ts_seconds[i], **spatial_vars[i]))
                         for i, variable_list in enumerate(variable_lists)
                         for var in variable_list
                     ]
@@ -667,13 +684,13 @@ class QuickPlot:
                 )
             elif variable_lists[0][0].dimensions == 1:
                 # 1D plot: plot as a function of x at time t
-                # Read dictionary of spatial variables
-                spatial_vars = self.spatial_variable_dict[key]
-                spatial_var_name = next(iter(spatial_vars.keys()))
+                spatial_var_name = next(iter(self.spatial_variable_dict[key]))
                 ax.set_xlabel(
                     f"{spatial_var_name} [{self.spatial_unit}]",
                 )
                 for i, variable_list in enumerate(variable_lists):
+                    spatial_vars = self._get_spatial_vars(key, i)
+                    x = spatial_vars[spatial_var_name] * self.spatial_factor
                     for j, variable in enumerate(variable_list):
                         if len(variable_list) == 1:
                             # single variable -> use linestyle to differentiate model
@@ -683,7 +700,7 @@ class QuickPlot:
                             # variables (color differentiates models)
                             linestyle = self.linestyles[j]
                         (self.plots[key][i][j],) = ax.plot(
-                            self.first_spatial_variable[key],
+                            x,
                             variable(t_in_seconds, **spatial_vars),
                             color=self.colors[i],
                             linestyle=linestyle,
@@ -924,7 +941,7 @@ class QuickPlot:
                     for j, variable in enumerate(variable_lists):
                         var = variable(
                             time_in_seconds,
-                            **self.spatial_variable_dict[key],
+                            **self._get_spatial_vars(key, i),
                         )
                         plot[i][j].set_ydata(var)
                         var_min = min(var_min, ax_min(var))
