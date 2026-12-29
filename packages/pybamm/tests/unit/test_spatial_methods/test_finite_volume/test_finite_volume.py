@@ -932,6 +932,17 @@ class TestFiniteVolume:
         with pytest.raises(pybamm.DiscretisationError, match=r"'sideways'"):
             disc.process_symbol(pybamm.UpwindDownwind("sideways", var))
 
+    def test_directions_a_1d_method_lacks(self):
+        fin_vol = pybamm.FiniteVolume()
+        fin_vol.build(get_mesh_for_testing())
+        var = pybamm.Variable("var", domain="negative electrode")
+        with pytest.raises(NotImplementedError, match=r"Edge direction 'tb'"):
+            fin_vol.node_to_edge(var, direction="tb")
+        with pytest.raises(NotImplementedError, match=r"Top-bottom upwinding"):
+            fin_vol.upwind_or_downwind(var, var, {}, "upwind", "upwind")
+        with pytest.raises(ValueError, match=r"Direction 'sideways' not supported"):
+            fin_vol.upwind_or_downwind(var, var, {var: {}}, "sideways")
+
     def test_upwind_downwind_auxiliary_domains(self):
         mesh = get_p2d_mesh_for_testing()
         sp_meth = pybamm.FiniteVolume()

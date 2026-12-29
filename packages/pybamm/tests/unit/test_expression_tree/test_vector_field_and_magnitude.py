@@ -146,6 +146,9 @@ class TestVectorFieldAndMagnitude:
             pybamm.DiscretisationError, match=r"Cannot combine VectorFields"
         ):
             disc.process_symbol(vf2 + vf3)
+        one = pybamm.Scalar(1)
+        with pytest.raises(pybamm.DiscretisationError, match=r"at least one"):
+            disc._process_vector_field_binary(pybamm.Addition(one, one), one, one)
 
     def test_json_round_trip_preserves_all_components(self):
         # A 3-component field must survive serialisation; a two-component

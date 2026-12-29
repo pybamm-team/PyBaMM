@@ -278,6 +278,21 @@ class TestDiscretise:
         for child in c_e.children:
             assert child in disc.bcs
 
+    def test_boundary_conditions_on_a_submesh_without_coord_sys(self):
+        class BareSubMesh(pybamm.SubMesh):
+            npts = 3
+
+        mesh = get_mesh_for_testing()
+        mesh["negative electrode"] = BareSubMesh()
+        disc = pybamm.Discretisation(mesh, {"macroscale": SpatialMethodForTesting()})
+        var = pybamm.Variable("var", domain="negative electrode")
+        model = pybamm.BaseModel()
+        model.boundary_conditions = {var: {"left": (pybamm.Scalar(0), "Neumann")}}
+        with pytest.raises(
+            AttributeError, match=r"'BareSubMesh' object has no attribute 'coord_sys'"
+        ):
+            disc.process_boundary_conditions(model)
+
     def test_internal_boundary_conditions_require_left_right(self):
         model = pybamm.BaseModel()
         c_e_n = pybamm.Variable("c_e_n", ["negative electrode"])

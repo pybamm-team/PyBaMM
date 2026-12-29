@@ -2293,6 +2293,7 @@ class TestAnisotropicDivDGrad:
         kx, kz = np.full(mesh.npts, 3.0), np.full(mesh.npts, 7.0)
         zero_vector = _cell_vector(np.zeros(mesh.npts))
         zero_broadcast = pybamm.PrimaryBroadcast(0, "test")
+        zero_sparse = pybamm.Matrix(sp_csr((mesh.npts, 1)), domain="test")
         tensor = pybamm.TensorField(
             [[_cell_vector(kx), zero_vector], [zero_broadcast, _cell_vector(kz)]]
         )
@@ -2300,6 +2301,14 @@ class TestAnisotropicDivDGrad:
         nodes = list(result.pre_order())
         assert not any(node is zero_vector for node in nodes)
         assert not any(isinstance(node, pybamm.Broadcast) for node in nodes)
+        sparse_tensor = pybamm.TensorField(
+            [[_cell_vector(kx), zero_sparse], [zero_sparse, _cell_vector(kz)]]
+        )
+        sparse_result = method.div_D_grad(
+            div_symbol, variable, sparse_tensor, values, bcs
+        )
+        assert not any(node is zero_sparse for node in sparse_result.pre_order())
+        np.testing.assert_array_equal(sparse_result.evaluate(), result.evaluate())
         diag = method.div_D_grad(
             div_symbol,
             variable,

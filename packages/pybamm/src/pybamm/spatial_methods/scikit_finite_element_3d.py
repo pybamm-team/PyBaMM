@@ -773,7 +773,7 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
                 and disc_left.concatenation_function is None
             ):
                 target_domain = bin_op.domain
-                new_children: list[pybamm.Symbol] = [
+                new_children = [
                     pybamm.PrimaryBroadcast(child, target_domain)
                     for child in disc_left.children
                 ]

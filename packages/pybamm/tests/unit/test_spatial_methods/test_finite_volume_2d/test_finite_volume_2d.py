@@ -1321,6 +1321,34 @@ class TestFiniteVolume2D:
         ):
             fin_vol.boundary_value_or_flux(symbol, disc_child)
 
+    @pytest.mark.parametrize("side", ["top", "bottom"])
+    def test_boundary_gradient_unknown_order(self, mesh_2d, side):
+        fin_vol = pybamm.FiniteVolume2D(
+            {"extrapolation": {"order": {"gradient": "cubic", "value": "linear"}}}
+        )
+        disc = pybamm.Discretisation(mesh_2d, {"macroscale": fin_vol})
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc.set_variable_slices([var])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"order 'cubic'; expected 'linear' or 'quadratic'",
+        ):
+            disc.process_symbol(pybamm.BoundaryGradient(var, side))
+
+    def test_boundary_value_or_flux_unsupported_operator(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc_var = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts), domain=["negative electrode"]
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"boundary operator 'BoundaryOperator'"
+        ):
+            fin_vol.boundary_value_or_flux(
+                pybamm.BoundaryOperator("operator", var, "left"), disc_var
+            )
+
     def test_boundary_mesh_size_unknown_side(self, mesh_2d):
         fin_vol = pybamm.FiniteVolume2D()
         fin_vol.build(mesh_2d)
@@ -1395,6 +1423,12 @@ class TestFiniteVolume2D:
             match=r"expected both operands to be a VectorField",
         ):
             fin_vol.process_binary_operators(bin_op, left, right, disc_left, disc_var)
+        bin_op = pybamm.Multiplication(right, left)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"StateVector and a vector field; expected both operands",
+        ):
+            fin_vol.process_binary_operators(bin_op, right, left, disc_var, disc_left)
 
     @pytest.mark.parametrize("wrong_side", ["left", "right"])
     def test_internal_neumann_condition_wrong_mesh_kind(self, mesh_2d, wrong_side):

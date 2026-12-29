@@ -43,6 +43,23 @@ class TestSpatialMethod:
         with pytest.raises(NotImplementedError):
             spatial_method.evaluate_at(None, None, None)
 
+    @pytest.mark.parametrize(
+        ("operator", "n_arguments"),
+        [
+            ("definite_integral_matrix", 1),
+            ("one_dimensional_integral", 5),
+            ("node_to_edge", 1),
+            ("upwind_or_downwind", 4),
+            ("boundary_mass_matrix", 2),
+        ],
+    )
+    def test_operator_that_a_method_lacks(self, operator, n_arguments):
+        method = pybamm.SpatialMethod()
+        with pytest.raises(
+            NotImplementedError, match=f"SpatialMethod does not implement {operator}"
+        ):
+            getattr(method, operator)(*[None] * n_arguments)
+
     def test_mesh_before_build(self):
         spatial_method = pybamm.SpatialMethod()
         with pytest.raises(pybamm.NotSetUpError, match="no mesh until it is built"):
