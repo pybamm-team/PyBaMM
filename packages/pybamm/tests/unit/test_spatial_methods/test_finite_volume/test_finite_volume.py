@@ -639,7 +639,6 @@ class TestFiniteVolume:
             var_disc.evaluate(y=y) * mesh["negative electrode"].edges[-1],
             np.sum(delta_fn_int_disc.evaluate(y=y)),
         )
-
     @pytest.mark.parametrize(
         "submesh_class", [pybamm.Uniform1DSubMesh, pybamm.Chebyshev1DSubMesh]
     )
@@ -661,10 +660,37 @@ class TestFiniteVolume:
 
         delta = pybamm.DeltaFunction(pybamm.Scalar(value), side, domain)
         vec = np.asarray(disc.process_symbol(delta).evaluate()).flatten()
-
-        # integral = sum(value_i * cell_width_i)
         integral = np.sum(vec * mesh[domain].d_edges)
         np.testing.assert_allclose(integral, value * length)
+
+    @pytest.mark.parametrize(
+        "submesh_class",
+        [
+            pybamm.Uniform1DSubMesh,
+            pybamm.Chebyshev1DSubMesh,
+            pybamm.SymbolicUniform1DSubMesh,
+        ],
+    )
+    @pytest.mark.parametrize(
+        "coord_sys", ["cartesian", "cylindrical polar", "spherical polar"]
+    )
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_delta_function_integral(self, submesh_class, coord_sys, side):
+        """A delta function integrates to the same value as its child."""
+        domain = "negative particle"
+        r = pybamm.SpatialVariable("r", domain=[domain], coord_sys=coord_sys)
+        geometry = {domain: {r: {"min": 0, "max": 0.8}}}
+        submesh_types = {domain: pybamm.MeshGenerator(submesh_class)}
+        mesh = pybamm.Mesh(geometry, submesh_types, {r: 20})
+        disc = pybamm.Discretisation(mesh, {domain: pybamm.FiniteVolume()})
+
+        child = pybamm.Scalar(3)
+        delta = pybamm.DeltaFunction(child, side, domain)
+        broadcast = pybamm.PrimaryBroadcast(child, domain)
+        np.testing.assert_allclose(
+            disc.process_symbol(pybamm.Integral(delta, r)).evaluate(),
+            disc.process_symbol(pybamm.Integral(broadcast, r)).evaluate(),
+        )
 
     def test_delta_function_symbolic(self):
         mesh = get_mesh_for_testing_symbolic()

@@ -730,12 +730,24 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         prim_pts = submesh.npts
         second_dim_repeats = self._get_auxiliary_domain_repeats(symbol.domains)
-
         # Create submatrix to compute delta function as a flux
-        if hasattr(submesh, "length"):
+        symbolic = hasattr(submesh, "length")
+        if submesh.coord_sys in ["cylindrical polar", "spherical polar"]:
+            # Same measure as `definite_integral_matrix`; constant factors cancel
+            if symbolic:
+                r_left, r_right = self._get_edges_left_right_symbolic_mesh(
+                    symbol.domain
+                )
+            else:
+                r_left = pybamm.Vector(submesh.edges[:-1])
+                r_right = pybamm.Vector(submesh.edges[1:])
+            power = 3 if submesh.coord_sys == "spherical polar" else 2
+            d_edges = r_right**power - r_left**power
+        elif symbolic:
             d_edges = self._get_d_edges_symbolic_mesh(symbol.domain)
         else:
             d_edges = pybamm.Vector(submesh.d_edges)
+
         if symbol.side == "left":
             dx_sub_matrix = pybamm.Vector(
                 csr_matrix(([1.0], ([0], [0])), shape=(d_edges.size, 1)).toarray()
@@ -745,20 +757,16 @@ class FiniteVolume(pybamm.SpatialMethod):
         elif symbol.side == "right":
             dx_sub_matrix = pybamm.Vector(
                 csr_matrix(
-                    ([1], ([d_edges.size - 1], [0])), shape=(d_edges.size, 1)
+                    ([1.0], ([d_edges.size - 1], [0])), shape=(d_edges.size, 1)
                 ).toarray()
             )
             dx = pybamm.Transpose(dx_sub_matrix) @ d_edges
             sub_matrix = csr_matrix(([1.0], ([prim_pts - 1], [0])), shape=(prim_pts, 1))
-
-        # Calculate domain width, to make sure that the integral of the delta function
-        # is the same as the integral of the child
-        if hasattr(submesh, "length"):
-            domain_width = (
-                pybamm.Scalar(submesh.edges[-1] - submesh.edges[0]) * submesh.length
-            )
         else:
-            domain_width = pybamm.Scalar(submesh.edges[-1] - submesh.edges[0])
+            raise ValueError(f"Invalid side '{symbol.side}' for DeltaFunction.")
+
+        # Calculate domain width using the same measure as the cell widths
+        domain_width = pybamm.Matrix(np.ones((1, prim_pts))) @ d_edges
         # Generate full matrix from the submatrix, dense so that its elementwise
         # product with the child is dense
         matrix = pybamm.Matrix(
