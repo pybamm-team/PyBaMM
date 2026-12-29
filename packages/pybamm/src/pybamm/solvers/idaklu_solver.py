@@ -203,12 +203,22 @@ def _state_time_derivative_expression(
     -------
     casadi.MX
         ``y'``, with one entry per state.
+
+    Raises
+    ------
+    :class:`pybamm.SolverError`
+        If the model has no mass matrix.
     """
+    mass_matrix = model.mass_matrix
+    if mass_matrix is None:
+        raise pybamm.SolverError(
+            "The solver needs the mass matrix; discretise the model"
+        )
     n_rhs = model.len_rhs
     if model.len_alg == 0:
         ydot = residual
         if not model.is_standard_form_dae:
-            ydot = casadi.solve(to_casadi_dm(model.mass_matrix.entries), ydot)
+            ydot = casadi.solve(to_casadi_dm(mass_matrix.entries), ydot)
         return ydot
     algebraic = residual[n_rhs:]
     jacobian = casadi.jacobian(algebraic, y_casadi)
@@ -216,7 +226,7 @@ def _state_time_derivative_expression(
         return -casadi.solve(jacobian, casadi.jacobian(algebraic, t_casadi), "csparse")
     ydot_differential = residual[:n_rhs]
     if not model.is_standard_form_dae:
-        mass = to_casadi_dm(model.mass_matrix.entries[:n_rhs, :n_rhs])
+        mass = to_casadi_dm(mass_matrix.entries[:n_rhs, :n_rhs])
         ydot_differential = casadi.solve(mass, ydot_differential)
     rate = casadi.jacobian(algebraic, t_casadi) + casadi.mtimes(
         jacobian[:, :n_rhs], ydot_differential
