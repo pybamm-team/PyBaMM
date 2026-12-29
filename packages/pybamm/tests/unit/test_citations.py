@@ -73,6 +73,20 @@ class TestCitations:
         with pytest.warns(UserWarning, match=r"not a citation"):
             pybamm.print_citations()
 
+    @pytest.mark.parametrize("output_format", ["text", "bibtex"])
+    def test_print_citations_non_ascii(
+        self, citation_database, tmp_path, output_format
+    ):
+        pybamm.citations._reset()
+        pybamm.citations.register("@misc{Example2026, author={Wałęsa}, title={李}}")
+        filename = tmp_path / "citations.txt"
+
+        pybamm.print_citations(filename, output_format)
+
+        output = filename.read_text(encoding="utf-8")
+        assert "Wałęsa" in output
+        assert "李" in output
+
     def test_overwrite_citation(self):
         # Unknown citation
         fake_citation = r"@article{NotACitation, title = {This Doesn't Exist}}"
