@@ -281,14 +281,12 @@ class BaseModel:
         if optional := properties.get("optional_input_parameters"):
             instance.fixed_input_parameters = set(optional)
             optional_names = {parameter.name for parameter in optional}
-            instance._required_input_parameters_cache = (
-                instance._symbol_sources(),
-                [
-                    parameter
-                    for parameter in instance.input_parameters
-                    if parameter.name not in optional_names
-                ],
-            )
+            required = [
+                parameter
+                for parameter in instance.input_parameters
+                if parameter.name not in optional_names
+            ]
+            instance._required_input_parameters_cache = ((), required)
         instance._solution_observable = ModelSolutionObservability[
             properties.get(
                 "_solution_observable", ModelSolutionObservability.DISABLED.value
@@ -318,6 +316,14 @@ class BaseModel:
             state["_convert_to_format"] = state.pop("convert_to_format")
         if "_convert_to_format" in state and state["_convert_to_format"] is None:
             state = {**state, "_convert_to_format": "python"}
+        # Older pickles of loaded models record their required inputs as a bare list
+        required = state.get("_required_input_parameters")
+        if (
+            required is not None
+            and state["is_discretised"]
+            and state["y_slices"] is None
+        ):
+            state = {"_required_input_parameters_cache": ((), required), **state}
         # Older pickles carry no observer cache or Rust lowering
         self._observer_cache = None
         self._rust_lowering = None
@@ -613,7 +619,8 @@ class BaseModel:
         if not processed_vars:
             return
 
-        self._variables_processed.update(processed_vars)
+        # Replaced, not edited, so the cached input parameters are found again
+        self._variables_processed = {**self._variables_processed, **processed_vars}
 
     def variable_names(self):
         return list(self._variables.keys())
@@ -898,8 +905,9 @@ class BaseModel:
 
     def _cached_symbols(self, attribute: str, find: Callable[[], list]) -> list:
         """Return ``find()``, cached in ``attribute`` until a symbol source of the
-        model is replaced."""
-        sources = self._symbol_sources()
+        model is replaced or, once the model is discretised, for good."""
+        # Compiled functions stack a discretised model's inputs in this layout
+        sources = () if self.is_discretised else self._symbol_sources()
         cached = getattr(self, attribute, None)
         if cached is None or [*map(id, cached[0])] != [*map(id, sources)]:
             cached = (sources, find())
@@ -1286,14 +1294,6 @@ class BaseModel:
 
     def _symbol_sources(self) -> tuple:
         """Return the containers that :meth:`_find_symbols` searches."""
-        concatenated = ()
-        if self.is_discretised and self.y_slices is None:
-            # Loaded models retain the concatenated equations and processed outputs only.
-            concatenated = (
-                self._concatenated_rhs,
-                self._concatenated_algebraic,
-                self._concatenated_initial_conditions,
-            )
         return (
             self._rhs,
             self._algebraic,
@@ -1303,7 +1303,6 @@ class BaseModel:
             self._events,
             self._fixed_input_parameters,
             self._variables_processed,
-            *concatenated,
         )
 
     def _find_symbols(
@@ -1324,7 +1323,6 @@ class BaseModel:
             events,
             fixed,
             variables_processed,
-            *concatenated,
         ) = self._symbol_sources()
         if fixed_input_parameters is None:
             fixed_input_parameters = fixed
@@ -1343,8 +1341,17 @@ class BaseModel:
             fixed_input_parameters,
             (event.expression for event in events),
         )
-        if concatenated:
-            all_items = chain(all_items, concatenated, variables_processed.values())
+        if self.is_discretised and self.y_slices is None:
+            # Loaded models retain the concatenated equations and processed outputs only.
+            all_items = chain(
+                all_items,
+                (
+                    self.concatenated_rhs,
+                    self.concatenated_algebraic,
+                    self.concatenated_initial_conditions,
+                ),
+                variables_processed.values(),
+            )
         if include_geometry:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters

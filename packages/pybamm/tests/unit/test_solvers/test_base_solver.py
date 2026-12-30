@@ -100,6 +100,37 @@ class TestBaseSolver:
         )
         np.testing.assert_allclose(solution["u"](1.0), np.exp(-2.0), rtol=1e-6)
 
+    @pytest.mark.parametrize("inplace", [True, False])
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_replacing_initial_conditions_keeps_the_input_layout(
+        self, convert_to_format, inplace
+    ):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        v = pybamm.Variable("v")
+        k = pybamm.InputParameter("k")
+        m = pybamm.InputParameter("m")
+        model.rhs = {u: -k * u, v: -m * v}
+        # Only the initial conditions read "c0", the first input by name
+        model.initial_conditions = {u: pybamm.InputParameter("c0"), v: 1}
+        model.variables = {"k u": k * u, "m v": m * v}
+        pybamm.Discretisation().process_model(model)
+        model.convert_to_format = convert_to_format
+        inputs = {"c0": 5.0, "k": 1.0, "m": 2.0}
+        solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+
+        first = solver.solve(model, [0, 1], inputs=inputs)
+        # Reading compiles each variable for the inputs of this solve
+        np.testing.assert_allclose(first["k u"](1.0), 5 * np.exp(-1.0), rtol=1e-6)
+        np.testing.assert_allclose(first["m v"](1.0), 2 * np.exp(-2.0), rtol=1e-6)
+
+        model = model.set_initial_conditions_from(first, inplace=inplace)
+        if not inplace:
+            solver = pybamm.IDAKLUSolver(rtol=1e-8, atol=1e-10)
+        second = solver.solve(model, [0, 1], inputs=inputs)
+        np.testing.assert_allclose(second["k u"](1.0), 5 * np.exp(-2.0), rtol=1e-6)
+        np.testing.assert_allclose(second["m v"](1.0), 2 * np.exp(-4.0), rtol=1e-6)
+
     def test_step_or_solve_empty_model(self):
         model = pybamm.BaseModel()
         solver = pybamm.BaseSolver()

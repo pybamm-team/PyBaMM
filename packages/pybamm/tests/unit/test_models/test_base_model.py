@@ -555,6 +555,13 @@ class TestBaseModel:
         model.fixed_input_parameters = {pybamm.InputParameter("a")}
         assert [x.name for x in model.input_parameters] == ["a"]
 
+    def test_input_parameters_follow_updated_processed_variables(self):
+        model = pybamm.BaseModel()
+        assert model.input_parameters == []
+        model.update_processed_variables({"a": pybamm.InputParameter("a")})
+        assert [x.name for x in model.input_parameters] == ["a"]
+        assert model.required_input_parameters == []
+
     def test_update(self):
         # model
         whole_cell = ["negative electrode", "separator", "positive electrode"]
