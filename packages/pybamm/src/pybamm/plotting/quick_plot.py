@@ -163,6 +163,9 @@ class QuickPlot:
                     f"No default output variables provided for {models[0].name}"
                 )
 
+        if len(output_variables) == 0:
+            raise ValueError("QuickPlot requires at least 1 output variable")
+
         # check variables have been provided after any serialisation
         if any(
             len(m.variables) == 0 and len(m.get_processed_variables_dict()) == 0

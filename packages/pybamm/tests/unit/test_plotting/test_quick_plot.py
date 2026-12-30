@@ -557,6 +557,12 @@ class TestQuickPlot:
         with pytest.raises(TypeError, match=r"QuickPlot requires at least 1"):
             pybamm.QuickPlot([])
 
+    def test_empty_output_variables_failure(self):
+        # Used to fail with "cannot convert float NaN to integer" sizing the grid
+        solution = pybamm.Simulation(pybamm.lithium_ion.SPM()).solve([0, 10])
+        with pytest.raises(ValueError, match=r"at least 1 output variable"):
+            pybamm.QuickPlot(solution, [])
+
     def test_extrapolation_time_clipping(self):
         # Guard: time extrapolation should clip to valid range (PR #4991)
         model = pybamm.lithium_ion.SPMe()
