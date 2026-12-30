@@ -2258,3 +2258,35 @@ class TestStepCapacityAndEnergy:
         np.testing.assert_allclose(
             new_step["Step energy [W.h]"].entries[0], 0.0, atol=1e-12
         )
+
+    def test_output_variables_experiment_step_capacity(self):
+        exp = pybamm.Experiment(
+            [
+                (
+                    "Discharge at 1C for 10 minutes",
+                    "Rest for 5 minutes",
+                    "Discharge at 1C for 10 minutes",
+                )
+            ]
+        )
+        solver_v = pybamm.IDAKLUSolver(output_variables=["Voltage [V]"])
+        sol_v = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), experiment=exp, solver=solver_v
+        ).solve(calc_esoh=False)
+        assert len(sol_v.cycles[0].steps) == 3
+
+        solver_q = pybamm.IDAKLUSolver(output_variables=["Step capacity [A.h]"])
+        sol_q = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), experiment=exp, solver=solver_q
+        ).solve(calc_esoh=False)
+        sol_full = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=exp).solve(
+            calc_esoh=False
+        )
+        for s_out, s_full in zip(
+            sol_q.cycles[0].steps, sol_full.cycles[0].steps, strict=True
+        ):
+            np.testing.assert_allclose(
+                s_out["Step capacity [A.h]"].entries[-1],
+                s_full["Step capacity [A.h]"].entries[-1],
+                rtol=1e-5,
+            )

@@ -560,15 +560,16 @@ class Simulation(BaseSimulation):
         """Return cumulative discharge capacity and energy at the end of `solution`."""
         if solution is None or isinstance(solution, pybamm.EmptySolution):
             return 0.0, 0.0
+        last_state = solution.last_state
         start_capacity = 0.0
         start_energy = 0.0
         if "Discharge capacity [A.h]" in self._model.variables:
-            start_capacity = float(solution["Discharge capacity [A.h]"].entries[-1])
+            start_capacity = float(last_state["Discharge capacity [A.h]"].entries[-1])
         if (
             "Discharge energy [W.h]" in self._model.variables
             and self._model.options.get("calculate discharge energy") == "true"
         ):
-            start_energy = float(solution["Discharge energy [W.h]"].entries[-1])
+            start_energy = float(last_state["Discharge energy [W.h]"].entries[-1])
         return start_capacity, start_energy
 
     def _build_experiment_step_inputs(

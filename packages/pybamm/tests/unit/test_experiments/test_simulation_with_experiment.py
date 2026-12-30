@@ -1645,10 +1645,11 @@ class TestSimulationExperiment:
             "Ambient temperature [K]",
             "start time",
         }
-        # Unified mode injects the step-index selector and the per-step value input.
+        # Unified mode injects the step-index selector, per-step value input, and start capacity.
         assert internal_keys == {
             "Experiment step index",
             "Experiment step value",
+            "start capacity",
         }
 
         sol = make_sim().solve(
