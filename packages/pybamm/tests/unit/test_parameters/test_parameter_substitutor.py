@@ -138,6 +138,33 @@ class TestProcessSymbol:
             processed_interpolant.evaluate(t=0.5), 298.65, rtol=1e-12
         )
 
+    @pytest.mark.parametrize("differentiate", [False, True])
+    def test_post_processor_scales_survive_json(self, differentiate):
+        """Scales are matched by input name, not by the function's argument name."""
+        c = pybamm.StateVector(slice(0, 1))
+        inputs = {"Concentration [mol.m-3]": c}
+        j0 = pybamm.FunctionParameter(
+            "j0",
+            inputs,
+            diff_variable=c if differentiate else None,
+            post_processor=pybamm.RegulariseSqrtAndPower(
+                {c: pybamm.Parameter("c_max")}, inputs
+            ),
+        )
+
+        def sqrt(c_s):
+            return c_s**0.5
+
+        original = pybamm.ParameterValues({"c_max": 1000.0, "j0": sqrt})
+        loaded = pybamm.ParameterValues.from_json(original.to_json())
+
+        for concentration in (0.0, 1e-3, 500.0):
+            y = np.array([[concentration]])
+            np.testing.assert_allclose(
+                loaded.process_symbol(j0).evaluate(y=y),
+                original.process_symbol(j0).evaluate(y=y),
+            )
+
     def test_process_variable_with_sparse_reference(self):
         store = ParameterStore({})
         processor = ParameterSubstitutor(store)
