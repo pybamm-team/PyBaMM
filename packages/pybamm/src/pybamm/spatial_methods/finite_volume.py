@@ -764,7 +764,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         else:
             raise ValueError(f"Invalid side '{symbol.side}' for DeltaFunction.")
 
-        dx = pybamm.Transpose(dx_sub_matrix) @ d_edges
+        dx = pybamm.Matrix(dx_sub_matrix.entries.T) @ d_edges
         # Calculate domain width using the same measure as the cell widths
         domain_width = pybamm.Matrix(np.ones((1, prim_pts))) @ d_edges
         # Generate full matrix from the submatrix, dense so that its elementwise
