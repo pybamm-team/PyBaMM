@@ -487,21 +487,19 @@ class ElectrodeSOHSolver:
     def solve(self, inputs, direction=None):
         ics = self._set_up_solve(inputs, direction)
         try:
-            sol = self._solve_full(inputs, ics, direction)
+            sol_dict = self._solve_full(inputs, ics, direction)
         except pybamm.SolverError:
             # A known cell capacity couples the two SOC endpoints.
             if self.known_value == "cell capacity":
                 self._check_esoh_feasible(inputs)
                 raise
             try:
-                sol = self._solve_split(inputs, ics, direction)
+                sol_dict = self._solve_split(inputs, ics, direction)
             except pybamm.SolverError:
                 # check if the error is due to the simulation not being feasible
                 self._check_esoh_feasible(inputs)
                 # if that didn't raise an error, raise the original error instead
                 raise
-
-        sol_dict = self._evaluate_all_variables(sol)
 
         # Calculate theoretical energy
         # TODO: energy calc for MSMR
@@ -537,7 +535,7 @@ class ElectrodeSOHSolver:
             if any(v.size != 1 for v in vars_pybamm):
                 entry = (model, None, None)
             else:
-                batched_fn = sol.process_casadi_vars(
+                batched_fn = sol._process_casadi_vars(
                     vars_pybamm, inputs, ys.shape, name="esoh_vars", stack=True
                 )
                 entry = (model, keys, batched_fn)
@@ -677,7 +675,7 @@ class ElectrodeSOHSolver:
             else ("x_100", "x_0", "y_100", "y_0")
         )
         self._last_ics[direction] = {k: np.array([sol_dict[k]]) for k in ic_keys}
-        return sol
+        return sol_dict
 
     def _solve_split(self, inputs, ics, direction):
         # Copy, so the 100% SOC solution is not left in the caller's inputs
@@ -695,8 +693,7 @@ class ElectrodeSOHSolver:
         x0_sim.build()
         x0_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
         sol = x0_sim.solve([0], inputs=inputs)
-        self._check_solution(sol)
-        return sol
+        return self._check_solution(sol)
 
     def _get_lims(self, inputs):
         """

@@ -67,12 +67,11 @@ class TestElectrodeSOH:
         sol_split = esoh_solver._solve_split(inputs, ics, None)
         for key in sol:
             if key != "Maximum theoretical energy [W.h]":
-                assert sol[key] == pytest.approx(sol_split[key].data[0], abs=1e-05)
+                assert sol[key] == pytest.approx(sol_split[key], abs=1e-05)
             else:
                 # theoretical_energy is not present in sol_split
                 inputs = {
-                    k: sol_split[k].data[0]
-                    for k in ["x_0", "y_0", "x_100", "y_100", "Q_p"]
+                    k: sol_split[k] for k in ["x_0", "y_0", "x_100", "y_100", "Q_p"]
                 }
                 energy = esoh_solver.theoretical_energy_integral(inputs)
                 assert sol[key] == pytest.approx(energy, abs=1e-05)
@@ -1134,7 +1133,7 @@ class TestElectrodeSOHMSMR:
         sol_split = esoh_solver._solve_split(inputs, ics, direction)
         for key in sol:
             if key != "Maximum theoretical energy [W.h]":
-                assert sol[key] == pytest.approx(sol_split[key].data[0], abs=1e-05)
+                assert sol[key] == pytest.approx(sol_split[key], abs=1e-05)
 
         # Check feasibility checks can be performed successfully
         esoh_solver._check_esoh_feasible(inputs)

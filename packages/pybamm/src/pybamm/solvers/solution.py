@@ -1438,16 +1438,16 @@ class Solution(SolutionBase):
         )
         return var_casadi, var_pybamm, time_integral
 
-    _CASADI_FUNCTION_OPTIONS = [
+    _CASADI_FUNCTION_OPTIONS = (
         "cse",
         "inputs_check",
         "is_diff_in",
         "is_diff_out",
         "regularity_check",
         "error_on_fail",
-    ]
+    )
 
-    def process_casadi_vars(
+    def _process_casadi_vars(
         self, vars_pybamm, inputs, ys_shape, *, name="variable", stack=True
     ):
         """Convert one or more PyBaMM symbols into a single CasADi function."""
@@ -1502,7 +1502,7 @@ class Solution(SolutionBase):
         return var_casadi_out
 
     def process_casadi_var(self, var_pybamm, inputs, ys_shape):
-        return self.process_casadi_vars(var_pybamm, inputs, ys_shape, stack=False)
+        return self._process_casadi_vars(var_pybamm, inputs, ys_shape, stack=False)
 
     def __getitem__(self, key):
         """Read a variable from the solution. Variables are created 'just in time', i.e.
