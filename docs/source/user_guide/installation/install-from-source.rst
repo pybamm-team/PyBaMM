@@ -34,8 +34,7 @@ To install PyBaMM, you will need:
 - Python 3 (PyBaMM supports versions 3.11 — 3.15)
 - The Python headers file for your current Python version.
 - A BLAS library (for instance `openblas <https://www.openblas.net/>`_).
-- A C compiler (ex: ``gcc``).
-- A Fortran compiler (ex: ``gfortran``).
+- A C and C++ compiler (ex: ``gcc`` and ``g++``).
 - A Rust toolchain (``cargo`` 1.89 or newer), for the Rust compute core — install via `rustup <https://rustup.rs>`__.
 - ``graphviz`` (optional), if you wish to build the documentation locally.
 - ``pandoc`` (optional) to convert the example Jupyter notebooks when building the documentation.
@@ -57,7 +56,7 @@ You can install the above with
 
       .. code:: bash
 
-         sudo apt install python3.X python3.X-dev libopenblas-dev gcc gfortran graphviz cmake make pandoc
+         sudo apt install python3.X python3.X-dev libopenblas-dev gcc g++ graphviz cmake make pandoc
          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
       Where ``X`` is the version sub-number. Rust comes from rustup because the
@@ -68,11 +67,11 @@ You can install the above with
 
       .. code:: bash
 
-         brew install python openblas gcc gfortran graphviz libomp cmake pandoc rust
+         brew install python openblas gcc graphviz libomp cmake pandoc rust
 
 .. note::
 
-    If you are using some other linux distribution you can install the equivalent packages for ``python3, cmake, gcc, gfortran, openblas, pandoc``, and Rust through `rustup <https://rustup.rs>`__.
+    If you are using some other linux distribution you can install the equivalent packages for ``python3, cmake, gcc, g++, openblas, pandoc``, and Rust through `rustup <https://rustup.rs>`__.
 
     On Windows, you can install ``graphviz`` using the `Chocolatey <https://chocolatey.org/>`_ package manager, or follow the instructions on the `graphviz website <https://graphviz.org/download/>`_.
 
@@ -115,7 +114,7 @@ You should now have everything ready to build and install PyBaMM successfully.
    SuiteSparse into ``packages/pybammsolvers/.idaklu`` automatically — this
    takes a few minutes the first time, then is cached. You only need the
    submodules present (fetched by ``--recurse-submodules`` above, or
-   ``git submodule update --init``) and ``make``, ``cmake``, and a C/Fortran
+   ``git submodule update --init``) and ``make``, ``cmake``, and a C/C++
    compiler installed.
 
    To use a system SUNDIALS/SuiteSparse instead of the vendored build, set
@@ -265,7 +264,7 @@ You can run unit tests for PyBaMM using
 .. code:: bash
 
 	  # in the PyBaMM/ directory
-	  pytest -m unit
+	  pytest -m unit packages/pybamm/tests
 
 
 The above uses pytest (in your current
@@ -275,7 +274,7 @@ You can also use pytest to run the doctests:
 
 .. code:: bash
 
-	  pytest --doctest-plus src
+	  pytest --doctest-plus packages/pybamm/src
 
 Refer to the `testing <https://docs.pybamm.org/en/stable/source/user_guide/contributing.html#testing>`_ docs to find out more ways to test PyBaMM using pytest.
 

@@ -51,7 +51,7 @@ variables to configure.
 - **Rust 1.89+**: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 - **uv**: `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - **CMake 3.22+** (the bundled SuiteSparse's floor) and a C++17 compiler
-- **BLAS and a Fortran compiler** for SuiteSparse, e.g. `libopenblas-dev gfortran`
+- **BLAS** for SuiteSparse, e.g. `libopenblas-dev`
 - **macOS only**: Homebrew with `libomp` (`brew install libomp`)
 
 ## Quick start

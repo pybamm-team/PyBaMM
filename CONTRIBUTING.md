@@ -65,7 +65,7 @@ We use [GIT](https://en.wikipedia.org/wiki/Git) and [GitHub](https://en.wikipedi
 2. Create a [branch](https://help.github.com/articles/creating-and-deleting-branches-within-your-repository/) of this repo (ideally on your own [fork](https://help.github.com/articles/fork-a-repo/)), where all changes will be made
 3. Download the source code onto your local system, by [cloning](https://help.github.com/articles/cloning-a-repository/) the repository (or your fork of the repository).
 4. [Install](https://docs.pybamm.org/en/latest/source/user_guide/installation/install-from-source.html) PyBaMM with the developer options.
-5. [Test](#testing) if your installation worked, using pytest: `$ pytest -m unit`.
+5. [Test](#testing) if your installation worked, using pytest: `$ pytest -m unit packages/pybamm/tests`.
 
 You now have everything you need to start making changes!
 
@@ -124,7 +124,7 @@ pip install pre-commit
 pre-commit run ruff
 ```
 
-ruff is configured inside the file `pre-commit-config.yaml`, allowing us to ignore some errors. If you think this should be added or removed, please submit an [issue](https://github.com/pybamm-team/PyBaMM/issues)
+ruff is configured in the `[tool.ruff]` tables of the root `pyproject.toml`, allowing us to ignore some errors. If you think this should be added or removed, please submit an [issue](https://github.com/pybamm-team/PyBaMM/issues)
 
 When you commit your changes they will be checked against ruff automatically (see [Pre-commit checks](#pre-commit-checks)).
 
@@ -194,7 +194,7 @@ This allows people to (1) use PyBaMM without importing optional dependencies by 
 
 **Writing Tests for Optional Dependencies**
 
-Below, we list the currently available test functions to provide an overview. If you find it useful to add new test cases please do so within `tests/unit/test_util.py`.
+Below, we list the currently available test functions to provide an overview. If you find it useful to add new test cases please do so within `packages/pybamm/tests/unit/test_util.py`.
 
 Currently, there are three functions to test what concerns optional dependencies:
 - `test_import_optional_dependency`
@@ -230,7 +230,7 @@ nox -s unit
 Alternatively, you can run tests directly with `pytest`:
 
 ```bash
-pytest -m unit
+pytest -m unit packages/pybamm/tests
 ```
 
 ### Writing tests
@@ -250,7 +250,7 @@ nox -s tests
 or, alternatively, you can use posargs to pass the path to the test to `nox`. For example:
 
 ```bash
-nox -s tests -- tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model
+nox -s tests -- packages/pybamm/tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model
 ```
 
 When you commit anything to PyBaMM, these checks will also be run automatically (see [infrastructure](#infrastructure)).
@@ -266,10 +266,10 @@ nox -s examples
 Alternatively, you may use `pytest` directly with the `--nbmake` flag:
 
 ```bash
-pytest --nbmake docs/source/examples/
+pytest --nbmake -n auto docs/source/examples/
 ```
 
-which runs all the notebooks in the `docs/source/examples/notebooks/` folder in parallel by default, using the `pytest-xdist` plugin.
+which runs all the notebooks in the `docs/source/examples/notebooks/` folder in parallel, using the `pytest-xdist` plugin.
 
 Sometimes, debugging a notebook can be a hassle. To run a single notebook, pass the path to it to `pytest`:
 
@@ -313,18 +313,18 @@ Often, the code you write won't pass the tests straight away, at which stage it 
 The key to successful debugging is to isolate the problem by finding the smallest possible example that causes the bug.
 In practice, there are a few tricks to help you to do this, which we give below.
 Once you've isolated the issue, it's a good idea to add a unit test that replicates this issue, so that you can easily check whether it's been fixed, and make sure that it's easily picked up if it crops up again.
-This also means that, if you can't fix the bug yourself, it will be much easier to ask for help (by opening a [bug-report issue](https://github.com/pybamm-team/PyBaMM/issues/new?template=bug_report.md)).
+This also means that, if you can't fix the bug yourself, it will be much easier to ask for help (by opening a [bug-report issue](https://github.com/pybamm-team/PyBaMM/issues/new?template=bug_report.yml)).
 
 1. Run individual test scripts instead of the whole test suite:
 
    ```bash
-   pytest tests/unit/path/to/test
+   pytest packages/pybamm/tests/unit/path/to/test
    ```
 
    You can also run an individual test from a particular script, e.g.
 
    ```bash
-   pytest tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model
+   pytest packages/pybamm/tests/unit/test_plotting/test_quick_plot.py::TestQuickPlot::test_simple_ode_model
    ```
 
    If you want to run several, but not all, the tests from a script, you can restrict which tests are run from a particular script by using the skipping decorator:
@@ -386,7 +386,7 @@ This also means that, if you can't fix the bug yourself, it will be much easier 
       ```
 
       You can then step through the expression tree, using the `children` attribute, to pinpoint exactly where a bug is coming from. For example, if `expression_tree.jac(y)` is failing, you can check `expression_tree.children[0].jac(y)`, then `expression_tree.children[0].children[0].jac(y)`, etc.
-3. To isolate whether a bug is in a model, its Jacobian or its simplified version, you can set the `use_jacobian` and/or `use_simplify` attributes of the model to `False` (they are both `True` by default for most models).
+3. To isolate whether a bug is in a model or its Jacobian, you can set the `use_jacobian` attribute of the model to `False` (it is `True` by default).
 4. If a model isn't giving the answer you expect, you can try comparing it to other models. For example, you can investigate parameter limits in which two models should give the same answer by setting some parameters to be small or zero. The `StandardOutputComparison` class can be used to compare some standard outputs from battery models.
 5. To get more information about what is going on under the hood, and hence understand what is causing the bug, you can set the [logging](https://realpython.com/python-logging/) level to `DEBUG` by adding the following line to your test or script:
 
@@ -475,7 +475,7 @@ Adding the command
 pybamm.print_citations()
 ```
 
-to the end of a script will print all citations that were used by that script. This will print BibTeX information to the terminal; passing a filename to `print_citations` will print the BibTeX information to the specified file instead.
+to the end of a script will print all citations that were used by that script. This will print the citations as text to the terminal; passing a filename to `print_citations` will write them to the specified file instead. Pass `output_format="bibtex"` to get BibTeX entries.
 
 When you contribute code to PyBaMM, you can add your own papers that you would like to be cited if that code is used. First, add the BibTeX for your paper to [CITATIONS.bib](https://github.com/pybamm-team/PyBaMM/blob/main/packages/pybamm/src/pybamm/CITATIONS.bib). Then, add the line
 
@@ -511,17 +511,13 @@ Similarly, the benchmark suite is automatically run for the most recently pushed
 
 In all cases, more details can be obtained by clicking on a specific run.
 
-Configuration files for various GitHub actions workflow can be found in `.github/worklfows`.
+Configuration files for various GitHub actions workflow can be found in `.github/workflows`.
 
 ### Codecov
 
 Code coverage (how much of our code is actually seen by the (linux) unit tests) is tested using [Codecov](https://docs.codecov.io/), a report is visible on https://codecov.io/gh/pybamm-team/PyBaMM.
 
-Configuration files:
-
-```
-.coveragerc
-```
+Coverage is configured in the `[tool.coverage.run]` table of `packages/pybamm/pyproject.toml`.
 
 ### Read the Docs
 

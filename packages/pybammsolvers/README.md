@@ -63,7 +63,7 @@ Linux installs may vary based on the distribution, however, the basic build can
 be performed with the following commands:
 
 ```bash
-sudo apt-get install libopenblas-dev gcc gfortran make g++ build-essential
+sudo apt-get install libopenblas-dev gcc make g++ build-essential
 git submodule update --init --recursive
 pip install .
 ```
