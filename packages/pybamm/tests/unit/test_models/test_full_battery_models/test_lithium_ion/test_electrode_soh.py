@@ -1910,3 +1910,91 @@ class TestGetInitialOCPMSMR:
         )
         assert Up_100 - Un_100 == pytest.approx(4.2)
         assert Up_0 - Un_0 == pytest.approx(2.8)
+
+
+class TestElectrodeSOHBatchedEvaluation:
+    def test_evaluate_all_variables_fallbacks(self):
+        import pickle
+
+        param = pybamm.LithiumIonParameters()
+        parameter_values = pybamm.ParameterValues("Mohtat2020")
+        esoh_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            parameter_values, param=param
+        )
+        inputs = {
+            "Q_n": parameter_values.evaluate(param.n.Q_init),
+            "Q_p": parameter_values.evaluate(param.p.Q_init),
+            "Q_Li": parameter_values.evaluate(param.Q_Li_particles_init),
+        }
+        expected = esoh_solver.solve(inputs)
+        sim = esoh_solver._get_electrode_soh_sims_full(None)
+        base_sol = sim.solution
+
+        # Multi-point solution triggers per-variable fallback
+        multi_pt_sol = pybamm.Solution(
+            [np.array([0.0, 1.0])],
+            [np.hstack([base_sol.all_ys[0], base_sol.all_ys[0]])],
+            base_sol.all_models,
+            base_sol.all_inputs,
+        )
+        multi_pt_dict = esoh_solver._evaluate_all_variables(multi_pt_sol)
+        for key in base_sol.all_models[0].variables:
+            assert multi_pt_dict[key] == pytest.approx(expected[key])
+
+        # Multi-segment solution triggers per-variable fallback
+        multi_seg_sol = pybamm.Solution(
+            [np.array([0.0]), np.array([1.0])],
+            [base_sol.all_ys[0], base_sol.all_ys[0]],
+            [base_sol.all_models[0], base_sol.all_models[0]],
+            [base_sol.all_inputs[0], base_sol.all_inputs[0]],
+        )
+        multi_seg_dict = esoh_solver._evaluate_all_variables(multi_seg_sol)
+        for key in base_sol.all_models[0].variables:
+            assert multi_seg_dict[key] == pytest.approx(expected[key])
+
+        # Model with a non-scalar spatial variable triggers per-variable fallback
+        spm_sim = pybamm.Simulation(pybamm.lithium_ion.SPM())
+        spm_sol = spm_sim.solve([0, 1])
+        one_pt_spm = pybamm.Solution(
+            [spm_sol.all_ts[0][:1]],
+            [spm_sol.all_ys[0][:, :1]],
+            spm_sol.all_models,
+            spm_sol.all_inputs,
+        )
+        spm_dict = esoh_solver._evaluate_all_variables(one_pt_spm)
+        assert spm_dict["Voltage [V]"] == pytest.approx(
+            one_pt_spm["Voltage [V]"].data[0]
+        )
+
+        # Fallback to sim.solution when _last_ics is cleared (standard and MSMR)
+        esoh_solver._last_ics.clear()
+        fallback_ics = esoh_solver._set_up_solve(inputs, None)
+        assert set(fallback_ics) == {"x_100", "x_0", "y_100", "y_0"}
+
+        msmr_options = {
+            "open-circuit potential": "MSMR",
+            "particle": "MSMR",
+            "number of MSMR reactions": ("6", "4"),
+            "intercalation kinetics": "MSMR",
+        }
+        msmr_param = pybamm.LithiumIonParameters(options=msmr_options)
+        msmr_pvals = pybamm.ParameterValues("MSMR_Example")
+        msmr_solver = pybamm.lithium_ion.ElectrodeSOHSolver(
+            msmr_pvals, param=msmr_param, options=msmr_options
+        )
+        msmr_inputs = {
+            "Q_n": msmr_pvals.evaluate(msmr_param.n.Q_init),
+            "Q_p": msmr_pvals.evaluate(msmr_param.p.Q_init),
+            "Q_Li": msmr_pvals.evaluate(msmr_param.Q_Li_particles_init),
+        }
+        msmr_solver.solve(msmr_inputs)
+        msmr_solver._last_ics.clear()
+        msmr_ics = msmr_solver._set_up_solve(msmr_inputs, None)
+        assert set(msmr_ics) == {"Un(x_100)", "Un(x_0)", "Up(y_100)", "Up(y_0)"}
+
+        # Pickling/unpickling resets evaluator caches cleanly
+        restored = pickle.loads(pickle.dumps(esoh_solver))  # nosec B301
+        assert restored._var_evaluators == {}
+        assert restored._last_ics == {}
+        restored_dict = restored.solve(inputs)
+        assert restored_dict["x_100"] == pytest.approx(expected["x_100"])

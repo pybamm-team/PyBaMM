@@ -363,29 +363,9 @@ class CasadiObserver(VariableObserver):
 
         return ts, ys, yps, self._serialise(idxs), inputs, is_f_contiguous
 
-    def _observe_raw_direct(self, variable, idx, ts):
-        """Evaluate a single small segment in-memory without serialising."""
-        ys = variable.all_ys[idx]
-        if not (isinstance(ys, np.ndarray) and ys.ndim == 2 and ys.shape[1] == len(ts)):
-            return None
-        leaf = self._leaves[idx]
-        if leaf.n_in() != 3 or leaf.n_out() != 1:
-            return None
-        inp = variable.all_inputs_stacked[idx]
-        result = np.asarray(leaf(np.reshape(ts, (1, -1)), ys, inp), dtype=np.float64)
-        return result.reshape(variable._leaf_shape(ts), order="F")
-
     def observe_raw(self, variable):
         pybamm.logger.debug("Observing the variable raw data")
         t = variable.t_pts
-        idxs = self.segments(variable, t, full_range=True)
-        # Below 3 points, C++ deserialisation in idaklu.observe costs more than direct eval
-        if len(idxs) == 1 and 1 <= len(t) <= 2:
-            ts = variable.all_ts[idxs[0]]
-            if len(ts) == len(t):
-                direct = self._observe_raw_direct(variable, idxs[0], ts)
-                if direct is not None:
-                    return direct
         ts, ys, _, funcs, inputs, is_f_contiguous = self._setup(
             variable, t, full_range=True
         )

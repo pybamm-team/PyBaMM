@@ -726,28 +726,8 @@ class TestCasadiObserverCaches:
         restored = pickle.loads(pickle.dumps(model))  # nosec B301
         assert "_serialised" not in restored._observer_cache.__dict__
 
-    def test_small_grid_direct_observe_matches_idaklu(self, spm_solution):
-        for name in (
-            "Terminal voltage [V]",
-            "Negative particle surface concentration [mol.m-3]",
-        ):
-            for n_pts in (1, 2):
-                sub = pybamm.Solution(
-                    spm_solution.t[:n_pts],
-                    spm_solution.all_ys[0][:, :n_pts],
-                    spm_solution.all_models[0],
-                    {},
-                )
-                var = sub[name]
-                direct = var.entries
-                obs = var._observer
-                ts, ys, _, funcs, inputs, is_f = obs._setup(
-                    var, var.t_pts, full_range=True
-                )
-                expected = variable_observer.idaklu.observe(
-                    ts, ys, inputs, funcs, is_f, var._leaf_shape(var.t_pts)
-                )
-                np.testing.assert_allclose(direct, expected, rtol=0, atol=0)
+        copied = ObserverCache.of(model).copy()
+        assert copied.serialised == ObserverCache.of(model).serialised
 
 
 class TestCasadiObserverSensitivities:
