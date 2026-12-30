@@ -860,14 +860,19 @@ class TestDiffSLExport:
         assert "interp1d(" in pybamm.DiffSLExport(model).to_diffeq(outputs=["y"])
 
     @staticmethod
-    def _eval_diffsl_blend(expr, q_val, y_vals, y_tensor_name):
-        # Evaluate the emitted DiffSL linear-blend expression in Python to verify
+    def _eval_diffsl_interp(expr, q_val, x_vals, y_vals, y_tensor_name):
+        # Evaluate the emitted DiffSL interp1d/blend expression in Python to verify
         # numerical equivalence against pybamm.Interpolant.evaluate().
+        from pybamm.expression_tree.operations.diffsl import _interp_tensor_name
+
+        xs_name = _interp_tensor_name("x", x_vals)
         ns = {
             "min": min,
             "max": max,
             "heaviside": lambda v: 1.0 if v >= 0.0 else 0.0,
+            "interp1d": lambda xs, ys, q: float(np.interp(q, xs, ys)),
             "q": float(q_val),
+            f"{xs_name}_i": [float(v) for v in x_vals],
             f"{y_tensor_name}_i": [float(v) for v in y_vals],
         }
         return eval(expr, {"__builtins__": {}}, ns)
@@ -880,7 +885,7 @@ class TestDiffSLExport:
         export = pybamm.DiffSLExport(model).to_diffeq(outputs=["y", "fitted"])
 
         assert "interpolant" not in export.lower()
-        assert "interp1d(" not in export
+        assert "interp1d(" in export
         for i in range(4):
             assert f"v{i} = 1," in export
 
@@ -891,11 +896,12 @@ class TestDiffSLExport:
 
         interp = pybamm.Interpolant(x, y_sym, pybamm.InputParameter("q"), name="fitted")
         expr = _symbolic_interpolant_to_diffeq(interp, "q", "varying0", 20)
+        assert "interp1d(" in expr
         y_nums = [1.5, -0.5, 2.0, 4.0]
         inputs = {f"v{i}": y_nums[i] for i in range(4)}
         for q_val in [-0.3, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.4]:
             expected = interp.evaluate(inputs={**inputs, "q": q_val}).item()
-            actual = self._eval_diffsl_blend(expr, q_val, y_nums, "varying0")
+            actual = self._eval_diffsl_interp(expr, q_val, x, y_nums, "varying0")
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
     def test_interpolant_symbolic_y_state_expression(self):
@@ -912,7 +918,8 @@ class TestDiffSLExport:
 
         export = pybamm.DiffSLExport(model).to_diffeq(outputs=["y", "state_table"])
         assert "interpolant" not in export.lower()
-        assert "varying1_i[" in export
+        assert "interp1d(" in export
+        assert "varying1_i" in export
 
     def test_interpolant_symbolic_y_vector_expression(self):
         # Non-concatenation symbolic y (e.g. scaled Vector) is hoisted too
@@ -923,6 +930,7 @@ class TestDiffSLExport:
 
         export = pybamm.DiffSLExport(model).to_diffeq(outputs=["y", "vec_table"])
         assert "interpolant" not in export.lower()
+        assert "interp1d(" in export
         assert "scale = 1," in export
         assert "_i[0]" in export
         assert "_i[2]" in export
@@ -945,12 +953,13 @@ class TestDiffSLExport:
         y_sym = pybamm.numpy_concatenation(*values)
         interp = pybamm.Interpolant(x, y_sym, pybamm.InputParameter("q"), name="step")
         expr = _symbolic_interpolant_to_diffeq(interp, "q", "varying0", 20)
+        assert "interp1d(" not in expr
         y_nums = [float(i + 1) * 1.25 for i in range(len(x))]
         inputs = {f"v{i}": y_nums[i] for i in range(len(x))}
 
         for q_val in [-0.2, 0.0, 0.25, 0.5, 0.75, 1.0, 1.3]:
             expected = interp.evaluate(inputs={**inputs, "q": q_val}).item()
-            actual = self._eval_diffsl_blend(expr, q_val, y_nums, "varying0")
+            actual = self._eval_diffsl_interp(expr, q_val, x, y_nums, "varying0")
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
     def test_interpolant_2d_exports_interp1d(self):

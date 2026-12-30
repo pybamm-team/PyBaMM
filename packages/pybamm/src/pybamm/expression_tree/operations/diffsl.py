@@ -1405,6 +1405,10 @@ def _interpolant_data_tensors(equation, float_precision=20):
     none are declared and the emit path raises.
     """
     if equation.y is None:
+        x = np.asarray(equation.x[0], dtype=np.float64).ravel()
+        if np.all(np.diff(x) > 0):
+            name = _interp_tensor_name("x", x)
+            return [(name, _interp_tensor_block(name, x, float_precision))]
         return []
     try:
         _check_exportable(equation)
@@ -1423,27 +1427,44 @@ def _interpolant_data_tensors(equation, float_precision=20):
 def _symbolic_interpolant_to_diffeq(equation, q, y_tensor_name, float_precision):
     """1D piecewise-linear interpolation over symbolic ordinates in ``y_tensor_name``.
 
-    DiffSL's ``interp1d`` requires compile-time constant tensors, so symbolic
-    ordinates are blended directly across each knot interval (with ``heaviside``
-    for zero-width steps) to match ``Interpolant._linear_polynomial``.
+    Uses DiffSL's native ``interp1d(xs_i, ys_i, q)`` (supported for non-constant
+    ``ys_i`` since DiffSL v0.16.0) with linear end-segment extrapolation when
+    ``x`` is strictly increasing, and falls back to explicit step-aware blending
+    when repeated knots are present (since ``interp1d`` requires strictly
+    increasing ``x``).
     """
     x = np.asarray(equation.x[0], dtype=np.float64).ravel()
     n = len(x)
 
+    def number(value):
+        return f"{value:.{float_precision}g}"
+
     def y_at(index):
         return f"{y_tensor_name}_i[{index}]"
 
-    if np.all(np.diff(x) == 0):
+    dx_all = np.diff(x)
+    if np.all(dx_all == 0):
         return y_at(n - 1)
+
+    if np.all(dx_all > 0):
+        xs = _interp_tensor_name("x", x)
+        first_slope = f"(({y_at(1)} - {y_at(0)}) / {number(dx_all[0])})"
+        last_slope = f"(({y_at(n - 1)} - {y_at(n - 2)}) / {number(dx_all[-1])})"
+        terms = [
+            f"interp1d({xs}_i, {y_tensor_name}_i, {q})",
+            f"({first_slope} * min({q} - {number(x[0])}, 0))",
+            f"({last_slope} * max({q} - {number(x[-1])}, 0))",
+        ]
+        return "(" + " + ".join(terms) + ")"
 
     terms = [y_at(0)]
     for i in range(n - 1):
-        dx = x[i + 1] - x[i]
+        dx = dx_all[i]
         diff_y = f"({y_at(i + 1)} - {y_at(i)})"
         if dx == 0:
-            terms.append(f"(heaviside({q} - {x[i]:.{float_precision}g}) * {diff_y})")
+            terms.append(f"(heaviside({q} - {number(x[i])}) * {diff_y})")
             continue
-        weight = f"(({q} - {x[i]:.{float_precision}g}) / {dx:.{float_precision}g})"
+        weight = f"(({q} - {number(x[i])}) / {number(dx)})"
         if i < n - 2:
             weight = f"min({weight}, 1)"
         if i > 0:
