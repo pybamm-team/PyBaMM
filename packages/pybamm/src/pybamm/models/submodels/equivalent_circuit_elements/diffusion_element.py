@@ -70,8 +70,24 @@ class DiffusionElement(pybamm.BaseSubModel):
     def get_coupled_variables(self, variables):
         z = variables["Distributed SoC"]
         soc = variables["SoC"]
+        T_cell = variables["Cell temperature [degC]"]
+
         z_surf = pybamm.surf(z)
-        eta_diffusion = self.param.ocv(z_surf) - self.param.ocv(soc)
+        if self.model_options["open-circuit voltage"] == "one-state hysteresis":
+            # Use the same blended OCV as the hysteresis element
+            h = variables["Hysteresis state"]
+
+            def ocv(sto):
+                return 0.5 * (1 + h) * self.param.ocv(T_cell, sto, "charge") + 0.5 * (
+                    1 - h
+                ) * self.param.ocv(T_cell, sto, "discharge")
+
+        else:
+
+            def ocv(sto):
+                return self.param.ocv(T_cell, sto)
+
+        eta_diffusion = ocv(z_surf) - ocv(soc)
 
         variables.update(
             {
