@@ -2,6 +2,7 @@
 # Helper function for adding particle-size distribution parameter values
 # to a parameter set
 #
+from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
@@ -141,116 +142,46 @@ def get_size_distribution_parameters(
             f"input_as must be 'area', 'number', or 'volume', got {input_as!r}"
         )
 
+    def phase_parameters(
+        prefix: str,
+        mean: Radius | None,
+        sd: float,
+        minimum: Radius | None,
+        maximum: Radius | None,
+    ) -> dict[str, Radius | Callable[[pybamm.Symbol], pybamm.Symbol]]:
+        input_mean = _mean_radius(param, f"{prefix} particle radius [m]", mean)
+        area_mean = _to_area_weighted_mean(input_mean, sd, input_as)
+        lower, upper = _radius_limits(input_mean, area_mean, sd, minimum, maximum)
+
+        def distribution(R: pybamm.Symbol) -> pybamm.Symbol:
+            return lognormal(R, area_mean, sd * area_mean)
+
+        return {
+            f"{prefix} minimum particle radius [m]": lower,
+            f"{prefix} maximum particle radius [m]": upper,
+            f"{prefix} area-weighted particle-size distribution [m-1]": distribution,
+        }
+
     if working_electrode == "both":
-        # Radii from given parameter set
-        if composite == "negative" or composite == "both":
-            R_n_av_prim_in = _mean_radius(
-                param, "Primary: Negative particle radius [m]", R_n_av_prim
-            )
-            R_n_av_sec_in = _mean_radius(
-                param, "Secondary: Negative particle radius [m]", R_n_av_sec
-            )
-            R_n_av_prim_a = _to_area_weighted_mean(R_n_av_prim_in, sd_n_prim, input_as)
-            R_n_av_sec_a = _to_area_weighted_mean(R_n_av_sec_in, sd_n_sec, input_as)
-            r_min_n_prim, r_max_n_prim = _radius_limits(
-                R_n_av_prim_in, R_n_av_prim_a, sd_n_prim, R_min_n_prim, R_max_n_prim
-            )
-            r_min_n_sec, r_max_n_sec = _radius_limits(
-                R_n_av_sec_in, R_n_av_sec_a, sd_n_sec, R_min_n_sec, R_max_n_sec
-            )
-
-            # Area-weighted particle-size distribution
-            def f_a_dist_n_prim(R: pybamm.Symbol) -> pybamm.Symbol:
-                return lognormal(R, R_n_av_prim_a, sd_n_prim * R_n_av_prim_a)
-
-            def f_a_dist_n_sec(R: pybamm.Symbol) -> pybamm.Symbol:
-                return lognormal(R, R_n_av_sec_a, sd_n_sec * R_n_av_sec_a)
-
-            param.update(
-                {
-                    "Primary: Negative minimum particle radius [m]": r_min_n_prim,
-                    "Primary: Negative maximum particle radius [m]": r_max_n_prim,
-                    "Primary: Negative area-weighted "
-                    + "particle-size distribution [m-1]": f_a_dist_n_prim,
-                    "Secondary: Negative minimum particle radius [m]": r_min_n_sec,
-                    "Secondary: Negative maximum particle radius [m]": r_max_n_sec,
-                    "Secondary: Negative area-weighted "
-                    + "particle-size distribution [m-1]": f_a_dist_n_sec,
-                }
+        if composite in ("negative", "both"):
+            negative = phase_parameters(
+                "Primary: Negative", R_n_av_prim, sd_n_prim, R_min_n_prim, R_max_n_prim
+            ) | phase_parameters(
+                "Secondary: Negative", R_n_av_sec, sd_n_sec, R_min_n_sec, R_max_n_sec
             )
         else:
-            R_n_av_in = _mean_radius(param, "Negative particle radius [m]", R_n_av)
-            R_n_av_a = _to_area_weighted_mean(R_n_av_in, sd_n, input_as)
-            r_min_n, r_max_n = _radius_limits(
-                R_n_av_in, R_n_av_a, sd_n, R_min_n, R_max_n
-            )
+            negative = phase_parameters("Negative", R_n_av, sd_n, R_min_n, R_max_n)
+        param.update(negative)
 
-            # Area-weighted particle-size distribution
-            def f_a_dist_n(R: pybamm.Symbol) -> pybamm.Symbol:
-                return lognormal(R, R_n_av_a, sd_n * R_n_av_a)
-
-            param.update(
-                {
-                    "Negative minimum particle radius [m]": r_min_n,
-                    "Negative maximum particle radius [m]": r_max_n,
-                    "Negative area-weighted "
-                    + "particle-size distribution [m-1]": f_a_dist_n,
-                }
-            )
-
-    if composite == "positive" or composite == "both":
-        R_p_av_prim_in = _mean_radius(
-            param, "Primary: Positive particle radius [m]", R_p_av_prim
-        )
-        R_p_av_sec_in = _mean_radius(
-            param, "Secondary: Positive particle radius [m]", R_p_av_sec
-        )
-        R_p_av_prim_a = _to_area_weighted_mean(R_p_av_prim_in, sd_p_prim, input_as)
-        R_p_av_sec_a = _to_area_weighted_mean(R_p_av_sec_in, sd_p_sec, input_as)
-        r_min_p_prim, r_max_p_prim = _radius_limits(
-            R_p_av_prim_in, R_p_av_prim_a, sd_p_prim, R_min_p_prim, R_max_p_prim
-        )
-        r_min_p_sec, r_max_p_sec = _radius_limits(
-            R_p_av_sec_in, R_p_av_sec_a, sd_p_sec, R_min_p_sec, R_max_p_sec
-        )
-
-        # Area-weighted particle-size distribution
-        def f_a_dist_p_prim(R: pybamm.Symbol) -> pybamm.Symbol:
-            return lognormal(R, R_p_av_prim_a, sd_p_prim * R_p_av_prim_a)
-
-        def f_a_dist_p_sec(R: pybamm.Symbol) -> pybamm.Symbol:
-            return lognormal(R, R_p_av_sec_a, sd_p_sec * R_p_av_sec_a)
-
-        param.update(
-            {
-                "Primary: Positive minimum particle radius [m]": r_min_p_prim,
-                "Primary: Positive maximum particle radius [m]": r_max_p_prim,
-                "Primary: Positive area-weighted "
-                + "particle-size distribution [m-1]": f_a_dist_p_prim,
-                "Secondary: Positive minimum particle radius [m]": r_min_p_sec,
-                "Secondary: Positive maximum particle radius [m]": r_max_p_sec,
-                "Secondary: Positive area-weighted "
-                + "particle-size distribution [m-1]": f_a_dist_p_sec,
-            }
+    if composite in ("positive", "both"):
+        positive = phase_parameters(
+            "Primary: Positive", R_p_av_prim, sd_p_prim, R_min_p_prim, R_max_p_prim
+        ) | phase_parameters(
+            "Secondary: Positive", R_p_av_sec, sd_p_sec, R_min_p_sec, R_max_p_sec
         )
     else:
-        # Radii from given parameter set
-        R_p_av_in = _mean_radius(param, "Positive particle radius [m]", R_p_av)
-        R_p_av_a = _to_area_weighted_mean(R_p_av_in, sd_p, input_as)
-        r_min_p, r_max_p = _radius_limits(R_p_av_in, R_p_av_a, sd_p, R_min_p, R_max_p)
-
-        # Area-weighted particle-size distribution
-        def f_a_dist_p(R: pybamm.Symbol) -> pybamm.Symbol:
-            return lognormal(R, R_p_av_a, sd_p * R_p_av_a)
-
-        param.update(
-            {
-                "Positive minimum particle radius [m]": r_min_p,
-                "Positive maximum particle radius [m]": r_max_p,
-                "Positive area-weighted "
-                + "particle-size distribution [m-1]": f_a_dist_p,
-            }
-        )
+        positive = phase_parameters("Positive", R_p_av, sd_p, R_min_p, R_max_p)
+    param.update(positive)
     return param
 
 

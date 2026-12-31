@@ -272,6 +272,17 @@ class TestSizeDistributionParameters:
                     2.5e-6 * scale
                 )
 
+                distribution = values[
+                    f"{phase}{electrode} area-weighted particle-size distribution [m-1]"
+                ]
+                sample = pybamm.Scalar(2e-6)
+                expected = pybamm.parameters.size_distribution_parameters.lognormal(
+                    sample, scale * 1e-6, 0.3 * scale * 1e-6
+                )
+                assert distribution(sample).evaluate(
+                    inputs={"radius": 1e-6}
+                ) == pytest.approx(expected.evaluate())
+
     def test_invalid_input_as_raises(self):
         values = pybamm.ParameterValues("Chen2020")
         with pytest.raises(

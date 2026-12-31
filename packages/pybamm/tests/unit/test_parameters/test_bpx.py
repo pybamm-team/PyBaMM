@@ -274,11 +274,9 @@ class TestBPX:
             dUdT = param[f"{electrode} electrode OCP entropic change [V.K-1]"](c)
             assert isinstance(dUdT, pybamm.Interpolant)
 
-    @pytest.mark.parametrize("form", ["function", "constant", "table"])
-    def test_bpx_to_json_roundtrip(self, tmp_path, form):
-        """create_from_bpx stores functional parameters as keyword-bound partials;
-        serialising them must not raise (regression for the partial arg handling
-        in convert_function_to_symbolic_expression)."""
+    @pytest.fixture(params=["function", "constant", "table"])
+    def transport_parameters(self, request, tmp_path):
+        form = request.param
         bpx_obj = copy.deepcopy(self.base)
         if form != "function":
             value = 1 if form == "constant" else {"x": [0, 1], "y": [0, 1]}
@@ -288,10 +286,12 @@ class TestBPX:
 
         temp_file = tmp_path / "tmp.json"
         temp_file.write_text(json.dumps(bpx_obj))
-        param = pybamm.ParameterValues.create_from_bpx(temp_file)
+        return pybamm.ParameterValues.create_from_bpx(temp_file)
 
+    def test_bpx_to_json_roundtrip(self, tmp_path, transport_parameters):
+        """Keyword-bound partials must round-trip through symbolic expressions."""
         out_file = tmp_path / "out.json"
-        param.to_json(out_file)
+        transport_parameters.to_json(out_file)
         # the round-tripped values load back without error
         pybamm.ParameterValues.from_json(out_file)
 
@@ -300,14 +300,7 @@ class TestBPX:
         with pytest.raises(TypeError, match=r"target_soc"):
             pybamm.ParameterValues.create_from_bpx_obj(bpx_obj, target_soc=0.5)
 
-    def test_bpx_arrhenius(self, tmp_path):
-        bpx_obj = copy.deepcopy(self.base)
-
-        temp_file = tmp_path / "tmp.json"
-        temp_file.write_text(json.dumps(bpx_obj))
-
-        pv = pybamm.ParameterValues.create_from_bpx(temp_file)
-
+    def test_bpx_arrhenius(self, transport_parameters):
         def arrhenius_assertion(pv, param_key, Ea_key):
             sto = 0.5
             T = 300
@@ -353,7 +346,7 @@ class TestBPX:
         ]
 
         for param_key, Ea_key in zip(param_keys, Ea_keys, strict=False):
-            arrhenius_assertion(pv, param_key, Ea_key)
+            arrhenius_assertion(transport_parameters, param_key, Ea_key)
 
     def test_bpx_blended(self, tmp_path):
         bpx_obj = copy.deepcopy(self.base)
