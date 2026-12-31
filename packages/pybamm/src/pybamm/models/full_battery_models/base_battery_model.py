@@ -730,7 +730,8 @@ class BaseBatteryModel(pybamm.BaseModel):
         ]
         delta_phi_s_av = delta_phi_s_p_av - delta_phi_s_n_av
 
-        # SEI film overpotential
+        # SEI film overpotential. The interface potential difference in each electrode
+        # is U + eta_r - eta_sei, so the film adds eta_sei_n - eta_sei_p to the voltage
         if self.options.electrode_types["negative"] == "planar":
             eta_sei_n_av = self.variables[
                 "Negative electrode SEI film overpotential [V]"
@@ -742,7 +743,7 @@ class BaseBatteryModel(pybamm.BaseModel):
         eta_sei_p_av = self.variables[
             f"X-averaged positive electrode {phase_p}SEI film overpotential [V]"
         ]
-        eta_sei_av = eta_sei_n_av + eta_sei_p_av
+        eta_sei_av = eta_sei_n_av - eta_sei_p_av
 
         # TODO: add current collector losses to the voltage in 3D
 
@@ -782,6 +783,7 @@ class BaseBatteryModel(pybamm.BaseModel):
                 * num_cells,
                 "X-averaged battery positive reaction overpotential [V]": eta_r_p_av
                 * num_cells,
+                "X-averaged battery SEI film overpotential [V]": eta_sei_av * num_cells,
                 "X-averaged battery solid phase ohmic losses [V]": delta_phi_s_av
                 * num_cells,
                 "X-averaged battery negative solid phase ohmic losses [V]"

@@ -144,3 +144,55 @@ def test_time_not_starting_at_zero_with_experiment():
     )
 
     pybamm.close_plots()
+
+
+@pytest.mark.parametrize("split_by_electrode", [True, False])
+@pytest.mark.parametrize(
+    "options, parameter_set, phases",
+    [
+        ({}, "OKane2022", ("primary", "primary")),
+        ({"SEI": ("constant", "constant")}, "both_films", ("primary", "primary")),
+        ({"working electrode": "positive"}, "Xu2019", ("primary", "primary")),
+        (
+            {"particle phases": ("2", "1")},
+            "Chen2020_composite",
+            ("secondary", "primary"),
+        ),
+    ],
+    ids=["negative_film", "both_films", "half_cell", "composite"],
+)
+def test_sei_film_overpotential(options, parameter_set, phases, split_by_electrode):
+    # The components must add up to the voltage, including the drop across the film
+    options = {
+        "SEI": "constant",
+        "SEI film resistance": "distributed",
+        "total interfacial current density as a state": "true",
+        **options,
+    }
+    if parameter_set == "both_films":
+        parameter_values = pybamm.ParameterValues("OKane2022")
+        parameter_values.update(
+            {
+                f"Positive electrode {name}": parameter_values[name]
+                for name in list(parameter_values)
+                if name.startswith("SEI ") or "SEI thickness" in name
+            }
+        )
+    else:
+        parameter_values = pybamm.ParameterValues(parameter_set)
+    parameter_values["Number of cells connected in series to make a battery"] = 2
+    sim = pybamm.Simulation(
+        pybamm.lithium_ion.SPM(options), parameter_values=parameter_values
+    )
+    sol = sim.solve([0, 600])
+
+    _, ax = sol.plot_voltage_components(
+        show_plot=False, split_by_electrode=split_by_electrode, electrode_phases=phases
+    )
+    labels = [c.get_label() for c in ax.collections]
+    assert any("SEI film overpotential" in label for label in labels)
+    # The last component is filled down to the bottom of the stack
+    bottom = ax.collections[-1].get_paths()[0].vertices[1 : len(sol.t) + 1, 1]
+    np.testing.assert_allclose(bottom, sol["Battery voltage [V]"].entries, atol=1e-6)
+
+    pybamm.close_plots()

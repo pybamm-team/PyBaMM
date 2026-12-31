@@ -113,12 +113,28 @@ def plot_voltage_components(
             "Ohmic negative electrode overpotential",
             "Ohmic positive electrode overpotential",
         ]
-    # Only add the contact overpotential label if its values are not (numerically) all zero
-    if not np.allclose(
-        solution["Contact overpotential [V]"].entries, 0, atol=1e-12, equal_nan=True
-    ):
-        overpotentials.append("Contact overpotential [V]")
-        labels.append("Contact overpotential")
+    # Only add the SEI film and contact overpotentials if their values are not
+    # (numerically) all zero
+    if split_by_electrode is False:
+        optional_overpotentials = {
+            "X-averaged battery SEI film overpotential [V]": "SEI film overpotential",
+        }
+    else:
+        sei_n = "X-averaged negative electrode" if full_cell else "Negative electrode"
+        optional_overpotentials = {
+            f"{sei_n} {electrode_phases[0]}SEI film overpotential [V]": (
+                f"Negative {electrode_phases[0]}SEI film overpotential"
+            ),
+            f"X-averaged positive electrode {electrode_phases[1]}SEI film "
+            "overpotential [V]": f"Positive {electrode_phases[1]}SEI film overpotential",
+        }
+    optional_overpotentials["Contact overpotential [V]"] = "Contact overpotential"
+    for overpotential, label in optional_overpotentials.items():
+        if not np.allclose(
+            solution[overpotential].entries, 0, atol=1e-12, equal_nan=True
+        ):
+            overpotentials.append(overpotential)
+            labels.append(label)
 
     # Plot
     # Initialise
@@ -165,6 +181,10 @@ def plot_voltage_components(
         # Contact overpotential is positive for a discharge and negative for a charge
         # so we have to multiply by -1 to show them correctly
         sgn = -1 if ("egative" in overpotential or "Contact" in overpotential) else 1
+        # The film drop enters each electrode with the opposite sign to the other
+        # overpotentials; the battery-wide variable already accounts for this
+        if "SEI film" in overpotential and split_by_electrode:
+            sgn = -sgn
         multiplier = sgn if "attery" in overpotential else sgn * num_cells
         bottom = top + multiplier * solution[overpotential].entries
         ax.fill_between(time, bottom, top, **kwargs_fill, label=label)
