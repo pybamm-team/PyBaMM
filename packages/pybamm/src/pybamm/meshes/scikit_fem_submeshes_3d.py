@@ -8,7 +8,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.geometry.geometry import numeric_limit, spatial_limits
-from pybamm.type_definitions import DomainGeometry, GeometryLimits
+from pybamm.type_definitions import DomainGeometry, GeometryLimits, SubMeshPointCounts
 from pybamm.util import import_optional_dependency
 
 
@@ -212,8 +212,8 @@ class ScikitFemGenerator3D(pybamm.MeshGenerator):
     def __call__(
         self,
         lims: DomainGeometry,
-        npts: int | dict[str, int | None] | None,
-    ) -> pybamm.SubMesh:
+        npts: SubMeshPointCounts,
+    ) -> ScikitFemSubMesh3D:
         """
         Main entry point called by PyBaMM's Discretisation.
 
@@ -373,9 +373,9 @@ class UserSuppliedSubmesh3D(pybamm.MeshGenerator):
 
     def __call__(
         self,
-        lims: DomainGeometry,
-        npts: int | dict[str, int | None] | None,
-    ) -> pybamm.SubMesh:
+        lims: DomainGeometry | None,
+        npts: SubMeshPointCounts,
+    ) -> ScikitFemSubMesh3D:
         submesh_type = _submesh_3d_class(self)
         skfem_mesh = ScikitFemSubMesh3D.load_mesh_from_file(
             self.file_path,

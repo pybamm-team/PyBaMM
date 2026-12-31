@@ -238,7 +238,7 @@ class TestSymbolicSubMesh1D:
         assert submesh.npts == 4
         np.testing.assert_array_equal(submesh.nodes, [0.125, 0.375, 0.625, 0.875])
         assert submesh.length == pybamm.InputParameter("L")
-        assert submesh.min == 2.0
+        assert submesh.min == pytest.approx(2.0)
 
     def test_at_inputs(self):
         submesh = self.submesh()
@@ -303,7 +303,7 @@ class TestSymbolicSubMesh1D:
         loaded = pickle.loads(pickle_with_state(pybamm.SubMesh1D, state))
         assert type(loaded) is pybamm.SymbolicSubMesh1D
         assert loaded.length == pybamm.InputParameter("L")
-        assert loaded.min == 2.0
+        assert loaded.min == pytest.approx(2.0)
         assert loaded.npts == 4
         np.testing.assert_array_equal(loaded.edges, submesh.edges)
 

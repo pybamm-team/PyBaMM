@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict
 
@@ -10,7 +11,7 @@ import numpy.typing as npt
 
 import pybamm
 from pybamm.geometry.geometry import numeric_tabs, spatial_limits
-from pybamm.type_definitions import DomainGeometry, GeometryLimit
+from pybamm.type_definitions import DomainGeometry, GeometryLimit, SubMeshPointCounts
 
 from .meshes import MeshGenerator, SubMesh
 
@@ -970,24 +971,31 @@ class UnstructuredMeshGenerator(MeshGenerator):
     def __call__(
         self,
         lims: DomainGeometry,
-        npts: dict[str, int],
-    ) -> pybamm.SubMesh:
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         spatial_vars, spatial_lims = self._parse_lims(lims)
+        if not isinstance(npts, Mapping):
+            raise pybamm.GeometryError(
+                "UnstructuredMeshGenerator needs a number of cells for each spatial variable"
+            )
+        counts: dict[str, int] = {}
         for var in spatial_vars:
-            if npts.get(var.name) is None:
+            count = npts.get(var.name)
+            if count is None:
                 raise pybamm.GeometryError(
                     f"UnstructuredMeshGenerator needs a number of cells for "
                     f"'{var.name}', got None. 3D pouch models now default to "
                     "finite volumes; to use scikit-fem instead, set "
                     "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
                 )
+            counts[var.name] = count
         raw_tabs = lims.get("tabs")
         tabs = None if raw_tabs is None else numeric_tabs(raw_tabs)
         dim = len(spatial_vars)
         if dim == 2:
-            return self._generate_2d(spatial_vars, spatial_lims, npts, tabs)
+            return self._generate_2d(spatial_vars, spatial_lims, counts, tabs)
         elif dim == 3:
-            return self._generate_3d(spatial_vars, spatial_lims, npts)
+            return self._generate_3d(spatial_vars, spatial_lims, counts)
         else:
             raise pybamm.GeometryError(
                 f"UnstructuredMeshGenerator supports 2D and 3D, got {dim} spatial variables"
@@ -1176,8 +1184,8 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
     def __call__(
         self,
         lims: DomainGeometry,
-        npts: dict[str, int],
-    ) -> pybamm.SubMesh:
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         meshio = pybamm.import_optional_dependency("meshio")
 
         if self._cached_mesh is None:
@@ -1446,8 +1454,8 @@ class TaggedSubMeshGenerator(MeshGenerator):
     def __call__(
         self,
         lims: DomainGeometry,
-        npts: dict[str, int],
-    ) -> pybamm.SubMesh:
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         m = self._read(self._mesh_path)
         if self._region not in m.field_data:
             raise pybamm.GeometryError(

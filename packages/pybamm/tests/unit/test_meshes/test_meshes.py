@@ -1022,13 +1022,18 @@ class TestSubMesh:
             NoPoints().npts
         assert not hasattr(NoPoints(), "npts")
 
-    def test_old_pickle_keeps_npts(self):
+    def test_old_pickle_keeps_npts_and_supplies_zero_dimension(self):
         # Pickles from before npts was a property hold it under its own name
         submesh = pybamm.SubMesh0D({"x": {"position": 0.5}})
-        state = {key: value for key, value in vars(submesh).items() if key != "_npts"}
+        state = {
+            key: value
+            for key, value in vars(submesh).items()
+            if key not in ("_npts", "_dimension")
+        }
         data = pickle_with_state(pybamm.SubMesh0D, {**state, "npts": 1})
         loaded = pickle.loads(data)
         assert loaded.npts == 1
+        assert loaded.dimension == 0
         assert "npts" not in vars(loaded)
         np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
 

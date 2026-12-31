@@ -37,6 +37,7 @@ SubmeshType: TypeAlias = (
 SubmeshTypes: TypeAlias = dict[str, SubmeshType]
 # None for a 3D finite-element domain, whose mesh size sets its points
 VarPts: TypeAlias = "dict[str | pybamm.SpatialVariable, int | None]"
+SubMeshPointCounts: TypeAlias = int | Mapping[str, int | None] | None
 SubMeshPts: TypeAlias = dict[str, int | dict[str, int | None]]
 
 # expression tree

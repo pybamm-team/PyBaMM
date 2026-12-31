@@ -554,6 +554,12 @@ class TestUnstructuredSubMesh:
 
 
 class TestUnstructuredMeshGenerator:
+    @pytest.mark.parametrize("npts", [None, 3])
+    def test_requires_per_variable_counts(self, npts):
+        lims = {"y": {"min": 0, "max": 1}, "z": {"min": 0, "max": 1}}
+        with pytest.raises(pybamm.GeometryError, match="number of cells for each"):
+            UnstructuredMeshGenerator()(lims, npts)
+
     def test_2d_generator_basic(self):
         x = pybamm.SpatialVariable(
             "x_n", domain=["negative electrode"], coord_sys="cartesian"

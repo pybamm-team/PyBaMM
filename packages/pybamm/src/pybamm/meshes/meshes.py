@@ -17,6 +17,7 @@ from pybamm.type_definitions import (
     DomainGeometry,
     GeometryLimit,
     MeshKey,
+    SubMeshPointCounts,
     SubMeshPts,
     SubmeshTypes,
     VarPts,
@@ -156,7 +157,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
 
         # create submesh_pts from var_pts; the points of a 3D finite-element domain
         # may be None, as its mesh size sets them
-        submesh_pts: dict[str, int | dict[str, int | None]] = {}
+        submesh_pts: SubMeshPts = {}
         generators: dict[str, pybamm.MeshGenerator] = {}
         for domain in geometry:
             generator = submesh_types[domain]
@@ -929,7 +930,7 @@ class MeshGenerator:
     def __call__(
         self,
         lims: DomainGeometry,
-        npts: int | dict[str, int | None] | None,
+        npts: SubMeshPointCounts,
     ) -> pybamm.SubMesh:
         # Submesh classes take different arguments, so the call is checked at run time
         build: Callable[..., pybamm.SubMesh] = self.submesh_type
