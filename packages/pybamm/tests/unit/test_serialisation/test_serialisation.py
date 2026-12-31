@@ -348,6 +348,35 @@ class TestSerialise:
         legacy = Serialise().load_model(saved)
         assert {p.name for p in legacy.required_input_parameters} == required
 
+    def test_copy_of_loaded_model_keeps_inputs_optional(self):
+        model = pybamm.BaseModel()
+        u = pybamm.Variable("u")
+        model.rhs = {u: -pybamm.InputParameter("rate") * u}
+        model.initial_conditions = {u: 1}
+        # Once processed, "scale" looks like an input the model needs
+        model.variables = {"u": u, "scaled": u * pybamm.Parameter("scale")}
+        pybamm.ParameterValues({"scale": "[input]"}).process_model(model)
+        pybamm.Discretisation().process_model(model)
+
+        loaded = Serialise().load_model(Serialise().serialise_model(model))
+        copied = loaded.new_copy()
+        reloaded = Serialise().load_model(Serialise().serialise_model(copied))
+        for m in (loaded, copied, reloaded):
+            assert {p.name for p in m.required_input_parameters} == {"rate"}
+            assert {p.name for p in m.input_parameters} == {"rate", "scale"}
+
+        solution = pybamm.Simulation(loaded).solve([0, 1], inputs={"rate": 2.0})
+        np.testing.assert_allclose(solution["u"](1.0), np.exp(-2.0), rtol=1e-3)
+
+        # Older pickles hold the lists under other names, without their sources
+        state = loaded.__getstate__()
+        for name in ("_input_parameters", "_required_input_parameters"):
+            state[name] = state.pop(f"{name}_cache")[1]
+        unpickled = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        unpickled.__setstate__(state)
+        assert {p.name for p in unpickled.required_input_parameters} == {"rate"}
+        assert {p.name for p in unpickled.input_parameters} == {"rate", "scale"}
+
     @pytest.mark.parametrize("convert_to_format", ["python", "jax", "rust"])
     def test_discretised_model_round_trips_convert_to_format(self, convert_to_format):
         model = pybamm.BaseModel()
