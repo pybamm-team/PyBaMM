@@ -3,6 +3,28 @@ from scipy.sparse import coo_matrix, csr_matrix, eye, kron, vstack
 
 import pybamm
 from pybamm.expression_tree.operations.serialise import Serialise
+from pybamm.util import is_sparse
+
+
+def _as_canonical_csr(block) -> csr_matrix:
+    """Convert ``block`` to a canonical CSR matrix with at least float64 precision."""
+    if is_sparse(block):
+        # Promote integer/float32 inputs to float64 while preserving complex dtypes
+        out_dtype = np.result_type(np.float64, block.dtype)
+        csr = block.tocsr()
+        if csr.dtype != out_dtype:
+            csr = csr.astype(out_dtype)
+    else:
+        arr = np.asarray(block)
+        out_dtype = np.result_type(np.float64, arr.dtype)
+        csr = csr_matrix(arr, dtype=out_dtype)
+
+    if not csr.has_canonical_format:
+        # sum_duplicates() sorts and merges in place; copy if tocsr() returned block
+        if csr is block:
+            csr = csr.copy()
+        csr.sum_duplicates()
+    return csr
 
 
 class SpatialMethod:
@@ -68,6 +90,12 @@ class SpatialMethod:
             The block-diagonal matrix, of shape ``(repeats * m, repeats * n)`` for an
             ``(m, n)`` block. It is in CSR format so that its rows can be sliced.
         """
+        if repeats == 0:
+            return csr_matrix((0, 0), dtype=np.float64)
+        if repeats == 1:
+            # Avoid kron's identity/COO round-trip for the common single-block case
+            csr = _as_canonical_csr(block)
+            return csr.copy() if csr is block else csr
         return csr_matrix(kron(eye(repeats, dtype=np.float64), block))
 
     @property
