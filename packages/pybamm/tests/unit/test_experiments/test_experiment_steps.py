@@ -280,6 +280,12 @@ class TestExperimentSteps:
             pybamm.step.string("Charge 1 A for 2 hours")
         with pytest.raises(ValueError, match=r"Instruction must be"):
             pybamm.step.string("rest for 2 hours")
+        with pytest.raises(ValueError, match=r"'Rest' takes no value"):
+            pybamm.step.string("Rest at 1 A for 1 hour")
+        with pytest.raises(ValueError, match=r"'Rest' takes no value"):
+            pybamm.step.string("Rest at C/2 until 4.1 V")
+        with pytest.raises(ValueError, match=r"Instruction must be"):
+            pybamm.step.string("Resting for 1 hour")
         # used to fail with "too many values to unpack"
         with pytest.raises(ValueError, match=r"'until' once"):
             pybamm.step.string("Charge at 1 C until 4.1 V or until 1 hour")
