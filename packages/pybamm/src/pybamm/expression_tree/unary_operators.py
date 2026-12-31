@@ -950,6 +950,7 @@ class Integral(SpatialOperator):
 
     __slots__ = ("_integration_dimension", "_integration_variable")
     _leaf_fields = ("_integration_variable",)
+    _integration_dimension: IntegrationDimension
 
     def __init__(
         self,
@@ -976,7 +977,7 @@ class Integral(SpatialOperator):
             dimensions.append(_integration_dimension(var, child))
             spatial_variables.append(var)
             name += f" d{var.name}"
-        self._integration_dimension: IntegrationDimension = dimensions[-1]
+        self._integration_dimension = dimensions[-1]
 
         if self._integration_dimension == "primary":
             # integral of a child takes the domain from auxiliary domain of the child

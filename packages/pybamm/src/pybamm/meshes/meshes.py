@@ -17,6 +17,7 @@ from pybamm.type_definitions import (
     DomainGeometry,
     GeometryLimit,
     MeshKey,
+    SubMeshName,
     SubMeshPointCounts,
     SubMeshPts,
     SubmeshTypes,
@@ -376,14 +377,15 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                     pending.append(other)
         return [domain for domain in geometry if domain in found]
 
-    def __getitem__(self, domains: str | Iterable[str]) -> pybamm.SubMesh:
+    def __getitem__(self, domains: str | Iterable[SubMeshName]) -> pybamm.SubMesh:
         """
         Get the submesh of a domain, or of several adjacent domains combined.
 
         Parameters
         ----------
-        domains : str or iterable of str
-            The domain or domains.
+        domains : str or iterable of (str or tuple of str)
+            The domain or domains; a tuple among them is a group of domains,
+            combined first.
 
         Returns
         -------
@@ -415,14 +417,15 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             self[domains] = value
             return value
 
-    def __setitem__(self, domains: MeshKey, value: pybamm.SubMesh) -> None:
+    def __setitem__(self, domains: str | MeshKey, value: pybamm.SubMesh) -> None:
         """
         Set the submesh of a domain or of several domains.
 
         Parameters
         ----------
-        domains : str or iterable of str
-            The domain or domains.
+        domains : str or tuple of (str or tuple of str)
+            The domain or domains; a tuple among them is a group of domains,
+            combined first.
         value : :class:`pybamm.SubMesh`
             The submesh. A 1D submesh that sets ``length`` without being a
             :class:`pybamm.SymbolicSubMesh1D` is deprecated; its class becomes a
@@ -446,15 +449,16 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             value._migrate_old_style_symbolic()
         super().__setitem__(domains, value)
 
-    def combine_submeshes(self, *submeshnames: str) -> pybamm.SubMesh:
+    def combine_submeshes(self, *submeshnames: SubMeshName) -> pybamm.SubMesh:
         """Combine submeshes into a new submesh, using self.submeshclass
         Raises pybamm.DomainError if submeshes to be combined do not match up (edges are
         not aligned).
 
         Parameters
         ----------
-        submeshnames: list of str
-            The names of the submeshes to be combined
+        submeshnames: str or tuple of str
+            The names of the submeshes to be combined; a tuple is a group of
+            domains, combined first.
 
         Returns
         -------
@@ -555,16 +559,24 @@ class Mesh(dict[MeshKey, "SubMesh"]):
                             submeshnames, pybamm.SymbolicSubMesh1D
                         )
                     )
-                submesh_1d: pybamm.SubMesh1D = pybamm.SymbolicSubMesh1D(
+                combined = pybamm.SymbolicSubMesh1D(
                     combined_submesh_edges, first.coord_sys, length, first.min
                 )
+                combined.parts = pybamm.SymbolicSubMesh1D._parts_of(
+                    self._submeshes_of_kind(submeshnames, pybamm.SymbolicSubMesh1D)
+                )
+                submesh_1d: pybamm.SubMesh1D = combined
             else:
                 submesh_1d = pybamm.SubMesh1D(combined_submesh_edges, first.coord_sys)
 
             # add in internal boundaries
-            for part in parts[1:]:
-                offset = part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
-                submesh_1d.internal_boundaries.append(part.edges[0] + offset)
+            for index, part in enumerate(parts):
+                if index > 0:
+                    offset = (
+                        part.min if isinstance(part, pybamm.SymbolicSubMesh1D) else 0
+                    )
+                    submesh_1d.internal_boundaries.append(part.edges[0] + offset)
+                submesh_1d.internal_boundaries.extend(part.internal_boundaries)
             return submesh_1d
         elif isinstance(first, pybamm.SubMesh2D):
             parts_2d = self._submeshes_of_kind(submeshnames, pybamm.SubMesh2D)
@@ -617,7 +629,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
             return submesh_2d
         raise self._combine_error(submeshnames)
 
-    def _combine_error(self, submeshnames: tuple[str, ...]) -> pybamm.GeometryError:
+    def _combine_error(self, submeshnames: MeshKey) -> pybamm.GeometryError:
         """The error for combining submeshes of kinds that do not combine."""
         kinds = sorted({type(self[name]).__name__ for name in submeshnames})
         return pybamm.GeometryError(
@@ -626,7 +638,7 @@ class Mesh(dict[MeshKey, "SubMesh"]):
         )
 
     def _submeshes_of_kind(
-        self, submeshnames: tuple[str, ...], kind: type[SubMeshT]
+        self, submeshnames: MeshKey, kind: type[SubMeshT]
     ) -> list[SubMeshT]:
         """
         Return the submeshes ``submeshnames``.
@@ -828,6 +840,8 @@ class SubMesh:
     # Set by each subclass, through npts and dimension
     _npts: int | None = None
     _dimension: int | None = None
+    # Set by each spatial method built with the mesh
+    _npts_for_broadcast_to_nodes: int | None = None
 
     # Construction inputs re-derived from edges/coord_sys on decode, so the coverage
     # guard waives them. Inherited by all SubMesh subclasses. `tabs` is excluded: it
@@ -885,10 +899,31 @@ class SubMesh:
                 setattr(self, name, value)
         else:
             state = dict(state)
-        for name in ("npts", "dimension"):
+        for name in ("npts", "dimension", "npts_for_broadcast_to_nodes"):
             if name in state:
                 state[f"_{name}"] = state.pop(name)
         vars(self).update(state)
+
+    @property
+    def npts_for_broadcast_to_nodes(self) -> int:
+        """
+        The number of points a variable broadcast to the nodes of this submesh takes.
+
+        Raises
+        ------
+        :class:`pybamm.NotSetUpError`
+            If no spatial method has been built with the mesh.
+        """
+        if self._npts_for_broadcast_to_nodes is None:
+            raise pybamm.NotSetUpError(
+                f"{type(self).__name__} has no npts_for_broadcast_to_nodes until a "
+                "spatial method is built with its mesh"
+            )
+        return self._npts_for_broadcast_to_nodes
+
+    @npts_for_broadcast_to_nodes.setter
+    def npts_for_broadcast_to_nodes(self, value: int) -> None:
+        self._npts_for_broadcast_to_nodes = value
 
     @property
     def n_edges(self) -> int:

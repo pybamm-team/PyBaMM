@@ -4,6 +4,7 @@ import pytest
 import pybamm
 from tests import (
     get_3d_mesh_for_testing,
+    get_mesh_for_testing,
     get_unit_3d_mesh_for_testing,
 )
 
@@ -16,6 +17,55 @@ class TestScikitFiniteElement3D:
         assert spatial_method.mesh == mesh
         with pytest.raises(NotImplementedError):
             spatial_method.indefinite_integral(None, None, None)
+
+    def test_boundary_integral_vector_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"ScikitFemSubMesh3D.*Uniform1DSubMesh"
+        ):
+            spatial_method.boundary_integral_vector(
+                ["negative electrode"], region="entire"
+            )
+
+    def test_boundary_integral_vector_unknown_region(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot take a boundary integral over region 'x_side'; "
+            r"expected 'entire' or a boundary name of the mesh, such as 'x_min'",
+        ):
+            spatial_method.boundary_integral_vector(["negative electrode"], "x_side")
+
+    def test_definite_integral_matrix_vector_type(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="negative electrode")
+        row = spatial_method.definite_integral_matrix(var, vector_type="row")
+        column = spatial_method.definite_integral_matrix(var, vector_type="column")
+        assert row.shape == (1, mesh["negative electrode"].npts)
+        np.testing.assert_array_equal(column.entries, row.entries.T)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"of type 'diagonal'; expected 'row' or 'column'",
+        ):
+            spatial_method.definite_integral_matrix(var, vector_type="diagonal")
+
+    def test_assemble_mass_form_unknown_region(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="negative electrode")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot assemble a mass matrix over region 'invalid'; "
+            r"expected 'interior' or 'boundary'",
+        ):
+            spatial_method.assemble_mass_form(var, {}, region="invalid")
 
     def test_discretise_equations_pouch(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch", include_particles=False)
@@ -397,6 +447,21 @@ class TestScikitFiniteElement3D:
             constant_y = np.ones(mesh["negative electrode"].npts)[:, np.newaxis]
             result = boundary_val_disc.evaluate(None, constant_y)
             np.testing.assert_allclose(result, 1, rtol=1e-6, atol=1e-6)
+
+    def test_boundary_value_or_flux_unsupported_operator(self):
+        mesh = get_3d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement3D()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="negative electrode")
+        child = pybamm.Vector(np.ones(mesh["negative electrode"].npts))
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary operator 'BoundaryMeshSize'; "
+            r"expected BoundaryValue or BoundaryGradient",
+        ):
+            spatial_method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(var, "x_min"), child
+            )
 
     def test_boundary_integral_3d(self):
         mesh = get_3d_mesh_for_testing(geom_type="pouch")

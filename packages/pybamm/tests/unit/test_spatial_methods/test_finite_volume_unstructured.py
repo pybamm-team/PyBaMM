@@ -110,6 +110,70 @@ def _method_with_mesh(mesh, **auxiliary_meshes):
     return method
 
 
+class TestSubmeshKind:
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.SpatialVariable("x", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            method.spatial_variable(symbol)
+
+    def test_laplacian_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.Variable("var", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            method.laplacian(symbol, pybamm.Vector(np.zeros(mesh.npts)), {})
+
+    def test_divergence_wrong_submesh_kind(self):
+        mesh = pybamm.SubMesh1D(np.linspace(0, 1, 4), "cartesian")
+        method = _method_with_mesh(mesh)
+        symbol = pybamm.Variable("var", ["test"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"UnstructuredSubMesh.*SubMesh1D"
+        ):
+            flux = [pybamm.Vector(np.zeros(mesh.npts))]
+            method.divergence(symbol, flux, {})
+
+    def test_internal_neumann_condition_mixed_mesh_kinds(self):
+        structured = pybamm.SubMesh1D(np.array([0.0, 0.5]), "cartesian")
+        unstructured = _make_2d_mesh(2, 2, x_range=(0.5, 1.0))
+        method = FiniteVolumeUnstructured()
+        structured_values = pybamm.Vector(np.zeros(structured.npts), domain="left")
+        unstructured_values = pybamm.Vector(np.zeros(unstructured.npts), domain="right")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"found a SubMesh1D and a UnstructuredSubMesh",
+        ):
+            method.internal_neumann_condition(
+                structured_values,
+                unstructured_values,
+                structured,
+                unstructured,
+            )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"found a UnstructuredSubMesh and a SubMesh1D",
+        ):
+            method.internal_neumann_condition(
+                unstructured_values,
+                structured_values,
+                unstructured,
+                structured,
+            )
+        # A point has nodes, but no interface spacing to take a gradient across
+        point = pybamm.SubMesh0D({"x": {"position": 0.5}})
+        point_values = pybamm.Vector(np.zeros(1), domain="left")
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"found a SubMesh0D and a SubMesh0D"
+        ):
+            method.internal_neumann_condition(point_values, point_values, point, point)
+
+
 # ======================================================================
 # Tests: TPFA Laplacian
 # ======================================================================
@@ -1509,21 +1573,42 @@ class TestFiniteVolumeUnstructuredBehavior:
 
         face_count = len(mesh.boundary_faces["top"])
         vector_bc = pybamm.Vector(np.arange(face_count) + 1)
+        bcs = {"top": (vector_bc, "Dirichlet")}
+
+        def gradient():
+            return method._least_squares_gradient(mesh, bcs)
+
         _, rhs = method._apply_bcs_to_laplacian(
             mesh,
             method._tpfa_matrix(mesh),
             pybamm.Vector(np.zeros(mesh.npts)),
-            {"top": (vector_bc, "Dirichlet")},
+            bcs,
+            gradient,
         )
         faces = mesh.boundary_faces["top"]
         owners = mesh.face_owner[faces]
-        distance, alpha, _ = method._boundary_decomposition(mesh, faces)
-        coefficients = (
-            mesh.face_areas[faces] * alpha / distance / mesh.cell_volumes[owners]
-        )
+        distance, alpha, k_vec = method._boundary_decomposition(mesh, faces)
+        a_over_v = mesh.face_areas[faces] / mesh.cell_volumes[owners]
+        coefficients = a_over_v * alpha / distance
         expected_rhs = np.zeros(mesh.npts)
         np.add.at(expected_rhs, owners, coefficients * (np.arange(face_count) + 1))
+        _, grad_bc_vecs, _ = gradient()
+        for k in range(mesh.dimension):
+            cross_diag = np.zeros(mesh.npts)
+            np.add.at(cross_diag, owners, a_over_v * k_vec[:, k])
+            expected_rhs += cross_diag * grad_bc_vecs[k].evaluate()[:, 0]
         np.testing.assert_allclose(rhs.evaluate()[:, 0], expected_rhs)
+
+    def test_apply_bcs_to_laplacian_requires_gradient(self):
+        mesh = _make_2d_mesh(2, 2)
+        method = _method_with_mesh(mesh)
+        with pytest.raises(TypeError, match=r"gradient"):
+            method._apply_bcs_to_laplacian(
+                mesh,
+                method._tpfa_matrix(mesh),
+                pybamm.Vector(np.zeros(mesh.npts)),
+                {"top": (pybamm.Scalar(1), "Dirichlet")},
+            )
 
     def test_gradient_and_gradient_squared(self):
         mesh = _make_2d_mesh(2, 2)
@@ -2208,6 +2293,7 @@ class TestAnisotropicDivDGrad:
         kx, kz = np.full(mesh.npts, 3.0), np.full(mesh.npts, 7.0)
         zero_vector = _cell_vector(np.zeros(mesh.npts))
         zero_broadcast = pybamm.PrimaryBroadcast(0, "test")
+        zero_sparse = pybamm.Matrix(sp_csr((mesh.npts, 1)), domain="test")
         tensor = pybamm.TensorField(
             [[_cell_vector(kx), zero_vector], [zero_broadcast, _cell_vector(kz)]]
         )
@@ -2215,6 +2301,14 @@ class TestAnisotropicDivDGrad:
         nodes = list(result.pre_order())
         assert not any(node is zero_vector for node in nodes)
         assert not any(isinstance(node, pybamm.Broadcast) for node in nodes)
+        sparse_tensor = pybamm.TensorField(
+            [[_cell_vector(kx), zero_sparse], [zero_sparse, _cell_vector(kz)]]
+        )
+        sparse_result = method.div_D_grad(
+            div_symbol, variable, sparse_tensor, values, bcs
+        )
+        assert not any(node is zero_sparse for node in sparse_result.pre_order())
+        np.testing.assert_array_equal(sparse_result.evaluate(), result.evaluate())
         diag = method.div_D_grad(
             div_symbol,
             variable,
@@ -3362,6 +3456,29 @@ class TestHarmonicDiffusivity:
         face_D = 1 / (W_harmonic @ (1 / D))
         # uniform cells: plain harmonic mean 2 D1 D2 / (D1 + D2)
         np.testing.assert_allclose(np.sort(face_D), [1.6, 4.0])
+
+    def test_sparse_coefficient(self):
+        mesh = _make_quad_mesh(2, 2)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        div_symbol = pybamm.Variable("div", domain="test")
+        values = pybamm.Vector(np.arange(mesh.npts, dtype=float) ** 2, domain="test")
+        D = np.linspace(1, 2, mesh.npts)[:, np.newaxis]
+        dense, sparse = (
+            method.div_D_grad(
+                div_symbol, variable, pybamm.Vector(entries, domain="test"), values, {}
+            )
+            for entries in (D, sp_csr(D))
+        )
+        np.testing.assert_allclose(sparse.evaluate(), dense.evaluate())
+        with pytest.raises(pybamm.DiscretisationError, match="strictly positive"):
+            method.div_D_grad(
+                div_symbol,
+                variable,
+                pybamm.Vector(sp_csr(np.zeros((mesh.npts, 1))), domain="test"),
+                values,
+                {},
+            )
 
     def test_nonpositive_coefficient_raises(self):
         mesh = _make_quad_mesh(2, 2)

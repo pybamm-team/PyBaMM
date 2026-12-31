@@ -30,7 +30,9 @@ GeometryLimits: TypeAlias = "dict[str, GeometryLimit]"
 DomainGeometry: TypeAlias = (
     "dict[str | pybamm.SpatialVariable, dict[str, GeometryLimit | GeometryLimits]]"
 )
-MeshKey: TypeAlias = str | tuple[str, ...]
+# A domain, or a group of domains combined into one submesh
+SubMeshName: TypeAlias = str | tuple[str, ...]
+MeshKey: TypeAlias = tuple[SubMeshName, ...]
 SubmeshType: TypeAlias = (
     "type[pybamm.SubMesh] | pybamm.MeshGenerator | pybamm.UnstructuredSubMesh"
 )
@@ -56,6 +58,16 @@ DomainsType: TypeAlias = Mapping[str, Sequence[str] | str] | None
 IntegrationDimension: TypeAlias = Literal[
     "primary", "secondary", "tertiary", "quaternary"
 ]
+
+# The type of a boundary condition: a name, or ("Flux", symbol) for a flux one
+BoundaryConditionType: TypeAlias = "str | tuple[str, pybamm.Symbol]"
+BoundaryCondition: TypeAlias = "tuple[pybamm.Symbol, BoundaryConditionType]"
+# Reading a side that is not given gives (None, None)
+MissingBoundaryCondition: TypeAlias = tuple[None, None]
+BoundaryConditionsOf: TypeAlias = "dict[str, BoundaryCondition]"
+BoundaryConditions: TypeAlias = "dict[pybamm.Symbol, BoundaryConditionsOf]"
+IntegrationDirection: TypeAlias = Literal["forward", "backward"]
+SymbolDomains: TypeAlias = Mapping[str, Sequence[str] | str]
 
 
 class OptionValues(Protocol):
@@ -87,3 +99,7 @@ class BatteryModelOptionsLike(OptionValues, Protocol):
 
     @property
     def whole_cell_domains(self) -> list[str]: ...
+
+
+# scikit-fem hands its forms its own objects, which it does not type
+FormArgument: TypeAlias = Any

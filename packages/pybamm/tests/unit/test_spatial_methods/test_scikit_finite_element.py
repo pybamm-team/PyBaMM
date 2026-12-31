@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 
 import pybamm
-from tests import get_2p1d_mesh_for_testing, get_unit_2p1D_mesh_for_testing
+from tests import (
+    get_2p1d_mesh_for_testing,
+    get_mesh_for_testing,
+    get_unit_2p1D_mesh_for_testing,
+)
 
 
 class TestScikitFiniteElement:
@@ -19,6 +23,16 @@ class TestScikitFiniteElement:
             spatial_method.divergence(None, None, None)
         with pytest.raises(NotImplementedError):
             spatial_method.indefinite_integral(None, None, None)
+
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        symbol = pybamm.SpatialVariable("y", ["current collector"])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"ScikitSubMesh2D.*SubMesh0D"
+        ):
+            spatial_method.spatial_variable(symbol)
 
     def test_discretise_equations(self):
         # get mesh
@@ -486,6 +500,74 @@ class TestScikitFiniteElement:
         np.testing.assert_allclose(
             pos_disc.evaluate(None, constant_y), l_tab_p, rtol=1e-2, atol=1e-1
         )
+
+    def test_boundary_integral_vector_unknown_region(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot take a boundary integral over region 'right'; "
+            r"expected 'entire', 'negative tab' or 'positive tab'",
+        ):
+            spatial_method.boundary_integral_vector(["current collector"], "right")
+
+    def test_definite_integral_matrix_vector_type(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        row = spatial_method.definite_integral_matrix(var, vector_type="row")
+        column = spatial_method.definite_integral_matrix(var, vector_type="column")
+        assert row.shape == (1, mesh["current collector"].npts)
+        np.testing.assert_array_equal(column.entries, row.entries.T)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"of type 'diagonal'; expected 'row' or 'column'",
+        ):
+            spatial_method.definite_integral_matrix(var, vector_type="diagonal")
+
+    def test_assemble_mass_form_unknown_region(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot assemble a mass matrix over region 'invalid'; "
+            r"expected 'interior' or 'boundary'",
+        ):
+            spatial_method.assemble_mass_form(var, {}, region="invalid")
+
+    def test_boundary_value_or_flux_unknown_side(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        child = pybamm.Vector(np.ones(mesh["current collector"].npts))
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Cannot take the boundary value or flux on side 'right'; "
+            r"expected 'negative tab' or 'positive tab'",
+        ):
+            spatial_method.boundary_value_or_flux(
+                pybamm.BoundaryValue(var, "right"), child
+            )
+
+    def test_boundary_value_or_flux_unsupported_operator(self):
+        mesh = get_2p1d_mesh_for_testing(include_particles=False)
+        spatial_method = pybamm.ScikitFiniteElement()
+        spatial_method.build(mesh)
+        var = pybamm.Variable("var", domain="current collector")
+        child = pybamm.Vector(np.ones(mesh["current collector"].npts))
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary operator 'BoundaryMeshSize'; "
+            r"expected BoundaryValue or BoundaryGradient",
+        ):
+            spatial_method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(var, "right"), child
+            )
 
     def test_pure_neumann_poisson(self):
         # grad^2 u = 1, du/dz = 1 at z = 1, du/dn = 0 elsewhere, u has zero average

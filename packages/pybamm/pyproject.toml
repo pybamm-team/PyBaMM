@@ -422,3 +422,23 @@ missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
 implicitly-defined-attribute = "error"
 uninitialized-instance-variable = "error"
 possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/spatial_methods/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/pybamm/discretisations/**"
+preset = "strict"
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = "ignore"  # typing.override is new in Python 3.12
+implicitly-defined-attribute = "error"
+uninitialized-instance-variable = "error"
+possibly-uninitialized-attribute = "error"

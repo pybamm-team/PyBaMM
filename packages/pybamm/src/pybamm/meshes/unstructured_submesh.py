@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict
 
@@ -79,7 +79,7 @@ class UnstructuredSubMesh(SubMesh):
         Element vertex indices, of shape ``(n_cells, n_verts_per_cell)``.
         For 2D: 3 (triangles) or 4 (quads).
         For 3D: 4 (tetrahedra) or 8 (hexahedra).
-    coord_sys : str, optional
+    coord_sys : str or None, optional
         Coordinate system, default ``"cartesian"``.
     boundary_faces : dict[str, numpy.ndarray] or None, optional
         Maps boundary name to face indices.  If ``None``, no boundary
@@ -100,12 +100,14 @@ class UnstructuredSubMesh(SubMesh):
     # None until contains_points fills it; class-level so meshes unpickled from
     # older versions get it too
     _cached_boundary_loops: list[Path] | None = None
+    # Operators FiniteVolumeUnstructured assembles; each key holds its own kind
+    _fv_operator_cache: dict[Hashable, Any] | None = None
 
     def __init__(
         self,
         vertices: npt.NDArray[np.float64],
         elements: npt.NDArray[np.int64],
-        coord_sys: str = "cartesian",
+        coord_sys: str | None = "cartesian",
         boundary_faces: dict[str, npt.NDArray[np.int64]] | None = None,
         axis_names: list[str] | None = None,
     ) -> None:
@@ -113,7 +115,7 @@ class UnstructuredSubMesh(SubMesh):
         self.vertices: npt.NDArray[np.float64] = np.asarray(vertices, dtype=float)
         self.elements: npt.NDArray[np.int64] = np.asarray(elements, dtype=int)
         self.dimension: int = self.vertices.shape[1]
-        self.coord_sys: str = coord_sys
+        self.coord_sys: str | None = coord_sys
 
         verts_per_cell = self.elements.shape[1]
         if self.dimension == 2 and verts_per_cell == 4:

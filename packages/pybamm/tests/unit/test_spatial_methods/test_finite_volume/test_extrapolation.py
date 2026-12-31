@@ -1037,3 +1037,39 @@ class TestExtrapolation:
         # Check child property
         assert left_mesh_size_symbol.child == var
         assert right_mesh_size_symbol.child == var
+
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_boundary_mesh_size_symbolic_two_lengths(self, side):
+        x_n = pybamm.SpatialVariable(
+            "x_n", ["negative electrode"], coord_sys="cartesian"
+        )
+        x_s = pybamm.SpatialVariable("x_s", ["separator"], coord_sys="cartesian")
+        domains = ["negative electrode", "separator"]
+        var = pybamm.Variable("var", domain=domains)
+
+        def discretise(length_n, length_s, submesh_type):
+            geometry = {
+                "negative electrode": {x_n: {"min": 0, "max": length_n}},
+                "separator": {x_s: {"min": length_n, "max": length_n + length_s}},
+            }
+            mesh = pybamm.Mesh(
+                geometry, dict.fromkeys(geometry, submesh_type), {x_n: 5, x_s: 7}
+            )
+            disc = pybamm.Discretisation(
+                mesh, dict.fromkeys(domains, pybamm.FiniteVolume())
+            )
+            disc.set_variable_slices([var])
+            return disc.process_symbol(pybamm.BoundaryMeshSize(var, side))
+
+        symbolic = discretise(
+            pybamm.InputParameter("L_n"),
+            pybamm.InputParameter("L_s"),
+            pybamm.SymbolicUniform1DSubMesh,
+        )
+        numeric = discretise(1.0, 2.0, pybamm.Uniform1DSubMesh)
+        np.testing.assert_allclose(
+            symbolic.evaluate(inputs={"L_n": 1.0, "L_s": 2.0}),
+            numeric.evaluate(),
+            rtol=1e-12,
+            atol=1e-12,
+        )

@@ -26,6 +26,17 @@ class TestFiniteVolume2D:
         assert isinstance(loaded, _MarkedFiniteVolume2D)
         assert loaded.marker == "set by constructor"
 
+    def test_gradient_matrix_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SubMesh2D.*Uniform1DSubMesh"
+        ):
+            fin_vol.gradient_matrix(
+                ["negative electrode"], {"primary": ["negative electrode"]}, "lr"
+            )
+
     def test_node_to_edge_to_node(self, mesh_2d):
         # Create discretisation
         mesh = mesh_2d
@@ -180,7 +191,9 @@ class TestFiniteVolume2D:
         spatial_methods_1d = {"macroscale": pybamm.FiniteVolume2D()}
         disc_1d = pybamm.Discretisation(mesh_1d, spatial_methods_1d)
         x_1d = pybamm.SpatialVariable("x_1d", ["negative electrode"], direction="lr")
-        with pytest.raises(ValueError, match=r"Spatial variable x_1d is not in 2D"):
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"SubMesh2D.*Uniform1DSubMesh"
+        ):
             disc_1d.process_symbol(x_1d)
 
     def test_process_binary_operators(self, mesh_2d):
@@ -662,6 +675,27 @@ class TestFiniteVolume2D:
         )
         # Verify it's a VectorField
         assert isinstance(result_both_ghost, pybamm.VectorField)
+
+    def test_upwind_downwind_2d_lr_direction_keyword(self, mesh_2d):
+        spatial_method = _MarkedFiniteVolume2D()
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
+        disc.set_variable_slices([var])
+        # The keyword is accepted; the missing boundary conditions then raise
+        with pytest.raises(pybamm.ModelError, match=r"Boundary conditions must be"):
+            spatial_method.upwind_or_downwind(
+                var, disc.process_symbol(var), {}, lr_direction="upwind"
+            )
+
+    def test_definite_integral_vector_needs_integration_variable(self, mesh_2d):
+        spatial_method = _MarkedFiniteVolume2D()
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
+        disc.set_variable_slices([var])
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Integration variable must be provided"
+        ):
+            disc.process_symbol(pybamm.DefiniteIntegralVector(var))
 
     def test_upwind_downwind_2d_boundary_values(self, mesh_2d):
         spatial_method = pybamm.FiniteVolume2D()
@@ -1258,6 +1292,163 @@ class TestFiniteVolume2D:
             match=rf"at least 2 nodes in the '{direction}' direction",
         ):
             pybamm.Discretisation(mesh, {"negative electrode": pybamm.FiniteVolume2D()})
+
+    def test_boundary_value_or_flux_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryValue(child, "negative tab")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"side 'negative tab'.*expected 'left', 'right', 'top' or 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
+    def test_boundary_gradient_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryGradient(child, "negative tab")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"side 'negative tab'.*expected 'left', 'right', 'top' or 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
+    @pytest.mark.parametrize("side", ["top", "bottom"])
+    def test_boundary_gradient_unknown_order(self, mesh_2d, side):
+        fin_vol = pybamm.FiniteVolume2D(
+            {"extrapolation": {"order": {"gradient": "cubic", "value": "linear"}}}
+        )
+        disc = pybamm.Discretisation(mesh_2d, {"macroscale": fin_vol})
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc.set_variable_slices([var])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"order 'cubic'; expected 'linear' or 'quadratic'",
+        ):
+            disc.process_symbol(pybamm.BoundaryGradient(var, side))
+
+    def test_boundary_value_or_flux_unsupported_operator(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc_var = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts), domain=["negative electrode"]
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"boundary operator 'BoundaryOperator'"
+        ):
+            fin_vol.boundary_value_or_flux(
+                pybamm.BoundaryOperator("operator", var, "left"), disc_var
+            )
+
+    def test_boundary_mesh_size_unknown_side(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["current collector"])
+        symbol = pybamm.BoundaryMeshSize(child, "top")
+        disc_child = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"boundary mesh size on side 'top'; expected 'bottom'",
+        ):
+            fin_vol.boundary_value_or_flux(symbol, disc_child)
+
+    def test_definite_integral_matrix_unknown_direction(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        child = pybamm.Variable("child", domain=["negative electrode"])
+        spatial_variable = pybamm.SpatialVariable("x", ["negative electrode"])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"direction 'None'.*expected 'lr' or 'tb'",
+        ):
+            fin_vol.definite_integral_matrix(
+                child, integration_variable=[spatial_variable]
+            )
+
+    def test_add_neumann_values_without_neumann(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        symbol = pybamm.Variable("symbol", domain=["negative electrode"])
+        discretised_gradient = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"expected at least one Neumann boundary condition",
+        ):
+            fin_vol.add_neumann_values(
+                symbol, discretised_gradient, {}, ["negative electrode"]
+            )
+
+    def test_divergence_wrong_symbol_kind(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        symbol = pybamm.Variable("symbol", domain=["negative electrode"])
+        discretised_symbol = pybamm.Vector(
+            np.ones(mesh_2d["negative electrode"].npts),
+            domain=["negative electrode"],
+        )
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"divergence.*VectorField.*rank-2 TensorField",
+        ):
+            fin_vol.divergence(symbol, discretised_symbol, {})
+
+    def test_process_binary_operators_non_vector_field(self, mesh_2d):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        var = pybamm.Variable("var", domain=["negative electrode"])
+        disc = pybamm.Discretisation(mesh_2d, {"macroscale": fin_vol})
+        disc.set_variable_slices([var])
+        disc_var = disc.process_symbol(var)
+        left = pybamm.VectorField(var, var)
+        right = var
+        disc_left = pybamm.VectorField(disc_var, disc_var)
+        bin_op = pybamm.Multiplication(left, right)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"expected both operands to be a VectorField",
+        ):
+            fin_vol.process_binary_operators(bin_op, left, right, disc_left, disc_var)
+        bin_op = pybamm.Multiplication(right, left)
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"StateVector and a vector field; expected both operands",
+        ):
+            fin_vol.process_binary_operators(bin_op, right, left, disc_var, disc_left)
+
+    @pytest.mark.parametrize("wrong_side", ["left", "right"])
+    def test_internal_neumann_condition_wrong_mesh_kind(self, mesh_2d, wrong_side):
+        fin_vol = pybamm.FiniteVolume2D()
+        fin_vol.build(mesh_2d)
+        left_mesh = mesh_2d["negative electrode"]
+        right_mesh = mesh_2d["negative electrode"]
+        one_dimensional_mesh = get_mesh_for_testing()["negative electrode"]
+        if wrong_side == "left":
+            left_mesh = one_dimensional_mesh
+        else:
+            right_mesh = one_dimensional_mesh
+        symbol = pybamm.Vector(np.ones(left_mesh.npts), domain=["negative electrode"])
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=rf"needs the {wrong_side} mesh.*SubMesh2D.*Uniform1DSubMesh",
+        ):
+            fin_vol.internal_neumann_condition(symbol, symbol, left_mesh, right_mesh)
 
 
 def _mesh_with_current_collector():

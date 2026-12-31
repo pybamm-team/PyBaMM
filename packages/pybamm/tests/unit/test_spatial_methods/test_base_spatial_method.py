@@ -43,6 +43,29 @@ class TestSpatialMethod:
         with pytest.raises(NotImplementedError):
             spatial_method.evaluate_at(None, None, None)
 
+    @pytest.mark.parametrize(
+        ("operator", "n_arguments"),
+        [
+            ("definite_integral_matrix", 1),
+            ("one_dimensional_integral", 5),
+            ("node_to_edge", 1),
+            ("upwind_or_downwind", 4),
+            ("boundary_mass_matrix", 2),
+        ],
+    )
+    def test_operator_that_a_method_lacks(self, operator, n_arguments):
+        method = pybamm.SpatialMethod()
+        with pytest.raises(
+            NotImplementedError, match=f"SpatialMethod does not implement {operator}"
+        ):
+            getattr(method, operator)(*[None] * n_arguments)
+
+    def test_mesh_before_build(self):
+        spatial_method = pybamm.SpatialMethod()
+        with pytest.raises(pybamm.NotSetUpError, match="no mesh until it is built"):
+            spatial_method.mesh
+        assert not hasattr(spatial_method, "mesh")
+
     def test_get_auxiliary_domain_repeats(self):
         # Test the method to read number of repeats from auxiliary domains
         mesh = get_size_distribution_mesh_for_testing()
@@ -117,6 +140,17 @@ class TestSpatialMethod:
             matrix.toarray(), block_diag(*[dense_block] * repeats)
         )
 
+    def test_spatial_variable_wrong_submesh_kind(self):
+        mesh = get_mesh_for_testing()
+        mesh["negative electrode"] = pybamm.SubMesh2D(
+            np.array([0.0, 1.0]), np.array([0.0, 1.0]), "cartesian"
+        )
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        symbol = pybamm.SpatialVariable("x", ["negative electrode"])
+        with pytest.raises(pybamm.DiscretisationError, match=r"SubMesh1D.*SubMesh2D"):
+            spatial_method.spatial_variable(symbol)
+
     def test_discretise_spatial_variable(self):
         # create discretisation
         mesh = get_mesh_for_testing()
@@ -170,6 +204,29 @@ class TestSpatialMethod:
         symbol = pybamm.BoundaryGradient(child, "left")
         with pytest.raises(NotImplementedError, match=r"Cannot process 2D symbol"):
             spatial_method.boundary_value_or_flux(symbol, child)
+
+    def test_boundary_value_unknown_side(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        child = pybamm.Variable("var", domain=["current collector"])
+        symbol = pybamm.BoundaryValue(child, "negative tab")
+        with pytest.raises(pybamm.DiscretisationError, match=r"side 'negative tab'"):
+            spatial_method.boundary_value_or_flux(symbol, child)
+
+    def test_broadcast_unknown_type(self):
+        mesh = get_mesh_for_testing()
+        spatial_method = pybamm.SpatialMethod()
+        spatial_method.build(mesh)
+        domains = {
+            "primary": ["negative electrode"],
+            "secondary": [],
+            "tertiary": [],
+        }
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Unknown broadcast type 'sideways'"
+        ):
+            spatial_method.broadcast(pybamm.Scalar(1), domains, "sideways")
 
     @pytest.mark.parametrize("child_type", ["interpolant", "time derivative"])
     def test_broadcast_does_not_mutate_child(self, child_type):

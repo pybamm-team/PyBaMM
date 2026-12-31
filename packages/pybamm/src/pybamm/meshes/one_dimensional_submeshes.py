@@ -7,8 +7,8 @@ import copy
 import functools
 import itertools
 import warnings
-from collections.abc import Mapping
-from typing import Any, Self, TypeVar
+from collections.abc import Iterable, Mapping
+from typing import Any, NamedTuple, Self, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -223,15 +223,24 @@ class SubMesh1D(SubMesh):
             object.__setattr__(self, "__class__", self._symbolic_class())
 
 
+class SubMeshPart(NamedTuple):
+    """One part of a combined symbolic submesh."""
+
+    n_edges: int
+    length: GeometryLimit
+    min: GeometryLimit
+
+
 class SymbolicSubMesh1D(SubMesh1D):
     """
     A 1D submesh whose limits may depend on input parameters. Its points are scaled:
     in the submesh of one domain, or a ghost cell, the point ``x`` is at
     ``min + length * x`` in physical coordinates, and the domain runs from 0 to 1. A
     submesh that combines several domains keeps the scaled points of each, with the
-    ``min`` of the first and their total ``length``. A custom submesh with symbolic
-    limits subclasses this class, and overrides :meth:`numeric_class` if its physical
-    points need their own methods.
+    ``min`` of the first and their total ``length``, and records each part's number of
+    edges, ``length`` and ``min`` in ``parts``. A custom submesh with symbolic limits
+    subclasses this class, and overrides :meth:`numeric_class` if its physical points
+    need their own methods.
 
     Parameters
     ----------
@@ -250,6 +259,8 @@ class SymbolicSubMesh1D(SubMesh1D):
     """
 
     supports_symbolic_limits = True
+    # The parts of a combined submesh, flattened; None for a submesh of one domain
+    parts: list[SubMeshPart] | None = None
 
     def __init__(
         self,
@@ -268,6 +279,31 @@ class SymbolicSubMesh1D(SubMesh1D):
         This submesh in physical coordinates for ``inputs``: its points are scaled by
         the length and shifted by the minimum, evaluated at ``inputs``.
         """
+        if self.parts is not None:
+            edges: list[npt.NDArray[np.float64]] = []
+            internal_boundaries: list[float] = []
+            # A combined part starts at the previous part's last edge, so the
+            # shared boundary precedes the part's other edges in self.edges
+            cursor = 0
+            previous_end = 0.0
+            for index, part in enumerate(self.parts):
+                start = 0 if index == 0 else cursor
+                part_edges = self.edges[start : start + part.n_edges]
+                physical_edges = (
+                    _evaluate_limit(part.min, inputs)
+                    + _evaluate_limit(part.length, inputs) * part_edges
+                )
+                if index == 0:
+                    edges.append(physical_edges)
+                else:
+                    internal_boundaries.append(previous_end)
+                    edges.append(physical_edges[1:])
+                previous_end = float(physical_edges[-1])
+                cursor = start + part.n_edges - 1
+            submesh = pybamm.SubMesh1D(np.concatenate(edges), self.coord_sys)
+            submesh.internal_boundaries.extend(internal_boundaries)
+            return submesh
+
         scale = _evaluate_limit(self.length, inputs)
         offset = _evaluate_limit(self.min, inputs)
         submesh = object.__new__(self.numeric_class())
@@ -278,6 +314,17 @@ class SymbolicSubMesh1D(SubMesh1D):
         submesh.d_edges = scale * self.d_edges
         submesh.d_nodes = scale * self.d_nodes
         return submesh
+
+    @classmethod
+    def _parts_of(cls, submeshes: Iterable[SymbolicSubMesh1D]) -> list[SubMeshPart]:
+        """Flatten ``submeshes`` into the parts of a combined submesh."""
+        parts: list[SubMeshPart] = []
+        for submesh in submeshes:
+            if submesh.parts is not None:
+                parts.extend(submesh.parts)
+            else:
+                parts.append(SubMeshPart(submesh.n_edges, submesh.length, submesh.min))
+        return parts
 
     @classmethod
     def numeric_class(cls) -> type[SubMesh1D]:
@@ -296,12 +343,22 @@ class SymbolicSubMesh1D(SubMesh1D):
 
     def to_json(self) -> dict[str, Any]:
         # tabs is a constructor argument, so the serialiser needs it even when None
-        return {
+        json_dict = {
             **super().to_json(),
             "tabs": self.tabs,
             "length": _limit_to_json(self.length),
             "min": _limit_to_json(self.min),
         }
+        if self.parts is not None:
+            json_dict["parts"] = [
+                {
+                    "n_edges": part.n_edges,
+                    "length": _limit_to_json(part.length),
+                    "min": _limit_to_json(part.min),
+                }
+                for part in self.parts
+            ]
+        return json_dict
 
     @classmethod
     def _from_json(cls, snippet: dict[str, Any]) -> Self:
@@ -314,6 +371,16 @@ class SymbolicSubMesh1D(SubMesh1D):
             _limit_from_json(snippet["min"]),
             tabs=snippet.get("tabs"),
         )
+        parts = snippet.get("parts")
+        if parts is not None:
+            instance.parts = [
+                SubMeshPart(
+                    part["n_edges"],
+                    _limit_from_json(part["length"]),
+                    _limit_from_json(part["min"]),
+                )
+                for part in parts
+            ]
         return instance
 
     def create_ghost_cell(self, side: str) -> SymbolicSubMesh1D:

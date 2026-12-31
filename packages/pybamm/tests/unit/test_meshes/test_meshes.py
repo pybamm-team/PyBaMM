@@ -286,6 +286,101 @@ class TestMesh:
         assert type(ghost) is pybamm.SymbolicSubMesh1D
         assert ghost.length == mesh["negative electrode"].length
 
+    @staticmethod
+    def _combined_symbolic_and_numeric_meshes():
+        """Three symbolic domains of different lengths, and the same geometry numeric."""
+        domains = ["negative electrode", "separator", "positive electrode"]
+        lengths = dict(zip(domains, [1.0, 2.0, 3.0], strict=True))
+        input_names = dict(zip(domains, ["L_n", "L_s", "L_p"], strict=True))
+        npts = dict(zip(domains, [2, 3, 4], strict=True))
+        variables = {
+            domain: pybamm.SpatialVariable(
+                f"x_{domain[0]}", [domain], coord_sys="cartesian"
+            )
+            for domain in domains
+        }
+
+        def make_mesh(symbolic):
+            geometry = {}
+            start = 0
+            for domain in domains:
+                if symbolic:
+                    length = pybamm.InputParameter(input_names[domain])
+                else:
+                    length = lengths[domain]
+                geometry[domain] = {
+                    variables[domain]: {"min": start, "max": start + length}
+                }
+                start = start + length
+            submesh_type = (
+                pybamm.SymbolicUniform1DSubMesh if symbolic else pybamm.Uniform1DSubMesh
+            )
+            return pybamm.Mesh(
+                geometry,
+                dict.fromkeys(domains, submesh_type),
+                {variables[domain]: npts[domain] for domain in domains},
+            )
+
+        inputs = {input_names[domain]: lengths[domain] for domain in domains}
+        return make_mesh(True), make_mesh(False), domains, inputs
+
+    def test_combined_symbolic_submesh_at_inputs(self):
+        symbolic, numeric, domains, inputs = (
+            self._combined_symbolic_and_numeric_meshes()
+        )
+        nested_key = (("negative electrode", "separator"), "positive electrode")
+        nested = symbolic[nested_key]
+        np.testing.assert_allclose(
+            [
+                float(np.squeeze(boundary.evaluate(inputs=inputs)))
+                for boundary in nested.internal_boundaries
+            ],
+            [1.0, 3.0],
+            rtol=1e-15,
+        )
+        keys = [
+            tuple(domains),
+            nested_key,
+            ("negative electrode_left ghost cell", "negative electrode"),
+        ]
+        for key in keys:
+            physical = symbolic[key].at_inputs(inputs)
+            expected = numeric[key]
+            assert type(physical) is pybamm.SubMesh1D
+            assert physical.tabs == expected.tabs
+            assert physical.npts == expected.npts
+            for name in ["edges", "nodes", "d_edges", "d_nodes"]:
+                np.testing.assert_allclose(
+                    getattr(physical, name), getattr(expected, name), rtol=1e-15
+                )
+            np.testing.assert_allclose(
+                physical.internal_boundaries, expected.internal_boundaries, rtol=1e-15
+            )
+
+    def test_submesh_coord_sys_unset_raises_like_a_missing_attribute(self):
+        class BareSubMesh(pybamm.SubMesh):
+            pass
+
+        submesh = BareSubMesh()
+        assert not hasattr(submesh, "coord_sys")
+        with pytest.raises(AttributeError, match=r"coord_sys"):
+            submesh.coord_sys
+
+    def test_combined_symbolic_submesh_json_round_trip(self):
+        symbolic, _, domains, inputs = self._combined_symbolic_and_numeric_meshes()
+        submesh = symbolic[tuple(domains)]
+        loaded = pybamm.SymbolicSubMesh1D._from_json(submesh.to_json())
+        assert loaded.parts is not None
+        assert [part.n_edges for part in loaded.parts] == [
+            part.n_edges for part in submesh.parts
+        ]
+        for loaded_part, part in zip(loaded.parts, submesh.parts, strict=True):
+            assert loaded_part.length == part.length
+            assert loaded_part.min == part.min
+        np.testing.assert_allclose(
+            loaded.at_inputs(inputs).edges, submesh.at_inputs(inputs).edges, rtol=1e-15
+        )
+
     @pytest.mark.parametrize("symbolic", ["negative electrode", "separator"])
     def test_combine_symbolic_and_numerical_submeshes_raises(self, symbolic):
         # A numerical submesh first used to give wrong points, and a symbolic one
@@ -1044,6 +1139,23 @@ class TestSubMesh:
             assert loaded.extra == "hello"
             assert loaded.npts == obj.npts
             assert loaded.dimension == obj.dimension
+
+    def test_npts_for_broadcast_to_nodes_not_set(self):
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        with pytest.raises(
+            pybamm.NotSetUpError, match=r"until a spatial method is built"
+        ):
+            submesh.npts_for_broadcast_to_nodes
+        submesh.npts_for_broadcast_to_nodes = 4
+        assert submesh.npts_for_broadcast_to_nodes == 4
+
+    def test_old_pickle_keeps_npts_for_broadcast_to_nodes(self):
+        # Pickles from before it was a property hold it under its own name
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        state = {**vars(submesh), "npts_for_broadcast_to_nodes": 4}
+        loaded = pickle.loads(pickle_with_state(pybamm.SubMesh1D, state))
+        assert loaded.npts_for_broadcast_to_nodes == 4
+        assert "npts_for_broadcast_to_nodes" not in vars(loaded)
 
     def test_dimension_not_set(self):
         class NoDimension(pybamm.SubMesh):

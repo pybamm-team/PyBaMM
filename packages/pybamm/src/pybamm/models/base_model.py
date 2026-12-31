@@ -12,6 +12,7 @@ from typing import Any, TypeVar, cast
 
 import casadi
 import numpy as np
+import numpy.typing as npt
 import scipy
 
 import pybamm
@@ -19,6 +20,7 @@ from pybamm.expression_tree.binary_operators import _Heaviside
 from pybamm.expression_tree.operations.serialise import Serialise
 from pybamm.models.event import EventType
 from pybamm.models.symbol_processor import SymbolProcessor
+from pybamm.type_definitions import BoundaryConditions
 from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
@@ -106,7 +108,14 @@ class BaseModel:
     state_scales: dict
         The discretised ``(scale, reference)`` of each state variable, set on
         discretisation.
+    bounds: tuple of numpy.ndarray
+        The lower and upper bounds of the state vector, set on discretisation.
+    bcs: dict
+        The discretised boundary conditions, set on discretisation.
     """
+
+    bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    bcs: BoundaryConditions
 
     _DEFAULT_CONVERT_TO_FORMAT = "casadi"
     _VALID_CONVERT_TO_FORMATS = ("python", "casadi", "jax", "rust")

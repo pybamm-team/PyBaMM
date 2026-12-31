@@ -9,11 +9,85 @@ face-cell connectivity as sparse matrices.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable, Hashable, Iterable
+from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict, overload
 
 import numpy as np
+import numpy.typing as npt
 from scipy.sparse import coo_matrix, csr_matrix, diags, eye, kron
 
 import pybamm
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    BoundaryConditionType,
+    IntegrationDimension,
+    IntegrationDirection,
+    SparseMatrix,
+    SymbolDomains,
+)
+from pybamm.util import is_sparse
+
+if TYPE_CHECKING:
+    from pybamm.meshes.unstructured_submesh import InterfaceData
+
+# Each key holds a different kind of entry, typed by the method that writes it
+OperatorCache: TypeAlias = dict[Hashable, Any]
+
+
+class FaceGeometry(TypedDict):
+    """Per-internal-face geometry shared by the TPFA operators."""
+
+    dist: npt.NDArray[np.float64]
+    e_ij: npt.NDArray[np.float64]
+    cos_theta: npt.NDArray[np.float64]
+    w_owner: npt.NDArray[np.float64]
+    max_angle_deg: float
+
+
+# Matrix part of the least-squares gradient for one boundary-condition layout
+LeastSquaresMatrices: TypeAlias = tuple[
+    list[csr_matrix],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.float64],
+    list[csr_matrix] | None,
+]
+# Gradient components, their boundary vectors, and their cross-mesh matrices
+LeastSquaresGradient: TypeAlias = tuple[
+    list[csr_matrix], list[pybamm.Symbol], list[csr_matrix] | None
+]
+# Assembled div(D * grad(u)): difference, interpolation, divergence, face factor,
+# cross term and harmonic weights
+DivDGradMatrices: TypeAlias = tuple[
+    csr_matrix,
+    csr_matrix,
+    csr_matrix,
+    npt.NDArray[np.float64],
+    list[csr_matrix] | None,
+    csr_matrix,
+]
+
+
+class InterfaceRows(TypedDict):
+    """Cross-mesh rows of the least-squares gradient fit at an interface."""
+
+    key: tuple[int, int]
+    faces: npt.NDArray[np.int64]
+    other_cells: npt.NDArray[np.int64]
+    other_centroids: npt.NDArray[np.float64]
+    n_other: int
+
+
+class InterfaceMirror(TypedDict):
+    """An interface record seen from the other mesh, pairing in reverse."""
+
+    left_cells: npt.NDArray[np.int64]
+    right_cells: npt.NDArray[np.int64]
+    left_faces: npt.NDArray[np.int64]
+    right_faces: npt.NDArray[np.int64]
+    face_areas: npt.NDArray[np.float64]
+    cell_distances: npt.NDArray[np.float64]
 
 
 class FiniteVolumeUnstructured(pybamm.SpatialMethod):
@@ -62,7 +136,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # switch on the wide cross-term stencil.
     _ORTHOGONALITY_TOL = 1e-8
 
-    def __init__(self, options=None):
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
         super().__init__(options)
         self.options.setdefault("non-orthogonal correction", "over-relaxed")
         correction = self.options["non-orthogonal correction"]
@@ -76,7 +150,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # build
     # ------------------------------------------------------------------
 
-    def build(self, mesh):
+    def build(self, mesh: pybamm.Mesh) -> None:
         """See :meth:`pybamm.SpatialMethod.build`."""
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
@@ -117,7 +191,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _interface_face_match(a_mesh, b_mesh, tol_factor=1e-3):
+    def _interface_face_match(
+        a_mesh: pybamm.UnstructuredSubMesh,
+        b_mesh: pybamm.UnstructuredSubMesh,
+        tol_factor: float = 1e-3,
+    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], bool]:
         """Return matched boundary-face index pairs between two submeshes.
 
         Boundary faces whose centroids coincide within
@@ -169,7 +247,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             )
         return a_idx[keep], b_idx[matched_b], bool(keep.any())
 
-    def _compute_pair_interface(self, a_mesh, b_mesh, a_name, b_name):
+    def _compute_pair_interface(
+        self,
+        a_mesh: pybamm.UnstructuredSubMesh,
+        b_mesh: pybamm.UnstructuredSubMesh,
+        a_name: str,
+        b_name: str,
+    ) -> bool:
         """Populate ``interface_data`` and ``iface_<other>`` face buckets for
         a pair of submeshes that share a non-empty conformal interface.
 
@@ -223,23 +307,23 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 del b_mesh.boundary_faces[tag]
         return True
 
-    def _auto_compute_all_interfaces(self, mesh):
+    def _auto_compute_all_interfaces(self, mesh: pybamm.Mesh) -> None:
         """Walk every pair of unstructured submeshes; pair faces where they
         coincide.  Replaces the 1D-stack adjacency assumption with arbitrary
         topology (star, tree, graph)."""
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
-        domains = []
+        domains: list[tuple[str, pybamm.UnstructuredSubMesh]] = []
         for raw in mesh:
             # combined meshes (e.g. made by an earlier Discretisation) are
             # unions of their parts, so pairing them would mis-tag faces
-            if isinstance(raw, tuple) and len(raw) != 1:
+            if len(raw) != 1 or not isinstance(raw[0], str):
                 continue
-            name = raw[0] if isinstance(raw, tuple) else raw
+            name = raw[0]
             sm = mesh[raw]
             if isinstance(sm, UnstructuredSubMesh):
                 domains.append((name, sm))
-        seen = set()
+        seen: set[tuple[str, str]] = set()
         for (a, ma), (b, mb) in itertools.combinations(domains, 2):
             if ma is mb or (a, b) in seen or (b, a) in seen:
                 continue
@@ -251,7 +335,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # internal BC assembly for arbitrary-topology Concatenation
     # ------------------------------------------------------------------
 
-    def set_internal_bcs_for_concat(self, disc, var, children, outer_bcs):
+    def set_internal_bcs_for_concat(
+        self,
+        disc: pybamm.Discretisation,
+        var: pybamm.Concatenation,
+        children: list[pybamm.Symbol],
+        outer_bcs: BoundaryConditionsOf,
+    ) -> dict[pybamm.Symbol, BoundaryConditionsOf] | None:
         """Internal boundary conditions for each ``Concatenation`` child,
         from its mesh's ``interface_data`` graph.
 
@@ -269,13 +359,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """
         from pybamm.meshes.unstructured_submesh import UnstructuredSubMesh
 
-        name_to_child = {c.domain[0]: c for c in children}
+        name_to_child: dict[str, pybamm.Symbol] = {c.domain[0]: c for c in children}
         # Without interfaces to traverse, leave it to the caller
-        child_meshes = [
-            self.mesh[name]
-            for name in name_to_child
-            if isinstance(self.mesh[name], UnstructuredSubMesh)
-        ]
+        child_meshes: list[pybamm.UnstructuredSubMesh] = []
+        for name in name_to_child:
+            submesh = self.mesh[name]
+            if isinstance(submesh, UnstructuredSubMesh):
+                child_meshes.append(submesh)
         if not any(
             name_to_child.keys() & submesh.interface_data.keys()
             or any(tag.startswith("iface_") for tag in submesh.boundary_faces)
@@ -283,9 +373,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         ):
             return None
 
-        bcs_out = {}
+        bcs_out: dict[pybamm.Symbol, BoundaryConditionsOf] = {}
         # Face tag carrying each child's interface with each neighboring child
-        interface_tags = {}
+        interface_tags: dict[str, dict[str, str | None]] = {}
         for child in children:
             primary = child.domain[0]
             child_mesh = self.mesh[primary]
@@ -300,9 +390,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             primary = child.domain[0]
             if primary not in interface_tags:
                 continue
-            child_mesh = self.mesh[primary]
+            child_mesh = self._submesh(primary, pybamm.UnstructuredSubMesh)
             internal_tags = set(interface_tags[primary].values())
-            bcs = {
+            bcs: BoundaryConditionsOf = {
                 side: bc_value
                 for side, bc_value in outer_bcs.items()
                 if (tag := self._side_tag(child_mesh, side))
@@ -320,7 +410,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     continue
                 left_disc = disc.process_symbol(child)
                 right_disc = disc.process_symbol(name_to_child[neighbor_name])
-                neighbor_mesh = self.mesh[neighbor_name]
+                neighbor_mesh = self._submesh(neighbor_name, pybamm.UnstructuredSubMesh)
                 # External conditions feed the interface gradient's cross
                 # term; the interface faces themselves enter as cross rows.
                 grad = self.internal_neumann_condition(
@@ -357,7 +447,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return bcs_out
 
     @staticmethod
-    def _interface_tag(submesh, neighbor_name):
+    def _interface_tag(
+        submesh: pybamm.UnstructuredSubMesh, neighbor_name: str
+    ) -> str | None:
         """Face tag of ``submesh`` that holds its interface with a neighbor.
 
         This is ``iface_<neighbor>`` for an interface found by face matching.
@@ -380,7 +472,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return None
 
     @classmethod
-    def _external_bcs(cls, submesh, outer_bcs, internal_tags=()):
+    def _external_bcs(
+        cls,
+        submesh: pybamm.UnstructuredSubMesh,
+        outer_bcs: BoundaryConditionsOf,
+        internal_tags: Iterable[str | None] = (),
+    ) -> BoundaryConditionsOf:
         """The entries of ``outer_bcs`` on this mesh's exterior face tags."""
         return {
             side: bc
@@ -391,7 +488,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         }
 
     @staticmethod
-    def _is_scalar_value(symbol):
+    def _is_scalar_value(symbol: pybamm.Symbol) -> bool:
         """Whether ``symbol`` is a single value to broadcast over faces.
 
         Time- or input-dependent scalars evaluate for shape to ``()`` or
@@ -403,7 +500,14 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return shape is not None and int(np.prod(shape)) == 1
 
     @staticmethod
-    def _bc_contribution(n, n_bnd, owners, coeffs, bc_value, repeats=1):
+    def _bc_contribution(
+        n: int,
+        n_bnd: int,
+        owners: npt.NDArray[np.int64],
+        coeffs: npt.NDArray[np.float64],
+        bc_value: pybamm.Symbol,
+        repeats: int = 1,
+    ) -> pybamm.Symbol:
         """Build a symbolic BC contribution vector of size ``n * repeats``.
 
         For scalar ``bc_value``: returns ``Vector(accumulated_coeffs) * bc_value``.
@@ -429,7 +533,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             return pybamm.Matrix(M) @ bc_value
 
     @staticmethod
-    def _tile_bc_value(bc_value, n_bnd, repeats):
+    def _tile_bc_value(
+        bc_value: pybamm.Symbol, n_bnd: int, repeats: int
+    ) -> pybamm.Symbol:
         """Lift a BC value to ``n_bnd * repeats`` entries.
 
         Scalars and already-full values (``n_bnd * repeats`` entries) pass
@@ -451,12 +557,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # spatial_variable
     # ------------------------------------------------------------------
 
-    def spatial_variable(self, symbol):
+    def spatial_variable(self, symbol: pybamm.SpatialVariable) -> pybamm.Symbol:
         """Return a vector of cell-centroid coordinates for ``symbol``'s
         direction (or its leading name token, e.g. ``x_n`` -> ``x``), tiled
         over auxiliary domains.  Raises :class:`pybamm.DomainError` rather
         than guessing when neither identifies a coordinate."""
-        symbol_mesh = self.mesh[symbol.domain]
+        symbol_mesh = self._submesh(symbol.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
         dim = symbol_mesh.dimension
 
@@ -492,7 +598,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # broadcast
     # ------------------------------------------------------------------
 
-    def broadcast(self, symbol, domains, broadcast_type):
+    def broadcast(
+        self, symbol: pybamm.Symbol, domains: SymbolDomains, broadcast_type: str
+    ) -> pybamm.Symbol:
         """See :meth:`pybamm.SpatialMethod.broadcast`."""
         domain = domains["primary"]
         primary_pts = self.mesh[domain].npts
@@ -535,12 +643,17 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # Laplacian  (TPFA)
     # ------------------------------------------------------------------
 
-    def laplacian(self, symbol, discretised_symbol, boundary_conditions):
+    def laplacian(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Laplacian ``Matrix @ discretised_symbol + bc_rhs``: the two-point
         flux plus the non-orthogonal cross term, which is built from the
         BC-aware Green-Gauss gradient so it stays fully implicit."""
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
@@ -551,7 +664,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         # The gradient is only assembled if some face actually needs a cross
         # term; on orthogonal meshes and boundaries the callable never fires.
-        gradient_cache = []
+        gradient_cache: list[LeastSquaresGradient] = []
 
         def gradient():
             if not gradient_cache:
@@ -563,7 +676,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         bc_rhs = pybamm.Vector(np.zeros(n * repeats))
         if bcs:
             L, bc_rhs = self._apply_bcs_to_laplacian(
-                submesh, L, bc_rhs, bcs, repeats=repeats, gradient=gradient
+                submesh, L, bc_rhs, bcs, gradient, repeats=repeats
             )
 
         if K is not None:
@@ -581,7 +694,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return result
 
     @staticmethod
-    def _operator_cache(submesh):
+    def _operator_cache(submesh: pybamm.UnstructuredSubMesh) -> OperatorCache:
         """Per-submesh cache for assembled operator matrices.
 
         Keyed on the face-owner connectivity so a cell reordering (e.g.
@@ -589,12 +702,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         mutated in place.
         """
         fingerprint = hash(submesh.face_owner.tobytes())
-        cache = getattr(submesh, "_fv_operator_cache", None)
+        cache: OperatorCache | None = submesh._fv_operator_cache
         if cache is None or cache.get("fingerprint") != fingerprint:
-            cache = submesh._fv_operator_cache = {"fingerprint": fingerprint}
+            cache = {"fingerprint": fingerprint}
+            submesh._fv_operator_cache = cache
         return cache
 
-    def _face_geometry(self, submesh):
+    def _face_geometry(self, submesh: pybamm.UnstructuredSubMesh) -> FaceGeometry:
         """Cached per-internal-face geometry shared by the TPFA operators.
 
         Returns a dict with the owner-to-neighbor centroid distance ``dist``
@@ -635,16 +749,17 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         w_owner = d_neighbor / (d_owner + d_neighbor)
 
         max_angle = np.degrees(np.arccos(np.min(cos_theta))) if n_int else 0.0
-        cache["face_geometry"] = {
+        geometry: FaceGeometry = {
             "dist": dist,
             "e_ij": e_ij,
             "cos_theta": cos_theta,
             "w_owner": w_owner,
             "max_angle_deg": float(max_angle),
         }
-        return cache["face_geometry"]
+        cache["face_geometry"] = geometry
+        return geometry
 
-    def _alpha(self, cos_theta):
+    def _alpha(self, cos_theta: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         """Implicit weight of the two-point difference in ``n = alpha e + k``.
 
         Any ``alpha`` is consistent because ``k`` is built from the same
@@ -657,7 +772,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         # term dominate and gives the diffusion operator growing modes
         return 1.0 / cos_theta
 
-    def _decomposition(self, submesh):
+    def _decomposition(
+        self, submesh: pybamm.UnstructuredSubMesh
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """``(alpha, k)`` per internal face for ``n = alpha e_ij + k``."""
         geometry = self._face_geometry(submesh)
         alpha = self._alpha(geometry["cos_theta"])
@@ -666,14 +783,20 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return alpha, self._drop_orthogonal(k)
 
     @classmethod
-    def _drop_orthogonal(cls, k):
+    def _drop_orthogonal(cls, k: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         """Zero ``k`` on faces that are orthogonal to within rounding, so
         they neither enter nor widen the cross-term stencil."""
         k = k.copy()
         k[np.linalg.norm(k, axis=1) < cls._ORTHOGONALITY_TOL] = 0.0
         return k
 
-    def _boundary_decomposition(self, submesh, faces):
+    def _boundary_decomposition(
+        self, submesh: pybamm.UnstructuredSubMesh, faces: npt.NDArray[np.int64]
+    ) -> tuple[
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+    ]:
         """``(dist, alpha, k)`` for boundary ``faces``, splitting the outward
         normal along the unit vector from the owner centroid to the face
         centroid: ``n = alpha e_b + k``.  ``dist * cos(theta)`` is the
@@ -690,7 +813,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         alpha = self._alpha(np.sum(normals * e_b, axis=1))
         return dist, alpha, self._drop_orthogonal(normals - alpha[:, np.newaxis] * e_b)
 
-    def _cross_term_matrices(self, submesh):
+    def _cross_term_matrices(
+        self, submesh: pybamm.UnstructuredSubMesh
+    ) -> list[csr_matrix] | None:
         """Assemble (or fetch the cached) matrices ``K_k`` mapping the cell
         gradient components to the cell divergence of the internal-face
         cross fluxes ``A_f k_f · grad(u)_f``, where ``grad(u)_f`` is the
@@ -732,15 +857,15 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             ),
             shape=(n, n_int),
         )
-        matrices = []
+        matrices: list[csr_matrix] = []
         for kk in range(d):
             matrix = csr_matrix(S @ diags(areas * k[:, kk]) @ P)
             matrix.eliminate_zeros()  # orthogonal faces must not widen the stencil
             matrices.append(matrix)
         cache[key] = matrices
-        return cache[key]
+        return matrices
 
-    def _tpfa_matrix(self, submesh):
+    def _tpfa_matrix(self, submesh: pybamm.UnstructuredSubMesh) -> csr_matrix:
         """Assemble (or fetch the cached) two-point part of the Laplacian for
         internal faces only: the ``alpha (u_j - u_i) / d`` term of the
         decomposition ``n = alpha e_ij + k``.  :meth:`_cross_term_matrices`
@@ -774,10 +899,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             ]
         )
 
-        cache[key] = csr_matrix(coo_matrix((data, (rows, cols)), shape=(n, n)))
-        return cache[key]
+        tpfa = csr_matrix(coo_matrix((data, (rows, cols)), shape=(n, n)))
+        cache[key] = tpfa
+        return tpfa
 
-    def _div_D_grad_matrices(self, submesh):
+    def _div_D_grad_matrices(
+        self, submesh: pybamm.UnstructuredSubMesh
+    ) -> DivDGradMatrices:
         """Assemble (or fetch the cached) matrices for :meth:`div_D_grad`:
         ``G`` (two-point difference per internal face), ``W`` (linear
         interpolation to faces), ``S`` (face flux to cell divergence), the
@@ -837,6 +965,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         # C[k] (n_int x n): cell gradient component -> face cross flux
         # A_f k_f,k grad_k(u)_f, interpolated like D; None when orthogonal
         _, k_vec = self._decomposition(submesh)
+        C: list[csr_matrix] | None = None
         if not k_vec.any():
             C = None
         else:
@@ -847,10 +976,18 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 matrix.eliminate_zeros()
                 C.append(matrix)
 
-        cache[key] = (G, W, S, geo, C, W_harmonic)
-        return cache[key]
+        assembled: DivDGradMatrices = (G, W, S, geo, C, W_harmonic)
+        cache[key] = assembled
+        return assembled
 
-    def div_D_grad(self, div_symbol, grad_child, disc_D, disc_u, boundary_conditions):
+    def div_D_grad(
+        self,
+        div_symbol: pybamm.Symbol,
+        grad_child: pybamm.Symbol,
+        disc_D: pybamm.Symbol,
+        disc_u: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Discretise ``div(D * grad(u))`` as a single TPFA operation.
 
         Fully symbolic — works for both constant and state-dependent scalar
@@ -869,7 +1006,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         """
         is_tensor_D = isinstance(disc_D, pybamm.TensorField)
         domain = div_symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         repeats = self._get_auxiliary_domain_repeats(div_symbol.domains)
         vol = submesh.cell_volumes
@@ -877,19 +1014,19 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         G, _, S, geo, C, W_harmonic = self._div_D_grad_matrices(submesh)
         bcs = boundary_conditions.get(grad_child, {})
 
-        def lift(matrix):
+        def lift(matrix: csr_matrix) -> csr_matrix:
             if repeats == 1:
                 return matrix
             return self._block_diagonal(matrix, repeats)
 
-        def tile(values):
+        def tile(values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
             return np.tile(values, repeats) if repeats > 1 else values
 
         # Cell gradient components, assembled lazily: only non-orthogonal
         # faces (internal or Dirichlet) need them for their cross term.
-        gradient_cache = []
+        gradient_cache: list[list[pybamm.Symbol]] = []
 
-        def gradient():
+        def gradient() -> list[pybamm.Symbol]:
             if not gradient_cache:
                 G_grad, grad_bc, _ = self._least_squares_gradient(submesh, bcs, repeats)
                 gradient_cache.append(
@@ -900,15 +1037,22 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 )
             return gradient_cache[0]
 
-        def _is_zero(comp):
+        def _is_zero(comp: pybamm.Symbol) -> bool:
             """A constant component that is identically zero (skipped)."""
             if isinstance(comp, pybamm.Broadcast):
                 return _is_zero(comp.child)
             if not comp.is_constant():
                 return False
-            return not np.any(comp.evaluate())
+            value = comp.evaluate()
+            if is_sparse(value):
+                value = value.toarray()
+            return not np.any(value)
 
-        def directional(faces, cells):
+        def directional(
+            tensor: pybamm.TensorField,
+            faces: npt.NDArray[np.int64],
+            cells: npt.NDArray[np.int64],
+        ) -> pybamm.Symbol:
             """n.K.n on ``faces`` from the coefficient of the cells in ``cells``."""
             normals = submesh.face_normals[faces]
             E = csr_matrix(
@@ -917,30 +1061,31 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             )
             E_f = pybamm.Matrix(lift(E))
             dim = submesh.dimension
-            terms = []
-            if disc_D.rank == 1:
-                if len(disc_D.components) != dim:
+            terms: list[pybamm.Symbol] = []
+            if tensor.rank == 1:
+                # A rank-1 tensor's components are its children
+                components = tensor.children
+                if len(components) != dim:
                     raise pybamm.DiscretisationError(
                         f"A VectorField coefficient needs {dim} components "
-                        f"(one per axis), got {len(disc_D.components)}"
+                        f"(one per axis), got {len(components)}"
                     )
-                for i, comp in enumerate(disc_D.components):
+                for i, comp in enumerate(components):
                     if not _is_zero(comp):
                         terms.append(
                             pybamm.Vector(tile(normals[:, i] ** 2)) * (E_f @ comp)
                         )
             else:
-                rows = disc_D.components
-                if len(rows) != dim or any(len(r) != dim for r in rows):
+                if tensor.shape != (dim, dim):
                     raise pybamm.DiscretisationError(
                         f"A TensorField coefficient must be {dim}x{dim}"
                     )
                 for i in range(dim):
                     for j in range(dim):
                         weight = normals[:, i] * normals[:, j]
-                        if np.any(weight) and not _is_zero(rows[i][j]):
+                        if np.any(weight) and not _is_zero(tensor[i, j]):
                             terms.append(
-                                pybamm.Vector(tile(weight)) * (E_f @ rows[i][j])
+                                pybamm.Vector(tile(weight)) * (E_f @ tensor[i, j])
                             )
             if not terms:
                 raise pybamm.DiscretisationError("anisotropic coefficient is zero")
@@ -954,13 +1099,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             for k, grad_k in enumerate(gradient()):
                 normal_grad = normal_grad + pybamm.Matrix(lift(C[k])) @ grad_k
         is_scalar_D = not is_tensor_D and self._is_scalar_value(disc_D)
-        if is_tensor_D:
+        if isinstance(disc_D, pybamm.TensorField):
             # n.K.n from each side, combined like a scalar D (harmonic mean);
             # the tangential part of K n is dropped.
             n_int = submesh.n_internal_faces
             faces = np.arange(n_int)
-            k_owner = directional(faces, submesh.face_owner[:n_int])
-            k_neigh = directional(faces, submesh.face_neighbor)
+            k_owner = directional(disc_D, faces, submesh.face_owner[:n_int])
+            k_neigh = directional(disc_D, faces, submesh.face_neighbor)
             w_owner = self._face_geometry(submesh)["w_owner"]
             D_face = 1 / (
                 pybamm.Vector(tile(1.0 - w_owner)) / k_owner
@@ -969,11 +1114,16 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         elif is_scalar_D:
             D_face = disc_D
         else:
-            if isinstance(disc_D, pybamm.Vector) and np.any(disc_D.entries <= 0):
-                raise pybamm.DiscretisationError(
-                    "div(D * grad(u)) needs a strictly positive coefficient D: "
-                    "faces take its harmonic mean."
-                )
+            if isinstance(disc_D, pybamm.Vector):
+                entries = disc_D.entries
+                if is_sparse(entries):
+                    entries = entries.toarray()
+                    disc_D = pybamm.Vector(entries, domains=disc_D.domains)
+                if np.any(entries <= 0):
+                    raise pybamm.DiscretisationError(
+                        "div(D * grad(u)) needs a strictly positive coefficient D: "
+                        "faces take its harmonic mean."
+                    )
             D_face = 1 / (pybamm.Matrix(lift(W_harmonic)) @ (1 / disc_D))
         result = pybamm.Matrix(lift(S)) @ (D_face * normal_grad)
 
@@ -996,8 +1146,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                     shape=(n, n_bnd),
                 )
                 E_f, P_f = lift(E), lift(P)
-                if is_tensor_D:
-                    D_bnd = directional(fi_arr, bnd_own)
+                if isinstance(disc_D, pybamm.TensorField):
+                    D_bnd = directional(disc_D, fi_arr, bnd_own)
                 elif is_scalar_D:
                     D_bnd = disc_D
                 else:
@@ -1028,18 +1178,23 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return result + bc_rhs
 
     def _apply_bcs_to_laplacian(
-        self, submesh, L, bc_rhs, bcs, repeats=1, gradient=None
-    ):
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        L: csr_matrix,
+        bc_rhs: pybamm.Symbol,
+        bcs: BoundaryConditionsOf,
+        gradient: Callable[[], LeastSquaresGradient],
+        repeats: int = 1,
+    ) -> tuple[csr_matrix, pybamm.Symbol]:
         """Return the Laplacian matrix and RHS modified for boundary
         conditions.
 
         ``bc_rhs`` is a pybamm expression (symbolic vector of size
         ``npts * repeats``). ``L`` is not mutated (it may be cached).
         ``gradient`` is a zero-argument callable returning the
-        ``(matrices, bc_vecs)`` of the cell gradient; it is only called for
+        ``(matrices, bc_vecs)`` of the cell gradient; it is called for
         Dirichlet faces whose centroid direction is not normal to the face,
-        which need the cross term ``A k · grad(u)``.  Without it those
-        faces get the two-point term only.
+        which need the cross term ``A k · grad(u)``.
         """
         n = submesh.npts
         d = submesh.dimension
@@ -1061,9 +1216,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 bc_rhs = bc_rhs + self._bc_contribution(
                     n, n_bnd, owners, coeffs, bc_value, repeats=repeats
                 )
-                if gradient is not None:
-                    for k in range(d):
-                        np.add.at(cross_diag[k], owners, a_over_v * k_vec[:, k])
+                for k in range(d):
+                    np.add.at(cross_diag[k], owners, a_over_v * k_vec[:, k])
 
             elif bc_type == "Neumann":
                 coeffs = self._neumann_sign(side) * a_over_v
@@ -1095,7 +1249,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     }
 
     @classmethod
-    def _side_tag(cls, submesh, side):
+    def _side_tag(cls, submesh: pybamm.UnstructuredSubMesh, side: str) -> str:
         """The ``submesh.boundary_faces`` key holding the faces of ``side``.
 
         On a 3D mesh, a side that is not itself a tag but is an axis-extreme
@@ -1107,7 +1261,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return cls._BOX_FACE_ALIASES.get(side, side)
 
     @classmethod
-    def _boundary_faces_for_side(cls, submesh, side):
+    def _boundary_faces_for_side(
+        cls, submesh: pybamm.UnstructuredSubMesh, side: str | None
+    ) -> npt.NDArray[np.int64]:
         """Boundary-face indices for a BC side, raising when the tag is unknown.
 
         BC sides map onto ``submesh.boundary_faces`` keys (see
@@ -1115,8 +1271,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         failing loudly here is what stops typos and interface-consumed sides
         from silently dropping BCs.
         """
-        tag = cls._side_tag(submesh, side)
-        if tag not in submesh.boundary_faces:
+        # A ``boundary_integral`` region is None when the caller gave no region
+        tag = None if side is None else cls._side_tag(submesh, side)
+        if tag is None or tag not in submesh.boundary_faces:
             raise pybamm.DiscretisationError(
                 f"No boundary faces tagged {side!r} on this mesh (available "
                 f"tags: {sorted(submesh.boundary_faces)}). The side may be "
@@ -1126,7 +1283,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return submesh.boundary_faces[tag]
 
     @classmethod
-    def _check_distinct_sides(cls, submesh, bcs):
+    def _check_distinct_sides(
+        cls, submesh: pybamm.UnstructuredSubMesh, bcs: BoundaryConditionsOf
+    ) -> None:
         """Raise if two BC sides resolve to the same face tag.
 
         Raises
@@ -1134,7 +1293,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         pybamm.DiscretisationError
             If, e.g., both ``"left"`` and ``"x_min"`` are given.
         """
-        seen = {}
+        seen: dict[str, str] = {}
         for side in bcs:
             tag = cls._side_tag(submesh, side)
             if tag in seen:
@@ -1145,7 +1304,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             seen[tag] = side
 
     @staticmethod
-    def _check_bc_type(bc_type):
+    def _check_bc_type(bc_type: BoundaryConditionType) -> None:
         if bc_type not in ("Dirichlet", "Neumann"):
             raise pybamm.DiscretisationError(
                 f"boundary condition must be Dirichlet or Neumann, not {bc_type!r}"
@@ -1156,7 +1315,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     _NEGATIVE_NORMAL_SIDES = frozenset({"left", "front", "bottom"})
 
     @classmethod
-    def _neumann_sign(cls, side):
+    def _neumann_sign(cls, side: str) -> float:
         """Sign converting a Neumann boundary value to an outward-normal
         derivative.
 
@@ -1170,7 +1329,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # Gradient  (Green-Gauss)
     # ------------------------------------------------------------------
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.VectorField:
         """Least-squares cell-centroid gradient, returned as a
         :class:`pybamm.VectorField` with one component per dimension.
 
@@ -1181,7 +1345,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         (Neumann).  Boundary faces without a condition contribute nothing.
         """
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
 
@@ -1199,7 +1363,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 )
         G_components, bc_vecs, _ = self._least_squares_gradient(submesh, bcs, repeats)
 
-        components = []
+        components: list[pybamm.Symbol] = []
         for k in range(d):
             Gk = self._block_diagonal(G_components[k], repeats)
             comp = pybamm.Matrix(Gk) @ discretised_symbol + bc_vecs[k]
@@ -1211,7 +1375,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # Row kinds of the least-squares gradient fit
     _ROW_INTERNAL, _ROW_DIRICHLET, _ROW_NEUMANN, _ROW_NO_BC, _ROW_INTERFACE = range(5)
 
-    def _face_bc_kinds(self, submesh, bcs, interface_faces=None):
+    def _face_bc_kinds(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        bcs: BoundaryConditionsOf,
+        interface_faces: npt.NDArray[np.int64] | None = None,
+    ) -> npt.NDArray[np.int64]:
         """Per-face row kind (see the ``_ROW_*`` constants)."""
         kinds = np.full(len(submesh.face_owner), self._ROW_NO_BC, dtype=int)
         kinds[: submesh.n_internal_faces] = self._ROW_INTERNAL
@@ -1226,7 +1395,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             kinds[interface_faces] = self._ROW_INTERFACE
         return kinds
 
-    def _least_squares_matrices(self, submesh, bcs, interface=None):
+    def _least_squares_matrices(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        bcs: BoundaryConditionsOf,
+        interface: InterfaceRows | None = None,
+    ) -> LeastSquaresMatrices:
         """Cached matrix part of the least-squares gradient for one BC layout.
 
         Each face of a cell gives one row ``e · grad(u) = b`` along a unit
@@ -1266,6 +1440,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         n_faces = len(submesh.face_owner)
         centroids = submesh.cell_centroids
         interface_faces = None if interface is None else interface["faces"]
+        n_other = 0 if interface is None else interface["n_other"]
         kinds = self._face_bc_kinds(submesh, bcs, interface_faces)
 
         # Half-face rows: the owner side of every face, then the neighbour
@@ -1286,8 +1461,8 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             submesh.face_centroids[row_face],
         )
         if interface is not None:
-            toward[interface_faces] = interface["other_centroids"]
-            other[interface_faces] = interface["other_cells"]
+            toward[interface["faces"]] = interface["other_centroids"]
+            other[interface["faces"]] = interface["other_cells"]
         delta = toward - centroids[cell]
         length = np.linalg.norm(delta, axis=1)
         direction = delta / length[:, np.newaxis]
@@ -1319,14 +1494,18 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         slot = np.empty(len(cell), dtype=int)
         slot[order] = np.arange(len(cell)) % m
 
-        def row_coefficients(rows, k):
+        def row_coefficients(
+            rows: npt.NDArray[np.int64], k: int
+        ) -> npt.NDArray[np.float64]:
             return coeff[cell[rows], k, slot[rows]] / length[rows]
 
         internal = np.nonzero(row_kind == self._ROW_INTERNAL)[0]
         dirichlet = np.nonzero(row_kind == self._ROW_DIRICHLET)[0]
         across = np.nonzero(row_kind == self._ROW_INTERFACE)[0]
-        G = []
-        G_cross = None if interface is None else []
+        G: list[csr_matrix] = []
+        G_cross: list[csr_matrix] | None = None
+        if interface is not None:
+            G_cross = []
         for k in range(d):
             c_int = row_coefficients(internal, k)
             c_dir = row_coefficients(dirichlet, k)
@@ -1339,20 +1518,50 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             )
             data = np.concatenate([c_int, -c_int, -c_dir, -c_across])
             G.append(csr_matrix(coo_matrix((data, (rows, cols)), shape=(n, n))))
-            if interface is not None:
+            if G_cross is not None:
                 G_cross.append(
                     csr_matrix(
                         coo_matrix(
                             (c_across, (cell[across], other[across])),
-                            shape=(n, interface["n_other"]),
+                            shape=(n, n_other),
                         )
                     )
                 )
 
-        cache[key] = (G, coeff, slot[:n_faces], length[:n_faces], G_cross)
-        return cache[key]
+        matrices: LeastSquaresMatrices = (
+            G,
+            coeff,
+            slot[:n_faces],
+            length[:n_faces],
+            G_cross,
+        )
+        cache[key] = matrices
+        return matrices
 
-    def _least_squares_gradient(self, submesh, bcs, repeats=1, interface=None):
+    @overload
+    def _least_squares_gradient(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        bcs: BoundaryConditionsOf,
+        repeats: int = 1,
+        interface: None = None,
+    ) -> tuple[list[csr_matrix], list[pybamm.Symbol], None]: ...
+    @overload
+    def _least_squares_gradient(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        bcs: BoundaryConditionsOf,
+        repeats: int = 1,
+        *,
+        interface: InterfaceRows,
+    ) -> tuple[list[csr_matrix], list[pybamm.Symbol], list[csr_matrix]]: ...
+    def _least_squares_gradient(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        bcs: BoundaryConditionsOf,
+        repeats: int = 1,
+        interface: InterfaceRows | None = None,
+    ) -> LeastSquaresGradient:
         """``(matrices, bc_vecs, cross_matrices)`` of the least-squares
         gradient: component ``k`` is ``matrices[k] @ u + bc_vecs[k]``, plus
         ``cross_matrices[k] @ u_other`` when ``interface`` rows are given
@@ -1362,7 +1571,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         G, coeff, slot, length, G_cross = self._least_squares_matrices(
             submesh, bcs, interface
         )
-        bc_vecs = [pybamm.Vector(np.zeros(n * repeats)) for _ in range(d)]
+        bc_vecs: list[pybamm.Symbol] = [
+            pybamm.Vector(np.zeros(n * repeats)) for _ in range(d)
+        ]
         for side, (bc_value, bc_type) in bcs.items():
             faces = self._boundary_faces_for_side(submesh, side)
             owners = submesh.face_owner[faces]
@@ -1377,7 +1588,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 )
         return G, bc_vecs, G_cross
 
-    def _green_gauss_matrices(self, submesh):
+    def _green_gauss_matrices(
+        self, submesh: pybamm.UnstructuredSubMesh
+    ) -> list[csr_matrix]:
         """
         Build (or fetch the cached) Green-Gauss gradient matrices G_k for
         k = 0..d-1.
@@ -1454,14 +1667,19 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # Divergence
     # ------------------------------------------------------------------
 
-    def divergence(self, symbol, discretised_symbol, boundary_conditions):
+    def divergence(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Face-flux divergence of a cell-centred vector field.
 
         Boundary faces use zeroth-order flux extrapolation, so fluxes built
         from BC-carrying gradients are rejected (see the raise below).
         """
         domain = symbol.domain
-        submesh = self.mesh[domain]
+        submesh = self._submesh(domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         d = submesh.dimension
         repeats = self._get_auxiliary_domain_repeats(symbol.domains)
@@ -1502,7 +1720,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
         return result.with_domains(symbol)
 
-    def _divergence_matrices(self, submesh):
+    def _divergence_matrices(
+        self, submesh: pybamm.UnstructuredSubMesh
+    ) -> list[csr_matrix]:
         """Divergence matrices ``D_k``: ``(div F)_i = (1/V_i) sum_f F_k,f n_k,f A_f``.
 
         The face-value interpolation is identical to the Green-Gauss
@@ -1514,56 +1734,71 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # gradient_squared  |grad u|^2
     # ------------------------------------------------------------------
 
-    def gradient_squared(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient_squared(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Pointwise ``|grad u|^2`` via :meth:`gradient`."""
         grad = self.gradient(symbol, discretised_symbol, boundary_conditions)
-        result = None
-        for comp in grad.components:
-            sq = comp**2
-            result = sq if result is None else result + sq
+        components = grad.components
+        result = components[0] ** 2
+        for comp in components[1:]:
+            result = result + comp**2
         return result.with_domains(symbol)
 
     # ------------------------------------------------------------------
     # Binary operator handling (scalar * VectorField, etc.)
     # ------------------------------------------------------------------
 
-    def process_binary_operators(self, bin_op, left, right, disc_left, disc_right):
+    def process_binary_operators(
+        self,
+        bin_op: pybamm.BinaryOperator,
+        left: pybamm.Symbol,
+        right: pybamm.Symbol,
+        disc_left: pybamm.Symbol,
+        disc_right: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Apply a binary operator componentwise when either operand is a
         :class:`pybamm.VectorField`, lifting scalars to N components."""
-        if isinstance(disc_left, pybamm.VectorField) or isinstance(
-            disc_right, pybamm.VectorField
+        left_field: pybamm.Symbol = disc_left
+        right_field: pybamm.Symbol = disc_right
+        if isinstance(left_field, pybamm.VectorField) and isinstance(
+            right_field, pybamm.VectorField
         ):
-            if isinstance(disc_left, pybamm.VectorField) and isinstance(
-                disc_right, pybamm.VectorField
-            ):
-                n = disc_left.n_components
-            elif isinstance(disc_left, pybamm.VectorField):
-                n = disc_left.n_components
-                disc_right = pybamm.VectorField(*[disc_right] * n)
-            else:
-                n = disc_right.n_components
-                disc_left = pybamm.VectorField(*[disc_left] * n)
+            n = left_field.n_components
+        elif isinstance(left_field, pybamm.VectorField):
+            n = left_field.n_components
+            right_field = pybamm.VectorField(*[right_field] * n)
+        elif isinstance(right_field, pybamm.VectorField):
+            n = right_field.n_components
+            left_field = pybamm.VectorField(*[left_field] * n)
+        else:
+            return bin_op._binary_new_copy(disc_left, disc_right)
 
-            # Re-attach domains that constant folding drops
-            new_comps = [
-                pybamm.simplify_if_constant(
-                    bin_op.create_copy(
-                        [disc_left.components[k], disc_right.components[k]]
-                    )
-                ).with_domains(bin_op)
-                for k in range(n)
-            ]
-            return pybamm.VectorField(*new_comps)
-
-        return bin_op._binary_new_copy(disc_left, disc_right)
+        # Re-attach domains that constant folding drops
+        new_comps: list[pybamm.Symbol] = [
+            pybamm.simplify_if_constant(
+                bin_op.create_copy(
+                    [left_field.components[k], right_field.components[k]]
+                )
+            ).with_domains(bin_op)
+            for k in range(n)
+        ]
+        return pybamm.VectorField(*new_comps)
 
     # ------------------------------------------------------------------
     # Integral operators
     # ------------------------------------------------------------------
 
     def integral(
-        self, child, discretised_child, integration_dimension, integration_variable=None
-    ):
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.SpatialVariable] | None = None,
+    ) -> pybamm.Symbol:
         """Volume integral over the primary domain (cell-volume weights)."""
         int_mat = self.definite_integral_matrix(
             child, integration_dimension=integration_dimension
@@ -1571,8 +1806,11 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return int_mat @ discretised_child
 
     def definite_integral_matrix(
-        self, child, vector_type="row", integration_dimension="primary"
-    ):
+        self,
+        child: pybamm.Symbol,
+        vector_type: str = "row",
+        integration_dimension: str = "primary",
+    ) -> pybamm.Matrix:
         """Cell-volume weights of the primary domain as a
         :class:`pybamm.Matrix`, one block per auxiliary-domain repeat.
 
@@ -1601,16 +1839,21 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             raise pybamm.DiscretisationError(
                 f"vector_type must be 'row' or 'column', not {vector_type!r}"
             )
-        submesh = self.mesh[child.domain]
+        submesh = self._submesh(child.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(child.domains)
         shape = (1, -1) if vector_type == "row" else (-1, 1)
         block = csr_matrix(submesh.cell_volumes.reshape(shape))
         return pybamm.Matrix(self._block_diagonal(block, repeats))
 
-    def boundary_integral(self, child, discretised_child, region):
+    def boundary_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        region: str | None,
+    ) -> pybamm.Symbol:
         """Integral of the owner-cell values of ``child`` over the boundary
         faces of ``region`` (``"entire"`` = all exterior faces)."""
-        submesh = self.mesh[child.domain]
+        submesh = self._submesh(child.domain, pybamm.UnstructuredSubMesh)
         repeats = self._get_auxiliary_domain_repeats(child.domains)
 
         if region == "entire":
@@ -1630,7 +1873,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         return pybamm.Matrix(mat) @ discretised_child
 
     @staticmethod
-    def _exterior_faces(submesh):
+    def _exterior_faces(submesh: pybamm.UnstructuredSubMesh) -> npt.NDArray[np.int64]:
         """Every exterior boundary face; ``iface_*`` buckets are internal
         interfaces, not part of the domain boundary."""
         iface = [
@@ -1643,10 +1886,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
             np.concatenate(iface) if iface else np.array([], dtype=int),
         )
 
-    def boundary_mass_matrix(self, symbol, boundary_conditions):
+    def boundary_mass_matrix(
+        self, symbol: pybamm.Symbol, boundary_conditions: BoundaryConditions
+    ) -> pybamm.Matrix:
         """Diagonal matrix of exterior face area over cell volume, so that
         ``BoundaryMass(u) @ q`` adds a boundary flux ``q`` as a cell source."""
-        submesh = self.mesh[symbol.domain]
+        submesh = self._submesh(symbol.domain, pybamm.UnstructuredSubMesh)
         face_indices = self._exterior_faces(submesh)
         weights = np.zeros(submesh.npts)
         np.add.at(
@@ -1667,7 +1912,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         "bottom-left": ("bottom", "left"),
     }
 
-    def boundary_value_or_flux(self, symbol, discretised_child, bcs=None):
+    def boundary_value_or_flux(
+        self,
+        symbol: pybamm.BoundaryOperator,
+        discretised_child: pybamm.Symbol,
+        bcs: BoundaryConditions | None = None,
+    ) -> pybamm.Symbol:
         """Owner-cell values on a boundary side (zeroth-order boundary
         value); corner sides return the single closest boundary cell."""
         if isinstance(symbol, pybamm.BoundaryGradient):
@@ -1675,7 +1925,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 "BoundaryGradient is not implemented for unstructured meshes; "
                 "returning the boundary value instead would be silently wrong."
             )
-        submesh = self.mesh[discretised_child.domain]
+        submesh = self._submesh(discretised_child.domain, pybamm.UnstructuredSubMesh)
         n = submesh.npts
         repeats = self._get_auxiliary_domain_repeats(discretised_child.domains)
 
@@ -1710,7 +1960,14 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         out = out.without_domains()
         return out
 
-    def _corner_boundary_value(self, submesh, n, repeats, side, discretised_child):
+    def _corner_boundary_value(
+        self,
+        submesh: pybamm.UnstructuredSubMesh,
+        n: int,
+        repeats: int,
+        side: str,
+        discretised_child: pybamm.Symbol,
+    ) -> pybamm.Symbol:
         """Extract the value from the boundary cell closest to a corner of
         the (x, z) bounding box.
 
@@ -1758,13 +2015,13 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
     def internal_neumann_condition(
         self,
-        left_symbol_disc,
-        right_symbol_disc,
-        left_mesh,
-        right_mesh,
-        left_bcs=None,
-        right_bcs=None,
-    ):
+        left_symbol_disc: pybamm.Symbol,
+        right_symbol_disc: pybamm.Symbol,
+        left_mesh: pybamm.SubMesh,
+        right_mesh: pybamm.SubMesh,
+        left_bcs: BoundaryConditionsOf | None = None,
+        right_bcs: BoundaryConditionsOf | None = None,
+    ) -> pybamm.Symbol:
         """Normal gradient across the interface between two submeshes, one
         value per interface face (outward from ``left_mesh``).
 
@@ -1783,7 +2040,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 "Number of secondary points in subdomains do not match"
             )
 
-        if isinstance(left_mesh, UnstructuredSubMesh):
+        if isinstance(left_mesh, UnstructuredSubMesh) and isinstance(
+            right_mesh, UnstructuredSubMesh
+        ):
             return self._internal_neumann_unstructured(
                 left_symbol_disc,
                 right_symbol_disc,
@@ -1793,7 +2052,9 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 left_bcs or {},
                 right_bcs or {},
             )
-        else:
+        elif isinstance(left_mesh, pybamm.SubMesh1D) and isinstance(
+            right_mesh, pybamm.SubMesh1D
+        ):
             return self._internal_neumann_structured(
                 left_symbol_disc,
                 right_symbol_disc,
@@ -1801,23 +2062,29 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
                 right_mesh,
                 repeats,
             )
+        else:
+            raise pybamm.DiscretisationError(
+                f"{type(self).__name__} needs two UnstructuredSubMeshes or two "
+                "SubMesh1Ds for an internal Neumann condition, but found a "
+                f"{type(left_mesh).__name__} and a {type(right_mesh).__name__}"
+            )
 
     def _internal_neumann_unstructured(
         self,
-        left_symbol_disc,
-        right_symbol_disc,
-        left_mesh,
-        right_mesh,
-        repeats,
-        left_bcs=None,
-        right_bcs=None,
-    ):
+        left_symbol_disc: pybamm.Symbol,
+        right_symbol_disc: pybamm.Symbol,
+        left_mesh: pybamm.UnstructuredSubMesh,
+        right_mesh: pybamm.UnstructuredSubMesh,
+        repeats: int,
+        left_bcs: BoundaryConditionsOf | None = None,
+        right_bcs: BoundaryConditionsOf | None = None,
+    ) -> pybamm.Symbol:
         left_bcs = left_bcs or {}
         right_bcs = right_bcs or {}
         # Find the interface_data entry that pairs left_mesh with right_mesh.
         # Each entry stores ``other_mesh`` so multi-neighbor topologies pick
         # the correct partner instead of grabbing the first dict value.
-        interface = next(
+        interface: InterfaceData | InterfaceMirror | None = next(
             (
                 data
                 for data in left_mesh.interface_data.values()
@@ -1861,10 +2128,10 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         n_faces = len(left_cells)
         d = left_mesh.dimension
 
-        def lift(matrix):
+        def lift(matrix: SparseMatrix) -> pybamm.Matrix:
             return pybamm.Matrix(self._block_diagonal(matrix, repeats))
 
-        def tile(values):
+        def tile(values: npt.NDArray[np.float64]) -> pybamm.Vector:
             return pybamm.Vector(np.tile(values, repeats))
 
         left_sub = csr_matrix(
@@ -1901,8 +2168,16 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
         d_right = np.linalg.norm(face_centroids - c_right, axis=1)
         w_left = d_right / (d_left + d_right)
 
-        def side_gradient(mesh, bcs, faces, other, other_cells, own_disc, other_disc):
-            interface_rows = {
+        def side_gradient(
+            mesh: pybamm.UnstructuredSubMesh,
+            bcs: BoundaryConditionsOf,
+            faces: npt.NDArray[np.int64],
+            other: pybamm.UnstructuredSubMesh,
+            other_cells: npt.NDArray[np.int64],
+            own_disc: pybamm.Symbol,
+            other_disc: pybamm.Symbol,
+        ) -> list[pybamm.Symbol]:
+            interface_rows: InterfaceRows = {
                 "key": (id(other), hash(faces.tobytes())),
                 "faces": faces,
                 "other_cells": other_cells,
@@ -1947,12 +2222,12 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
 
     def _internal_neumann_structured(
         self,
-        left_symbol_disc,
-        right_symbol_disc,
-        left_mesh,
-        right_mesh,
-        repeats,
-    ):
+        left_symbol_disc: pybamm.Symbol,
+        right_symbol_disc: pybamm.Symbol,
+        left_mesh: pybamm.SubMesh1D,
+        right_mesh: pybamm.SubMesh1D,
+        repeats: int,
+    ) -> pybamm.Symbol:
         """Fallback for structured meshes (same logic as FiniteVolume)."""
         left_npts = left_mesh.npts
         right_npts = right_mesh.npts
@@ -1981,7 +2256,7 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # concatenation
     # ------------------------------------------------------------------
 
-    def concatenation(self, disc_children):
+    def concatenation(self, disc_children: list[pybamm.Symbol]) -> pybamm.Symbol:
         """See :meth:`pybamm.SpatialMethod.concatenation`."""
         return pybamm.domain_concatenation(disc_children, self.mesh)
 
@@ -1989,13 +2264,20 @@ class FiniteVolumeUnstructured(pybamm.SpatialMethod):
     # Not implemented
     # ------------------------------------------------------------------
 
-    def indefinite_integral(self, child, discretised_child, direction):
+    def indefinite_integral(
+        self,
+        child: pybamm.Symbol,
+        discretised_child: pybamm.Symbol,
+        direction: IntegrationDirection,
+    ) -> pybamm.Symbol:
         raise NotImplementedError(
             "Indefinite integral is not supported on unstructured meshes. "
             "Use the direct PDE form instead."
         )
 
-    def delta_function(self, symbol, discretised_symbol):
+    def delta_function(
+        self, symbol: pybamm.DeltaFunction, discretised_symbol: pybamm.Symbol
+    ) -> pybamm.Symbol:
         raise NotImplementedError(
             "Delta function is not supported on unstructured meshes."
         )

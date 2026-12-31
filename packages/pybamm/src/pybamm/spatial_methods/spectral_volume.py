@@ -1,7 +1,18 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
 import numpy as np
+import numpy.typing as npt
 from scipy.sparse import coo_matrix, csr_matrix, diags, kron, lil_matrix, vstack
 
 import pybamm
+from pybamm.type_definitions import (
+    BoundaryConditions,
+    BoundaryConditionsOf,
+    SymbolDomains,
+)
 
 
 class SpectralVolume(pybamm.FiniteVolume):
@@ -39,12 +50,14 @@ class SpectralVolume(pybamm.FiniteVolume):
         Contains all the submeshes for discretisation
     """
 
-    def __init__(self, options=None, order=2):
-        self.order = order
+    def __init__(self, options: dict[str, Any] | None = None, order: int = 2) -> None:
+        self.order: int = order
         super().__init__(options)
         pybamm.citations.register("Wang2002")
 
-    def chebyshev_collocation_points(self, noe, a=-1.0, b=1.0):
+    def chebyshev_collocation_points(
+        self, noe: int, a: float = -1.0, b: float = 1.0
+    ) -> npt.NDArray[np.float64]:
         """
         Calculates Chebyshev collocation points in descending order.
 
@@ -73,7 +86,7 @@ class SpectralVolume(pybamm.FiniteVolume):
             )
         )
 
-    def cv_boundary_reconstruction_sub_matrix(self):
+    def cv_boundary_reconstruction_sub_matrix(self) -> npt.NDArray[np.float64]:
         """
         Coefficients for reconstruction of a function through averages.
         The resulting matrix is scale-invariant :footcite:t:`Wang2002`.
@@ -102,7 +115,7 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         # Optimised derivative of the "Lagrange polynomial denominator".
         # It is equivalent to d_omega_d_x(x) at x = x_{j+1/2}.
-        def d_omega_d_x(j):
+        def d_omega_d_x(j: int) -> np.float64:
             return np.prod(
                 edges[j] - edges,
                 where=[True] * j + [False] + [True] * (len(edges) - 1 - j),
@@ -132,7 +145,9 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return c
 
-    def cv_boundary_reconstruction_matrix(self, domains):
+    def cv_boundary_reconstruction_matrix(
+        self, domains: SymbolDomains
+    ) -> pybamm.Matrix:
         """
         "Broadcasts" the basic edge value reconstruction matrix to the
         actual shape of the discretised symbols. Note that the product
@@ -168,7 +183,9 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return pybamm.Matrix(matrix)
 
-    def chebyshev_differentiation_matrices(self, noe, dod):
+    def chebyshev_differentiation_matrices(
+        self, noe: int, dod: int
+    ) -> list[npt.NDArray[np.float64]]:
         """
         Chebyshev differentiation matrices, from
         :footcite:t:`Baltensperger2003`.
@@ -236,7 +253,12 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return differentiation_matrices
 
-    def gradient(self, symbol, discretised_symbol, boundary_conditions):
+    def gradient(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        boundary_conditions: BoundaryConditions,
+    ) -> pybamm.Symbol:
         """Matrix-vector multiplication to implement the gradient
         operator. See :meth:`pybamm.SpatialMethod.gradient`
         """
@@ -271,7 +293,19 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return out
 
-    def gradient_matrix(self, domain, domains):
+    def _numeric_submesh(self, domains: str | Sequence[str]) -> pybamm.SubMesh1D:
+        """The 1D submesh of ``domains``, which must not be symbolic."""
+        submesh = self._submesh(domains, pybamm.SubMesh1D)
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
+            raise pybamm.DiscretisationError(
+                f"SpectralVolume needs numeric submeshes, but {domains!r} has a "
+                f"{type(submesh).__name__}, whose lengths depend on input parameters"
+            )
+        return submesh
+
+    def gradient_matrix(
+        self, domain: Sequence[str], domains: SymbolDomains
+    ) -> pybamm.Matrix:
         """
         Gradient matrix for Spectral Volume in the appropriate domain.
         Note that it contains the averaging of the duplicate SV edge
@@ -295,7 +329,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume gradient matrix for the domain
         """
-        submesh = self.mesh[domain]
+        submesh = self._numeric_submesh(domain)
 
         # Obtain the Chebyshev differentiation matrix.
         # Flip it, since it is defined for the Chebyshev
@@ -357,7 +391,7 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return pybamm.Matrix(matrix)
 
-    def penalty_matrix(self, domains):
+    def penalty_matrix(self, domains: SymbolDomains) -> pybamm.Matrix:
         """
         Penalty matrix for Spectral Volume in the appropriate domain.
         This works the same as the "gradient_matrix" of FiniteVolume
@@ -374,7 +408,7 @@ class SpectralVolume(pybamm.FiniteVolume):
         :class:`pybamm.Matrix`
             The (sparse) Spectral Volume penalty matrix for the domain
         """
-        submesh = self.mesh[domains["primary"]]
+        submesh = self._numeric_submesh(domains["primary"])
 
         # Create 1D matrix using submesh
         n = submesh.npts
@@ -383,9 +417,9 @@ class SpectralVolume(pybamm.FiniteVolume):
         e[d - 1 :: d] = 1 / submesh.d_nodes[d - 1 :: d]
         sub_matrix = vstack(
             [
-                np.zeros((1, n)),
+                csr_matrix((1, n)),
                 diags([-e, e], [0, 1], shape=(n - 1, n)),
-                np.zeros((1, n)),
+                csr_matrix((1, n)),
             ]
         )
 
@@ -471,7 +505,12 @@ class SpectralVolume(pybamm.FiniteVolume):
     #
     #    return dy_dx
 
-    def replace_dirichlet_values(self, symbol, discretised_symbol, bcs):
+    def replace_dirichlet_values(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_symbol: pybamm.Symbol,
+        bcs: BoundaryConditionsOf,
+    ) -> pybamm.Symbol:
         """
         Replace the reconstructed value at Dirichlet boundaries with the
         boundary condition.
@@ -560,7 +599,12 @@ class SpectralVolume(pybamm.FiniteVolume):
 
         return new_symbol
 
-    def replace_neumann_values(self, symbol, discretised_gradient, bcs):
+    def replace_neumann_values(
+        self,
+        symbol: pybamm.Symbol,
+        discretised_gradient: pybamm.Symbol,
+        bcs: BoundaryConditionsOf,
+    ) -> pybamm.Symbol:
         """
         Replace the known values of the gradient from Neumann boundary
         conditions into the discretised gradient.
