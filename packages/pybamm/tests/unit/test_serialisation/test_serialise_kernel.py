@@ -483,7 +483,9 @@ def test_variable_family_round_trip(tree):
             region="negative tab",
         ),
         pybamm.UpwindDownwind2D(
-            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x", "y"
+            pybamm.Variable("u", domains={"primary": ["negative electrode"]}),
+            "upwind",
+            "downwind",
         ),
         pybamm.NodeToEdge2D(
             pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "lr"
@@ -496,7 +498,7 @@ def test_variable_family_round_trip(tree):
         pybamm.OneDimensionalIntegral(
             pybamm.Variable("u", domains={"primary": ["negative electrode"]}),
             ["negative electrode"],
-            "x",
+            "lr",
         ),
         # carry scalar constructor args (side/order, vector_type) that must survive round-trip:
         pybamm.BoundaryValue(
@@ -614,7 +616,7 @@ def test_vector_field_round_trip():
     "tree",
     [
         pybamm.Magnitude(
-            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x"
+            pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "lr"
         ),
         pybamm.Scalar(float("inf")),
         pybamm.Scalar(float("-inf")),
@@ -626,9 +628,9 @@ def test_dropper_and_scalar_round_trip(tree):
 
 def test_magnitude_restores_direction():
     tree = pybamm.Magnitude(
-        pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "x"
+        pybamm.Variable("u", domains={"primary": ["negative electrode"]}), "tb"
     )
-    assert _rt(tree).direction == "x"
+    assert _rt(tree).direction == "tb"
 
 
 def test_discrete_time_data_round_trip():

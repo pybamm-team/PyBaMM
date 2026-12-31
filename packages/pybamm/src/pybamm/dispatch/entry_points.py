@@ -1,12 +1,62 @@
+from __future__ import annotations
+
 import importlib.metadata
 import textwrap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, ItemsView, Iterator, Mapping, ValuesView
 from importlib.util import find_spec
+from typing import Any, ClassVar, Generic, TypeVar, final
 
 from packaging.requirements import Requirement
 from packaging.version import Version
 
 import pybamm
+
+T = TypeVar("T")
+
+
+class _EntryPointItemsView(ItemsView[str, T]):
+    """The items of an ``EntryPoint``, without those missing an optional dependency"""
+
+    _entry_points: EntryPoint[T]
+
+    def __init__(self, mapping: EntryPoint[T]) -> None:
+        super().__init__(mapping)
+        self._entry_points = mapping
+
+    def __contains__(self, item: object) -> bool:
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, value = item
+        if not isinstance(key, str):
+            return False
+        try:
+            stored = self._entry_points[key]
+        except (KeyError, ModuleNotFoundError):
+            return False
+        return stored is value or stored == value
+
+    def __iter__(self) -> Iterator[tuple[str, T]]:
+        for key in self._entry_points:
+            try:
+                yield key, self._entry_points[key]
+            except ModuleNotFoundError as error:
+                pybamm.logger.info(f"Skipping '{key}': {error}")
+
+
+class _EntryPointValuesView(ValuesView[T]):
+    """The values of an ``EntryPoint``, without those missing an optional dependency"""
+
+    _entry_points: EntryPoint[T]
+
+    def __init__(self, mapping: EntryPoint[T]) -> None:
+        super().__init__(mapping)
+        self._entry_points = mapping
+
+    def __contains__(self, value: object) -> bool:
+        return any(stored is value or stored == value for stored in self)
+
+    def __iter__(self) -> Iterator[T]:
+        yield from (value for _, value in self._entry_points.items())
 
 
 def _entry_point_is_available(entry_point: importlib.metadata.EntryPoint) -> bool:
@@ -38,7 +88,8 @@ def _entry_point_is_available(entry_point: importlib.metadata.EntryPoint) -> boo
     )
 
 
-class EntryPoint(Mapping):
+@final
+class EntryPoint(Mapping[str, T], Generic[T]):
     """
     A mapping interface for accessing PyBaMM models and parameter sets through entry points.
 
@@ -77,23 +128,28 @@ class EntryPoint(Mapping):
         Single Particle Model (SPM) of a lithium-ion battery...
     """
 
-    _instances = 0
+    # One registry per group, so each group reads its entry points once
+    _registry: ClassVar[dict[str, EntryPoint[Any]]] = {}
+    group: str
+    # Each entry point is replaced by what it loads, the first time it is loaded
+    _all_entries: dict[str, importlib.metadata.EntryPoint | Callable[..., T]]
 
-    def __init__(self, group):
-        """Dict of entry points for parameter sets or models to lazily load as entry points"""
-        if not hasattr(
-            self, "initialized"
-        ):  # Ensure __init__ is called once per instance
-            self.initialized = True
-            EntryPoint._instances += 1
-            self._all_entries = {}
-            self.group = group
-            for entry_point in self.get_entries(self.group):
-                if _entry_point_is_available(entry_point):
-                    self._all_entries[entry_point.name] = entry_point
+    def __new__(cls, group: str) -> EntryPoint[T]:
+        """Return the registry of entry points for ``group``, reading them once"""
+        registry = cls._registry.get(group)
+        if registry is None:
+            registry = super().__new__(cls)
+            registry.group = group
+            registry._all_entries = {
+                entry_point.name: entry_point
+                for entry_point in cls.get_entries(group)
+                if _entry_point_is_available(entry_point)
+            }
+            cls._registry[group] = registry
+        return registry
 
     @staticmethod
-    def get_entries(group_name):
+    def get_entries(group_name: str) -> list[importlib.metadata.EntryPoint]:
         """Return the entry points registered to ``group_name``, sorted by name"""
         # Without sorting, the order depends on which installed package is found first
         return sorted(
@@ -101,71 +157,64 @@ class EntryPoint(Mapping):
             key=lambda entry: entry.name,
         )
 
-    def __new__(cls, group):
-        """Ensure only two instances of entry points exist, one for parameter sets and the other for models"""
-        if EntryPoint._instances < 2:
-            cls.instance = super().__new__(cls)
-        return cls.instance
-
-    def _get_class(self, key) -> Callable:
+    def _get_class(self, key: str) -> Callable[..., T]:
         """Return the class without instantiating it"""
         return self._load_entry_point(key)
 
-    def __getitem__(self, key) -> dict:
+    def __getitem__(self, key: str) -> T:
         return self._load_entry_point(key)()
 
-    def _load_entry_point(self, key) -> Callable:
+    def _load_entry_point(self, key: str) -> Callable[..., T]:
         """Check that ``key`` is a registered ``parameter_sets`` or ``models` ,
         and return the entry point for the parameter set/model, loading it needed."""
         if key not in self._all_entries:
             raise KeyError(f"Unknown parameter set or model: {key}")
         entry_point = self._all_entries[key]
-        try:
+        # An entry point is replaced by what it loads, the first time it is loaded
+        if isinstance(entry_point, importlib.metadata.EntryPoint):
             entry_point = self._all_entries[key] = entry_point.load()
-        except AttributeError:
-            # Parameter sets cannot be loaded so returning the default entry_point
-            pass
         return entry_point
 
-    def __contains__(self, key) -> bool:
+    def __contains__(self, key: object) -> bool:
         return key in self._all_entries
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return self._all_entries.__iter__()
 
-    def items(self):
-        """Yield ``(name, value)`` pairs, skipping entries whose optional
-        dependencies are not installed."""
-        for key in self:
-            try:
-                yield key, self[key]
-            except ModuleNotFoundError as error:
-                pybamm.logger.info(f"Skipping '{key}': {error}")
+    def items(self) -> ItemsView[str, T]:
+        """Return a view of ``(name, value)`` pairs.
 
-    def values(self):
-        """Yield values, skipping entries whose optional dependencies are not
-        installed."""
-        yield from (value for _, value in self.items())
+        Iteration and membership checks skip entries whose optional
+        dependencies are not installed, while ``len()`` counts all
+        registered entries without loading them.
+        """
+        return _EntryPointItemsView(self)
+
+    def values(self) -> ValuesView[T]:
+        """Return a view of values.
+
+        Iteration and membership checks skip entries whose optional
+        dependencies are not installed, while ``len()`` counts all
+        registered entries without loading them.
+        """
+        return _EntryPointValuesView(self)
 
     def __len__(self) -> int:
         return len(self._all_entries)
 
-    def get_docstring(self, key):
-        """Return the docstring for the ``key`` parameter set or model"""
-        return textwrap.dedent(self._load_entry_point(key).__doc__)
-
-    def __getattribute__(self, name):
-        return super().__getattribute__(name)
+    def get_docstring(self, key: str) -> str:
+        """Return the docstring for the ``key`` parameter set or model, or ``""``"""
+        return textwrap.dedent(self._load_entry_point(key).__doc__ or "")
 
 
 #: Singleton Instance of :class:EntryPoint initialised with pybamm_parameter_sets"""
-parameter_sets = EntryPoint(group="pybamm_parameter_sets")
+parameter_sets: EntryPoint[dict[str, Any]] = EntryPoint(group="pybamm_parameter_sets")
 
 #: Singleton Instance of :class:EntryPoint initialised with pybamm_models"""
-models = EntryPoint(group="pybamm_models")
+models: EntryPoint[pybamm.BaseModel] = EntryPoint(group="pybamm_models")
 
 
-def Model(model: str, *args, **kwargs):
+def Model(model: str, *args: Any, **kwargs: Any) -> pybamm.BaseModel:
     """
     Returns the loaded model object
     Note: This feature is in its experimental phase.

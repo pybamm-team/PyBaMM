@@ -2,9 +2,12 @@ import json
 import os
 
 import numpy as np
+import numpy.typing as npt
 
 
-def _process_name(name, path, ext):
+def _process_name(
+    name: str, path: str | os.PathLike[str] | None, ext: str
+) -> tuple[str, str]:
     if not name.endswith(ext):
         name = name + ext
 
@@ -30,7 +33,9 @@ def _process_name(name, path, ext):
     return (filename, name.split(".")[0])
 
 
-def process_1D_data(name, path=None):
+def process_1D_data(
+    name: str, path: str | os.PathLike[str] | None = None
+) -> tuple[str, tuple[list[npt.NDArray[np.float64]], npt.NDArray[np.float64]]]:
     """
     Process 1D data from a csv file
     """
@@ -44,7 +49,9 @@ def process_1D_data(name, path=None):
     return (name, ([x], y))
 
 
-def process_2D_data(name, path=None):
+def process_2D_data(
+    name: str, path: str | os.PathLike[str] | None = None
+) -> tuple[str, tuple[list[npt.NDArray[np.float64]], npt.NDArray[np.float64]]]:
     """
     Process 2D data from a JSON file
     """
@@ -58,7 +65,15 @@ def process_2D_data(name, path=None):
     return (name, tuple(data))
 
 
-def process_2D_data_csv(name, path=None):
+def process_2D_data_csv(
+    name: str, path: str | os.PathLike[str] | None = None
+) -> tuple[
+    str,
+    tuple[
+        tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
+        npt.NDArray[np.float64],
+    ],
+]:
     """
     Process 2D data from a csv file. Assumes
     data is in the form of a three columns
@@ -105,7 +120,19 @@ def process_2D_data_csv(name, path=None):
     return formatted_data
 
 
-def process_3D_data_csv(name, path=None):
+def process_3D_data_csv(
+    name: str, path: str | os.PathLike[str] | None = None
+) -> tuple[
+    str,
+    tuple[
+        tuple[
+            npt.NDArray[np.float64],
+            npt.NDArray[np.float64],
+            npt.NDArray[np.float64],
+        ],
+        npt.NDArray[np.float64],
+    ],
+]:
     """
     Process 3D data from a csv file. Assumes
     data is in the form of four columns and

@@ -505,6 +505,40 @@ class TestUnaryOperators:
         f = pybamm.EvaluateAt(a, 1)
         assert f.position == 1
 
+    def test_one_dimensional_integral_checks_direction(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        integral = pybamm.OneDimensionalIntegral(a, ["negative electrode"], "tb")
+        assert integral.direction == "tb"
+        with pytest.raises(pybamm.ModelError, match=r"must be 'lr' or 'tb', not 'x'"):
+            pybamm.OneDimensionalIntegral(a, ["negative electrode"], "x")
+
+    def test_upwind_downwind_2d_checks_directions(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        symbol = pybamm.UpwindDownwind2D(a, "upwind", None)
+        assert (symbol.lr_direction, symbol.tb_direction) == ("upwind", None)
+        with pytest.raises(pybamm.ModelError, match=r"or None, not 'x'"):
+            pybamm.UpwindDownwind2D(a, "x", "downwind")
+        with pytest.raises(pybamm.ModelError, match=r"or None, not 'y'"):
+            pybamm.UpwindDownwind2D(a, None, "y")
+
+    def test_definite_integral_vector_checks_vector_type(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        assert pybamm.DefiniteIntegralVector(a, "column").vector_type == "column"
+        with pytest.raises(pybamm.ModelError, match=r"'row' or 'column', not 'col'"):
+            pybamm.DefiniteIntegralVector(a, "col")
+
+    def test_node_to_edge_2d_checks_direction(self):
+        a = pybamm.Variable("a", domain="negative electrode")
+        assert pybamm.NodeToEdge2D(a, "tb").direction == "tb"
+        with pytest.raises(ValueError, match=r"must be 'lr' or 'tb', got 'x'"):
+            pybamm.NodeToEdge2D(a, "x")
+
+    @pytest.mark.parametrize("operator", [pybamm.Mass, pybamm.BoundaryMass])
+    def test_mass_shape_is_square(self, operator):
+        a = pybamm.Variable("a", domain="current collector")
+        rows, columns = operator(a).shape_for_testing
+        assert rows == columns == a.shape_for_testing[0]
+
     def test_upwind_downwind(self):
         # upwind of scalar symbol should fail
         a = pybamm.Symbol("a")

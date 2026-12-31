@@ -2,6 +2,7 @@
 # Test dispatching mechanism in entry points
 #
 import importlib.metadata
+from collections.abc import ItemsView, ValuesView
 
 import pytest
 
@@ -69,3 +70,44 @@ class TestDispatch:
         options = {"thermal": "isothermal"}
         model = pybamm.Model("SPM", options)
         assert model.__class__.__name__ == "SPM"
+
+    def test_items_and_values_return_mapping_views(self):
+        """Test that items() and values() return Mapping view objects"""
+        assert isinstance(pybamm.parameter_sets.items(), ItemsView)
+        assert isinstance(pybamm.parameter_sets.values(), ValuesView)
+
+    def test_views_with_unavailable_optional_dependency(self, monkeypatch):
+        """Test view len, iteration, and membership with an unavailable entry"""
+        calls = 0
+
+        def unavailable():
+            nonlocal calls
+            calls += 1
+            raise ModuleNotFoundError("missing optional dependency")
+
+        monkeypatch.setattr(
+            pybamm.parameter_sets,
+            "_all_entries",
+            {"Unloadable": unavailable, "Loadable": lambda: {"a": 1}},
+        )
+
+        items_view = pybamm.parameter_sets.items()
+        values_view = pybamm.parameter_sets.values()
+
+        assert len(items_view) == len(values_view) == len(pybamm.parameter_sets) == 2
+        assert calls == 0
+
+        # A view can be looped over more than once
+        for _ in range(2):
+            assert list(items_view) == [("Loadable", {"a": 1})]
+            assert list(values_view) == [{"a": 1}]
+
+        assert ("Loadable", {"a": 1}) in items_view
+        assert ("Loadable", {"a": 2}) not in items_view
+        assert ("Unloadable", {"a": 1}) not in items_view
+        assert ("Missing", {"a": 1}) not in items_view
+        assert (1, {"a": 1}) not in items_view
+        assert "not-a-pair" not in items_view
+
+        assert {"a": 1} in values_view
+        assert {"b": 2} not in values_view

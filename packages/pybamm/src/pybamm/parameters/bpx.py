@@ -1,38 +1,63 @@
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from typing import Any, TypeVar
 from warnings import warn
 
 import numpy as np
+import numpy.typing as npt
 from bpx import BPX, Function, InterpolatedTable
 from bpx.schema import ElectrodeBlended, ElectrodeBlendedSPM
 
 import pybamm
 from pybamm import constants, exp
+from pybamm.type_definitions import Numeric
+
+_ResultT = TypeVar("_ResultT")
+_TableData = tuple[str, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]
+_TransportReference = Numeric | Callable[[pybamm.Symbol], pybamm.Symbol]
 
 
-def _callable_func(var, fun):
+def _callable_func(
+    var: pybamm.Symbol, fun: Callable[[pybamm.Symbol], _ResultT]
+) -> _ResultT:
     return fun(var)
 
 
-def _interpolant_func(var, name, x, y):
+def _interpolant_func(
+    var: pybamm.Symbol,
+    name: str,
+    x: npt.NDArray[np.float64],
+    y: npt.NDArray[np.float64],
+) -> pybamm.Interpolant:
     return pybamm.Interpolant(x, y, var, name=name, interpolator="linear")
 
 
-def _table_to_interpolant(value):
+def _table_to_interpolant(
+    value: _TableData,
+) -> Callable[[pybamm.Symbol], pybamm.Interpolant]:
     """Wrap a ``(name, (x, y))`` FloatFunctionTable placeholder in an interpolant."""
     name, (x, y) = value
     return partial(_interpolant_func, name=name, x=x, y=y)
 
 
+def _transport_reference(
+    value: _TransportReference | _TableData,
+) -> _TransportReference:
+    """Convert tabulated transport data to a function of concentration."""
+    return _table_to_interpolant(value) if isinstance(value, tuple) else value
+
+
 preamble = "from pybamm import exp, tanh, cosh\n\n"
 
 
-def process_float_function_table(value, name):
+def process_float_function_table(value: Any, name: str) -> Any:
     """
     Process BPX FloatFunctionTable to a float, python function or data for a pybamm
     Interpolant.
     """
+    # The raw BPX value is any JSON-compatible field value
     if isinstance(value, Function):
         value = value.to_python_function(preamble=preamble)
     elif isinstance(value, InterpolatedTable):
@@ -98,7 +123,7 @@ PHASE_NAMES = ["Primary: ", "Secondary: "]
 _DEFAULT_ELECTROLYTE_CONCENTRATION = 1000
 
 
-def _get_phase_names(domain):
+def _get_phase_names(domain: object) -> list[str]:
     """
     Return a list of the phase names in a given domain
     """
@@ -125,7 +150,7 @@ def _get_particle_phases_option(bpx: BPX) -> tuple[str, str]:
     )
 
 
-def bpx_to_param_dict(bpx: BPX) -> dict:
+def bpx_to_param_dict(bpx: BPX) -> dict[str, Any]:
     """
     Turns a BPX object in to a dictionary of parameters for PyBaMM
     """
@@ -135,7 +160,7 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
     }
 
     # Loop over each component of BPX and add to pybamm dictionary
-    pybamm_dict: dict = {}
+    pybamm_dict: dict[str, Any] = {}
     pybamm_dict = _bpx_to_domain_param_dict(
         bpx.parameterisation.positive_electrode, pybamm_dict, positive_electrode
     )
@@ -315,13 +340,13 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
             pybamm_dict[domain.pre_name + "transport efficiency"]
         ) / math.log(pybamm_dict[domain.pre_name + "porosity"])
 
-    def _get_activation_energy(var_name):
+    def _get_activation_energy(var_name: str) -> float:
         return pybamm_dict.get(var_name) or 0.0
 
     # define functional forms for pybamm parameters that depend on more than one
     # variable
 
-    def _arrhenius(Ea, T):
+    def _arrhenius(Ea: Numeric, T: pybamm.Symbol) -> pybamm.Symbol:
         return exp(Ea / constants.R * (1 / T_ref - 1 / T))
 
     # reaction rates in pybamm exchange current is defined j0 = k * sqrt(ce * cs *
@@ -330,7 +355,14 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
     c_e = pybamm_dict["Initial concentration in electrolyte [mol.m-3]"]
     F = pybamm.constants.F.value
 
-    def _exchange_current_density(c_e, c_s_surf, c_s_max, T, k_ref, Ea):
+    def _exchange_current_density(
+        c_e: pybamm.Symbol,
+        c_s_surf: pybamm.Symbol,
+        c_s_max: pybamm.Symbol,
+        T: pybamm.Symbol,
+        k_ref: Numeric,
+        Ea: Numeric,
+    ) -> pybamm.Symbol:
         return (
             k_ref
             * _arrhenius(Ea, T)
@@ -339,17 +371,23 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
             * (c_s_max - c_s_surf) ** 0.5
         )
 
-    def _diffusivity(sto, T, D_ref, Ea, constant=False):
-        if constant:
-            return _arrhenius(Ea, T) * D_ref
-        else:
-            return _arrhenius(Ea, T) * D_ref(sto)
+    def _diffusivity(
+        sto: pybamm.Symbol,
+        T: pybamm.Symbol,
+        D_ref: _TransportReference,
+        Ea: Numeric,
+    ) -> pybamm.Symbol:
+        reference = D_ref(sto) if callable(D_ref) else D_ref
+        return _arrhenius(Ea, T) * reference
 
-    def _conductivity(c_e, T, Ea, sigma_ref, constant=False):
-        if constant:
-            return _arrhenius(Ea, T) * sigma_ref
-        else:
-            return _arrhenius(Ea, T) * sigma_ref(c_e)
+    def _conductivity(
+        c_e: pybamm.Symbol,
+        T: pybamm.Symbol,
+        Ea: Numeric,
+        sigma_ref: _TransportReference,
+    ) -> pybamm.Symbol:
+        reference = sigma_ref(c_e) if callable(sigma_ref) else sigma_ref
+        return _arrhenius(Ea, T) * reference
 
     # Loop over electrodes and construct derived parameters
     for domain in [negative_electrode, positive_electrode]:
@@ -410,18 +448,9 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
             ] = Ea_D
             D_ref = pybamm_dict.pop(phase_domain_pre_name + "diffusivity [m2.s-1]")
 
-            if callable(D_ref):
-                pybamm_dict[particle_pre_name + "diffusivity [m2.s-1]"] = partial(
-                    _diffusivity, D_ref=D_ref, Ea=Ea_D
-                )
-            elif isinstance(D_ref, tuple):
-                pybamm_dict[particle_pre_name + "diffusivity [m2.s-1]"] = partial(
-                    _diffusivity, D_ref=_table_to_interpolant(D_ref), Ea=Ea_D
-                )
-            else:
-                pybamm_dict[particle_pre_name + "diffusivity [m2.s-1]"] = partial(
-                    _diffusivity, D_ref=D_ref, Ea=Ea_D, constant=True
-                )
+            pybamm_dict[particle_pre_name + "diffusivity [m2.s-1]"] = partial(
+                _diffusivity, D_ref=_transport_reference(D_ref), Ea=Ea_D
+            )
 
     # electrolyte
     Ea_D_e = _get_activation_energy(
@@ -430,20 +459,12 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
     pybamm_dict[electrolyte.pre_name + "diffusivity activation energy [J.mol-1]"] = (
         Ea_D_e
     )
-    D_e_ref = pybamm_dict[electrolyte.pre_name + "diffusivity [m2.s-1]"]
-
-    if callable(D_e_ref):
-        pybamm_dict[electrolyte.pre_name + "diffusivity [m2.s-1]"] = partial(
-            _diffusivity, D_ref=D_e_ref, Ea=Ea_D_e
-        )
-    elif isinstance(D_e_ref, tuple):
-        pybamm_dict[electrolyte.pre_name + "diffusivity [m2.s-1]"] = partial(
-            _diffusivity, D_ref=_table_to_interpolant(D_e_ref), Ea=Ea_D_e
-        )
-    else:
-        pybamm_dict[electrolyte.pre_name + "diffusivity [m2.s-1]"] = partial(
-            _diffusivity, D_ref=D_e_ref, Ea=Ea_D_e, constant=True
-        )
+    diffusivity_name = electrolyte.pre_name + "diffusivity [m2.s-1]"
+    pybamm_dict[diffusivity_name] = partial(
+        _diffusivity,
+        D_ref=_transport_reference(pybamm_dict[diffusivity_name]),
+        Ea=Ea_D_e,
+    )
 
     # conductivity
     Ea_sigma_e = _get_activation_energy(
@@ -452,20 +473,12 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
     pybamm_dict[electrolyte.pre_name + "conductivity activation energy [J.mol-1]"] = (
         Ea_sigma_e
     )
-    sigma_e_ref = pybamm_dict[electrolyte.pre_name + "conductivity [S.m-1]"]
-
-    if callable(sigma_e_ref):
-        pybamm_dict[electrolyte.pre_name + "conductivity [S.m-1]"] = partial(
-            _conductivity, sigma_ref=sigma_e_ref, Ea=Ea_sigma_e
-        )
-    elif isinstance(sigma_e_ref, tuple):
-        pybamm_dict[electrolyte.pre_name + "conductivity [S.m-1]"] = partial(
-            _conductivity, sigma_ref=_table_to_interpolant(sigma_e_ref), Ea=Ea_sigma_e
-        )
-    else:
-        pybamm_dict[electrolyte.pre_name + "conductivity [S.m-1]"] = partial(
-            _conductivity, sigma_ref=sigma_e_ref, Ea=Ea_sigma_e, constant=True
-        )
+    conductivity_name = electrolyte.pre_name + "conductivity [S.m-1]"
+    pybamm_dict[conductivity_name] = partial(
+        _conductivity,
+        sigma_ref=_transport_reference(pybamm_dict[conductivity_name]),
+        Ea=Ea_sigma_e,
+    )
 
     # Add user-defined parameters, if any
     user_defined = bpx.parameterisation.user_defined
@@ -487,7 +500,7 @@ def bpx_to_param_dict(bpx: BPX) -> dict:
     return pybamm_dict
 
 
-def _get_pybamm_name(pybamm_name, domain):
+def _get_pybamm_name(pybamm_name: str, domain: Domain) -> list[str]:
     """
     Map a BPX field alias to one or more PyBaMM parameter names.
 
@@ -540,7 +553,9 @@ _BPX_OCP_HYSTERESIS_RENAMES = {
 }
 
 
-def _bpx_to_domain_param_dict(instance: BPX, pybamm_dict: dict, domain: Domain) -> dict:
+def _bpx_to_domain_param_dict(
+    instance: BPX, pybamm_dict: dict[str, Any], domain: Domain
+) -> dict[str, Any]:
     """
     Turns a BPX instance in to a dictionary of parameters for PyBaMM for a given domain.
 

@@ -1,7 +1,10 @@
 #
 # Standard electrical parameters
 #
+from __future__ import annotations
+
 import pybamm
+from pybamm.type_definitions import Numeric
 
 from .base_parameters import BaseParameters
 
@@ -11,15 +14,9 @@ class ElectricalParameters(BaseParameters):
     Standard electrical parameters
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         # Get geometric parameters
         self.geo = pybamm.geometric_parameters
-
-        # Set parameters
-        self._set_parameters()
-
-    def _set_parameters(self):
-        """Defines the dimensional parameters."""
 
         self.Q = pybamm.Parameter("Nominal cell capacity [A.h]")
         self.n_cells = pybamm.Parameter(
@@ -35,7 +32,9 @@ class ElectricalParameters(BaseParameters):
         )
         self.current_density_with_time = self.current_with_time / (self.geo.A_cc)
 
-    def R_contact(self, T):
+        self._set_parameters()
+
+    def R_contact(self, T: pybamm.Symbol | Numeric) -> pybamm.Symbol:
         """
         "Contact resistance [Ohm]" as a function of cell temperature ``T`` [K].
 
@@ -47,6 +46,16 @@ class ElectricalParameters(BaseParameters):
         return pybamm.FunctionParameter(
             "Contact resistance [Ohm]", {"Temperature [K]": T}
         )
+
+    geo: pybamm.GeometricParameters
+    Q: pybamm.Parameter
+    n_cells: pybamm.Parameter
+    voltage_low_cut: pybamm.Parameter
+    voltage_high_cut: pybamm.Parameter
+    ocp_soc_0: pybamm.Parameter
+    ocp_soc_100: pybamm.Parameter
+    current_with_time: pybamm.FunctionParameter
+    current_density_with_time: pybamm.Symbol
 
 
 electrical_parameters = ElectricalParameters()

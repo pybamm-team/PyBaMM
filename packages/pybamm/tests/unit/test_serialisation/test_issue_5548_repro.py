@@ -31,7 +31,7 @@ _CASES = [
     pybamm.BoundaryIntegral(_V("negative electrode"), region="negative tab"),
     pybamm.DeltaFunction(_V("negative particle"), "left", "negative electrode"),
     pybamm.EvaluateAt(_V("negative electrode"), 0.5),
-    pybamm.Magnitude(_V("negative electrode"), "x"),
+    pybamm.Magnitude(_V("negative electrode"), "lr"),
     pybamm.SizeAverage(_V("negative particle size"), pybamm.Scalar(1.0)),
     pybamm.TensorField([pybamm.Scalar(1.0), pybamm.Scalar(2.0)]),
     pybamm.TertiaryBroadcast(

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Literal, Self
 
 import casadi
 import numpy as np
@@ -18,6 +18,7 @@ from pybamm.type_definitions import (
     ChildValue,
     DomainsType,
     DomainType,
+    IntegrationDimension,
     Numeric,
     RustSymbols,
     SympyExpression,
@@ -908,6 +909,24 @@ class BoundaryMass(SpatialOperator):
         return pybamm.evaluate_for_shape_using_domain(self._domains, typ="matrix")
 
 
+def _integration_dimension(
+    variable: pybamm.SpatialVariable, child: pybamm.Symbol
+) -> IntegrationDimension:
+    """Return the domain level of ``child`` that ``variable`` runs over."""
+    levels: tuple[IntegrationDimension, ...] = (
+        "primary",
+        "secondary",
+        "tertiary",
+        "quaternary",
+    )
+    for level in levels:
+        if variable._domains["primary"] == child._domains[level]:
+            return level
+    raise pybamm.DomainError(
+        "integration_variable must be the same as child domain or an auxiliary domain"
+    )
+
+
 class Integral(SpatialOperator):
     """
     A node in the expression tree representing an integral operator.
@@ -925,7 +944,7 @@ class Integral(SpatialOperator):
     ----------
     function : :class:`pybamm.Symbol`
         The function to be integrated (will become self.children[0])
-    integration_variable : :class:`pybamm.IndependentVariable`
+    integration_variable : :class:`pybamm.SpatialVariable`
         The variable over which to integrate
     """
 
@@ -935,9 +954,7 @@ class Integral(SpatialOperator):
     def __init__(
         self,
         child: pybamm.Symbol,
-        integration_variable: (
-            list[pybamm.IndependentVariable] | pybamm.IndependentVariable
-        ),
+        integration_variable: (list[pybamm.SpatialVariable] | pybamm.SpatialVariable),
         domains: DomainsType = None,
         name: str | None = None,
     ) -> None:
@@ -948,30 +965,18 @@ class Integral(SpatialOperator):
             raise TypeError("integration_variable must not be empty")
 
         name = "integral"
-        dimension = ""
+        spatial_variables: list[pybamm.SpatialVariable] = []
+        dimensions: list[IntegrationDimension] = []
         for var in integration_variable:
-            if isinstance(var, pybamm.SpatialVariable):
-                # Check that child and integration_variable domains agree
-                if var._domains["primary"] == child._domains["primary"]:
-                    dimension = "primary"
-                elif var._domains["primary"] == child._domains["secondary"]:
-                    dimension = "secondary"
-                elif var._domains["primary"] == child._domains["tertiary"]:
-                    dimension = "tertiary"
-                elif var._domains["primary"] == child._domains["quaternary"]:
-                    dimension = "quaternary"
-                else:
-                    raise pybamm.DomainError(
-                        "integration_variable must be the same as child domain or "
-                        "an auxiliary domain"
-                    )
-            else:
+            if not isinstance(var, pybamm.SpatialVariable):
                 raise TypeError(
                     "integration_variable must be of type pybamm.SpatialVariable, "
                     f"not {type(var)}"
                 )
+            dimensions.append(_integration_dimension(var, child))
+            spatial_variables.append(var)
             name += f" d{var.name}"
-        self._integration_dimension = dimension
+        self._integration_dimension: IntegrationDimension = dimensions[-1]
 
         if self._integration_dimension == "primary":
             # integral of a child takes the domain from auxiliary domain of the child
@@ -1007,7 +1012,7 @@ class Integral(SpatialOperator):
         if any(isinstance(var, pybamm.SpatialVariable) for var in integration_variable):
             name += f" {child._domains['primary']}"
 
-        self._integration_variable = integration_variable
+        self._integration_variable = spatial_variables
         # subclasses may override the name and domains the integral would derive
         super().__init__(
             name if given_name is None else given_name,
@@ -1016,7 +1021,7 @@ class Integral(SpatialOperator):
         )
 
     @property
-    def integration_variable(self) -> list[pybamm.IndependentVariable]:
+    def integration_variable(self) -> list[pybamm.SpatialVariable]:
         return self._integration_variable
 
     @classmethod
@@ -1052,7 +1057,7 @@ class BaseIndefiniteIntegral(Integral):
     ----------
     function : :class:`pybamm.Symbol`
         The function to be integrated (will become self.children[0])
-    integration_variable : :class:`pybamm.IndependentVariable`
+    integration_variable : :class:`pybamm.SpatialVariable`
         The variable over which to integrate
     """
 
@@ -1063,9 +1068,7 @@ class BaseIndefiniteIntegral(Integral):
     def __init__(
         self,
         child: pybamm.Symbol,
-        integration_variable: (
-            list[pybamm.IndependentVariable] | pybamm.IndependentVariable
-        ),
+        integration_variable: (list[pybamm.SpatialVariable] | pybamm.SpatialVariable),
     ) -> None:
         if isinstance(integration_variable, list):
             if len(integration_variable) > 1:
@@ -1103,7 +1106,7 @@ class IndefiniteIntegral(BaseIndefiniteIntegral):
     ----------
     function : :class:`pybamm.Symbol`
         The function to be integrated (will become self.children[0])
-    integration_variable : :class:`pybamm.IndependentVariable`
+    integration_variable : :class:`pybamm.SpatialVariable`
         The variable over which to integrate
     """
 
@@ -1124,7 +1127,7 @@ class BackwardIndefiniteIntegral(BaseIndefiniteIntegral):
     ----------
     function : :class:`pybamm.Symbol`
         The function to be integrated (will become self.children[0])
-    integration_variable : :class:`pybamm.IndependentVariable`
+    integration_variable : :class:`pybamm.SpatialVariable`
         The variable over which to integrate
     """
 
@@ -1156,9 +1159,16 @@ class DefiniteIntegralVector(SpatialOperator):
 
     _json_extra_fields = ("vector_type",)
 
-    def __init__(self, child: pybamm.Symbol, vector_type: str = "row") -> None:
+    def __init__(
+        self, child: pybamm.Symbol, vector_type: Literal["row", "column"] = "row"
+    ) -> None:
+        if vector_type not in ("row", "column"):
+            raise pybamm.ModelError(
+                "DefiniteIntegralVector vector_type must be 'row' or 'column', "
+                f"not {vector_type!r}"
+            )
         name = "basis integral"
-        self.vector_type: str = vector_type
+        self.vector_type: Literal["row", "column"] = vector_type
         # integrating removes the domain
         super().__init__(name, child, domains=_EMPTY_DOMAINS)
 
@@ -1272,13 +1282,18 @@ class OneDimensionalIntegral(BoundaryIntegral):
     def __init__(
         self,
         child: pybamm.Symbol,
-        integration_domain: str,
-        direction: str,
+        integration_domain: list[str],
+        direction: Literal["lr", "tb"],
         region: str | None = None,
     ) -> None:
+        if direction not in ("lr", "tb"):
+            raise pybamm.ModelError(
+                "OneDimensionalIntegral direction must be 'lr' or 'tb', "
+                f"not {direction!r}"
+            )
         # boundary integral removes domains
-        self.direction: str = direction
-        self.integration_domain: str = integration_domain
+        self.direction: Literal["lr", "tb"] = direction
+        self.integration_domain: list[str] = integration_domain
         super().__init__(
             child, name=f"edge integral over {direction}{integration_domain}"
         )
@@ -1691,11 +1706,20 @@ class UpwindDownwind2D(UpwindDownwind):
     _json_extra_fields = ("lr_direction", "tb_direction")
 
     def __init__(
-        self, child: pybamm.Symbol, lr_direction: str, tb_direction: str
+        self,
+        child: pybamm.Symbol,
+        lr_direction: Literal["upwind", "downwind"] | None,
+        tb_direction: Literal["upwind", "downwind"] | None,
     ) -> None:
+        for direction in (lr_direction, tb_direction):
+            if direction not in ("upwind", "downwind", None):
+                raise pybamm.ModelError(
+                    "UpwindDownwind2D directions must be 'upwind', 'downwind' or "
+                    f"None, not {direction!r}"
+                )
         super().__init__("upwind_downwind_2d", child)
-        self.lr_direction: str = lr_direction
-        self.tb_direction: str = tb_direction
+        self.lr_direction: Literal["upwind", "downwind"] | None = lr_direction
+        self.tb_direction: Literal["upwind", "downwind"] | None = tb_direction
 
     def _unary_new_copy(
         self, child: pybamm.Symbol, perform_simplifications: bool = True
@@ -1721,7 +1745,7 @@ class NodeToEdge2D(SpatialOperator):
 
     _json_extra_fields = ("direction",)
 
-    def __init__(self, child: pybamm.Symbol, direction: str) -> None:
+    def __init__(self, child: pybamm.Symbol, direction: Literal["lr", "tb"]) -> None:
         if direction not in ("lr", "tb"):
             raise ValueError(f"direction must be 'lr' or 'tb', got '{direction}'")
         if child._domains["primary"] == []:
@@ -1733,7 +1757,7 @@ class NodeToEdge2D(SpatialOperator):
                 f"Cannot convert '{child}' to edges since it already evaluates on edges"
             )
         super().__init__(f"node_to_edge_{direction}", child)
-        self.direction: str = direction
+        self.direction: Literal["lr", "tb"] = direction
 
     def _evaluates_on_edges(self, dimension: str) -> bool:
         """
@@ -1760,7 +1784,11 @@ class Magnitude(UnaryOperator):
 
     __slots__ = ("direction",)
 
-    def __init__(self, child: pybamm.Symbol, direction: str) -> None:
+    def __init__(self, child: pybamm.Symbol, direction: Literal["lr", "tb"]) -> None:
+        if direction not in ("lr", "tb"):
+            raise pybamm.ModelError(
+                f"Magnitude direction must be 'lr' or 'tb', not {direction!r}"
+            )
         warnings.warn(
             "pybamm.Magnitude is deprecated and will be removed in 27.1. "
             "Use pybamm.Component(symbol, 0) for the lr/x component "
@@ -1769,7 +1797,7 @@ class Magnitude(UnaryOperator):
             stacklevel=2,
         )
         super().__init__("magnitude" + f"({direction})", child)
-        self.direction: str = direction
+        self.direction: Literal["lr", "tb"] = direction
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -1779,7 +1807,9 @@ class Magnitude(UnaryOperator):
         }
 
     @classmethod
-    def _without_warning(cls, child: pybamm.Symbol, direction: str) -> Self:
+    def _without_warning(
+        cls, child: pybamm.Symbol, direction: Literal["lr", "tb"]
+    ) -> Self:
         # Internal copies and loads must not re-warn users who never built one
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
