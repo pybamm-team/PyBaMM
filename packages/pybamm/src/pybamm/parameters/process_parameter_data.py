@@ -63,13 +63,8 @@ def process_2D_data_csv(name, path=None):
     Process 2D data from a csv file. Assumes
     data is in the form of a three columns
     and that all data points lie on a regular
-    grid. The first column is assumed to
-    be the 'slowest' changing variable and
-    the second column the 'fastest' changing
-    variable, which is the C convention for
-    indexing multidimensional arrays (as opposed
-    to the Fortran convention where the 'fastest'
-    changing variable comes first).
+    grid. The rows can be in any order. The
+    returned axes are in ascending order.
 
     Parameters
     ----------
@@ -90,6 +85,9 @@ def process_2D_data_csv(name, path=None):
     filename, name = _process_name(name, path, ".csv")
 
     data = np.genfromtxt(filename, delimiter=",", skip_header=1)
+
+    # Put the rows in the same ascending order as the axes returned by np.unique
+    data = data[np.lexsort((data[:, 1], data[:, 0]))]
 
     x1 = np.unique(data[:, 0])
     x2 = np.unique(data[:, 1])
@@ -110,13 +108,8 @@ def process_3D_data_csv(name, path=None):
     Process 3D data from a csv file. Assumes
     data is in the form of four columns and
     that all data points lie on a
-    regular grid. The first column is assumed to
-    be the 'slowest' changing variable and
-    the third column the 'fastest' changing
-    variable, which is the C convention for
-    indexing multidimensional arrays (as opposed
-    to the Fortran convention where the 'fastest'
-    changing variable comes first).
+    regular grid. The rows can be in any order.
+    The returned axes are in ascending order.
 
     Parameters
     ----------
@@ -137,6 +130,9 @@ def process_3D_data_csv(name, path=None):
     filename, name = _process_name(name, path, ".csv")
 
     data = np.genfromtxt(filename, delimiter=",", skip_header=1)
+
+    # Put the rows in the same ascending order as the axes returned by np.unique
+    data = data[np.lexsort((data[:, 2], data[:, 1], data[:, 0]))]
 
     x1 = np.unique(data[:, 0])
     x2 = np.unique(data[:, 1])
