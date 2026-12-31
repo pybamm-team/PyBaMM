@@ -208,17 +208,20 @@ class TestCurrentForInverseKinetics:
     """Tests for CurrentForInverseKinetics submodel."""
 
     @pytest.mark.parametrize(
-        "j_tot,j_sei,j_strip,expected",
+        "j_tot,j_sei,j_sei_cracks,roughness,j_strip,expected",
         [
-            (10.0, 0.0, 0.0, 10.0),
-            (10.0, 1.0, 0.5, 8.5),
-            (10.0, 2.0, 3.0, 5.0),
-            (0.0, 0.0, 0.0, 0.0),
-            (-5.0, 1.0, 1.0, -7.0),
+            (10.0, 0.0, 0.0, 1.0, 0.0, 10.0),
+            (10.0, 1.0, 0.0, 1.0, 0.5, 8.5),
+            (10.0, 2.0, 0.0, 1.0, 3.0, 5.0),
+            (0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            (-5.0, 1.0, 0.0, 1.0, 1.0, -7.0),
+            (10.0, 1.0, 2.0, 1.5, 0.5, 7.5),
         ],
     )
-    def test_current_formula(self, j_tot, j_sei, j_strip, expected):
-        """Test j = j_tot - j_sei - j_stripping computation."""
+    def test_current_formula(
+        self, j_tot, j_sei, j_sei_cracks, roughness, j_strip, expected
+    ):
+        """Test j = j_tot - j_sei - j_sei_cracks * (roughness - 1) - j_stripping."""
         from unittest.mock import patch
 
         param = pybamm.LithiumIonParameters()
@@ -234,6 +237,10 @@ class TestCurrentForInverseKinetics:
             "Negative electrode SEI interfacial current density [A.m-2]": pybamm.Scalar(
                 j_sei
             ),
+            "Negative electrode SEI on cracks interfacial current density [A.m-2]": pybamm.Scalar(
+                j_sei_cracks
+            ),
+            "Negative electrode roughness ratio": pybamm.Scalar(roughness),
             "Negative electrode lithium plating interfacial current density [A.m-2]": pybamm.Scalar(
                 j_strip
             ),
@@ -254,6 +261,28 @@ class TestCurrentForInverseKinetics:
 
             j_computed = mock_std.call_args[0][0]
             assert j_computed.evaluate() == pytest.approx(expected, rel=1e-10)
+
+    @pytest.mark.parametrize(
+        "model_class", [pybamm.lithium_ion.SPM, pybamm.lithium_ion.SPMe]
+    )
+    def test_lithium_conserved_with_sei_on_cracks(self, model_class):
+        model = model_class(
+            {
+                "SEI": "solvent-diffusion limited",
+                "particle mechanics": ("swelling and cracking", "swelling only"),
+                "SEI on cracks": "true",
+            }
+        )
+        sim = pybamm.Simulation(
+            model, parameter_values=pybamm.ParameterValues("OKane2022")
+        )
+        solution = sim.solve([0, 3600])
+        t = solution.t
+        n_Li = solution["Total lithium in particles [mol]"](t) + solution[
+            "Total lithium lost to side reactions [mol]"
+        ](t)
+        assert solution["Loss of lithium to negative SEI on cracks [mol]"](t)[-1] > 0
+        np.testing.assert_allclose(n_Li, n_Li[0], rtol=1e-8)
 
 
 class TestCurrentForInverseKineticsLithiumMetal:
