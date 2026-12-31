@@ -4,8 +4,7 @@
 
 import numpy as np
 
-from pybamm.simulation import BaseSimulation
-from pybamm.solvers.solution import Solution
+from pybamm.plotting._solution_input import get_solution
 from pybamm.util import import_optional_dependency
 
 
@@ -37,11 +36,7 @@ def plot_thermal_components(
     """
     from scipy.integrate import cumulative_trapezoid
 
-    # Check if the input is a Simulation and extract Solution
-    if isinstance(input_data, BaseSimulation):
-        solution = input_data.solution
-    elif isinstance(input_data, Solution):
-        solution = input_data
+    solution = get_solution(input_data)
     plt = import_optional_dependency("matplotlib.pyplot")
 
     # Set a default value for alpha, the opacity
