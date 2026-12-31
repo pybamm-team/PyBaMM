@@ -200,6 +200,7 @@ class VariableObserver(ABC):
             "_selector_ts",
             "_selector_gaps",
             "_serialised",
+            "_serialised_stores",
             "_chain_rules",
         ):
             state.pop(key, None)
@@ -292,16 +293,24 @@ class CasadiObserver(VariableObserver):
         default they are kept for one read.
     """
 
-    def __init__(self, leaves: list, chain_rules: list[dict] | None = None):
+    _serialised_stores = None
+
+    def __init__(
+        self,
+        leaves: list,
+        chain_rules: list[dict] | None = None,
+        serialised: list[dict] | None = None,
+    ):
         self._leaves = leaves
         self._chain_rules = chain_rules
+        self._serialised_stores = serialised
 
     @property
     def leaves(self) -> list:
         return self._leaves
 
     def with_leaves(self, leaves: list) -> CasadiObserver:
-        return CasadiObserver(leaves)
+        return CasadiObserver(leaves, serialised=self._serialised_stores)
 
     def _serialise(self, idxs):
         """Serialised leaves for `idxs`, memoised by leaf identity.
@@ -312,13 +321,25 @@ class CasadiObserver(VariableObserver):
         if self._serialised is None:
             self._serialised = {}
         serialised = self._serialised
+        stores = self._serialised_stores
+        use_stores = stores is not None and len(stores) == len(self._leaves)
         funcs = [None] * len(idxs)
         for i, idx in enumerate(idxs):
             leaf = self._leaves[idx]
             key = id(leaf)
-            if key not in serialised:
-                serialised[key] = leaf.serialize()
-            funcs[i] = serialised[key]
+            if use_stores:
+                store = stores[idx]
+                entry = store.get(key)
+                if entry is None or entry[0] is not leaf:
+                    entry = (leaf, leaf.serialize())
+                    store[key] = entry
+                data = entry[1]
+                serialised[key] = data
+                funcs[i] = data
+            else:
+                if key not in serialised:
+                    serialised[key] = leaf.serialize()
+                funcs[i] = serialised[key]
         return funcs
 
     def _setup(self, variable, t, full_range):

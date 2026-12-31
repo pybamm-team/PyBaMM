@@ -1438,16 +1438,19 @@ class Solution(SolutionBase):
         )
         return var_casadi, var_pybamm, time_integral
 
-    _CASADI_FUNCTION_OPTIONS = [
+    _CASADI_FUNCTION_OPTIONS = (
         "cse",
         "inputs_check",
         "is_diff_in",
         "is_diff_out",
         "regularity_check",
         "error_on_fail",
-    ]
+    )
 
-    def process_casadi_var(self, var_pybamm, inputs, ys_shape):
+    def _process_casadi_vars(
+        self, vars_pybamm, inputs, ys_shape, *, name="variable", stack=True
+    ):
+        """Convert one or more PyBaMM symbols into a single CasADi function."""
         t_MX = casadi.MX.sym("t")
         y_MX = casadi.MX.sym("y", ys_shape[0])
         total_input_size = sum(v.size for v in inputs.values())
@@ -1458,19 +1461,25 @@ class Solution(SolutionBase):
             n = value.size
             inputs_MX_dict[key] = inputs_MX[offset : offset + n]
             offset += n
-        var_sym = var_pybamm.to_casadi(t_MX, y_MX, inputs=inputs_MX_dict)
-
-        opts = {opt: self.options[opt] for opt in self._CASADI_FUNCTION_OPTIONS}
 
         # Casadi has a bug where it does not correctly handle arrays with
         # zeros padded at the beginning or end. To avoid this, we add and
         # subtract the same number to the variable to reinforce the
         # variable bounds. This does not affect the answer
         epsilon = 1.0
-        var_sym = (var_sym - epsilon) + epsilon
+        if stack:
+            exprs = [
+                (v.to_casadi(t_MX, y_MX, inputs=inputs_MX_dict) - epsilon) + epsilon
+                for v in vars_pybamm
+            ]
+            var_sym = casadi.vertcat(*exprs)
+        else:
+            var_sym = vars_pybamm.to_casadi(t_MX, y_MX, inputs=inputs_MX_dict)
+            var_sym = (var_sym - epsilon) + epsilon
 
+        opts = {opt: self.options[opt] for opt in self._CASADI_FUNCTION_OPTIONS}
         var_casadi = casadi.Function(
-            "variable",
+            name,
             [t_MX, y_MX, inputs_MX],
             [var_sym],
             opts,
@@ -1491,6 +1500,9 @@ class Solution(SolutionBase):
             var_casadi_out = var_casadi
 
         return var_casadi_out
+
+    def process_casadi_var(self, var_pybamm, inputs, ys_shape):
+        return self._process_casadi_vars(var_pybamm, inputs, ys_shape, stack=False)
 
     def __getitem__(self, key):
         """Read a variable from the solution. Variables are created 'just in time', i.e.

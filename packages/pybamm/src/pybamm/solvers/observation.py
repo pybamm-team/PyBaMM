@@ -44,6 +44,7 @@ class ObserverCache:
 
     #: Built on demand and never pickled (see __getstate__)
     _chain_rules = None
+    _serialised = None
 
     def __init__(self):
         # Key -> (leaf, time integral or None)
@@ -53,6 +54,7 @@ class ObserverCache:
         """The cache's state without its chain-rule functions, rebuilt on demand."""
         state = self.__dict__.copy()
         state.pop("_chain_rules", None)
+        state.pop("_serialised", None)
         return state
 
     @property
@@ -61,6 +63,13 @@ class ObserverCache:
         if self._chain_rules is None:
             self._chain_rules = {}
         return self._chain_rules
+
+    @property
+    def serialised(self) -> dict[int, tuple]:
+        """Serialised CasADi functions keyed by leaf identity."""
+        if self._serialised is None:
+            self._serialised = {}
+        return self._serialised
 
     @classmethod
     def of(cls, model: pybamm.BaseModel) -> ObserverCache:
@@ -74,6 +83,8 @@ class ObserverCache:
         new = type(self)()
         new._casadi_leaves = self._casadi_leaves.copy()
         new._chain_rules = self.chain_rules.copy()
+        if self._serialised is not None:
+            new._serialised = self._serialised.copy()
         return new
 
     def casadi_leaf(
@@ -140,6 +151,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     vars_casadi = [None] * len(solution.all_models)
     integrals = [None] * len(solution.all_models)
     chain_rules: list[dict] = []
+    serialised_stores: list[dict] = []
     for i, (model, ys, inputs) in enumerate(
         zip(solution.all_models, solution.all_ys, solution.all_inputs, strict=True)
     ):
@@ -147,6 +159,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
         check_variable_in_solve(solution, name, var_pybamm)
         cache = ObserverCache.of(model)
         chain_rules.append(cache.chain_rules)
+        serialised_stores.append(cache.serialised)
         if isinstance(var_pybamm, pybamm.VectorField):
             _check_vector_field(name, var_pybamm)
             vars_casadi[i] = [
@@ -164,7 +177,7 @@ def build_variable(solution: pybamm.Solution, name: str) -> BaseProcessedVariabl
     return pybamm.process_variable(
         name,
         vars_pybamm,
-        CasadiObserver(vars_casadi, chain_rules),
+        CasadiObserver(vars_casadi, chain_rules, serialised_stores),
         solution,
         time_integral=_join_integrals(integrals, solution),
     )
