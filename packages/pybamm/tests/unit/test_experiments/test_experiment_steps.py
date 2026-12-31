@@ -3,6 +3,7 @@
 #
 import warnings
 from datetime import datetime
+from functools import partial
 
 import numpy as np
 import pytest
@@ -419,6 +420,46 @@ class TestExperimentSteps:
 
         with pytest.raises(ValueError, match=r"control must be"):
             pybamm.step.CustomStepImplicit(custom_step_voltage, control="bla")
+
+    def test_custom_step_identity(self):
+        def function_1(variables):
+            return variables["Voltage [V]"] - 4.1
+
+        def function_2(variables):
+            return variables["Voltage [V]"] - 4.0
+
+        for step_class in [
+            pybamm.step.CustomStepExplicit,
+            pybamm.step.CustomStepImplicit,
+        ]:
+            step = step_class(function_1, duration=1)
+            assert step == step_class(function_1, duration=1)
+            assert step == step.copy()
+            assert step != step_class(function_2, duration=1)
+
+        # numpy shortens long arrays, so these two partials have the same text
+        def function_of_array(values, variables):
+            return variables["Voltage [V]"] - values[500]
+
+        values_1 = np.full(1001, 4.1)
+        values_2 = values_1.copy()
+        values_2[500] = 4.0
+        partial_1 = partial(function_of_array, values_1)
+        partial_2 = partial(function_of_array, values_2)
+        assert str(partial_1) == str(partial_2)
+        for step_class in [
+            pybamm.step.CustomStepExplicit,
+            pybamm.step.CustomStepImplicit,
+        ]:
+            step = step_class(partial_1, duration=1)
+            assert step == step.copy()
+            assert step != step_class(partial_2, duration=1)
+
+        algebraic = pybamm.step.CustomStepImplicit(function_1, control="algebraic")
+        differential = pybamm.step.CustomStepImplicit(
+            function_1, control="differential"
+        )
+        assert algebraic != differential
 
     def test_bad_direction(self):
         with pytest.raises(ValueError, match=r"Invalid direction"):

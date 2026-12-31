@@ -2875,6 +2875,41 @@ class TestSimulationExperiment:
                     sol["Voltage [V]"].data[2:], 4.2, rtol=1e-4, atol=1e-3
                 )
 
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_experiment_custom_steps_with_different_functions(
+        self, experiment_model_mode
+    ):
+        def current_1(variables):
+            return pybamm.Scalar(1)
+
+        def current_2(variables):
+            return pybamm.Scalar(2)
+
+        def hold_4_0(variables):
+            return variables["Voltage [V]"] - 4.0
+
+        def hold_3_9(variables):
+            return variables["Voltage [V]"] - 3.9
+
+        experiment = pybamm.Experiment(
+            [
+                pybamm.step.CustomStepExplicit(current_1, duration=10),
+                pybamm.step.CustomStepExplicit(current_2, duration=10),
+                pybamm.step.CustomStepImplicit(hold_4_0, duration=10),
+                pybamm.step.CustomStepImplicit(hold_3_9, duration=10),
+            ]
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        sol = sim.solve(calc_esoh=False)
+        currents = [cycle["Current [A]"].data[-1] for cycle in sol.cycles[:2]]
+        voltages = [cycle["Voltage [V]"].data[-1] for cycle in sol.cycles[2:]]
+        np.testing.assert_allclose(currents, [1, 2], rtol=1e-6)
+        np.testing.assert_allclose(voltages, [4.0, 3.9], rtol=1e-4)
+
     def test_experiment_custom_termination(self):
         def neg_stoich_cutoff(variables):
             return variables["Negative electrode stoichiometry"] - 0.5
