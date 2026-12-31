@@ -4,7 +4,14 @@ import copy
 import json
 import numbers
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Callable,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
+from collections.abc import Set as AbstractSet
 from enum import StrEnum
 from itertools import chain
 from pathlib import Path
@@ -16,7 +23,6 @@ from typing import (
     Self,
     TypeAlias,
     TypeVar,
-    cast,
     overload,
 )
 
@@ -35,13 +41,17 @@ from pybamm.type_definitions import (
     BoundaryConditionsOf,
     BoundaryConditionType,
     DomainGeometry,
+    Numeric,
     SubmeshTypes,
+    SymbolInput,
     SympyExpression,
     VarPts,
 )
 from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 if TYPE_CHECKING:
+    from _typeshed import SupportsKeysAndGetItem
+
     from pybamm.models.submodels.base_submodel import BaseSubModel
     from pybamm.solvers.observation import ObserverCache
     from pybamm.solvers.rust_lowering import RustModelLowering
@@ -50,18 +60,14 @@ _SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
 _KeyT = TypeVar("_KeyT", bound=pybamm.Symbol)
 _ValueT = TypeVar("_ValueT")
 _MappingKeyT = TypeVar("_MappingKeyT")
-_EquationValue: TypeAlias = "pybamm.Symbol | numbers.Number"
 
 # A model's initial conditions, keyed by the state variable they start
 InitialConditions: TypeAlias = "dict[pybamm.Symbol, pybamm.Symbol]"
 
 # A boundary condition before conversion, whose equation may still be a number
-RawBoundaryCondition: TypeAlias = tuple[
-    pybamm.Symbol | numbers.Number, BoundaryConditionType
-]
-RawBoundaryConditions: TypeAlias = (
-    "Mapping[pybamm.Symbol, Mapping[str, RawBoundaryCondition]]"
-)
+RawBoundaryCondition: TypeAlias = tuple[SymbolInput, BoundaryConditionType]
+RawBoundaryConditionsOf: TypeAlias = Mapping[str, RawBoundaryCondition]
+RawBoundaryConditions: TypeAlias = "Mapping[pybamm.Symbol, RawBoundaryConditionsOf]"
 
 # One variable's parameter info, then all variables' (by submodel for the nested form)
 ParameterInfo: TypeAlias = "dict[str, tuple[pybamm.Symbol, str]]"
@@ -274,7 +280,7 @@ class BaseModel:
         self._parameters: list[pybamm.Symbol] | None = None
         self._input_parameters: list[pybamm.InputParameter] | None = None
         self._required_input_parameters: list[pybamm.InputParameter] | None = None
-        self._fixed_input_parameters: set[pybamm.Symbol] = set()
+        self._fixed_input_parameters: set[pybamm.InputParameter] = set()
         self._parameter_info: dict[str, Any] | None = None
         self._is_standard_form_dae: bool | None = None
         # Built on first read by pybamm.solvers.observation.ObserverCache
@@ -583,7 +589,7 @@ class BaseModel:
         return self._rhs
 
     @rhs.setter
-    def rhs(self, rhs: Mapping[pybamm.Symbol, _EquationValue]) -> None:
+    def rhs(self, rhs: Mapping[pybamm.Symbol, SymbolInput]) -> None:
         self._rhs = EquationDict("rhs", _mutable(rhs))
 
     @property
@@ -593,7 +599,7 @@ class BaseModel:
         return self._algebraic
 
     @algebraic.setter
-    def algebraic(self, algebraic: Mapping[pybamm.Symbol, _EquationValue]) -> None:
+    def algebraic(self, algebraic: Mapping[pybamm.Symbol, SymbolInput]) -> None:
         self._algebraic = EquationDict("algebraic", _mutable(algebraic))
 
     @property
@@ -604,7 +610,7 @@ class BaseModel:
 
     @initial_conditions.setter
     def initial_conditions(
-        self, initial_conditions: Mapping[pybamm.Symbol, _EquationValue]
+        self, initial_conditions: Mapping[pybamm.Symbol, SymbolInput]
     ) -> None:
         self._initial_conditions = EquationDict(
             "initial_conditions", _mutable(initial_conditions)
@@ -619,7 +625,7 @@ class BaseModel:
     @boundary_conditions.setter
     def boundary_conditions(
         self,
-        boundary_conditions: Mapping[pybamm.Symbol, Mapping[str, RawBoundaryCondition]],
+        boundary_conditions: RawBoundaryConditions,
     ) -> None:
         # Keep each side's dict mutable: converting numbers updates it in place
         mutable_bcs = {var: _mutable(bcs) for var, bcs in boundary_conditions.items()}
@@ -1173,13 +1179,13 @@ class BaseModel:
         return pybamm.ParameterValues({})
 
     @property
-    def fixed_input_parameters(self) -> set[pybamm.Symbol]:
+    def fixed_input_parameters(self) -> set[pybamm.InputParameter]:
         """Returns a set of all fixed input parameter symbols used in the parameter values."""
         return self._fixed_input_parameters
 
     @fixed_input_parameters.setter
     def fixed_input_parameters(
-        self, fixed_input_parameters: set[pybamm.Symbol]
+        self, fixed_input_parameters: set[pybamm.InputParameter]
     ) -> None:
         self._fixed_input_parameters = fixed_input_parameters
 
@@ -1343,6 +1349,11 @@ class BaseModel:
         self, by_submodel: Literal[True]
     ) -> ParameterInfoBySubmodel: ...
 
+    @overload
+    def get_parameter_info(
+        self, by_submodel: bool
+    ) -> ParameterInfo | ParameterInfoBySubmodel: ...
+
     def get_parameter_info(
         self, by_submodel: bool = False
     ) -> ParameterInfo | ParameterInfoBySubmodel:
@@ -1405,7 +1416,7 @@ class BaseModel:
                     pybamm.FunctionParameter, submodel_name
                 )
                 for func_param in function_parameters:
-                    if func_param.name not in parameter_info_by_submodel:
+                    if func_param.name not in submodel_info:
                         input_names = "', '".join(func_param.input_names)
                         submodel_info[func_param.name] = (
                             func_param,
@@ -1615,7 +1626,7 @@ class BaseModel:
     def _find_symbols(
         self,
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
-        fixed_input_parameters: set[pybamm.Symbol] | None = None,
+        fixed_input_parameters: AbstractSet[pybamm.Symbol] | None = None,
         include_geometry: bool = False,
         processed_variables: bool = False,
     ) -> list[_SymbolT]:
@@ -1654,14 +1665,13 @@ class BaseModel:
                 all_items, pybamm.Geometry(self.default_geometry).parameters
             )
         symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
-        # The unpacker only returns instances of `typ`
-        return cast(list[_SymbolT], list(symbols))
+        return list(symbols)
 
     def _find_symbols_by_submodel(
         self,
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
         submodel: str,
-        fixed_input_parameters: set[pybamm.Symbol] | None = None,
+        fixed_input_parameters: AbstractSet[pybamm.Symbol] | None = None,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the submodel"""
         if fixed_input_parameters is None:
@@ -1684,8 +1694,7 @@ class BaseModel:
             (event.expression for event in self.submodels[submodel].events),
         )
         symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
-        # The unpacker only returns instances of `typ`
-        return cast(list[_SymbolT], list(symbols))
+        return list(symbols)
 
     def scale_and_reference(
         self, var: pybamm.Symbol
@@ -1875,7 +1884,19 @@ class BaseModel:
         solution: pybamm.Solution | dict[str, Any],
         inputs: dict[str, Any] | None = None,
         inplace: bool = True,
-        return_type: Literal["ics"] = "ics",
+        *,
+        return_type: Literal["ics"],
+        mesh: pybamm.Mesh | None = None,
+    ) -> tuple[InitialConditions, pybamm.Symbol | None]: ...
+
+    @overload
+    def set_initial_conditions_from(
+        self,
+        solution: pybamm.Solution | dict[str, Any],
+        inputs: dict[str, Any] | None,
+        inplace: bool,
+        return_type: Literal["ics"],
+        /,
         mesh: pybamm.Mesh | None = None,
     ) -> tuple[InitialConditions, pybamm.Symbol | None]: ...
 
@@ -1909,7 +1930,8 @@ class BaseModel:
         Raises
         ------
         :class:`pybamm.ModelError`
-            If ``return_type`` is neither "model" nor "ics".
+            If ``return_type`` is neither "model" nor "ics", or a discretised
+            model has no variable slices.
         """
         initial_conditions: InitialConditions = {}
         is_dict_input = isinstance(solution, dict)
@@ -2084,10 +2106,12 @@ class BaseModel:
 
         # Also update the concatenated initial conditions if the model is already
         # discretised
-        model_y_slices = self.y_slices
-        if self.is_discretised and model_y_slices is not None:
-            # Unpack slices for sorting
-            y_slices = {var: slce for var, slce in model_y_slices.items()}
+        if self.is_discretised:
+            y_slices = self.y_slices
+            if y_slices is None:
+                raise pybamm.ModelError(
+                    "A discretised model must define y_slices to update its initial conditions."
+                )
             slices: list[slice] = []
             for symbol in self.initial_conditions:
                 if isinstance(symbol, pybamm.Concatenation):
@@ -3151,19 +3175,31 @@ def find_symbol_in_model(model: BaseModel, name: str) -> pybamm.Symbol | None:
     return None
 
 
+def _equation_symbol(equation: SymbolInput) -> pybamm.Symbol:
+    """Convert a numeric equation to a scalar symbol."""
+    if isinstance(equation, Numeric | numbers.Number):
+        return pybamm.Scalar(np.asarray(equation).item())
+    return equation
+
+
 class EquationDict(dict[_KeyT, pybamm.Symbol]):
     name: str
 
-    def __init__(self, name: str, equations: Mapping[_KeyT, _EquationValue]) -> None:
+    def __init__(self, name: str, equations: Mapping[_KeyT, SymbolInput]) -> None:
         self.name = name
         super().__init__(self.check_and_convert_equations(equations))
 
-    def __setitem__(self, key: _KeyT, value: _EquationValue) -> None:
+    def __setitem__(self, key: _KeyT, value: SymbolInput) -> None:
         """Call the update functionality when doing a setitem."""
         self.update({key: value})
 
-    # dict.update's overloads cannot be narrowed to the raw equation input
-    def update(self, equations: Any = (), /, **kwargs: Any) -> None:
+    def update(
+        self,
+        equations: SupportsKeysAndGetItem[_KeyT, SymbolInput]
+        | Iterable[tuple[_KeyT, SymbolInput]] = (),
+        /,
+        **kwargs: object,
+    ) -> None:
         if kwargs:
             raise TypeError(
                 "EquationDict.update does not accept keyword arguments because "
@@ -3172,7 +3208,7 @@ class EquationDict(dict[_KeyT, pybamm.Symbol]):
         super().update(self.check_and_convert_equations(dict(equations)))
 
     def check_and_convert_equations(
-        self, equations: Mapping[_KeyT, _EquationValue]
+        self, equations: Mapping[_KeyT, SymbolInput]
     ) -> dict[_KeyT, pybamm.Symbol]:
         """
         Convert any scalar equations in dict to 'pybamm.Scalar'
@@ -3182,11 +3218,7 @@ class EquationDict(dict[_KeyT, pybamm.Symbol]):
         equations = _mutable(equations)
         # Convert any numbers to a pybamm.Scalar
         for var, eqn in equations.items():
-            symbol: pybamm.Symbol = (
-                pybamm.Scalar(np.asarray(eqn).item())
-                if isinstance(eqn, numbers.Number)
-                else eqn
-            )
+            symbol = _equation_symbol(eqn)
             equations[var] = symbol
             converted[var] = symbol
             if not (
@@ -3217,12 +3249,17 @@ class BoundaryConditionsDict(dict[pybamm.Symbol, BoundaryConditionsOf]):
     def __init__(self, bcs: RawBoundaryConditions) -> None:
         super().__init__(self.check_and_convert_bcs(bcs))
 
-    def __setitem__(self, key: pybamm.Symbol, value: BoundaryConditionsOf) -> None:
+    def __setitem__(self, key: pybamm.Symbol, value: RawBoundaryConditionsOf) -> None:
         """Call the update functionality when doing a setitem."""
         self.update({key: value})
 
-    # dict.update's overloads cannot be narrowed to the raw boundary-condition input
-    def update(self, bcs: Any = (), /, **kwargs: Any) -> None:
+    def update(
+        self,
+        bcs: SupportsKeysAndGetItem[pybamm.Symbol, RawBoundaryConditionsOf]
+        | Iterable[tuple[pybamm.Symbol, RawBoundaryConditionsOf]] = (),
+        /,
+        **kwargs: RawBoundaryConditionsOf,
+    ) -> None:
         super().update(self.check_and_convert_bcs(dict(bcs, **kwargs)))
 
     def check_and_convert_bcs(
@@ -3236,11 +3273,7 @@ class BoundaryConditionsDict(dict[pybamm.Symbol, BoundaryConditionsOf]):
             converted_bcs: BoundaryConditionsOf = {}
             for side, bc in bcs.items():
                 eqn, typ = bc
-                symbol: pybamm.Symbol = (
-                    pybamm.Scalar(np.asarray(eqn).item())
-                    if isinstance(eqn, numbers.Number)
-                    else eqn
-                )
+                symbol = _equation_symbol(eqn)
                 # Check types
                 if typ not in [
                     "Dirichlet",

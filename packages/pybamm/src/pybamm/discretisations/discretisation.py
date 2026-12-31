@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 import itertools
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import (
     Any,
     ClassVar,
@@ -1862,7 +1862,7 @@ class Discretisation:
                 )
 
     def is_variable_independent(
-        self, var: pybamm.Symbol, all_vars_in_eqns: set[pybamm.Symbol]
+        self, var: pybamm.Symbol, all_vars_in_eqns: Container[pybamm.Variable]
     ) -> bool:
         pybamm.logger.verbose("Removing independent blocks.")
         if not isinstance(var, pybamm.Variable):

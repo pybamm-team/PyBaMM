@@ -138,6 +138,8 @@ class TestBaseModel:
             MappingProxyType({var: MappingProxyType({"left": (equation, "Neumann")})})
         )
         assert bcs[var]["left"] == (equation, "Neumann")
+        bcs[var] = MappingProxyType({"right": (np.float64(2), "Dirichlet")})
+        assert bcs[var]["right"] == (pybamm.Scalar(2), "Dirichlet")
         inner = MappingProxyType({"left": (equation, "Neumann")})
         outer = {var: inner}
         pybamm.models.base_model.BoundaryConditionsDict(outer)
@@ -310,6 +312,7 @@ class TestBaseModel:
             ("sub2", "h", "Parameter"),
             ("sub1", "c", "FunctionParameter with inputs(s) ''"),
             ("sub2", "d", "FunctionParameter with inputs(s) ''"),
+            ("sub2", "sub1", "FunctionParameter with inputs(s) ''"),
             ("sub2", "i", "FunctionParameter with inputs(s) ''"),
         ],
     )
@@ -374,7 +377,7 @@ class TestBaseModel:
             def set_initial_conditions(self, variables):
                 d = pybamm.FunctionParameter("d", {})
                 v = variables["v"]
-                self.initial_conditions = {v: d}
+                self.initial_conditions = {v: d + pybamm.FunctionParameter("sub1", {})}
 
         sub1 = SubModel1(None)
         sub2 = SubModel2(None)
@@ -1381,6 +1384,20 @@ class TestBaseModel:
         with pytest.raises(pybamm.ModelError, match=r"must appear in the solution"):
             model.set_initial_conditions_from({"wrong var": 2})
 
+    def test_initial_conditions_without_variable_slices(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        pybamm.Discretisation().process_model(model)
+        # Loaded models keep the concatenated equations but have no variable slices.
+        model.y_slices = None
+        original = model.concatenated_initial_conditions
+        with pytest.raises(pybamm.ModelError, match=r"y_slices"):
+            model.set_initial_conditions_from({"var": 2})
+        assert model.concatenated_initial_conditions is original
+        assert model.initial_conditions[var].evaluate() == pytest.approx(1)
+
     def test_set_initial_conditions_return_type(self):
         model = pybamm.BaseModel()
         var = pybamm.Variable("var")
@@ -1390,7 +1407,9 @@ class TestBaseModel:
         initial_conditions, _ = model.set_initial_conditions_from(
             solution, return_type="ics"
         )
-        assert initial_conditions[var].evaluate() == 3
+        assert initial_conditions[var].evaluate() == pytest.approx(3)
+        positional, _ = model.set_initial_conditions_from(solution, None, False, "ics")
+        assert positional[var].evaluate() == pytest.approx(3)
         with pytest.raises(
             pybamm.ModelError, match=r"must be 'model' or 'ics', not 'dict'"
         ):

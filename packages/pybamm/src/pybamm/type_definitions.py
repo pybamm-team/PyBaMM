@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 # numbers.Number should not be used for type hints
 Numeric: TypeAlias = int | float | np.number
+# Anything that becomes a Symbol in an expression
+SymbolInput: TypeAlias = "pybamm.Symbol | Numeric"
 
 # Any SciPy sparse array or matrix: SciPy's stubs keep their shared methods on
 # the private _spbase, and use it the same way
