@@ -2,7 +2,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, TypeVar
 from warnings import warn
 
 import numpy as np
@@ -14,9 +14,12 @@ import pybamm
 from pybamm import constants, exp
 from pybamm.type_definitions import Numeric
 
+_ResultT = TypeVar("_ResultT")
 
-def _callable_func(var: pybamm.Symbol, fun: Callable[..., Any]) -> Any:
-    # A user's callable: its output is used as a parameter value unchecked
+
+def _callable_func(
+    var: pybamm.Symbol, fun: Callable[[pybamm.Symbol], _ResultT]
+) -> _ResultT:
     return fun(var)
 
 

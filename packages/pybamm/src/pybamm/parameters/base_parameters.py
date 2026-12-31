@@ -119,7 +119,10 @@ class BaseParameters:
         return self._domain
 
     @domain.setter
-    def domain(self, domain: str) -> None:
+    def domain(self, domain: str | None) -> None:
+        self._set_domain(domain)
+
+    def _set_domain(self, domain: str | None) -> None:
         self._domain = domain
         self._Domain = domain.capitalize() if domain is not None else None
 
@@ -270,16 +273,15 @@ class NullParameters:
     Q_Li_init: pybamm.Scalar
     R_typ: pybamm.Scalar
 
-    def __init__(self) -> None:
-        self.epsilon_s = pybamm.Scalar(0)
-        self.Q_init = pybamm.Scalar(0)
-        self.n_Li_init = pybamm.Scalar(0)
-        self.Q_Li_init = pybamm.Scalar(0)
-        self.R_typ = pybamm.Scalar(0)
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__init__()
-        self.__dict__.update(state)
+    def __new__(cls) -> Self:
+        # Legacy instances have no pickle state, so neither __init__ nor __setstate__ runs.
+        phase = super().__new__(cls)
+        phase.epsilon_s = pybamm.Scalar(0)
+        phase.Q_init = pybamm.Scalar(0)
+        phase.n_Li_init = pybamm.Scalar(0)
+        phase.Q_Li_init = pybamm.Scalar(0)
+        phase.R_typ = pybamm.Scalar(0)
+        return phase
 
     def _set_parameters(self) -> None:
-        """Do nothing, as every parameter is set in ``__init__``."""
+        """Do nothing, as the phase has no parameters."""

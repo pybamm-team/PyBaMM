@@ -151,7 +151,7 @@ class ThermalParameters(BaseParameters):
 
 class DomainThermalParameters(BaseParameters):
     def __init__(self, domain: str, main_param: ThermalParameters) -> None:
-        self.domain = domain
+        self._set_domain(domain)
         self.main_param = main_param
 
         Domain = domain.capitalize()
@@ -237,7 +237,6 @@ class DomainThermalParameters(BaseParameters):
     def rho_c_p_cc(self, T: pybamm.Symbol | Numeric) -> pybamm.Symbol:
         return self.rho_cc(T) * self.c_p_cc(T)
 
-    domain: str
     main_param: ThermalParameters
     h_tab: pybamm.Parameter
 

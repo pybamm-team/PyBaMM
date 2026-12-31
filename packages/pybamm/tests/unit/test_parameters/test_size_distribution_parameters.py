@@ -238,6 +238,40 @@ class TestSizeDistributionParameters:
             inputs={"Primary: Negative particle radius [m]": 2e-6}
         ) == pytest.approx((1 + 5 * sd) * 2e-6 * factor)
 
+    @pytest.mark.parametrize("composite", ["neither", "both"])
+    def test_explicit_symbolic_mean_radii(self, composite):
+        values = pybamm.ParameterValues("Chen2020_composite")
+        values.update(
+            {
+                "Negative particle radius [m]": 1e-6,
+                "Primary: Positive particle radius [m]": 1e-6,
+                "Secondary: Positive particle radius [m]": 2e-6,
+            }
+        )
+        radius = pybamm.InputParameter("radius")
+        pybamm.get_size_distribution_parameters(
+            values,
+            R_n_av=radius,
+            R_p_av=2 * radius,
+            R_n_av_prim=radius,
+            R_n_av_sec=3 * radius,
+            R_p_av_prim=2 * radius,
+            R_p_av_sec=4 * radius,
+            composite=composite,
+        )
+        phases = (
+            [("", 1)]
+            if composite == "neither"
+            else [("Primary: ", 1), ("Secondary: ", 3)]
+        )
+        for phase, factor in phases:
+            for electrode, scale in [("Negative", factor), ("Positive", factor + 1)]:
+                name = f"{phase}{electrode} maximum particle radius [m]"
+                limit = values.process_symbol(pybamm.Parameter(name))
+                assert limit.evaluate(inputs={"radius": 1e-6}) == pytest.approx(
+                    2.5e-6 * scale
+                )
+
     def test_invalid_input_as_raises(self):
         values = pybamm.ParameterValues("Chen2020")
         with pytest.raises(

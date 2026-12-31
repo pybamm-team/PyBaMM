@@ -350,7 +350,7 @@ class PhaseLeadAcidParameters(PhaseParameters[LeadAcidParameters]):
         super().__init__(phase, domain_param.main_param)
 
         self.domain_param = domain_param
-        self.domain = domain_param.domain
+        self._set_domain(domain_param.domain)
         self.geo = domain_param.geo.prim
         self.phase_name = phase
 
@@ -420,7 +420,6 @@ class PhaseLeadAcidParameters(PhaseParameters[LeadAcidParameters]):
         )
 
     domain_param: ElectrodeLeadAcidParameters
-    domain: str
     geo: ParticleGeometricParameters
     a: pybamm.FunctionParameter
     epsilon_s: pybamm.Symbol
@@ -441,15 +440,22 @@ class DomainLeadAcidParameters(BaseParameters, Generic[GeoT]):
     def __new__(
         cls: type[Self],
         domain: Literal["separator"],
-        main_param: LeadAcidParameters | None = None,
+        main_param: LeadAcidParameters,
     ) -> SeparatorLeadAcidParameters: ...
 
     @overload
     def __new__(
         cls: type[Self],
-        domain: str | None = None,
-        main_param: LeadAcidParameters | None = None,
+        domain: Literal["negative", "positive"],
+        main_param: LeadAcidParameters,
     ) -> ElectrodeLeadAcidParameters: ...
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: str,
+        main_param: LeadAcidParameters,
+    ) -> ElectrodeLeadAcidParameters | SeparatorLeadAcidParameters: ...
 
     def __new__(
         cls: type[Self],
@@ -463,7 +469,7 @@ class DomainLeadAcidParameters(BaseParameters, Generic[GeoT]):
         return object.__new__(cls)
 
     def __init__(self, domain: str, main_param: LeadAcidParameters) -> None:
-        self.domain = domain
+        self._set_domain(domain)
         self.main_param = main_param
 
         self.geo = getattr(main_param.geo, domain[0])
@@ -499,7 +505,6 @@ class DomainLeadAcidParameters(BaseParameters, Generic[GeoT]):
             f"{Domain} electrode conductivity [S.m-1]", inputs
         )
 
-    domain: str
     main_param: LeadAcidParameters
     geo: GeoT
     therm: DomainThermalParameters

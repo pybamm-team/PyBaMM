@@ -307,15 +307,22 @@ class DomainLithiumIonParameters(BaseParameters, Generic[GeoT]):
     def __new__(
         cls: type[Self],
         domain: Literal["separator"],
-        main_param: LithiumIonParameters | None = None,
+        main_param: LithiumIonParameters,
     ) -> SeparatorLithiumIonParameters: ...
 
     @overload
     def __new__(
         cls: type[Self],
-        domain: str | None = None,
-        main_param: LithiumIonParameters | None = None,
+        domain: Literal["negative", "positive"],
+        main_param: LithiumIonParameters,
     ) -> ElectrodeLithiumIonParameters: ...
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: str,
+        main_param: LithiumIonParameters,
+    ) -> ElectrodeLithiumIonParameters | SeparatorLithiumIonParameters: ...
 
     def __new__(
         cls: type[Self],
@@ -329,7 +336,7 @@ class DomainLithiumIonParameters(BaseParameters, Generic[GeoT]):
         return object.__new__(cls)
 
     def __init__(self, domain: str, main_param: LithiumIonParameters) -> None:
-        self.domain = domain
+        self._set_domain(domain)
         self.main_param = main_param
 
         self.geo = getattr(main_param.geo, domain[0])
@@ -381,7 +388,6 @@ class DomainLithiumIonParameters(BaseParameters, Generic[GeoT]):
             f"{Domain} electrode current-driven LAM rate", inputs
         )
 
-    domain: str
     main_param: LithiumIonParameters
     geo: GeoT
     therm: DomainThermalParameters
@@ -430,7 +436,7 @@ class ParticleLithiumIonParameters(PhaseParameters[LithiumIonParameters]):
     def __init__(self, phase: str, domain_param: ElectrodeLithiumIonParameters) -> None:
         super().__init__(phase, domain_param.main_param)
         self.domain_param = domain_param
-        self.domain = domain_param.domain
+        self._set_domain(domain_param.domain)
         self.set_phase_name()
         if self.phase == "primary":
             self.geo = domain_param.geo.prim
@@ -1072,7 +1078,6 @@ class ParticleLithiumIonParameters(PhaseParameters[LithiumIonParameters]):
         )
 
     domain_param: ElectrodeLithiumIonParameters
-    domain: str
     geo: ParticleGeometricParameters
     ne: pybamm.Symbol
     mhc_lambda: pybamm.Parameter

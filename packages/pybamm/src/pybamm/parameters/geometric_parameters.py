@@ -96,15 +96,22 @@ class DomainGeometricParameters(BaseParameters):
     def __new__(
         cls: type[Self],
         domain: Literal["separator"],
-        main_param: GeometricParameters | None = None,
+        main_param: GeometricParameters,
     ) -> SeparatorGeometricParameters: ...
 
     @overload
     def __new__(
         cls: type[Self],
-        domain: str | None = None,
-        main_param: GeometricParameters | None = None,
+        domain: Literal["negative", "positive"],
+        main_param: GeometricParameters,
     ) -> ElectrodeGeometricParameters: ...
+
+    @overload
+    def __new__(
+        cls: type[Self],
+        domain: str,
+        main_param: GeometricParameters,
+    ) -> ElectrodeGeometricParameters | SeparatorGeometricParameters: ...
 
     def __new__(
         cls: type[Self],
@@ -118,10 +125,9 @@ class DomainGeometricParameters(BaseParameters):
         return object.__new__(cls)
 
     def __init__(self, domain: str, main_param: GeometricParameters) -> None:
-        self.domain = domain
+        self._set_domain(domain)
         self.main_param = main_param
 
-    domain: str
     main_param: GeometricParameters
 
 
@@ -202,7 +208,7 @@ class ParticleGeometricParameters(PhaseParameters[GeometricParameters]):
         self, domain: str, phase: str, main_param: GeometricParameters
     ) -> None:
         super().__init__(phase, main_param)
-        self.domain = domain
+        self._set_domain(domain)
         self.set_phase_name()
 
         Domain = domain.capitalize()
@@ -275,7 +281,6 @@ class ParticleGeometricParameters(PhaseParameters[GeometricParameters]):
             inputs,
         )
 
-    domain: str
     a: pybamm.Parameter
     R_min: pybamm.Parameter
     R_max: pybamm.Parameter

@@ -2,6 +2,8 @@
 Tests for the base_parameters.py
 """
 
+import pickle
+
 import pytest
 
 import pybamm
@@ -205,10 +207,20 @@ class TestBaseParameters:
         prop_param.L = pybamm.Scalar(1)
         assert prop_param.L.print_name == r"L_{\mathrm{p}}"
 
+    def test_empty_legacy_null_parameters_pickle(self):
+        phase = NullParameters()
+        # Earlier versions produced the zeroes dynamically and saved no state.
+        vars(phase).clear()
+        restored = pickle.loads(pickle.dumps(phase))
+        for name in ("epsilon_s", "Q_init", "n_Li_init", "Q_Li_init", "R_typ"):
+            assert isinstance(getattr(restored, name), pybamm.Scalar)
+            assert getattr(restored, name).value == pytest.approx(0)
+
     def test_null_parameters_attributes_can_be_assigned(self):
         param = NullParameters()
         param.epsilon_s = pybamm.Scalar(5)
-        assert param.epsilon_s.value == 5
+        restored = pickle.loads(pickle.dumps(param))
+        assert restored.epsilon_s.value == pytest.approx(5)
 
     def test_non_phase_groups_have_no_phase_prefix(self):
         param = pybamm.LithiumIonParameters()

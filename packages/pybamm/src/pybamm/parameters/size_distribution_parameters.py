@@ -2,26 +2,31 @@
 # Helper function for adding particle-size distribution parameter values
 # to a parameter set
 #
+from typing import Literal
+
 import numpy as np
 
 import pybamm
 from pybamm.type_definitions import Numeric
 
+Radius = pybamm.Symbol | Numeric
+Weighting = Literal["area", "number", "volume"]
 
-def _mean_radius(param: pybamm.ParameterValues, name: str) -> pybamm.Parameter:
-    """Return the radius parameter ``name``, so the distribution follows its value."""
+
+def _mean_radius(
+    param: pybamm.ParameterValues, name: str, radius: Radius | None
+) -> Radius:
+    """Use the supplied radius or follow the named parameter when it changes."""
     if name not in param:
         raise KeyError(
             f"get_size_distribution_parameters needs '{name}' in the parameter values."
         )
-    return pybamm.Parameter(name)
+    if isinstance(radius, pybamm.Symbol):
+        return radius
+    return radius or pybamm.Parameter(name)
 
 
-Radius = pybamm.Symbol | Numeric
-RadiiValue = Radius | None
-
-
-def _to_area_weighted_mean(R_av: Radius, sd: float, input_as: str) -> Radius:
+def _to_area_weighted_mean(R_av: Radius, sd: float, input_as: Weighting) -> Radius:
     """Convert a lognormal mean radius from number or volume weighting to area weighting."""
     # Power-weighting a lognormal by R**k keeps sigma_ln (and relative sd) fixed and
     # shifts the mean by exp(k * sigma_ln**2) = (1 + sd**2)**k.
@@ -36,8 +41,8 @@ def _radius_limits(
     R_av_in: Radius,
     R_av_a: Radius,
     sd: float,
-    R_min: RadiiValue,
-    R_max: RadiiValue,
+    R_min: Radius | None,
+    R_max: Radius | None,
 ) -> tuple[Radius, Radius]:
     """Scale explicit limits by the input mean and default limits by the area-weighted mean."""
     r_min = np.max([0, 1 - sd * 5]) * R_av_a if R_min is None else R_min * R_av_in
@@ -47,33 +52,33 @@ def _radius_limits(
 
 def get_size_distribution_parameters(
     param: pybamm.ParameterValues,
-    R_n_av: RadiiValue = None,
-    R_n_av_prim: RadiiValue = None,
-    R_n_av_sec: RadiiValue = None,
-    R_p_av: RadiiValue = None,
-    R_p_av_prim: RadiiValue = None,
-    R_p_av_sec: RadiiValue = None,
+    R_n_av: Radius | None = None,
+    R_n_av_prim: Radius | None = None,
+    R_n_av_sec: Radius | None = None,
+    R_p_av: Radius | None = None,
+    R_p_av_prim: Radius | None = None,
+    R_p_av_sec: Radius | None = None,
     sd_n: float = 0.3,
     sd_n_prim: float = 0.3,
     sd_n_sec: float = 0.3,
     sd_p: float = 0.3,
     sd_p_prim: float = 0.3,
     sd_p_sec: float = 0.3,
-    R_min_n: RadiiValue = None,
-    R_min_n_prim: RadiiValue = None,
-    R_min_n_sec: RadiiValue = None,
-    R_min_p: RadiiValue = None,
-    R_min_p_prim: RadiiValue = None,
-    R_min_p_sec: RadiiValue = None,
-    R_max_n: RadiiValue = None,
-    R_max_n_prim: RadiiValue = None,
-    R_max_n_sec: RadiiValue = None,
-    R_max_p: RadiiValue = None,
-    R_max_p_prim: RadiiValue = None,
-    R_max_p_sec: RadiiValue = None,
+    R_min_n: Radius | None = None,
+    R_min_n_prim: Radius | None = None,
+    R_min_n_sec: Radius | None = None,
+    R_min_p: Radius | None = None,
+    R_min_p_prim: Radius | None = None,
+    R_min_p_sec: Radius | None = None,
+    R_max_n: Radius | None = None,
+    R_max_n_prim: Radius | None = None,
+    R_max_n_sec: Radius | None = None,
+    R_max_p: Radius | None = None,
+    R_max_p_prim: Radius | None = None,
+    R_max_p_sec: Radius | None = None,
     working_electrode: str = "both",
     composite: str = "neither",
-    input_as: str = "area",
+    input_as: Weighting = "area",
 ) -> pybamm.ParameterValues:
     """
     A convenience method to add standard area-weighted particle-size distribution
@@ -139,10 +144,12 @@ def get_size_distribution_parameters(
     if working_electrode == "both":
         # Radii from given parameter set
         if composite == "negative" or composite == "both":
-            R_n_typ_prim = _mean_radius(param, "Primary: Negative particle radius [m]")
-            R_n_typ_sec = _mean_radius(param, "Secondary: Negative particle radius [m]")
-            R_n_av_prim_in = R_n_av_prim or R_n_typ_prim
-            R_n_av_sec_in = R_n_av_sec or R_n_typ_sec
+            R_n_av_prim_in = _mean_radius(
+                param, "Primary: Negative particle radius [m]", R_n_av_prim
+            )
+            R_n_av_sec_in = _mean_radius(
+                param, "Secondary: Negative particle radius [m]", R_n_av_sec
+            )
             R_n_av_prim_a = _to_area_weighted_mean(R_n_av_prim_in, sd_n_prim, input_as)
             R_n_av_sec_a = _to_area_weighted_mean(R_n_av_sec_in, sd_n_sec, input_as)
             r_min_n_prim, r_max_n_prim = _radius_limits(
@@ -172,8 +179,7 @@ def get_size_distribution_parameters(
                 }
             )
         else:
-            R_n_typ = _mean_radius(param, "Negative particle radius [m]")
-            R_n_av_in = R_n_av or R_n_typ
+            R_n_av_in = _mean_radius(param, "Negative particle radius [m]", R_n_av)
             R_n_av_a = _to_area_weighted_mean(R_n_av_in, sd_n, input_as)
             r_min_n, r_max_n = _radius_limits(
                 R_n_av_in, R_n_av_a, sd_n, R_min_n, R_max_n
@@ -193,10 +199,12 @@ def get_size_distribution_parameters(
             )
 
     if composite == "positive" or composite == "both":
-        R_p_typ_prim = _mean_radius(param, "Primary: Positive particle radius [m]")
-        R_p_typ_sec = _mean_radius(param, "Secondary: Positive particle radius [m]")
-        R_p_av_prim_in = R_p_av_prim or R_p_typ_prim
-        R_p_av_sec_in = R_p_av_sec or R_p_typ_sec
+        R_p_av_prim_in = _mean_radius(
+            param, "Primary: Positive particle radius [m]", R_p_av_prim
+        )
+        R_p_av_sec_in = _mean_radius(
+            param, "Secondary: Positive particle radius [m]", R_p_av_sec
+        )
         R_p_av_prim_a = _to_area_weighted_mean(R_p_av_prim_in, sd_p_prim, input_as)
         R_p_av_sec_a = _to_area_weighted_mean(R_p_av_sec_in, sd_p_sec, input_as)
         r_min_p_prim, r_max_p_prim = _radius_limits(
@@ -227,8 +235,7 @@ def get_size_distribution_parameters(
         )
     else:
         # Radii from given parameter set
-        R_p_typ = _mean_radius(param, "Positive particle radius [m]")
-        R_p_av_in = R_p_av or R_p_typ
+        R_p_av_in = _mean_radius(param, "Positive particle radius [m]", R_p_av)
         R_p_av_a = _to_area_weighted_mean(R_p_av_in, sd_p, input_as)
         r_min_p, r_max_p = _radius_limits(R_p_av_in, R_p_av_a, sd_p, R_min_p, R_max_p)
 

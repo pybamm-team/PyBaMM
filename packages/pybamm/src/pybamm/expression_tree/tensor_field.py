@@ -104,6 +104,11 @@ class TensorField(pybamm.Symbol):
         self, idx: int | tuple[int, ...]
     ) -> pybamm.Symbol | list[pybamm.Symbol]: ...
 
+    @overload
+    def __getitem__(
+        self, idx: slice
+    ) -> list[pybamm.Symbol] | list[list[pybamm.Symbol]]: ...
+
     def __getitem__(
         self, idx: int | slice | tuple[int, ...]
     ) -> pybamm.Symbol | list[pybamm.Symbol] | list[list[pybamm.Symbol]]:
