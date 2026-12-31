@@ -354,6 +354,12 @@ class TestEvaluate:
             result = evaluator(t=t, y=y)
             np.testing.assert_allclose(result, expr.evaluate(t=t, y=y))
 
+        expr = -(a > pybamm.StateVector(slice(0, 2)))
+        evaluator = pybamm.EvaluatorPython(expr)
+        for t, y in zip(t_tests, y_tests, strict=False):
+            result = evaluator(t=t, y=y)
+            np.testing.assert_allclose(result, -1.0 * (a.entries > y[:2]))
+
         # test something with a minimum or maximum
         a = pybamm.Vector([1, 2])
         expr = pybamm.minimum(a, pybamm.StateVector(slice(0, 2)))
