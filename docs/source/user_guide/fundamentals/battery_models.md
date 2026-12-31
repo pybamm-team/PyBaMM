@@ -4,6 +4,10 @@ PyBaMM's models differ in how much of a cell's physics they resolve, and so in h
 they take to solve. Each model's API page gives the paper it comes from, and
 `pybamm.print_citations()` lists the papers behind your own simulation.
 
+The options you choose change the equations. `model.equations()` shows the ones your model
+solves, as in
+[Showing the equations of a model](../../examples/notebooks/models/model-equations.ipynb).
+
 ## Lithium-ion
 
 | Model | What it resolves | Use it for |

@@ -416,19 +416,19 @@ class BaseModel(pybamm.BaseBatteryModel):
                         "particle mechanics"
                     ]
                     if crack == "none":
-                        self.submodels[f"{domain} {phase}particle mechanics"] = (
+                        self.submodels[f"{domain} {phase} particle mechanics"] = (
                             pybamm.particle_mechanics.NoMechanics(
                                 self.param, domain, options=self.options, phase=phase
                             )
                         )
                     elif crack == "swelling only":
-                        self.submodels[f"{domain} {phase}particle mechanics"] = (
+                        self.submodels[f"{domain} {phase} particle mechanics"] = (
                             pybamm.particle_mechanics.SwellingOnly(
                                 self.param, domain, options=self.options, phase=phase
                             )
                         )
                     elif crack == "swelling and cracking":
-                        self.submodels[f"{domain} {phase}particle mechanics"] = (
+                        self.submodels[f"{domain} {phase} particle mechanics"] = (
                             pybamm.particle_mechanics.CrackPropagation(
                                 self.param,
                                 domain,

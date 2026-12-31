@@ -3,8 +3,9 @@ from __future__ import annotations
 import copy
 import json
 import numbers
+import warnings
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from itertools import chain
 from pathlib import Path
@@ -849,6 +850,14 @@ class BaseModel:
         return getattr(self, "_default_geometry", None) or {}
 
     @property
+    def default_latex_symbols(self) -> dict[str, str]:
+        """
+        The LaTeX symbols of the model's quantities, keyed by name, which are used by
+        :meth:`equations`. Empty by default.
+        """
+        return {}
+
+    @property
     def default_submesh_types(self):
         """Returns a dictionary of the default submesh types for the model, which is empty by default."""
         return getattr(self, "_default_submesh_types", None) or {}
@@ -1312,7 +1321,10 @@ class BaseModel:
             all_items = chain(
                 all_items, pybamm.Geometry(self.default_geometry).parameters
             )
-        symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
+        # Models accept plain numbers as expressions
+        symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(
+            map(pybamm.convert_to_symbol, all_items)
+        )
         # The unpacker only returns instances of `typ`
         return cast(list[_SymbolT], list(symbols))
 
@@ -2212,41 +2224,96 @@ class BaseModel:
         C.add(variables_fn)
         C.generate()
 
-    def latexify(self, filename=None, newline=True, output_variables=None):
+    def equations(
+        self,
+        output_variables: Sequence[str] | None = None,
+        symbols: Mapping[str, str] | None = None,
+    ) -> pybamm.ModelEquations:
         """
-        Converts all model equations in latex.
+        Show the equations that the model solves, with their boundary and initial
+        conditions, variables and parameters. Call it before applying parameter values.
 
         Parameters
         ----------
-        filename: str (optional)
-            Accepted file formats - any image format, pdf and tex
-            Default is None, When None returns all model equations in latex
-            If not None, returns all model equations in given file format.
+        output_variables : sequence of str, optional
+            The names of the output variables to show. By default, the voltage if the
+            model has it.
+        symbols : Mapping[str, str], optional
+            LaTeX symbols to use, keyed by the name of the variable or parameter.
 
-        newline: bool (optional)
-            Default is True, If True, returns every equation in a new line.
-            If False, returns the list of all the equations.
+        Returns
+        -------
+        pybamm.ModelEquations
+            The equations, which a notebook displays and which can be saved to a file.
 
-        Load model
+        Raises
+        ------
+        pybamm.ModelError
+            If the model has no equations, or has already been processed.
+
+        Examples
+        --------
         >>> model = pybamm.lithium_ion.SPM()
-
-        This will returns all model equations in png
-        >>> model.latexify("equations.png") # doctest: +SKIP
-
-        This will return all the model equations in latex
-        >>> model.latexify() # doctest: +SKIP
-
-        This will return the list of all the model equations
-        >>> model.latexify(newline=False) # doctest: +SKIP
-
-        This will return first five model equations
-        >>> model.latexify(newline=False)[1:5] # doctest: +SKIP
+        >>> equations = model.equations()
+        >>> equations.save("spm.html")  # doctest: +SKIP
         """
-        from pybamm.expression_tree.operations.latexify import Latexify
+        from pybamm.equations.collect import collect_page
 
-        return Latexify(self, filename, newline).latexify(
-            output_variables=output_variables
+        return pybamm.ModelEquations(collect_page(self, output_variables, symbols))
+
+    def latexify(
+        self,
+        filename: str | None = None,
+        newline: bool = True,
+        output_variables: Sequence[str] | None = None,
+    ) -> Any:
+        """
+        Converts the model equations to LaTeX.
+
+        .. deprecated:: 27.1
+            Use :meth:`equations` instead.
+
+        Parameters
+        ----------
+        filename : str, optional
+            The file to write, which can be a ``.tex``, ``.pdf`` or image file. If
+            None (default), the equations are returned instead.
+        newline : bool, optional
+            Whether to return the equations as one symbol (default) or as a list with
+            one symbol for each line.
+        output_variables : sequence of str, optional
+            The names of the output variables to show. By default, the voltage if the
+            model has it.
+        """
+        import sympy
+
+        from pybamm.equations.render import display_lines
+
+        warnings.warn(
+            "`latexify` is deprecated and will be removed in a future release. Use "
+            "`model.equations()` instead.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
+        lines = display_lines(self.equations(output_variables).page)
+        joined = sympy.Symbol(r"\\\\".join(lines))
+        if filename is None:
+            return joined if newline else [sympy.Symbol(line) for line in lines]
+        if filename.endswith(".tex"):
+            return sympy.preview(joined, outputTexFile=filename)
+        settings = {"viewer": "file", "filename": filename, "euler": False}
+        if filename.endswith(".pdf"):
+            return sympy.preview(joined, output="pdf", **settings)
+        try:
+            return sympy.preview(joined, dvioptions=["-D", "900"], **settings)
+        # When equations are too huge, set output resolution to default
+        except RuntimeError:
+            warnings.warn(
+                "The equations are too large to render at 900 dpi; "
+                "rendering at the default resolution instead.",
+                stacklevel=2,
+            )
+            return sympy.preview(joined, **settings)
 
     def process_symbol(self, symbol: pybamm.Symbol):
         if not self.can_process_symbols:

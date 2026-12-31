@@ -73,9 +73,11 @@ def prettify_print_name(name: str | None) -> str | None:
                 break
         # "0" might also appear without a preceding underscore
         for superscript in ["0"]:
-            if superscript in name:
+            # but not within a larger number, as in "x_100"
+            within = rf"(?<!\d){superscript}(?!\d)"
+            if re.search(within, name):
                 superscripts.append(superscript)
-                name = name.replace(superscript, "")
+                name = re.sub(within, "", name)
                 processing = True
                 break
         for subscript in ["cc", "dl", "R", "e", "s", "n", "p", "amb"]:

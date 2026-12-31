@@ -186,6 +186,7 @@ from .meshes.unstructured_submesh import (
 
 # Serialisation
 from .models.base_model import load_model
+from .equations.model_equations import ModelEquations
 
 # Must stay after the Symbol/Event/Mesh/SubMesh imports above: serialise_kernel
 # evaluates _KNOWN_BASES = (pybamm.Symbol, ...) at module import time.

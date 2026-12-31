@@ -122,15 +122,15 @@ class TestBaseLithiumIonModel:
             }
         )
         assert isinstance(
-            model.submodels["negative primaryparticle mechanics"],
+            model.submodels["negative primary particle mechanics"],
             pybamm.particle_mechanics.CrackPropagation,
         )
         assert isinstance(
-            model.submodels["negative secondaryparticle mechanics"],
+            model.submodels["negative secondary particle mechanics"],
             pybamm.particle_mechanics.SwellingOnly,
         )
         assert isinstance(
-            model.submodels["positive primaryparticle mechanics"],
+            model.submodels["positive primary particle mechanics"],
             pybamm.particle_mechanics.NoMechanics,
         )
 

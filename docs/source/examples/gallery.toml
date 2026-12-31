@@ -311,9 +311,8 @@ path = "notebooks/models/saving_models.ipynb"
 summary = "Save a discretised model to a file, load it back and edit it."
 
 [[section.notebook]]
-path = "notebooks/models/latexify.ipynb"
-summary = "Write a model's equations out as LaTeX."
-figure = 5
+path = "notebooks/models/model-equations.ipynb"
+summary = "Show a model's equations, conditions and parameters."
 
 [[section]]
 id = "solvers"
