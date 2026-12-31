@@ -1,14 +1,18 @@
 #
 # Function to create battery geometries
 #
+from __future__ import annotations
+
+from typing import Any
+
 import pybamm
 
 
 def battery_geometry(
-    include_particles=True,
-    options=None,
-    form_factor="pouch",
-):
+    include_particles: bool = True,
+    options: dict[str, Any] | pybamm.BatteryModelOptions | None = None,
+    form_factor: str = "pouch",
+) -> pybamm.Geometry:
     """
     A convenience function to create battery geometries.
 
@@ -28,7 +32,7 @@ def battery_geometry(
         A geometry class for the battery
 
     """
-    if options is None or type(options) == dict:
+    if not isinstance(options, pybamm.BatteryModelOptions):
         options = pybamm.BatteryModelOptions(options)
     geo = pybamm.GeometricParameters(options)
     L_n = geo.n.L
@@ -38,7 +42,7 @@ def battery_geometry(
     L_n_L_s.print_name = "L_n + L_s"
 
     # Set up electrode/separator/electrode geometry
-    geometry = {
+    geometry: dict[str, Any] = {
         "negative electrode": {"x_n": {"min": 0, "max": L_n}},
         "separator": {"x_s": {"min": L_n, "max": L_n_L_s}},
         "positive electrode": {"x_p": {"min": L_n_L_s, "max": geo.L_x}},
@@ -72,8 +76,7 @@ def battery_geometry(
 
     # Add particle size domains
     if (
-        options is not None
-        and options.negative["particle size"] == "distribution"
+        options.negative["particle size"] == "distribution"
         and options.electrode_types["negative"] == "porous"
     ):
         R_min_n = geo.n.prim.R_min
@@ -98,8 +101,7 @@ def battery_geometry(
                 }
             )
     if (
-        options is not None
-        and options.positive["particle size"] == "distribution"
+        options.positive["particle size"] == "distribution"
         and options.electrode_types["positive"] == "porous"
     ):
         R_min_p = geo.p.prim.R_min
