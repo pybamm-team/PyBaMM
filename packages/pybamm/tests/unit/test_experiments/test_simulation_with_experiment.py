@@ -2206,6 +2206,23 @@ class TestSimulationExperiment:
         np.testing.assert_array_less(np.min(sol.cycles[1]["Voltage [V]"].data), 4)
         assert len(sol.cycles) == 2
 
+    def test_run_experiment_termination_voltage_in_unsaved_cycle(self):
+        experiment = pybamm.Experiment(
+            [
+                ("Discharge at 0.5C for 10 minutes", "Rest for 10 minutes"),
+            ]
+            * 5,
+            termination="4V",
+        )
+        model = pybamm.lithium_ion.SPM()
+        param = pybamm.ParameterValues("Chen2020")
+        sim = pybamm.Simulation(model, experiment=experiment, parameter_values=param)
+        sol = sim.solve(calc_esoh=False, save_at_cycles=[1])
+        assert sol.termination == "experiment voltage limit reached"
+        # The 2nd cycle goes below 4V, but only the 1st is saved
+        assert len(sol.cycles) == 2
+        assert sol.cycles[1] is None
+
     def test_run_experiment_termination_time_min(self, caplog):
         experiment = pybamm.Experiment(
             [
