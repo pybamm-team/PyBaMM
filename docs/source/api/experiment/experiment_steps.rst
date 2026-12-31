@@ -3,6 +3,17 @@ Experiment step functions
 
 The following functions can be used to define steps in an experiment. Note that the drive cycle must start at t=0
 
+To schedule a step at a specific time, pass a ``datetime.datetime`` object as
+``start_time``.
+
+.. code-block:: python
+
+    from datetime import datetime
+
+    import pybamm
+
+    step = pybamm.step.rest("10 seconds", start_time=datetime(2026, 1, 1, 8))
+
 .. autofunction:: pybamm.step.string
 
 .. autofunction:: pybamm.step.current
