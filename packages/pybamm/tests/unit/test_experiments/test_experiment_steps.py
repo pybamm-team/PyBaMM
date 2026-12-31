@@ -290,6 +290,22 @@ class TestExperimentSteps:
             pybamm.step.string("Charge at 1 C until 4.2 V for 1 hour")
 
     @pytest.mark.parametrize(
+        "rate", ["C25", "C20", "C 25", "C-2", "C", "C/", "C/0", "C/x", "C2/5"]
+    )
+    def test_malformed_c_rate(self, rate):
+        with pytest.raises(ValueError, match=r"C-rate must be written like"):
+            pybamm.step.string(f"Discharge at {rate} for 1 hour")
+        with pytest.raises(ValueError, match=r"C-rate must be written like"):
+            pybamm.step.string(f"Hold at 4.1 V until {rate}")
+
+    @pytest.mark.parametrize("rate", ["C/25", "C / 25", "C /25", "C/ 25", "0.04 C"])
+    def test_c_rate_spellings(self, rate):
+        step = pybamm.step.string(f"Discharge at {rate} for 1 hour")
+        assert step.value == pytest.approx(0.04)
+        hold = pybamm.step.string(f"Hold at 4.1 V until {rate}")
+        assert hold.termination[0].value == pytest.approx(0.04)
+
+    @pytest.mark.parametrize(
         "text",
         [
             # used to fail with "too many values to unpack"
