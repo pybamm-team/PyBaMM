@@ -4,3 +4,13 @@
 
 ```{include} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/linearised_spm/README.md
 ```
+
+## Examples
+
+### `run_linearised_spm.py`
+
+Fit a diffusivity to a GITT pulse, the way the Weppner-Huggins method does.
+
+```{literalinclude} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/linearised_spm/examples/run_linearised_spm.py
+:language: python
+```

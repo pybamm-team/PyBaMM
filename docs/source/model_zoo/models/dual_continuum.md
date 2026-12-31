@@ -4,3 +4,27 @@
 
 ```{include} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/dual_continuum/README.md
 ```
+
+## Examples
+
+### `fit_transient_closure.py`
+
+Fit transient closure modes and run the transient dual-continuum model (DC1t).
+
+1. Isolated sphere: fit the modes to the analytical closure variable, and
+   check that DC1t then reproduces the Fickian DFN, including during a
+   constant-voltage hold.
+2. 3D electrode of Paten et al. (2026): fit the modes to the closure variable
+   computed on the tomographic image, and compare with the DNS.
+
+```{literalinclude} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/dual_continuum/examples/fit_transient_closure.py
+:language: python
+```
+
+### `run_dual_continuum.py`
+
+DC1 and DFN on an LG M50 cell, with the parameters of Paten et al. Table IV.
+
+```{literalinclude} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/dual_continuum/examples/run_dual_continuum.py
+:language: python
+```

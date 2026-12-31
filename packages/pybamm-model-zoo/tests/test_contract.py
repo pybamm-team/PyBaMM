@@ -241,3 +241,37 @@ class TestGeneratedFiles:
             "out of date, run `nox -s zoo-docs`: "
             f"{sorted(str(path) for path in outdated + _docs.stale(files))}"
         )
+
+
+class TestModelPageExamples:
+    def test_includes_sorted_examples_with_docstrings(self, tmp_path):
+        model_dir = tmp_path / "demo_model"
+        examples_dir = model_dir / "examples"
+        examples_dir.mkdir(parents=True)
+        (examples_dir / "b_example.py").write_text(
+            '"""Second example summary."""\nprint("b")\n', encoding="utf-8"
+        )
+        (examples_dir / "a_example.py").write_text('print("a")\n', encoding="utf-8")
+        entry = zoo._registry.ModelEntry(slug="demo_model", name="Demo", path=model_dir)
+
+        rendered = _docs.model_page(entry)
+        assert "## Examples" in rendered
+        assert rendered.index("a_example.py") < rendered.index("b_example.py")
+        assert "Second example summary." in rendered
+        assert (
+            f"```{{literalinclude}} {_docs.README_PREFIX}/demo_model/examples/a_example.py\n"
+            ":language: python\n```"
+        ) in rendered
+        assert (
+            f"```{{literalinclude}} {_docs.README_PREFIX}/demo_model/examples/b_example.py\n"
+            ":language: python\n```"
+        ) in rendered
+
+    def test_omits_examples_section_when_none_exist(self, tmp_path):
+        model_dir = tmp_path / "empty_model"
+        model_dir.mkdir()
+        entry = zoo._registry.ModelEntry(
+            slug="empty_model", name="Empty", path=model_dir
+        )
+
+        assert "## Examples" not in _docs.model_page(entry)
