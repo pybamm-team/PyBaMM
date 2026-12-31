@@ -2,6 +2,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, diags, kron, lil_matrix, vstack
 
 import pybamm
+from pybamm.util import _is_flux_boundary_condition
 
 
 class SpectralVolume(pybamm.FiniteVolume):
@@ -514,7 +515,7 @@ class SpectralVolume(pybamm.FiniteVolume):
             else:
                 left_bc = lbc_value
             lbc_vector = pybamm.Matrix(lbc_matrix) @ left_bc
-        elif lbc_type == "Neumann":
+        elif lbc_type == "Neumann" or _is_flux_boundary_condition(lbc_type):
             lbc_vector = pybamm.Vector(np.zeros(n * second_dim_repeats))
         else:
             raise ValueError(
@@ -529,7 +530,7 @@ class SpectralVolume(pybamm.FiniteVolume):
             else:
                 right_bc = rbc_value
             rbc_vector = pybamm.Matrix(rbc_matrix) @ right_bc
-        elif rbc_type == "Neumann":
+        elif rbc_type == "Neumann" or _is_flux_boundary_condition(rbc_type):
             rbc_vector = pybamm.Vector(np.zeros(n * second_dim_repeats))
         else:
             raise ValueError(
@@ -603,7 +604,7 @@ class SpectralVolume(pybamm.FiniteVolume):
             else:
                 left_bc = lbc_value
             lbc_vector = pybamm.Matrix(lbc_matrix) @ left_bc
-        elif lbc_type == "Dirichlet":
+        elif lbc_type == "Dirichlet" or _is_flux_boundary_condition(lbc_type):
             lbc_vector = pybamm.Vector(np.zeros(n * second_dim_repeats))
         else:
             raise ValueError(
@@ -618,7 +619,7 @@ class SpectralVolume(pybamm.FiniteVolume):
             else:
                 right_bc = rbc_value
             rbc_vector = pybamm.Matrix(rbc_matrix) @ right_bc
-        elif rbc_type == "Dirichlet":
+        elif rbc_type == "Dirichlet" or _is_flux_boundary_condition(rbc_type):
             rbc_vector = pybamm.Vector(np.zeros(n * second_dim_repeats))
         else:
             raise ValueError(

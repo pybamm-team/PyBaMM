@@ -115,6 +115,41 @@ class TestSpectralVolume:
         with pytest.raises(ValueError, match=r"boundary condition must be"):
             sp_meth.replace_neumann_values(var, discretised_symbol, bcs)
 
+    @pytest.mark.parametrize("order", [2, 3])
+    @pytest.mark.parametrize("side", ["left", "right"])
+    @pytest.mark.parametrize("other_type", ["Neumann", "Dirichlet"])
+    def test_flux_boundary_condition(self, order, side, other_type):
+        mesh = get_mesh_for_testing(order=order)
+        whole_cell = ["negative electrode", "separator", "positive electrode"]
+        var = pybamm.Variable("var", domain=whole_cell)
+        flux = -(1 + var**2) * pybamm.grad(var)
+        other_side = "right" if side == "left" else "left"
+
+        def cell_totals(boundary_flux):
+            model = pybamm.BaseModel()
+            model.rhs = {var: -pybamm.div(flux, no_simplification=True)}
+            model.initial_conditions = {
+                var: 1 + pybamm.SpatialVariable("x", domain=whole_cell) ** 2
+            }
+            model.boundary_conditions = {
+                var: {
+                    side: (pybamm.Scalar(boundary_flux), ("Flux", flux)),
+                    other_side: (pybamm.Scalar(1), other_type),
+                }
+            }
+            spatial_methods = {"macroscale": pybamm.SpectralVolume(order=order)}
+            pybamm.Discretisation(mesh, spatial_methods).process_model(model)
+            y0 = model.concatenated_initial_conditions.evaluate()
+            rhs = model.concatenated_rhs.evaluate(t=0, y=y0).flatten()
+            return mesh[whole_cell].d_edges * rhs
+
+        # The prescribed flux enters or leaves the edge cell and no other
+        expected = np.zeros(mesh[whole_cell].npts)
+        expected[0 if side == "left" else -1] = 1.5 if side == "left" else -1.5
+        np.testing.assert_allclose(
+            cell_totals(1.5) - cell_totals(0), expected, rtol=0, atol=1e-10
+        )
+
     def test_grad_div_shapes_Dirichlet_bcs(self):
         """
         Test grad and div with Dirichlet boundary conditions and also test the
