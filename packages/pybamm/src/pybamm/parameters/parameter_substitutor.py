@@ -387,7 +387,11 @@ class ParameterSubstitutor:
 
         # Apply post_processor if provided (e.g., for regularisation)
         if symbol.post_processor is not None:
-            function = symbol.post_processor(function, inputs=inputs)
+            input_dict = dict(zip(symbol.input_names, new_children, strict=True))
+            # The post-processor can add parameters, such as regularisation scales
+            function = self.process_symbol(
+                symbol.post_processor(function, inputs=input_dict)
+            )
 
         # Differentiate if necessary
         if symbol.diff_variable is None:
