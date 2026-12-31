@@ -158,7 +158,7 @@ class TestBaseBatteryModel:
         )
         assert isinstance(
             model.default_submesh_types["cell"],
-            pybamm.ScikitFemGenerator3D,
+            pybamm.UnstructuredCylinderMeshGenerator,
         )
 
     def test_default_var_pts(self):
@@ -190,6 +190,13 @@ class TestBaseBatteryModel:
 
         model = pybamm.BaseBatteryModel({"dimensionality": 3, "cell geometry": "pouch"})
         assert model.default_var_pts["x"] == 3
+        assert "r_macro" not in model.default_var_pts
+
+        model = pybamm.BaseBatteryModel(
+            {"dimensionality": 3, "cell geometry": "cylindrical"}
+        )
+        assert model.default_var_pts["r_macro"] == 5
+        assert "x" not in model.default_var_pts
 
     def test_default_spatial_methods(self):
         model = pybamm.BaseBatteryModel({"dimensionality": 0})
@@ -220,7 +227,7 @@ class TestBaseBatteryModel:
         )
         assert isinstance(
             model.default_spatial_methods["cell"],
-            pybamm.ScikitFiniteElement3D,
+            pybamm.FiniteVolumeUnstructured,
         )
 
     def test_options(self):

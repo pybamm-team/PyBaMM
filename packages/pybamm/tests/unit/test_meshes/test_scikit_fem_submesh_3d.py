@@ -78,6 +78,29 @@ class TestScikitFemGenerator3D:
         assert np.min(z_coords) >= 0.0 - 1e-7
         assert np.max(z_coords) <= 2.0 + 1e-7
 
+    def test_cylinder_mesh_has_a_hole(self):
+        skfem = pytest.importorskip("skfem")
+        from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D
+
+        r_inner, r_outer, height = 0.005, 0.018, 0.2
+        mesh = ScikitFemGenerator3D("cylinder")._make_cylindrical_mesh(
+            (r_inner, r_outer), (0, height), 0.01
+        )
+        one = skfem.Functional(lambda w: 1.0 + 0 * w.x[0])
+        volume = one.assemble(skfem.Basis(mesh, skfem.ElementTetP1()))
+        np.testing.assert_allclose(
+            volume, np.pi * (r_outer**2 - r_inner**2) * height, rtol=0.03
+        )
+        inner_area = one.assemble(
+            skfem.FacetBasis(
+                mesh, skfem.ElementTetP1(), facets=mesh.boundaries["r_min"]
+            )
+        )
+        np.testing.assert_allclose(inner_area, 2 * np.pi * r_inner * height, rtol=0.03)
+        # Every boundary facet is on a wall, so the tets are conforming
+        n_tagged = sum(len(facets) for facets in mesh.boundaries.values())
+        assert n_tagged == len(mesh.boundary_facets())
+
     def test_invalid_geometry_type(self):
         try:
             from pybamm.meshes.scikit_fem_submeshes_3d import ScikitFemGenerator3D

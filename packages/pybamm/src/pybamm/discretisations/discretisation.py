@@ -108,7 +108,8 @@ class Discretisation:
                             f"{type(method).__name__} cannot discretise the "
                             f"{type(submesh).__name__} of '{domain}'. Set "
                             f"submesh_types and spatial_methods for '{domain}' "
-                            "together: UnstructuredMeshGenerator with "
+                            "together: UnstructuredMeshGenerator (or "
+                            "UnstructuredCylinderMeshGenerator) with "
                             "FiniteVolumeUnstructured(), or ScikitFemGenerator3D "
                             "with ScikitFiniteElement3D()."
                         )

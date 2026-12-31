@@ -518,6 +518,10 @@ class ScikitFiniteElement3D(pybamm.SpatialMethod):
         domain = symbol.children[0].domain
         region = symbol.side
 
+        if isinstance(symbol, pybamm.BoundaryMeshSize):
+            # Nodes lie on the boundary, so boundary values need no half cell
+            return pybamm.Scalar(0)
+
         if isinstance(symbol, pybamm.BoundaryValue):
             integration_vector = self.boundary_integral_vector(domain, region=region)
             boundary_val_vector = integration_vector / (

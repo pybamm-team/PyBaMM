@@ -34,20 +34,15 @@ var_pts = {
     "x_p": 20,
     "r_n": 30,
     "r_p": 30,
-    "r_macro": None,
-    "z": None,
+    "r_macro": 8,
+    "z": 12,
 }
-submesh_types = model_3d.default_submesh_types
-submesh_types["cell"] = pybamm.ScikitFemGenerator3D(
-    "cylinder", h="0.01"
-)  # very fine mesh
 
 sim = pybamm.Simulation(
     model_3d,
     parameter_values=parameter_values,
     var_pts=var_pts,
     experiment=experiment,
-    submesh_types=submesh_types,
 )
 print("Solving... (this may take a minute)")
 solution = sim.solve()

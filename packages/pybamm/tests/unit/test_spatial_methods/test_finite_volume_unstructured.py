@@ -939,6 +939,28 @@ class TestBoundaryValue:
         right_centroids = mesh.face_centroids[mesh.boundary_faces["right"]]
         np.testing.assert_allclose(right_centroids[:, 0], 1.0, atol=1e-14)
 
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_boundary_mesh_size_is_cell_width(self, side):
+        mesh = _make_hex_mesh(4, 3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+        size = method.boundary_value_or_flux(
+            pybamm.BoundaryMeshSize(variable, side), child
+        )
+        n_faces = len(mesh.boundary_faces[side])
+        np.testing.assert_allclose(size.evaluate().reshape(-1), np.full(n_faces, 0.25))
+
+    def test_boundary_mesh_size_on_corner_raises(self):
+        mesh = _make_2d_mesh(3, 3)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+        with pytest.raises(NotImplementedError, match="BoundaryMeshSize"):
+            method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(variable, "top-left"), child
+            )
+
 
 # ======================================================================
 # Tests: Interface / internal_neumann_condition
@@ -1220,6 +1242,105 @@ class Test3D:
 # ======================================================================
 # Tests: Miscellaneous
 # ======================================================================
+
+
+class TestCylinderMesh:
+    R_INNER, R_OUTER = 0.5, 2.0
+
+    @classmethod
+    def _mesh(cls, n_r=4, n_theta=16):
+        r = pybamm.SpatialVariable("r_macro", domain="test")
+        z = pybamm.SpatialVariable("z", domain="test")
+        lims = {
+            r: {"min": cls.R_INNER, "max": cls.R_OUTER},
+            z: {"min": 0.0, "max": 1.0},
+        }
+        generator = pybamm.UnstructuredCylinderMeshGenerator(n_theta)
+        return generator(lims, {"r_macro": n_r, "z": 2})
+
+    def test_spatial_variable_r_is_radius(self):
+        mesh = self._mesh()
+        aux = _make_2d_mesh(1, 1)
+        method = _method_with_mesh(mesh, aux=aux)
+        domains = {"primary": ["test"], "secondary": ["aux"]}
+        centroids = mesh.cell_centroids
+        for name, expected in [
+            ("r_macro", np.hypot(centroids[:, 0], centroids[:, 1])),
+            ("z", centroids[:, 2]),
+            ("x", centroids[:, 0]),
+        ]:
+            symbol = pybamm.SpatialVariable(name, domains=domains)
+            np.testing.assert_allclose(
+                method.spatial_variable(symbol).evaluate().reshape(-1),
+                np.tile(expected, aux.npts),
+            )
+
+    def test_boundary_mesh_size(self):
+        mesh = self._mesh(n_r=4)
+        method = _method_with_mesh(mesh)
+        variable = pybamm.Variable("u", domain="test")
+        child = pybamm.StateVector(slice(0, mesh.npts), domain="test")
+
+        def sector_centroid_radius(r_low, r_high):
+            return 2 / 3 * (r_high**3 - r_low**3) / (r_high**2 - r_low**2)
+
+        dr = (self.R_OUTER - self.R_INNER) / 4
+        inner = sector_centroid_radius(self.R_INNER, self.R_INNER + dr)
+        outer = sector_centroid_radius(self.R_OUTER - dr, self.R_OUTER)
+        for side, width, rtol in [
+            ("z_min", 0.5, 1e-12),
+            ("z_max", 0.5, 1e-12),
+            # Flat polygon faces sit slightly off the nominal radius
+            ("r_min", 2 * (inner - self.R_INNER), 0.02),
+            ("r_max", 2 * (self.R_OUTER - outer), 0.02),
+        ]:
+            size = method.boundary_value_or_flux(
+                pybamm.BoundaryMeshSize(variable, side), child
+            )
+            np.testing.assert_allclose(size.evaluate(), width, rtol=rtol)
+
+    def test_spatial_variable_r_on_2d_cylindrical_mesh_is_a_column(self):
+        r = pybamm.SpatialVariable("r_macro", domain="test")
+        z = pybamm.SpatialVariable("z", domain="test")
+        mesh = pybamm.UnstructuredMeshGenerator(coord_sys="cylindrical polar")(
+            {r: {"min": 1.0, "max": 2.0}, z: {"min": 0.0, "max": 1.0}},
+            {"r_macro": 3, "z": 3},
+        )
+        method = _method_with_mesh(mesh)
+        np.testing.assert_allclose(
+            method.spatial_variable(r).evaluate().reshape(-1),
+            mesh.cell_centroids[:, 0],
+        )
+
+    def test_steady_radial_conduction(self):
+        """-laplacian(u) = 1 with u(R_OUTER) = 0 and no flux elsewhere has the
+        exact solution (R_OUTER^2 - r^2) / 4 + R_INNER^2 / 2 * log(r / R_OUTER);
+        the error falls as the rings get finer.
+        """
+
+        def exact(points):
+            r = np.hypot(points[:, 0], points[:, 1])
+            return (self.R_OUTER**2 - r**2) / 4 + self.R_INNER**2 / 2 * np.log(
+                r / self.R_OUTER
+            )
+
+        errors = []
+        for n_r, n_theta in [(4, 16), (8, 32)]:
+            mesh = self._mesh(n_r, n_theta)
+            method = _method_with_mesh(mesh)
+            zero = pybamm.Scalar(0)
+            bcs = {
+                "r_min": (zero, "Neumann"),
+                "r_max": (zero, "Dirichlet"),
+                "z_min": (zero, "Neumann"),
+                "z_max": (zero, "Neumann"),
+            }
+            L, rhs = _laplacian_system(method, mesh, bcs)
+            u = spsolve(L.tocsc(), -np.ones(mesh.npts) - rhs)
+            reference = exact(mesh.cell_centroids)
+            errors.append(np.abs(u - reference).max() / reference.max())
+        assert errors[0] < 0.02
+        assert errors[1] < errors[0] / 2
 
 
 class TestMisc:

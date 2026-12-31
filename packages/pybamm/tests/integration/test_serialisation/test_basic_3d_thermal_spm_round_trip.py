@@ -12,8 +12,8 @@ class TestBasic3DThermalSPMRoundTrip:
             ("pouch", pybamm.UnstructuredMeshGenerator, {"x": 2, "y": 3, "z": 3}),
             (
                 "cylindrical",
-                pybamm.ScikitFemGenerator3D,
-                {"r_macro": None, "z": None},
+                pybamm.UnstructuredCylinderMeshGenerator,
+                {"r_macro": 2, "z": 3},
             ),
         ],
     )

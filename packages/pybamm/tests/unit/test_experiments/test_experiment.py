@@ -455,9 +455,8 @@ class TestExperiment:
             "x_p": 20,
             "r_n": 30,
             "r_p": 30,
-            "r_macro": None,
-            "y": None,
-            "z": None,
+            "r_macro": 3,
+            "z": 5,
         }
 
         all_solutions = {}
@@ -563,6 +562,8 @@ class TestExperiment:
             if model_name == "3D":
                 submesh_types = model.default_submesh_types
                 submesh_types["cell"] = mesh_generator
+                spatial_methods = model.default_spatial_methods
+                spatial_methods["cell"] = pybamm.ScikitFiniteElement3D()
 
                 sim = pybamm.Simulation(
                     model,
@@ -570,6 +571,7 @@ class TestExperiment:
                     var_pts=var_pts,
                     experiment=experiment,
                     submesh_types=submesh_types,
+                    spatial_methods=spatial_methods,
                 )
             else:
                 sim = pybamm.Simulation(
