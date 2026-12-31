@@ -1149,6 +1149,7 @@ class Simulation(BaseSimulation):
             inputs=inputs,
             solve_kwargs=kwargs,
         )
+        self._warn_unused_solve_inputs(inputs)
         if kwargs.get("calculate_sensitivities"):
             # A step failing on a missing input would end the experiment early
             kwargs["calculate_sensitivities"] = self._shared_sensitivity_inputs(
