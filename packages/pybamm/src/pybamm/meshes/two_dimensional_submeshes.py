@@ -76,12 +76,8 @@ class SubMesh2D(SubMesh):
         dict[str, GeometryLimit],
         dict[str, GeometryLimits] | None,
     ]:
-        # Separate limits and tabs
-        # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
-        # "None" and nothing is removed from lims
+        """Remove tabs from the limits and return both axes and their tab positions."""
         raw_tabs = lims.pop("tabs", None)
-
-        # check that only one variable passed in
         if len(lims) != 2:
             raise pybamm.GeometryError("lims should only contain two variables")
 
@@ -167,37 +163,3 @@ class Uniform2DSubMesh(SubMesh2D):
         coord_sys = spatial_var_lr.coord_sys
 
         super().__init__(edges_lr, edges_tb, coord_sys, tabs=tabs)
-
-    def read_lims(
-        self, lims: DomainGeometry
-    ) -> tuple[
-        pybamm.SpatialVariable,
-        dict[str, GeometryLimit],
-        pybamm.SpatialVariable,
-        dict[str, GeometryLimit],
-        dict[str, GeometryLimits] | None,
-    ]:
-        # Separate limits and tabs
-        # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
-        # "None" and nothing is removed from lims
-        raw_tabs = lims.pop("tabs", None)
-
-        # check that only one variable passed in
-        if len(lims) != 2:
-            raise pybamm.GeometryError("lims should only contain two variables")
-
-        ((spatial_var1, spatial_lims1), (spatial_var2, spatial_lims2)) = lims.items()
-
-        if isinstance(spatial_var1, str):
-            spatial_var1 = getattr(pybamm.standard_spatial_vars, spatial_var1)
-        if isinstance(spatial_var2, str):
-            spatial_var2 = getattr(pybamm.standard_spatial_vars, spatial_var2)
-
-        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
-        return (
-            spatial_var1,
-            spatial_limits(spatial_var1, spatial_lims1),
-            spatial_var2,
-            spatial_limits(spatial_var2, spatial_lims2),
-            tabs,
-        )
