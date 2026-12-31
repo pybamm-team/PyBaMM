@@ -124,6 +124,27 @@ class TestBaseModel:
         with pytest.raises(pybamm.ModelError, match=r"boundary condition"):
             model.boundary_conditions = bad_bcs
 
+    @pytest.mark.parametrize("read_only", [False, True])
+    def test_setters_convert_numeric_mappings(self, read_only):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("x")
+        for name in ("rhs", "algebraic", "initial_conditions"):
+            equations = {var: 2}
+            setattr(
+                model, name, MappingProxyType(equations) if read_only else equations
+            )
+            assert isinstance(getattr(model, name)[var], pybamm.Scalar)
+            assert isinstance(equations[var], int if read_only else pybamm.Scalar)
+
+        sides = {"left": (3, "Neumann")}
+        model.boundary_conditions = (
+            MappingProxyType({var: MappingProxyType(sides)})
+            if read_only
+            else {var: sides}
+        )
+        assert isinstance(model.boundary_conditions[var]["left"][0], pybamm.Scalar)
+        assert isinstance(sides["left"][0], int if read_only else pybamm.Scalar)
+
     def test_equation_and_boundary_condition_dicts_accept_mapping(self):
         var = pybamm.Variable("x")
         equation = pybamm.Scalar(1)
@@ -397,6 +418,8 @@ class TestBaseModel:
 
         assert "a" in parameter_info["sub1"]
         assert "b" in parameter_info["sub2"]
+        assert "e" in parameter_info["sub1"]
+        assert "e" not in parameter_info["sub2"]
         assert parameter_info[sub][key][1] == parameter_value
 
     def test_print_parameter_info(self):
@@ -521,10 +544,11 @@ class TestBaseModel:
         model.initial_conditions = {u: c, v: d}
         model.events = [pybamm.Event("u=e", u - e)]
         model.variables = {"v+f": v + f}
+        model.fixed_input_parameters = {pybamm.InputParameter("optional")}
 
-        assert {x.name for x in model.input_parameters} == {
-            x.name for x in [a, b, c, d, e, f]
-        }
+        required = {x.name for x in [a, b, c, d, e, f]}
+        assert {x.name for x in model.required_input_parameters} == required
+        assert {x.name for x in model.input_parameters} == required | {"optional"}
         assert all(isinstance(x, pybamm.InputParameter) for x in model.input_parameters)
 
     def test_read_input_parameters_of_removed_initial_condition(self):

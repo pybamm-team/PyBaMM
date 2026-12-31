@@ -7,6 +7,7 @@ from collections import OrderedDict
 from collections.abc import (
     Callable,
     Iterable,
+    Iterator,
     Mapping,
     MutableMapping,
     Sequence,
@@ -590,7 +591,7 @@ class BaseModel:
 
     @rhs.setter
     def rhs(self, rhs: Mapping[pybamm.Symbol, SymbolInput]) -> None:
-        self._rhs = EquationDict("rhs", _mutable(rhs))
+        self._rhs = EquationDict("rhs", rhs)
 
     @property
     def algebraic(self) -> dict[pybamm.Symbol, pybamm.Symbol]:
@@ -600,7 +601,7 @@ class BaseModel:
 
     @algebraic.setter
     def algebraic(self, algebraic: Mapping[pybamm.Symbol, SymbolInput]) -> None:
-        self._algebraic = EquationDict("algebraic", _mutable(algebraic))
+        self._algebraic = EquationDict("algebraic", algebraic)
 
     @property
     def initial_conditions(self) -> InitialConditions:
@@ -613,7 +614,7 @@ class BaseModel:
         self, initial_conditions: Mapping[pybamm.Symbol, SymbolInput]
     ) -> None:
         self._initial_conditions = EquationDict(
-            "initial_conditions", _mutable(initial_conditions)
+            "initial_conditions", initial_conditions
         )
 
     @property
@@ -627,9 +628,7 @@ class BaseModel:
         self,
         boundary_conditions: RawBoundaryConditions,
     ) -> None:
-        # Keep each side's dict mutable: converting numbers updates it in place
-        mutable_bcs = {var: _mutable(bcs) for var, bcs in boundary_conditions.items()}
-        self._boundary_conditions = BoundaryConditionsDict(mutable_bcs)
+        self._boundary_conditions = BoundaryConditionsDict(boundary_conditions)
 
     @property
     def coupled_variables(self) -> dict[str, pybamm.Symbol]:
@@ -1623,6 +1622,26 @@ class BaseModel:
             table.encode("utf-8")
             print(table)
 
+    def _iter_expressions(
+        self,
+        variables: Iterable[pybamm.Symbol],
+        fixed_input_parameters: AbstractSet[pybamm.Symbol] | None,
+    ) -> Iterator[pybamm.Symbol]:
+        """Yield the expressions to search for symbols in a model or submodel."""
+        for equations in (self.rhs, self.algebraic, self.initial_conditions):
+            yield from equations
+            yield from equations.values()
+        yield from self.boundary_conditions
+        for conditions in self.boundary_conditions.values():
+            for expression, _ in conditions.values():
+                yield expression
+        yield from variables
+        if fixed_input_parameters is None:
+            fixed_input_parameters = self.fixed_input_parameters
+        yield from fixed_input_parameters
+        for event in self.events:
+            yield event.expression
+
     def _find_symbols(
         self,
         typ: type[_SymbolT] | tuple[type[_SymbolT], ...],
@@ -1632,23 +1651,12 @@ class BaseModel:
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the model (and, optionally, in its
         default geometry or its processed variables)"""
-        if fixed_input_parameters is None:
-            fixed_input_parameters = self.fixed_input_parameters
-        all_items = chain(
-            self.rhs.keys(),
-            self.rhs.values(),
-            self.algebraic.keys(),
-            self.algebraic.values(),
-            self.initial_conditions.keys(),
-            self.initial_conditions.values(),
-            self.boundary_conditions.keys(),
-            (x[side][0] for x in self.boundary_conditions.values() for side in x),
+        variables = chain(
             self.variables.values(),
             # A variable removed from rhs keeps its initial condition's inputs here
             self._variables_processed.values() if processed_variables else (),
-            fixed_input_parameters,
-            (event.expression for event in self.events),
         )
+        all_items = self._iter_expressions(variables, fixed_input_parameters)
         if self.is_discretised and self.y_slices is None:
             # Loaded models retain the concatenated equations and processed outputs only.
             all_items = chain(
@@ -1674,24 +1682,9 @@ class BaseModel:
         fixed_input_parameters: AbstractSet[pybamm.Symbol] | None = None,
     ) -> list[_SymbolT]:
         """Find all the instances of `typ` in the submodel"""
-        if fixed_input_parameters is None:
-            fixed_input_parameters = self.submodels[submodel].fixed_input_parameters
-        all_items = chain(
-            self.submodels[submodel].rhs.keys(),
-            self.submodels[submodel].rhs.values(),
-            self.submodels[submodel].algebraic.keys(),
-            self.submodels[submodel].algebraic.values(),
-            self.submodels[submodel].initial_conditions.keys(),
-            self.submodels[submodel].initial_conditions.values(),
-            self.submodels[submodel].boundary_conditions.keys(),
-            (
-                x[side][0]
-                for x in self.submodels[submodel].boundary_conditions.values()
-                for side in x
-            ),
+        all_items = self.submodels[submodel]._iter_expressions(
             self._variables_by_submodel[submodel].values(),
             fixed_input_parameters,
-            (event.expression for event in self.submodels[submodel].events),
         )
         symbols = pybamm.SymbolUnpacker(typ).unpack_list_of_symbols(all_items)
         return list(symbols)
