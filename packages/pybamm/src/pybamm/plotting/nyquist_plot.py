@@ -32,8 +32,7 @@ def nyquist_plot(data, ax=None, show_plot=True, marker="o", linestyle="None", **
     """
     plt = import_optional_dependency("matplotlib.pyplot")
 
-    if isinstance(data, list):
-        data = np.array(data)
+    data = np.asarray(data)
 
     if ax is not None:
         fig = None
