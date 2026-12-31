@@ -1,5 +1,5 @@
-//! ABI drift test: the C++ IDAKLU consumer reads Rust's `FfiTable` and `EvaluatorHandle` through
-//! its own C mirror, so a layout change would be silent UB unless the two are compared here.
+//! ABI drift test: the C++ IDAKLU consumer reads Rust's `FfiTable` and handles through its own
+//! C mirror, so a layout change would be silent UB unless the two are compared here.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -67,6 +67,7 @@ fn canon(raw: &str) -> String {
         "*const c_void" | "const void*" | "const void *" => "*const void",
         "*mut c_void" | "void*" | "void *" => "*mut void",
         "*mut EvaluatorHandle" | "PybammRustEvaluator*" => "*mut handle",
+        "Option<&mut PreconditionerHandle>" | "PybammRustPreconditioner*" => "*mut preconditioner",
         "&'static FfiTable" | "const PybammRustFfi*" => "*const table",
         other => panic!(
             "ABI drift test: unrecognized type spelling {other:?}. \
@@ -132,7 +133,8 @@ fn rust_fields(src: &str, name: &str) -> Fields {
                 .and_then(|f| f.split_once(':'))
                 .unwrap_or_else(|| panic!("`{name}` field must be `pub name: type`: {field}"));
             let ty = ty.trim();
-            let ty = ty.strip_prefix("unsafe extern \"C\" fn").map_or_else(
+            let safe = ty.strip_prefix("unsafe ").unwrap_or(ty);
+            let ty = safe.strip_prefix("extern \"C\" fn").map_or_else(
                 || canon(ty),
                 |signature| {
                     let close = signature.rfind(')').expect("fn type without ')'");
@@ -237,6 +239,13 @@ fn c_handle_mirrors_the_rust_handle() {
         rust[0].0, "ffi",
         "every version's handle must lead with `ffi`"
     );
+    // The consumer sees only the field that ffi.rs asserts leads `PreconditionerHandle`.
+    let preconditioner = c_fields(body(
+        &consumer_header(),
+        "struct PybammRustPreconditioner {",
+        "}",
+    ));
+    assert_eq!(preconditioner, rust[..1]);
 }
 
 #[test]
@@ -253,6 +262,10 @@ fn version_and_capsule_names_match_the_consumer_header() {
     assert_eq!(
         define(&header, "PYBAMM_RUST_CLAIMED_EVALUATOR_CAPSULE"),
         ffi::CLAIMED_EVALUATOR_CAPSULE.to_str().unwrap()
+    );
+    assert_eq!(
+        define(&header, "PYBAMM_RUST_PRECONDITIONER_CAPSULE"),
+        ffi::PRECONDITIONER_CAPSULE.to_str().unwrap()
     );
 }
 
@@ -383,6 +396,16 @@ const FROZEN_TABLE: &[(&str, &str)] = &[
     ("state_ids", "fn(*const void,*mut f64)->i32"),
     ("alg_jac_pattern", "fn(*const void,*mut i64,*mut i64)->i32"),
     ("events_read_y_dot", "fn(*const void,*mut i32)->i32"),
+    (
+        "preconditioner_matrix",
+        "fn(*mut preconditioner,i32)->*mut f64",
+    ),
+    (
+        "preconditioner_vector",
+        "fn(*mut preconditioner,i32)->*mut f64",
+    ),
+    ("preconditioner_setup", "fn(*mut preconditioner)->i32"),
+    ("preconditioner_solve", "fn(*mut preconditioner)->i32"),
 ];
 
 #[test]
@@ -473,14 +496,14 @@ fn direct_calls() -> Vec<String> {
 }
 
 /// A dropped status would pass a failed call's stale output to SUNDIALS, so every call must go
-/// through `PYBAMM_RUST_CALL` or `PYBAMM_RUST_VALUE`, which raise on failure.
+/// through a `PYBAMM_RUST_*` macro, which raises on failure.
 #[test]
 fn consumer_checks_every_ffi_return_status() {
     let unchecked = direct_calls();
     assert!(
         unchecked.is_empty(),
-        "these calls drop the Rust FFI status code; wrap each in PYBAMM_RUST_CALL \
-         or PYBAMM_RUST_VALUE:\n  {}",
+        "these calls drop the Rust FFI status code; wrap each in PYBAMM_RUST_CALL, \
+         PYBAMM_RUST_VALUE or PYBAMM_RUST_BUFFER:\n  {}",
         unchecked.join("\n  ")
     );
 }
@@ -494,14 +517,18 @@ fn every_table_entry_is_called() {
     );
     let sources: String = consumer_sources().into_iter().map(|(_, src)| src).collect();
     // The entry each macro call names, which follows the evaluator it is called on.
-    let called: Vec<&str> = ["PYBAMM_RUST_CALL(", "PYBAMM_RUST_VALUE("]
-        .into_iter()
-        .flat_map(|macro_call| sources.split(macro_call).skip(1))
-        .filter_map(|args| args.split(',').nth(1).map(str::trim))
-        .collect();
+    let called: Vec<&str> = [
+        "PYBAMM_RUST_CALL(",
+        "PYBAMM_RUST_VALUE(",
+        "PYBAMM_RUST_BUFFER(",
+    ]
+    .into_iter()
+    .flat_map(|macro_call| sources.split(macro_call).skip(1))
+    .filter_map(|args| args.split(',').nth(1).map(str::trim))
+    .collect();
     let uncalled: Vec<String> = c_table()
         .into_iter()
-        .filter(|(_, ty)| ty.ends_with("->i32"))
+        .filter(|(name, ty)| ty.starts_with("fn(") && name != "release")
         .map(|(name, _)| name)
         .filter(|name| !called.contains(&name.as_str()))
         .collect();

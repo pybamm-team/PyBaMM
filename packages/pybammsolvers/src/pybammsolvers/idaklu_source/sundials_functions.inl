@@ -129,6 +129,20 @@ int jtimes_eval(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
   return 0;
 }
 
+// Evaluate the system Jacobian's stored entries, in CSC order, into data
+template<class T>
+void eval_jac_times_cjmass(T *f, sunrealtype *t, N_Vector yy, sunrealtype *cj,
+                           sunrealtype *data)
+{
+  // args are t, y, inputs, cj
+  f->jac_times_cjmass->m_arg[0] = t;
+  f->jac_times_cjmass->m_arg[1] = NV_DATA(yy);
+  f->jac_times_cjmass->m_arg[2] = f->inputs.data();
+  f->jac_times_cjmass->m_arg[3] = cj;
+  f->jac_times_cjmass->m_res[0] = data;
+  (*f->jac_times_cjmass)();
+}
+
 // Arguments tt is the current value of the independent variable t.
 //   cj is the scalar in the system Jacobian, proportional to the inverse of the
 //   step
@@ -177,14 +191,7 @@ int jacobian_eval(sunrealtype tt, sunrealtype cj, N_Vector yy, N_Vector yp,
 
   DEBUG_VECTORn(yy, 100);
 
-  // args are t, y, cj, put result in jacobian data matrix
-  p_python_functions->jac_times_cjmass->m_arg[0] = &tt;
-  p_python_functions->jac_times_cjmass->m_arg[1] = NV_DATA(yy);
-  p_python_functions->jac_times_cjmass->m_arg[2] =
-      p_python_functions->inputs.data();
-  p_python_functions->jac_times_cjmass->m_arg[3] = &cj;
-  p_python_functions->jac_times_cjmass->m_res[0] = jac_data;
-  (*p_python_functions->jac_times_cjmass)();
+  eval_jac_times_cjmass(p_python_functions, &tt, yy, &cj, jac_data);
 
   DEBUG("jac_times_cjmass [" << sizeof(jac_data) << "]");
   DEBUG("t = " << tt);
@@ -492,4 +499,60 @@ int guarded_sensitivities_eval(int Ns, sunrealtype t, N_Vector yy, N_Vector yp,
     return sensitivities_eval<T>(Ns, t, yy, yp, resval, yS, ypS, resvalS, user_data,
                                  tmp1, tmp2, tmp3);
   });
+}
+
+// IDA's IDALsPrecSetupFn for the block preconditioner: evaluate dF/dy - cj M into its
+// buffer, then set it up
+template<class T>
+int guarded_precon_setup(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
+                         sunrealtype cj, void *user_data)
+{
+  return guard_callback<T>(user_data, [&] {
+    auto *f = static_cast<T *>(user_data);
+    eval_jac_times_cjmass(f, &tt, yy, &cj, f->preconditioner->matrix(f->number_of_nnz));
+    return f->preconditioner->setup();
+  });
+}
+
+// IDA's IDALsPrecSolveFn for the block preconditioner: z = P^-1 r
+template<class T>
+int guarded_precon_solve(sunrealtype tt, N_Vector yy, N_Vector yp, N_Vector rr,
+                         N_Vector rvec, N_Vector zvec, sunrealtype cj,
+                         sunrealtype delta, void *user_data)
+{
+  return guard_callback<T>(user_data, [&] {
+    static_cast<T *>(user_data)->preconditioner->solve(rvec, zvec);
+    return 0;
+  });
+}
+
+// A SUNDIALS direct linear solver that applies the block preconditioner of `functions`, which
+// must outlive it, to IDA's sparse (CSC) iteration matrix
+template <class T>
+SUNLinearSolver SUNLinSol_Block(T *functions, SUNContext sunctx) {
+  SUNLinearSolver S = SUNLinSolNewEmpty(sunctx);
+  if (S == nullptr) return nullptr;
+  S->content = functions;
+  S->ops->gettype = [](SUNLinearSolver) { return SUNLINEARSOLVER_DIRECT; };
+  S->ops->setup = [](SUNLinearSolver S, SUNMatrix A) -> int {
+    return guard_callback<T>(S->content, [&] {
+      auto &preconditioner = *static_cast<T *>(S->content)->preconditioner;
+      const int nnz = static_cast<int>(SUNSparseMatrix_NNZ(A));
+      std::copy_n(SUNSparseMatrix_Data(A), nnz, preconditioner.matrix(nnz));
+      return preconditioner.setup();
+    });
+  };
+  S->ops->solve = [](SUNLinearSolver S, SUNMatrix, N_Vector x, N_Vector b, sunrealtype) -> int {
+    const int flag = guard_callback<T>(S->content, [&] {
+      static_cast<T *>(S->content)->preconditioner->solve(b, x);
+      return 0;
+    });
+    // IDA takes a code it does not list, such as -1, for success
+    return flag == 0 ? SUN_SUCCESS : SUN_ERR_EXT_FAIL;
+  };
+  S->ops->free = [](SUNLinearSolver S) -> SUNErrCode {
+    SUNLinSolFreeEmpty(S);
+    return SUN_SUCCESS;
+  };
+  return S;
 }

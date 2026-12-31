@@ -1,14 +1,17 @@
-//! C ABI for the C++ IDAKLU solver: each [`EvaluatorHandle`] carries its build's [`FfiTable`].
+//! C ABI for the C++ IDAKLU solver: each [`EvaluatorHandle`] and [`PreconditionerHandle`]
+//! carries its build's [`FfiTable`].
 //!
-//! Entries other than `release` return `SUCCESS` (or a count), `ERROR_NULL_POINTER` on a null,
-//! or `ERROR_PANIC` on a caught panic. All require `user_data` to be a handle's `model` no other
-//! call is using, `inputs` to hold `input_width` elements (or be null at width zero), each buffer
-//! to hold the count its `# Safety` names, and no output to overlap another argument.
+//! Entries on an evaluator, other than `release`, return `SUCCESS` (or a count),
+//! `ERROR_NULL_POINTER` on a null, or `ERROR_PANIC` on a caught panic. All require `user_data`
+//! to be a handle's `model` no other call is using, `inputs` to hold `input_width` elements (or
+//! be null at width zero), each buffer to hold the count its `# Safety` names, and no output to
+//! overlap another argument.
 
 #![allow(unsafe_code)]
 
 use crate::model::{AlgebraicBlock, CompiledModel, Workspace};
 use crate::observable::ObservableKind;
+use crate::preconditioner::Preconditioner;
 use std::ffi::{CStr, c_void};
 use std::os::raw::c_int;
 use std::ptr::NonNull;
@@ -58,6 +61,9 @@ pub const EVALUATOR_CAPSULE: &CStr = c"pybamm.rust.evaluator";
 /// consumer may release it.
 pub const CLAIMED_EVALUATOR_CAPSULE: &CStr = c"pybamm.rust.evaluator.claimed";
 
+/// Name of a Python capsule owning a [`PreconditionerHandle`], for one solver to use.
+pub const PRECONDITIONER_CAPSULE: &CStr = c"pybamm.rust.preconditioner";
+
 /// What an [`EvaluatorHandle`]'s `model` points to: a shared model and the handle's own
 /// scratch.
 #[derive(Debug)]
@@ -101,7 +107,28 @@ impl EvaluatorHandle {
     }
 }
 
-/// Entry points shared by every [`EvaluatorHandle`] one build makes.
+/// One solver's block preconditioner.
+///
+/// Rust owns the buffers its caller fills and reads, and takes the handle as a nullable
+/// reference, so the `preconditioner_*` entries need no `unsafe`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct PreconditionerHandle {
+    /// Entry points for the handle.
+    pub ffi: &'static FfiTable,
+    preconditioner: Preconditioner,
+}
+
+impl PreconditionerHandle {
+    pub const fn new(preconditioner: Preconditioner) -> Self {
+        Self {
+            ffi: &FFI_TABLE,
+            preconditioner,
+        }
+    }
+}
+
+/// Entry points shared by every handle one build makes.
 ///
 /// `abi_version` and `size` lead every version's table, so a consumer can refuse a mismatch
 /// before reading an entry. Entries are only appended within a version, and a consumer needs
@@ -179,6 +206,10 @@ pub struct FfiTable {
     pub state_ids: unsafe extern "C" fn(*const c_void, *mut f64) -> c_int,
     pub alg_jac_pattern: unsafe extern "C" fn(*const c_void, *mut i64, *mut i64) -> c_int,
     pub events_read_y_dot: unsafe extern "C" fn(*const c_void, *mut c_int) -> c_int,
+    pub preconditioner_matrix: extern "C" fn(Option<&mut PreconditionerHandle>, c_int) -> *mut f64,
+    pub preconditioner_vector: extern "C" fn(Option<&mut PreconditionerHandle>, c_int) -> *mut f64,
+    pub preconditioner_setup: extern "C" fn(Option<&mut PreconditionerHandle>) -> c_int,
+    pub preconditioner_solve: extern "C" fn(Option<&mut PreconditionerHandle>) -> c_int,
 }
 
 #[expect(
@@ -191,6 +222,7 @@ const _: () = assert!(size_of::<FfiTable>() < 1 << 16);
 // Every version's consumer reads these offsets before it knows the version.
 const _: () = {
     assert!(std::mem::offset_of!(EvaluatorHandle, ffi) == 0);
+    assert!(std::mem::offset_of!(PreconditionerHandle, ffi) == 0);
     assert!(std::mem::offset_of!(FfiTable, abi_version) == 0);
     assert!(std::mem::offset_of!(FfiTable, size) == 4);
 };
@@ -226,6 +258,10 @@ pub static FFI_TABLE: FfiTable = FfiTable {
     state_ids: pybamm_rust_state_ids,
     alg_jac_pattern: pybamm_rust_alg_jac_pattern,
     events_read_y_dot: pybamm_rust_events_read_y_dot,
+    preconditioner_matrix: pybamm_rust_preconditioner_matrix,
+    preconditioner_vector: pybamm_rust_preconditioner_vector,
+    preconditioner_setup: pybamm_rust_preconditioner_setup,
+    preconditioner_solve: pybamm_rust_preconditioner_solve,
 };
 
 /// Free a handle from [`EvaluatorHandle::into_raw`], and its evaluator; null is a no-op.
@@ -1048,6 +1084,56 @@ pub unsafe extern "C" fn pybamm_rust_events_read_y_dot(
     }
 }
 
+/// `buffer` for the caller to fill or read, or null if it does not hold `len` values.
+fn lent(buffer: Option<&mut [f64]>, len: c_int) -> *mut f64 {
+    buffer
+        .filter(|buffer| usize::try_from(len) == Ok(buffer.len()))
+        .map_or(std::ptr::null_mut(), <[f64]>::as_mut_ptr)
+}
+
+/// The iteration matrix's CSC data, `nnz` values that `preconditioner_setup` reads.
+pub extern "C" fn pybamm_rust_preconditioner_matrix(
+    handle: Option<&mut PreconditionerHandle>,
+    nnz: c_int,
+) -> *mut f64 {
+    lent(handle.map(|handle| handle.preconditioner.matrix()), nnz)
+}
+
+/// The `n_states` values that `preconditioner_solve` replaces.
+pub extern "C" fn pybamm_rust_preconditioner_vector(
+    handle: Option<&mut PreconditionerHandle>,
+    n_states: c_int,
+) -> *mut f64 {
+    lent(
+        handle.map(|handle| handle.preconditioner.vector()),
+        n_states,
+    )
+}
+
+/// Set up from the matrix; 1, a recoverable failure, if a block is singular.
+pub extern "C" fn pybamm_rust_preconditioner_setup(
+    handle: Option<&mut PreconditionerHandle>,
+) -> c_int {
+    let Some(handle) = handle else {
+        return ERROR_NULL_POINTER;
+    };
+    caught(|| c_int::from(handle.preconditioner.setup().is_err())).unwrap_or(ERROR_PANIC)
+}
+
+/// Replace the vector `r` by `P^-1 r`, after a successful set-up.
+pub extern "C" fn pybamm_rust_preconditioner_solve(
+    handle: Option<&mut PreconditionerHandle>,
+) -> c_int {
+    let Some(handle) = handle else {
+        return ERROR_NULL_POINTER;
+    };
+    caught(|| {
+        handle.preconditioner.solve();
+        SUCCESS
+    })
+    .unwrap_or(ERROR_PANIC)
+}
+
 #[cfg(test)]
 // Each test owns the pointers it passes, so its setup is the safety argument.
 #[allow(clippy::undocumented_unsafe_blocks)]
@@ -1063,6 +1149,7 @@ mod tests {
     };
     use crate::node::Node;
     use crate::params::ParamIdx;
+    use crate::preconditioner::{BlockAnalysis, BlockSpec, Lu, SchurComplement, StageSpec};
 
     /// An evaluator over `model`, as C++ receives one.
     fn evaluator(model: CompiledModel) -> Box<FfiEvaluator> {
@@ -1096,6 +1183,43 @@ mod tests {
     #[test]
     fn releasing_a_null_handle_does_nothing() {
         unsafe { (FFI_TABLE.release)(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn a_preconditioner_handle_solves_in_the_buffers_it_lends() {
+        let stage = StageSpec {
+            blocks: vec![BlockSpec {
+                states: std::iter::once(0..2).collect(),
+                solver: Arc::new(Lu),
+            }],
+            multiplicative: false,
+            schur_complement: SchurComplement::Exact,
+        };
+        let analysis = BlockAnalysis::new(vec![stage], vec![0, 1, 2], vec![0, 1]).unwrap();
+        let mut handle = PreconditionerHandle::new(analysis.preconditioner().unwrap());
+        let ffi = handle.ffi;
+        let matrix = (ffi.preconditioner_matrix)(Some(&mut handle), 2);
+        assert_eq!(matrix, handle.preconditioner.matrix().as_mut_ptr());
+        let vector = (ffi.preconditioner_vector)(Some(&mut handle), 2);
+        assert_eq!(vector, handle.preconditioner.vector().as_mut_ptr());
+
+        // A caller expecting another length must not write past the buffer
+        assert!((ffi.preconditioner_matrix)(Some(&mut handle), 3).is_null());
+        assert!((ffi.preconditioner_vector)(Some(&mut handle), -1).is_null());
+        assert!((ffi.preconditioner_vector)(None, 2).is_null());
+        assert_eq!((ffi.preconditioner_setup)(None), ERROR_NULL_POINTER);
+        assert_eq!((ffi.preconditioner_solve)(None), ERROR_NULL_POINTER);
+        // Not yet set up
+        assert_eq!((ffi.preconditioner_solve)(Some(&mut handle)), ERROR_PANIC);
+
+        handle.preconditioner.matrix().copy_from_slice(&[2.0, 4.0]);
+        handle.preconditioner.vector().copy_from_slice(&[2.0, 2.0]);
+        assert_eq!((ffi.preconditioner_setup)(Some(&mut handle)), SUCCESS);
+        assert_eq!((ffi.preconditioner_solve)(Some(&mut handle)), SUCCESS);
+        let solution = handle.preconditioner.vector();
+        assert!((solution[0] - 1.0).abs() < 1e-15 && (solution[1] - 0.5).abs() < 1e-15);
+        handle.preconditioner.matrix()[0] = 0.0;
+        assert_eq!((ffi.preconditioner_setup)(Some(&mut handle)), 1);
     }
 
     #[test]

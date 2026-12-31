@@ -8,6 +8,7 @@ unless you have a reason not to. Solving a model returns a :class:`pybamm.Soluti
   :caption: Solvers and solutions
 
   idaklu_solver
+  preconditioners
   solution
   processed_variable
   summary_variables

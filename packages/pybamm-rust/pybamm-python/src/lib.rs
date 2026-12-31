@@ -18,6 +18,7 @@ mod expr;
 mod function_metadata;
 mod jacobian;
 mod model;
+mod preconditioner;
 #[cfg(feature = "parallel")]
 mod rayon_pool;
 mod release;
@@ -37,6 +38,7 @@ pub mod bindings {
     pub use crate::expr::{Expr, ExprGraph};
     pub use crate::jacobian::CompiledJacobian;
     pub use crate::model::CompiledModel;
+    pub use crate::preconditioner::{BlockAnalysis, ExternalBlockSolver};
     #[cfg(feature = "parallel")]
     pub use crate::rayon_pool::pool_for;
     #[cfg(feature = "parallel")]
@@ -60,6 +62,8 @@ mod _core {
     use crate::jacobian::CompiledJacobian;
     #[pymodule_export]
     use crate::model::CompiledModel;
+    #[pymodule_export]
+    use crate::preconditioner::BlockAnalysis;
     #[cfg(feature = "diffsol")]
     #[pymodule_export]
     use crate::rayon_pool::pool_ids;

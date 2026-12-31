@@ -224,6 +224,7 @@ class Serialise:
             ),
             "events": [encode(event) for event in model.events],
             "mass_matrix": encode(model.mass_matrix),
+            "preconditioner": encode(model.preconditioner),
             "_solution_observable": model._solution_observable.name,
         }
 
@@ -364,6 +365,7 @@ class Serialise:
                 for p in model_data.get("optional_input_parameters", [])
             ],
             "mass_matrix": self._decode_model_node(model_data["mass_matrix"]),
+            "preconditioner": self._decode_model_node(model_data.get("preconditioner")),
         }
 
         recon_model_dict["geometry"] = (
@@ -914,6 +916,8 @@ class Serialise:
         (e.g. a plain ``pybamm.BaseModel``), so models without custom defaults
         round-trip exactly as before.
         """
+        from pybamm.expression_tree.operations.serialise_kernel import encode
+
         out: dict = {}
         geometry = getattr(model, "default_geometry", None) or {}
         if geometry:
@@ -931,6 +935,8 @@ class Serialise:
             out["spatial_methods"] = Serialise.serialise_spatial_methods(
                 spatial_methods
             )
+        if model.default_preconditioner:
+            out["preconditioner"] = encode(model.default_preconditioner)
         return out
 
     @staticmethod
@@ -957,6 +963,10 @@ class Serialise:
         if "spatial_methods" in discretisation:
             model._default_spatial_methods = Serialise.load_spatial_methods(
                 discretisation["spatial_methods"]
+            )
+        if "preconditioner" in discretisation:
+            model._default_preconditioner = Serialise._decode_model_node(
+                discretisation["preconditioner"]
             )
 
     @staticmethod

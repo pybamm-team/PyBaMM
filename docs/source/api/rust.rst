@@ -78,6 +78,12 @@ so its tape can be shorter.
 .. autoclass:: pybamm.rust.DagView
   :members:
 
+A :class:`~pybamm.rust.BlockAnalysis` is a block preconditioner of
+:class:`pybamm.IDAKLUSolver`, analysed on an iteration-matrix pattern.
+
+.. autoclass:: pybamm.rust.BlockAnalysis
+  :members:
+
 Array arguments
 ---------------
 

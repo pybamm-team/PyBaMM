@@ -41,10 +41,7 @@ struct PendingStats {
 };
 
 /**
- * @brief Abstract solver class based on OpenMP vectors
- *
- * An abstract class that implements a solution based on OpenMP
- * vectors but needs to be provided with a suitable linear solver.
+ * @brief Solver class based on OpenMP vectors
  *
  * This class broadly implements the following skeleton workflow:
  * (https://sundials.readthedocs.io/en/latest/ida/Usage/index.html)
@@ -80,7 +77,6 @@ public:
   int const number_of_parameters;
   int const number_of_events;
   int number_of_timesteps;
-  int precon_type;
   N_Vector yy, yyp, y_cache, yp_cache, avtol;  // y, y', their caches, and absolute tolerance
   N_Vector *yyS;
   N_Vector *yypS;
@@ -156,10 +152,13 @@ public:
   };
 
   struct FullSystemResources {
+    SUNLinearSolver LS = nullptr;  // Null to use IDA's, if that is direct
+    sunrealtype t = SUN_RCONST(0.0);  // When LS linearises the system
     N_Vector res_nvec = nullptr;
     N_Vector delta_nvec = nullptr;
 
     ~FullSystemResources() {
+      if (LS) SUNLinSolFree(LS);
       if (res_nvec) N_VDestroy(res_nvec);
       if (delta_nvec) N_VDestroy(delta_nvec);
     }
@@ -289,6 +288,11 @@ public:
    * @brief Concrete implementation of initialization method
    */
   void Initialize() override;
+
+  /**
+   * @brief Create the linear solver that setup_opts names
+   */
+  SUNLinearSolver MakeLinearSolver();
 
   /**
    * @brief Allocate memory for OpenMP vectors
@@ -443,9 +447,9 @@ public:
   /**
    * @brief Build the algebraic Newton solver for consistent initial conditions.
    * Only built when mass matrix has zeros in algebraic rows (standard-form).
-   * Not built for a full-system solve with an iterative linear solver, which
-   * leaves the initial conditions to IDACalcIC. Without calc_ic, it is built
-   * only for a standard-form DAE's sensitivities.
+   * Not built for a full-system solve with an iterative linear solver without
+   * the block preconditioner, which leaves the initial conditions to IDACalcIC.
+   * Without calc_ic, it is built only for a standard-form DAE's sensitivities.
    */
   void BuildAlgebraicSolver(const sunrealtype* id_val);
 
@@ -453,14 +457,19 @@ public:
 
   /**
    * @brief Linear-solve helper for FULL-mode Newton IC.
-   * Refills the IDA-owned Jacobian J at cj=1 via jacobian_eval, then runs
-   * SUNLinSolSetup / SUNLinSolSolve on the IDA-owned LS. No extra storage.
+   * Refills the IDA-owned Jacobian J via jacobian_eval, then runs SUNLinSolSetup /
+   * SUNLinSolSolve on the IDA-owned LS, or on the helper's own if that is iterative.
    * Safe because IC is always followed by IDAReInit, which forces IDA to
    * re-run its own lsetup on the next step.
    */
   int SolveICLinearSystem(
-    N_Vector yy_ptr, N_Vector yyp_ptr,
+    sunrealtype t, N_Vector yy_ptr, N_Vector yyp_ptr,
     const sunrealtype* y_in, sunrealtype* res, sunrealtype* delta);
+
+  /**
+   * @brief Create SolveICLinearSystem's iterative solver, which linearises about yy
+   */
+  SUNLinearSolver MakeICIterativeSolver();
 
   /**
    * @brief Extend the adaptive arrays by 1

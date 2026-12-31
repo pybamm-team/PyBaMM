@@ -186,8 +186,9 @@ from .meshes.unstructured_submesh import (
 
 # Serialisation
 from .models.base_model import load_model
+from .solvers import preconditioners
 
-# Must stay after the Symbol/Event/Mesh/SubMesh imports above: serialise_kernel
+# Must stay after the Symbol/Event/Mesh/SubMesh/BlockSolver imports above: serialise_kernel
 # evaluates _KNOWN_BASES = (pybamm.Symbol, ...) at module import time.
 from .expression_tree.operations.serialise_kernel import SerialisationError
 

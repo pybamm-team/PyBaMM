@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pybamm.rust._core import (
+    BlockAnalysis,
     CompiledFunction,
     CompiledJacobian,
     CompiledModel,
@@ -19,6 +20,7 @@ from pybamm.rust._core import (
 )
 
 __all__ = [
+    "BlockAnalysis",
     "CompiledFunction",
     "CompiledJacobian",
     "CompiledModel",

@@ -35,7 +35,8 @@ inline RustEvaluatorPtr claim_evaluator(py::handle capsule) {
     }
     void* handle = PyCapsule_GetPointer(object, PYBAMM_RUST_EVALUATOR_CAPSULE);
     // Unclaimed until renamed, so a refused evaluator is still freed by its capsule.
-    check_abi(handle);
+    // An older core's table, without the preconditioner entries, has all an evaluator needs.
+    check_abi(handle, offsetof(PybammRustFfi, preconditioner_matrix));
     if (PyCapsule_SetName(object, PYBAMM_RUST_CLAIMED_EVALUATOR_CAPSULE) != 0) {
         throw py::error_already_set();
     }

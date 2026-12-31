@@ -1,6 +1,7 @@
 #ifndef PYBAMM_RUST_FFI_H
 #define PYBAMM_RUST_FFI_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Return codes */
@@ -15,18 +16,22 @@
 #define PYBAMM_ERROR_NO_EVENTS     (-9)
 #define PYBAMM_ERROR_NO_UPSAMPLING (-10)
 
-/* Major ABI version: must equal RUST_ABI_VERSION in ffi.rs, checked for every evaluator. */
+/* Major ABI version: must equal RUST_ABI_VERSION in ffi.rs, checked for every handle. */
 #define PYBAMM_RUST_ABI_VERSION 2
 
 /* A capsule holding an evaluator nothing has claimed, and the name its owner renames it to. */
 #define PYBAMM_RUST_EVALUATOR_CAPSULE "pybamm.rust.evaluator"
 #define PYBAMM_RUST_CLAIMED_EVALUATOR_CAPSULE "pybamm.rust.evaluator.claimed"
 
+/* A capsule owning one solver's preconditioner. */
+#define PYBAMM_RUST_PRECONDITIONER_CAPSULE "pybamm.rust.preconditioner"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct PybammRustEvaluator PybammRustEvaluator;
+typedef struct PybammRustPreconditioner PybammRustPreconditioner;
 
 /*
  * Mirrors `FfiTable` in ffi.rs. `abi_version` and `size` lead every version's table; entries
@@ -64,6 +69,10 @@ typedef struct PybammRustFfi {
     int (*state_ids)(const void*, double*);
     int (*alg_jac_pattern)(const void*, int64_t*, int64_t*);
     int (*events_read_y_dot)(const void*, int*);
+    double* (*preconditioner_matrix)(PybammRustPreconditioner*, int);
+    double* (*preconditioner_vector)(PybammRustPreconditioner*, int);
+    int (*preconditioner_setup)(PybammRustPreconditioner*);
+    int (*preconditioner_solve)(PybammRustPreconditioner*);
 } PybammRustFfi;
 
 /* Mirrors `EvaluatorHandle` in ffi.rs; `ffi` leads in every version. */
@@ -71,6 +80,11 @@ struct PybammRustEvaluator {
     const PybammRustFfi* ffi;
     /* The `user_data` every entry point takes. */
     void* model;
+};
+
+/* The start of `PreconditionerHandle` in ffi.rs; the rest is Rust's own. */
+struct PybammRustPreconditioner {
+    const PybammRustFfi* ffi;
 };
 
 #ifdef __cplusplus
@@ -126,11 +140,22 @@ inline int checked_value(const char* name, Fn fn, Args... args) {
     return value;
 }
 
+/* As above, for entry points returning a buffer, or null if it does not have the length asked. */
+template <typename Fn, typename... Args>
+inline double* checked_buffer(const char* name, Fn fn, Args... args) {
+    double* buffer = fn(args...);
+    if (buffer == nullptr) {
+        throw_ffi_error(name, PYBAMM_ERROR_NULL);
+    }
+    return buffer;
+}
+
 /*
- * Throw unless this build can call every entry of the table `handle` points to. Only the fields
- * every version leads with are read, byte-wise, since another version's layout may differ.
+ * Throw unless the table `handle` points to has this build's version and the `size_read` bytes
+ * its caller uses. Only the fields every version leads with are read, byte-wise, since another
+ * version's layout may differ.
  */
-inline void check_abi(const void* handle) {
+inline void check_abi(const void* handle, size_t size_read) {
     const unsigned char* table = nullptr;
     std::memcpy(static_cast<void*>(&table), handle, sizeof(table));
     uint32_t abi_version = 0;
@@ -139,15 +164,15 @@ inline void check_abi(const void* handle) {
     std::memcpy(&size, table + sizeof(abi_version), sizeof(size));
     if (abi_version != PYBAMM_RUST_ABI_VERSION) {
         throw std::runtime_error(
-            "pybammsolvers: this Rust evaluator has ABI version " + std::to_string(abi_version) +
+            "pybammsolvers: this Rust core has ABI version " + std::to_string(abi_version) +
             ", but pybammsolvers was built for version " +
             std::to_string(PYBAMM_RUST_ABI_VERSION) +
             ". Install pybamm and pybammsolvers releases that share a Rust ABI version.");
     }
-    if (size < sizeof(PybammRustFfi)) {
+    if (size < size_read) {
         throw std::runtime_error(
-            "pybammsolvers: this Rust evaluator's function table is " + std::to_string(size) +
-            " bytes, older than the " + std::to_string(sizeof(PybammRustFfi)) +
+            "pybammsolvers: this Rust core's function table is " + std::to_string(size) +
+            " bytes, older than the " + std::to_string(size_read) +
             " bytes pybammsolvers reads. Upgrade the package that built the Rust core (pybamm).");
     }
 }
@@ -181,6 +206,10 @@ inline RustModelRef borrow(const RustEvaluatorPtr& evaluator) {
 /* Checked read of the count-returning `entry` of `rust`. */
 #define PYBAMM_RUST_VALUE(rust, entry, ...) \
     ::pybamm_rust_detail::checked_value(#entry, (rust).ffi->entry, __VA_ARGS__)
+
+/* Checked read of a buffer `rust` owns, from its `entry`. */
+#define PYBAMM_RUST_BUFFER(rust, entry, ...) \
+    ::pybamm_rust_detail::checked_buffer(#entry, (rust).ffi->entry, __VA_ARGS__)
 
 #endif /* __cplusplus */
 

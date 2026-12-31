@@ -9,7 +9,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
 
-#include "idaklu_source/idaklu_solver.hpp"
+#include "idaklu_source/IDAKLUSolverOpenMP.hpp"
 #include "idaklu_source/observe.hpp"
 #include "idaklu_source/IDAKLUSolverGroup.hpp"
 #include "idaklu_source/IdakluJax.hpp"
@@ -98,6 +98,17 @@ void fill_casadi_dm_dense(
 }
 #endif
 
+// Solver i's preconditioner, from the options' one capsule per solver, or null if unused
+std::unique_ptr<Preconditioner> make_preconditioner(
+  const SetupOptions &setup_opts, const py::dict &py_opts, int i)
+{
+  if (setup_opts.preconditioner != "block" && setup_opts.linear_solver != "block") {
+    return nullptr;
+  }
+  const auto capsules = py_opts["preconditioners"].cast<std::vector<py::object>>();
+  return std::make_unique<Preconditioner>(capsules.at(i));
+}
+
 IDAKLUSolverGroup *create_casadi_solver_group(
   int number_of_states,
   int number_of_parameters,
@@ -175,26 +186,12 @@ IDAKLUSolverGroup *create_casadi_solver_group(
       upsampling_fcn,
       events_read_yp
     );
-    solvers.emplace_back(
-      std::unique_ptr<IDAKLUSolver>(
-        create_idaklu_solver(
-          std::move(functions),
-          number_of_parameters,
-          jac_times_cjmass_colptrs,
-          jac_times_cjmass_rowvals,
-          jac_times_cjmass_nnz,
-          jac_bandwidth_lower,
-          jac_bandwidth_upper,
-          number_of_events,
-          rhs_alg_id,
-          atol_np,
-          rel_tol,
-          inputs_length,
-          solver_opts,
-          setup_opts
-        )
-      )
-    );
+    functions->preconditioner = make_preconditioner(setup_opts, py_opts, i);
+    solvers.push_back(std::make_unique<IDAKLUSolverOpenMP<CasadiFunctions>>(
+      atol_np, rel_tol, rhs_alg_id, number_of_parameters, number_of_events,
+      jac_times_cjmass_nnz, jac_bandwidth_lower, jac_bandwidth_upper,
+      std::move(functions), setup_opts, solver_opts));
+    solvers.back()->Initialize();
   }
 
   return new IDAKLUSolverGroup(
@@ -232,6 +229,7 @@ IDAKLUSolverGroup *create_rust_solver_group(
         auto functions = std::make_unique<RustFunctions>(
             pybamm_rust_detail::claim_evaluator(rust_evaluators[i]), setup_opts,
             algebraic_subblock);
+        functions->preconditioner = make_preconditioner(setup_opts, py_opts, i);
         const int n_states = functions->number_of_states;
         const int n_sens_params = functions->number_of_parameters;
         const int n_inputs = static_cast<int>(functions->inputs.size());
@@ -254,32 +252,17 @@ IDAKLUSolverGroup *create_rust_solver_group(
         }
 
         // Read before `functions` moves into the solver.
-        const np_array_int colptrs(
-            static_cast<py::ssize_t>(functions->jac_times_cjmass_colptrs.size()),
-            functions->jac_times_cjmass_colptrs.data());
-        const np_array_int rowvals(
-            static_cast<py::ssize_t>(functions->jac_times_cjmass_rowvals.size()),
-            functions->jac_times_cjmass_rowvals.data());
         const np_array ids(static_cast<py::ssize_t>(n_states), functions->state_ids().data());
         const int nnz = functions->number_of_nnz;
         const int bandwidth_lower = functions->jac_bandwidth_lower;
         const int bandwidth_upper = functions->jac_bandwidth_upper;
         const int n_events = functions->number_of_events;
 
-        solvers.emplace_back(
-            std::unique_ptr<IDAKLUSolver>(
-                create_idaklu_solver(
-                    std::move(functions),
-                    n_sens_params,
-                    colptrs, rowvals, nnz,
-                    bandwidth_lower, bandwidth_upper,
-                    n_events,
-                    ids, atol_np, rel_tol,
-                    n_inputs,
-                    solver_opts, setup_opts
-                )
-            )
-        );
+        solvers.push_back(std::make_unique<IDAKLUSolverOpenMP<RustFunctions>>(
+            atol_np, rel_tol, ids, n_sens_params, n_events,
+            nnz, bandwidth_lower, bandwidth_upper,
+            std::move(functions), setup_opts, solver_opts));
+        solvers.back()->Initialize();
     }
 
     return new IDAKLUSolverGroup(
