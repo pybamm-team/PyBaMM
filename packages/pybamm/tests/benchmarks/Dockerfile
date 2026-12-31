@@ -8,7 +8,7 @@
 # Kept small for Bencher's bandwidth quota, with source last to reuse cached layers.
 
 # Pinned by digest (Dependabot bumps it)
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS python
 
 # Flattened into one layer: Bencher's runner can't extract a layer that re-ships
 # a hard link from a lower one, as the Python layer does when it upgrades perl-base

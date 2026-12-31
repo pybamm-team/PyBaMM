@@ -640,6 +640,74 @@ class TestFiniteVolume:
             np.sum(delta_fn_int_disc.evaluate(y=y)),
         )
 
+    @pytest.mark.parametrize(
+        "submesh_class",
+        [
+            pybamm.Uniform1DSubMesh,
+            pybamm.Chebyshev1DSubMesh,
+            pybamm.SymbolicUniform1DSubMesh,
+        ],
+    )
+    @pytest.mark.parametrize(
+        "coord_sys", ["cartesian", "cylindrical polar", "spherical polar"]
+    )
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_delta_function_integral(self, submesh_class, coord_sys, side):
+        """A delta function integrates to the same value as its child."""
+        domain = "negative particle"
+        r = pybamm.SpatialVariable("r", domain=[domain], coord_sys=coord_sys)
+        geometry = {domain: {r: {"min": 0, "max": 0.8}}}
+        submesh_types = {domain: pybamm.MeshGenerator(submesh_class)}
+        mesh = pybamm.Mesh(geometry, submesh_types, {r: 20})
+        disc = pybamm.Discretisation(mesh, {domain: pybamm.FiniteVolume()})
+
+        child = pybamm.Scalar(3)
+        delta = pybamm.DeltaFunction(child, side, domain)
+        broadcast = pybamm.PrimaryBroadcast(child, domain)
+        np.testing.assert_allclose(
+            disc.process_symbol(pybamm.Integral(delta, r)).evaluate(),
+            disc.process_symbol(pybamm.Integral(broadcast, r)).evaluate(),
+        )
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    @pytest.mark.parametrize(
+        "coord_sys", ["cartesian", "cylindrical polar", "spherical polar"]
+    )
+    @pytest.mark.parametrize("side", ["left", "right"])
+    def test_delta_function_input_length(self, convert_to_format, coord_sys, side):
+        """A delta function source solves on a mesh whose length is an input."""
+        domain = "negative particle"
+        r = pybamm.SpatialVariable("r", domain=[domain], coord_sys=coord_sys)
+        c = pybamm.Variable("c", domain=domain)
+        source = pybamm.Variable("source")
+        model = pybamm.BaseModel()
+        model.convert_to_format = convert_to_format
+        model.rhs = {
+            c: pybamm.div(pybamm.grad(c)) + pybamm.DeltaFunction(source, side, domain),
+            source: pybamm.Scalar(0),
+        }
+        model.initial_conditions = {c: pybamm.Scalar(1), source: pybamm.Scalar(3)}
+        no_flux = (pybamm.Scalar(0), "Neumann")
+        model.boundary_conditions = {c: {"left": no_flux, "right": no_flux}}
+        volume = pybamm.Integral(pybamm.PrimaryBroadcast(1, domain), r)
+        model.variables = {"Average": pybamm.Integral(c, r) / volume}
+
+        geometry = {domain: {r: {"min": 0, "max": pybamm.InputParameter("L")}}}
+        submesh_types = {domain: pybamm.MeshGenerator(pybamm.SymbolicUniform1DSubMesh)}
+        mesh = pybamm.Mesh(geometry, submesh_types, {r: 20})
+        disc = pybamm.Discretisation(mesh, {domain: pybamm.FiniteVolume()})
+        disc.process_model(model)
+
+        solution = pybamm.IDAKLUSolver().solve(model, [0, 0.1], inputs={"L": 0.8})
+        np.testing.assert_allclose(solution["Average"](0.1), 1 + 3 * 0.1, rtol=1e-4)
+
+    def test_delta_function_invalid_side(self):
+        mesh = get_mesh_for_testing()
+        disc = pybamm.Discretisation(mesh, {"macroscale": pybamm.FiniteVolume()})
+        delta = pybamm.DeltaFunction(pybamm.Scalar(1), "top", "negative electrode")
+        with pytest.raises(ValueError, match=r"Invalid side 'top'"):
+            disc.process_symbol(delta)
+
     def test_delta_function_symbolic(self):
         mesh = get_mesh_for_testing_symbolic()
         spatial_methods = {"domain": pybamm.FiniteVolume()}

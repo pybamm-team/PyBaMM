@@ -368,6 +368,8 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._var_evaluators = {}
+        self._last_ics = {}
 
     @property
     def variable_names(self) -> list[str]:
@@ -385,6 +387,8 @@ class ElectrodeSOHSolver:
         result["_get_electrode_soh_sims_full"] = None  # Exclude LRU cache
         result["_get_electrode_soh_sims_split"] = None  # Exclude LRU cache
         result["_get_energy_ocv_function"] = None  # Exclude LRU cache
+        result.pop("_var_evaluators", None)
+        result.pop("_last_ics", None)
         return result
 
     def __setstate__(self, state):
@@ -399,6 +403,8 @@ class ElectrodeSOHSolver:
             self.__get_electrode_soh_sims_split
         )
         self._get_energy_ocv_function = lru_cache()(self.__get_energy_ocv_function)
+        self._var_evaluators = {}
+        self._last_ics = {}
 
     def _get_lims_ocp(self):
         """
@@ -481,21 +487,19 @@ class ElectrodeSOHSolver:
     def solve(self, inputs, direction=None):
         ics = self._set_up_solve(inputs, direction)
         try:
-            sol = self._solve_full(inputs, ics, direction)
+            sol_dict = self._solve_full(inputs, ics, direction)
         except pybamm.SolverError:
             # A known cell capacity couples the two SOC endpoints.
             if self.known_value == "cell capacity":
                 self._check_esoh_feasible(inputs)
                 raise
             try:
-                sol = self._solve_split(inputs, ics, direction)
+                sol_dict = self._solve_split(inputs, ics, direction)
             except pybamm.SolverError:
                 # check if the error is due to the simulation not being feasible
                 self._check_esoh_feasible(inputs)
                 # if that didn't raise an error, raise the original error instead
                 raise
-
-        sol_dict = {key: sol[key].data[0] for key in sol.all_models[0].variables}
 
         # Calculate theoretical energy
         # TODO: energy calc for MSMR
@@ -506,10 +510,53 @@ class ElectrodeSOHSolver:
 
         return sol_dict
 
+    def _evaluate_all_variables(self, sol):
+        """Evaluate every scalar model variable of ``sol`` in one CasADi call."""
+        model = sol.all_models[0]
+        ys = sol.all_ys[0]
+        if (
+            len(sol.all_models) != 1
+            or len(sol.all_ts[0]) != 1
+            or not isinstance(ys, np.ndarray)
+            or ys.ndim != 2
+        ):
+            return {key: sol[key].data[0] for key in model.variables}
+
+        inputs = sol.all_inputs[0]
+        cache_key = (
+            id(model),
+            ys.shape[0],
+            tuple((k, v.size) for k, v in inputs.items()),
+        )
+        entry = self._var_evaluators.get(cache_key)
+        if entry is None or entry[0] is not model:
+            keys = list(model.variables.keys())
+            vars_pybamm = [model.get_processed_variable_or_event(k) for k in keys]
+            if any(v.size != 1 for v in vars_pybamm):
+                entry = (model, None, None)
+            else:
+                batched_fn = sol._process_casadi_vars(
+                    vars_pybamm, inputs, ys.shape, name="esoh_vars", stack=True
+                )
+                entry = (model, keys, batched_fn)
+            self._var_evaluators[cache_key] = entry
+
+        _, keys, batched_fn = entry
+        if batched_fn is None:
+            return {key: sol[key].data[0] for key in model.variables}
+
+        vals = np.asarray(
+            batched_fn(sol.all_ts[0], ys, sol.all_inputs_stacked[0]), dtype=np.float64
+        ).ravel()
+        return dict(zip(keys, vals, strict=True))
+
     def _set_up_solve(self, inputs, direction):
         # Try with full sim
         sim = self._get_electrode_soh_sims_full(direction)
         if sim.solution is not None:
+            cached_ics = self._last_ics.get(direction)
+            if cached_ics is not None:
+                return dict(cached_ics)
             if self.options["open-circuit potential"] == "MSMR":
                 Un_100_sol = sim.solution["Un(x_100)"].data
                 Un_0_sol = sim.solution["Un(x_0)"].data
@@ -518,8 +565,8 @@ class ElectrodeSOHSolver:
                 return {
                     "Un(x_100)": Un_100_sol,
                     "Un(x_0)": Un_0_sol,
-                    "Up(x_100)": Up_100_sol,
-                    "Up(x_0)": Up_0_sol,
+                    "Up(y_100)": Up_100_sol,
+                    "Up(y_0)": Up_0_sol,
                 }
             else:
                 x100_sol = sim.solution["x_100"].data
@@ -545,8 +592,8 @@ class ElectrodeSOHSolver:
                     return {
                         "Un(x_100)": Un_100_sol,
                         "Un(x_0)": Un_0_sol,
-                        "Up(x_100)": Up_100_sol,
-                        "Up(x_0)": Up_0_sol,
+                        "Up(y_100)": Up_100_sol,
+                        "Up(y_0)": Up_0_sol,
                     }
                 else:
                     x100_sol = x100_sim.solution["x_100"].data
@@ -607,11 +654,28 @@ class ElectrodeSOHSolver:
                 "y_0": y0_init,
             }
 
+    def _check_solution(self, sol):
+        """Return evaluated variables if the stoichiometries are physical."""
+        # OCPs extrapolate, so an infeasible problem can have a root outside [0, 1]
+        sol_dict = self._evaluate_all_variables(sol)
+        _check_stoichiometry_limits(
+            {name: sol_dict[name] for name in ("x_0", "x_100", "y_0", "y_100")}
+        )
+        return sol_dict
+
     def _solve_full(self, inputs, ics, direction):
         sim = self._get_electrode_soh_sims_full(direction)
         sim.build()
         sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        return self._check_solution(sim.solve([0], inputs=inputs))
+        sol = sim.solve([0], inputs=inputs)
+        sol_dict = self._check_solution(sol)
+        ic_keys = (
+            ("Un(x_100)", "Un(x_0)", "Up(y_100)", "Up(y_0)")
+            if self.options["open-circuit potential"] == "MSMR"
+            else ("x_100", "x_0", "y_100", "y_0")
+        )
+        self._last_ics[direction] = {k: np.array([sol_dict[k]]) for k in ic_keys}
+        return sol_dict
 
     def _solve_split(self, inputs, ics, direction):
         # Copy, so the 100% SOC solution is not left in the caller's inputs
@@ -628,16 +692,8 @@ class ElectrodeSOHSolver:
             inputs["y_100"] = x100_sol["y_100"].data[0]
         x0_sim.build()
         x0_sim.built_model.set_initial_conditions_from(ics, inputs=inputs)
-        return self._check_solution(x0_sim.solve([0], inputs=inputs))
-
-    @staticmethod
-    def _check_solution(sol):
-        """Return the solution if its stoichiometries are physical."""
-        # OCPs extrapolate, so an infeasible problem can have a root outside [0, 1]
-        _check_stoichiometry_limits(
-            {name: sol[name].data[0] for name in ["x_0", "x_100", "y_0", "y_100"]}
-        )
-        return sol
+        sol = x0_sim.solve([0], inputs=inputs)
+        return self._check_solution(sol)
 
     def _get_lims(self, inputs):
         """

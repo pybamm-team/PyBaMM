@@ -121,7 +121,7 @@ jobs:
           skopeo copy oci-archive:benchmark-image.tar \
             "docker://$BENCHER_REGISTRY/$BENCHER_PROJECT:pr-$PR_HEAD_SHA"
 
-      - uses: bencherdev/bencher@c1af422ce465c0caec8070ec00e1966ba24c0ef1 # v0.6.19
+      - uses: bencherdev/bencher@c6b42f11edb51a77f1df038b1b5a9f0108a03d2b # v0.6.21
         if: steps.current.outputs.current == 'true'
 
       # --start-point-* rebases the PR branch onto its base every run, so the

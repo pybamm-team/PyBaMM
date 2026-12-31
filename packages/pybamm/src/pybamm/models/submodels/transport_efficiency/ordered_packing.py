@@ -10,6 +10,14 @@ class OrderedPacking(BaseModel):
     """Submodel for Ordered Packing transport_efficiency
     :footcite:t:`Akanni1987`, :footcite:t:`Shen2007`
 
+    The transport efficiency of a phase with volume fraction ``eps`` is ``eps / tau``,
+    with the tortuosity factor ``tau = (3 - eps) / 2``.
+
+    The relation is also applied to the electrode conductivity, which should therefore
+    be a bulk value. If it is already an effective value, use the
+    ``"tortuosity factor"`` option instead, with the electrode tortuosity factor set to
+    ``1 - porosity``.
+
     Parameters
     ----------
     param : parameter class
@@ -31,7 +39,8 @@ class OrderedPacking(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = (3 - eps_k) * 0.5
+                tau_k = (3 - eps_k) * 0.5
+                tor_k = eps_k / tau_k
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +50,8 @@ class OrderedPacking(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = (3 - phi_k) * 0.5
+                    tau_k = (3 - phi_k) * 0.5
+                    tor_k = phi_k / tau_k
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 

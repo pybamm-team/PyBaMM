@@ -127,7 +127,7 @@ class BaseModel(BaseInterface):
 
         # Multiply delta_n_SEI by V_k to get total moles of SEI formed
         # Multiply by z_sei to get total lithium moles consumed by SEI
-        V_k = L_k * self.param.L_y * self.param.L_z
+        V_k = L_k * self.param.A_cc
         Q_sei = delta_c_sei * V_k * z_sei
 
         variables.update(
