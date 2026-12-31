@@ -407,7 +407,10 @@ class CustomStepExplicit(BaseStepExplicit):
 
     def record_tags(self, value, *args, **kwargs):
         # The function identifies the step, as there is no value
-        return super().record_tags(self.current_value_function, *args, **kwargs)
+        function = self.current_value_function
+        repr_args, hash_args = super().record_tags(function, *args, **kwargs)
+        # The text of a function can be the same for two different functions
+        return repr_args, f"{hash_args}, function id={id(function)}"
 
     def current_value(self, variables):
         return self.current_value_function(variables)
@@ -503,8 +506,11 @@ class CustomStepImplicit(BaseStepImplicit):
 
     def record_tags(self, value, *args, **kwargs):
         # The function and control identify the step, as there is no value
-        value = f"{self.current_rhs_function}, control={self.control}"
-        return super().record_tags(value, *args, **kwargs)
+        function = self.current_rhs_function
+        value = f"{function}, control={self.control}"
+        repr_args, hash_args = super().record_tags(value, *args, **kwargs)
+        # The text of a function can be the same for two different functions
+        return repr_args, f"{hash_args}, function id={id(function)}"
 
     def _get_control_residual(self, variables, target):
         # Custom control is never collapsible, so ``target`` is unused -- the residual is
