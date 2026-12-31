@@ -758,22 +758,28 @@ def _convert_time_to_seconds(time_and_units):
 
 def _convert_temperature_to_kelvin(temperature_and_units):
     """Convert a temperature in Celsius or Kelvin to a temperature in Kelvin"""
-    # If the temperature is a number, assume it is in Kelvin
-    if (
-        isinstance(temperature_and_units, numbers.Number)
-        or temperature_and_units is None
-    ):
+    if temperature_and_units is None:
         return temperature_and_units
 
-    # Split number and units
-    units = get_unit_from(temperature_and_units)
-    temperature = temperature_and_units[: -len(units)]
-    if units in ["K"]:
-        temperature_in_kelvin = float(temperature)
-    elif units in ["oC"]:
-        temperature_in_kelvin = float(temperature) + 273.15
+    # If the temperature is a number, assume it is in Kelvin
+    if isinstance(temperature_and_units, numbers.Number):
+        temperature_in_kelvin = temperature_and_units
     else:
-        raise ValueError("temperature units must be 'K' or 'oC'. ")
+        # Split number and units
+        units = get_unit_from(temperature_and_units)
+        temperature = temperature_and_units[: -len(units)]
+        if units in ["K"]:
+            temperature_in_kelvin = float(temperature)
+        elif units in ["oC"]:
+            temperature_in_kelvin = float(temperature) + 273.15
+        else:
+            raise ValueError("temperature units must be 'K' or 'oC'. ")
+    # Otherwise the solver fails later with an unrelated error. "not > 0" also
+    # rejects NaN
+    if not temperature_in_kelvin > 0:
+        raise ValueError(
+            f"temperature must be above absolute zero, got {temperature_and_units}"
+        )
     return temperature_in_kelvin
 
 
