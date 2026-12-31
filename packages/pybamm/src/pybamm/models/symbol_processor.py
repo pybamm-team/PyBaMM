@@ -34,11 +34,11 @@ class SymbolProcessor:
     >>> processed_symbol = processor("my variable", symbol)  # doctest: +SKIP
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize a new SymbolProcessor instance."""
-        self._can_process_symbols = True
-        self._discretisation = None
-        self._parameter_values = None
+        self._can_process_symbols: bool = True
+        self._discretisation: pybamm.Discretisation | None = None
+        self._parameter_values: pybamm.ParameterValues | None = None
 
     def __call__(self, name: str, symbol: pybamm.Symbol) -> pybamm.Symbol:
         """
@@ -85,7 +85,7 @@ class SymbolProcessor:
         return self._discretisation
 
     @discretisation.setter
-    def discretisation(self, discretisation: pybamm.Discretisation | None):
+    def discretisation(self, discretisation: pybamm.Discretisation | None) -> None:
         if not isinstance(discretisation, pybamm.Discretisation):
             raise ValueError(
                 "`discretisation` must be a `pybamm.Discretisation` object."
@@ -99,7 +99,7 @@ class SymbolProcessor:
         return self._parameter_values
 
     @parameter_values.setter
-    def parameter_values(self, parameter_values: pybamm.ParameterValues | None):
+    def parameter_values(self, parameter_values: pybamm.ParameterValues | None) -> None:
         if not isinstance(parameter_values, pybamm.ParameterValues):
             raise ValueError(
                 "`parameter_values` must be a `pybamm.ParameterValues` object."
@@ -112,11 +112,11 @@ class SymbolProcessor:
     def can_process_symbols(self) -> bool:
         return bool(self)
 
-    def disable(self):
+    def disable(self) -> None:
         """Disable symbol processing."""
         self._can_process_symbols = False
 
-    def copy(self):
+    def copy(self) -> SymbolProcessor:
         """Return a copy of this SymbolProcessor."""
         new_symbol_processor = SymbolProcessor()
         new_symbol_processor._can_process_symbols = self._can_process_symbols

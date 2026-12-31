@@ -3204,6 +3204,21 @@ class TestSerializationEdgeCases:
         with pytest.raises(ValueError, match=r"Unsupported schema version"):
             Serialise.load_submesh_types(invalid_data)
 
+    def test_loaded_custom_model_solution_is_not_observable(self):
+        model = pybamm.BaseModel(name="observed")
+        x = pybamm.Variable("x")
+        model.rhs = {x: -x}
+        model.initial_conditions = {x: 1}
+        model.variables = {"x": x}
+        loaded = Serialise.load_custom_model(Serialise.serialise_custom_model(model))
+        solution = pybamm.IDAKLUSolver().solve(loaded, [0, 1])
+        with pytest.raises(ValueError, match="loaded with"):
+            solution.observe(loaded.variables["x"])
+        assert (
+            loaded.solution_observable_status
+            == pybamm.ModelSolutionObservability.LOADED_MODEL
+        )
+
     @pytest.mark.parametrize(
         "compress", [False, True], ids=["uncompressed", "compressed"]
     )

@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 import itertools
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable, Mapping
 from typing import (
     Any,
     ClassVar,
@@ -818,12 +818,16 @@ class Discretisation:
                 if (
                     coord_sys in ["spherical polar", "cylindrical polar"]
                     and next(iter(mesh.geometry[subdomain].values()))["min"] == 0
-                    and (bcs["left"][0].value != 0 or bcs["left"][1] != "Neumann")
                 ):
-                    raise pybamm.ModelError(
-                        "Boundary condition at r = 0 must be a homogeneous "
-                        f"Neumann condition for {coord_sys} coordinates"
+                    left_value, left_type = bcs["left"]
+                    is_zero = (
+                        isinstance(left_value, pybamm.Scalar) and left_value.value == 0
                     )
+                    if not is_zero or left_type != "Neumann":
+                        raise pybamm.ModelError(
+                            "Boundary condition at r = 0 must be a homogeneous "
+                            f"Neumann condition for {coord_sys} coordinates"
+                        )
 
             # Handle legacy tab boundary conditions ("negative tab", etc.)
             if LEGACY_TAB_SIDES & set(bcs.keys()):
@@ -1008,7 +1012,7 @@ class Discretisation:
     def _pre_process_variables(
         self,
         variables: dict[str, pybamm.Symbol],
-        initial_conditions: dict[pybamm.Variable, pybamm.Symbol],
+        initial_conditions: Mapping[pybamm.Symbol, pybamm.Symbol],
         comparable_variables: dict[str, pybamm.Symbol] | None = None,
     ) -> dict[str, pybamm.Symbol]:
         """
@@ -1054,7 +1058,7 @@ class Discretisation:
         return new_variables
 
     def process_dict(
-        self, var_eqn_dict: dict[_KeyT, pybamm.Symbol], ics: bool = False
+        self, var_eqn_dict: Mapping[_KeyT, pybamm.Symbol], ics: bool = False
     ) -> dict[_KeyT, pybamm.Symbol]:
         """Discretise a dictionary of {variable: equation}, broadcasting if necessary
         (can be model.rhs, model.algebraic, model.initial_conditions or
@@ -1827,6 +1831,11 @@ class Discretisation:
             # Initial conditions and bounds that depend on inputs are not known yet
             if eqn.has_symbol_of_classes(pybamm.InputParameter):
                 continue
+            if not isinstance(var, (pybamm.Variable, pybamm.ConcatenationVariable)):
+                raise pybamm.ModelError(
+                    "initial condition key must be a Variable or "
+                    f"ConcatenationVariable to check its bounds, not {type(var)}"
+                )
             lower = _evaluate_bound(var.bounds[0], -np.inf)
             upper = _evaluate_bound(var.bounds[1], np.inf)
             if not (np.all(lower <= ic_eval) and np.all(ic_eval <= upper)):
@@ -1853,7 +1862,7 @@ class Discretisation:
                 )
 
     def is_variable_independent(
-        self, var: pybamm.Symbol, all_vars_in_eqns: set[pybamm.Symbol]
+        self, var: pybamm.Symbol, all_vars_in_eqns: Container[pybamm.Variable]
     ) -> bool:
         pybamm.logger.verbose("Removing independent blocks.")
         if not isinstance(var, pybamm.Variable):

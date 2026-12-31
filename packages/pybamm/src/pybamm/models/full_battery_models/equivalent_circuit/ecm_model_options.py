@@ -26,10 +26,8 @@ class OperatingModes:
             "voltage",
             "power",
             "differential power",
-            "explicit power",
             "resistance",
             "differential resistance",
-            "explicit resistance",
             "CCCV",
         ]
 

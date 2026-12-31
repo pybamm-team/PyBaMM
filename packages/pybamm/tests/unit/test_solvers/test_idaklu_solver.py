@@ -5012,6 +5012,38 @@ class TestIDAKLUEventTimeSensitivities:
         with pytest.raises(ValueError, match="read-only"):
             solution.t_event_sensitivities["all"][0, 0] = 0.0
 
+    @pytest.mark.parametrize("algebraic", [False, True])
+    def test_event_time_sensitivities_with_non_identity_mass(self, algebraic):
+        # 2 u' = -k u from u = 1 reaches u = 1/2 at t_e = 2 ln(2) / k
+        model = pybamm.BaseModel()
+        u, w = pybamm.Variable("u"), pybamm.Variable("w")
+        model.rhs = {u: -pybamm.InputParameter("k") * u}
+        model.initial_conditions = {u: 1}
+        if algebraic:
+            model.algebraic = {w: 2 * u - w}
+            model.initial_conditions = {u: 1, w: 2}
+        watched = w / 2 if algebraic else u
+        model.events = [pybamm.Event("half", watched - 0.5)]
+        pybamm.Discretisation().process_model(model)
+        model.mass_matrix = pybamm.Matrix(2 * model.mass_matrix.entries)
+        assert not model.is_standard_form_dae
+
+        k = 1.5
+        solution = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+            model, [0, 5], inputs={"k": k}, calculate_sensitivities=True
+        )
+        np.testing.assert_allclose(solution.t_event, [2 * np.log(2) / k], rtol=1e-6)
+        np.testing.assert_allclose(
+            solution.t_event_sensitivities["k"], [-2 * np.log(2) / k**2], rtol=1e-6
+        )
+
+    def test_state_time_derivative_needs_a_mass_matrix(self):
+        symbols = [casadi.MX.sym(name) for name in ("t", "y", "residual")]
+        with pytest.raises(pybamm.SolverError, match="needs the mass matrix"):
+            idaklu_solver_module._state_time_derivative_expression(
+                pybamm.BaseModel(), *symbols
+            )
+
     def test_nearly_tangent_event_preserves_a_large_finite_derivative(self):
         model = pybamm.BaseModel()
         y = pybamm.Variable("y")

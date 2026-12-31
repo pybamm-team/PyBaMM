@@ -346,7 +346,6 @@ class BaseSolver:
             If ``atol`` is not a real number, or a list, tuple or array of real
             numbers with one value per state.
         """
-        number_of_states = model.len_rhs_and_alg
         if isinstance(atol, bool) or not isinstance(
             atol, numbers.Real | list | tuple | np.ndarray
         ):
@@ -354,6 +353,7 @@ class BaseSolver:
                 "Absolute tolerances must be a float, or a list, tuple or array "
                 f"of floats with one value per state, not {type(atol).__name__}"
             )
+        number_of_states = model.len_rhs_and_alg
         if isinstance(atol, numbers.Real):
             return np.full(number_of_states, float(atol))
 
@@ -554,8 +554,13 @@ class BaseSolver:
                 if model.is_standard_form_dae:
                     explicit_rhs = rhs_eval
                 else:
+                    mass_matrix = model.mass_matrix
+                    if mass_matrix is None:
+                        raise pybamm.SolverError(
+                            "A model with differential equations has no mass matrix"
+                        )
                     M_ode = to_casadi_dm(
-                        model.mass_matrix.entries[: model.len_rhs, : model.len_rhs]
+                        mass_matrix.entries[: model.len_rhs, : model.len_rhs]
                     )
                     explicit_rhs = casadi.solve(M_ode, rhs_eval)
                 model.casadi_rhs = casadi.Function(
@@ -596,10 +601,6 @@ class BaseSolver:
             pybamm.logger.info("Start solver set-up")
 
         self._check_and_prepare_model_inplace(model)
-
-        # set default calculate sensitivities on model
-        if not hasattr(model, "calculate_sensitivities"):
-            model.calculate_sensitivities = []
 
         self._set_up_model_sensitivities_inplace(model)
 
@@ -889,11 +890,12 @@ class BaseSolver:
         """
         Set up model attributes related to sensitivities.
         """
-        if model.mass_matrix is None:
+        mass_matrix = model.mass_matrix
+        if mass_matrix is None:
             return
 
         model.mass_matrix = pybamm.Matrix(
-            model.mass_matrix.entries[: model.len_rhs_and_alg, : model.len_rhs_and_alg]
+            mass_matrix.entries[: model.len_rhs_and_alg, : model.len_rhs_and_alg]
         )
 
     def _set_up_events(self, model, inputs: list[dict], vars_for_processing):
@@ -1203,8 +1205,6 @@ class BaseSolver:
             )
 
         calculate_sensitivities_list.sort()
-        if not hasattr(model, "calculate_sensitivities"):
-            model.calculate_sensitivities = []
 
         # Check that calculate_sensitivites have not been updated
         sensitivities_have_changed = (
@@ -2674,8 +2674,7 @@ class BaseSolver:
         # Make sure model isn't empty
         if (
             (len(model.rhs) == 0 and len(model.algebraic) == 0)
-            and model.concatenated_rhs is None
-            and model.concatenated_algebraic is None
+            and not model.is_discretised
             and not isinstance(self, pybamm.DummySolver)
         ):
             raise pybamm.ModelError(

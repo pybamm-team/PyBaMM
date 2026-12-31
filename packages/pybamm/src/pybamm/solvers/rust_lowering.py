@@ -466,7 +466,11 @@ class RustModelLowering(Generic[_Graph_co, _Expr_co, _Function_co, _Model_co]):
         from scipy.sparse import csr_matrix
 
         mass_matrix = self.model.mass_matrix
-        mass = csr_matrix((0, 0)) if mass_matrix is None else mass_matrix.entries
+        mass = (
+            csr_matrix((0, 0))
+            if mass_matrix is None
+            else csr_matrix(mass_matrix.entries)
+        )
         return (
             mass.data.astype(np.float64),
             mass.indptr.astype(np.int64),

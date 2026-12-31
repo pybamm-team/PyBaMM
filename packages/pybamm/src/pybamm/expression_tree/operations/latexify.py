@@ -7,7 +7,7 @@ import copy
 import functools
 import re
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, TypeAlias
 
 import sympy
@@ -16,12 +16,17 @@ import pybamm
 from pybamm.expression_tree.printing.sympy_overrides import custom_print_func
 
 if TYPE_CHECKING:
-    from pybamm.type_definitions import SympyExpression
+    from pybamm.type_definitions import (
+        BoundaryConditionsOf,
+        DomainGeometry,
+        GeometryLimit,
+        GeometryLimits,
+        SympyExpression,
+    )
 
-# A geometry range such as {"min": 0, "max": L_n}; entries like "tabs" nest.
-GeometryRange: TypeAlias = "dict[str, GeometryValue]"
-GeometryValue: TypeAlias = "pybamm.Symbol | str | int | float | GeometryRange"
-Geometry: TypeAlias = "dict[str, dict[str, GeometryRange]]"
+    # A geometry range such as {"min": 0, "max": L_n}; entries like "tabs" nest.
+    GeometryValue: TypeAlias = GeometryLimit | GeometryLimits | str
+    GeometryRange: TypeAlias = Mapping[str, GeometryValue]
 
 
 def get_rng_min_max_name(rng: GeometryRange, min_or_max: str) -> GeometryValue:
@@ -74,7 +79,7 @@ class Latexify:
         self.newline = newline
 
     @functools.cached_property
-    def _geometry(self) -> Geometry:
+    def _geometry(self) -> dict[str, DomainGeometry]:
         """The default geometry of the model, which a battery model rebuilds on access."""
         return self.model.default_geometry
 
@@ -136,9 +141,7 @@ class Latexify:
         the equations.
         """
         bcs_eqn_list: list[SympyExpression] = []
-        bcs: dict[str, tuple[pybamm.Symbol, str]] | None = (
-            self.model.boundary_conditions.get(var, None)
-        )
+        bcs: BoundaryConditionsOf | None = self.model.boundary_conditions.get(var, None)
 
         if bcs:
             # Take range minimum from the first domain

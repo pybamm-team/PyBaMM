@@ -22,6 +22,19 @@ class TestLeadAcidLOQS:
             model.build_model()
             model.check_well_posedness()
 
+    def test_lumped_thermal_capacity_parameter(self):
+        options = {"thermal": "lumped", "use lumped thermal capacity": "true"}
+        model = pybamm.lead_acid.LOQS(options)
+        model.check_well_posedness()
+
+        parameter_names = {
+            node.name
+            for equation in [*model.rhs.values(), *model.algebraic.values()]
+            for node in equation.pre_order()
+            if isinstance(node, pybamm.Parameter)
+        }
+        assert "Cell heat capacity [J.K-1.m-3]" in parameter_names
+
     def test_default_geometry(self):
         options = {"thermal": "isothermal"}
         model = pybamm.lead_acid.LOQS(options)

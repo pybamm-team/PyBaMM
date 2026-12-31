@@ -9,7 +9,6 @@ from typing import (
     Generic,
     Literal,
     Self,
-    TypeAlias,
     TypeVar,
     overload,
 )
@@ -17,7 +16,7 @@ from typing import (
 import numpy as np
 
 import pybamm
-from pybamm.type_definitions import Numeric
+from pybamm.type_definitions import SymbolInput
 
 from .base_parameters import (
     BaseParameters,
@@ -38,7 +37,6 @@ from .thermal_parameters import DomainThermalParameters, ThermalParameters
 GeoT = TypeVar(
     "GeoT", bound=ElectrodeGeometricParameters | SeparatorGeometricParameters
 )
-SymbolInput: TypeAlias = pybamm.Symbol | Numeric
 
 
 class LithiumIonParameters(ModelOptionsParameters):

@@ -201,8 +201,12 @@ def model_views(
     named = _named_nodes(model, lowering, states, name_variables)
 
     if y is None:
-        y = model.concatenated_initial_conditions.evaluate(t, inputs=ordered)
-    state = np.asarray(y, dtype=np.float64).ravel()
+        state = np.asarray(
+            model.concatenated_initial_conditions.evaluate(t, inputs=ordered),
+            dtype=np.float64,
+        ).ravel()
+    else:
+        state = np.asarray(y, dtype=np.float64).ravel()
     point: EvalPoint = (t, state, np.zeros_like(state), flatten_inputs(ordered))
     seeds = {
         "vy": np.ones_like(state) if vy is None else np.asarray(vy, np.float64),

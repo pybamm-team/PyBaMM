@@ -8,6 +8,7 @@ import platform
 import subprocess
 import sys
 from io import StringIO
+from types import MappingProxyType
 
 import casadi
 import numpy as np
@@ -15,6 +16,7 @@ import pytest
 from numpy import testing
 
 import pybamm
+from tests import get_discretisation_for_testing
 
 pytest_plugins = ["tests.conftest_rust"]
 
@@ -122,6 +124,48 @@ class TestBaseModel:
         with pytest.raises(pybamm.ModelError, match=r"boundary condition"):
             model.boundary_conditions = bad_bcs
 
+    @pytest.mark.parametrize("read_only", [False, True])
+    def test_setters_convert_numeric_mappings(self, read_only):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("x")
+        for name in ("rhs", "algebraic", "initial_conditions"):
+            equations = {var: 2}
+            setattr(
+                model, name, MappingProxyType(equations) if read_only else equations
+            )
+            assert isinstance(getattr(model, name)[var], pybamm.Scalar)
+            assert isinstance(equations[var], int if read_only else pybamm.Scalar)
+
+        sides = {"left": (3, "Neumann")}
+        model.boundary_conditions = (
+            MappingProxyType({var: MappingProxyType(sides)})
+            if read_only
+            else {var: sides}
+        )
+        assert isinstance(model.boundary_conditions[var]["left"][0], pybamm.Scalar)
+        assert isinstance(sides["left"][0], int if read_only else pybamm.Scalar)
+
+    def test_equation_and_boundary_condition_dicts_accept_mapping(self):
+        var = pybamm.Variable("x")
+        equation = pybamm.Scalar(1)
+        for value in (equation, 2):
+            equations = pybamm.models.base_model.EquationDict(
+                "rhs", MappingProxyType({var: value})
+            )
+            assert equations[var] == (
+                equation if value is equation else pybamm.Scalar(2)
+            )
+        bcs = pybamm.models.base_model.BoundaryConditionsDict(
+            MappingProxyType({var: MappingProxyType({"left": (equation, "Neumann")})})
+        )
+        assert bcs[var]["left"] == (equation, "Neumann")
+        bcs[var] = MappingProxyType({"right": (np.float64(2), "Dirichlet")})
+        assert bcs[var]["right"] == (pybamm.Scalar(2), "Dirichlet")
+        inner = MappingProxyType({"left": (equation, "Neumann")})
+        outer = {var: inner}
+        pybamm.models.base_model.BoundaryConditionsDict(outer)
+        assert outer[var] is inner
+
     def test_variables_set_get(self):
         model = pybamm.BaseModel()
         variables = {"c": "alpha", "d": "beta"}
@@ -140,8 +184,9 @@ class TestBaseModel:
 
     def test_jac_set_get(self):
         model = pybamm.BaseModel()
-        model.jacobian = "test"
-        assert model.jacobian == "test"
+        jacobian = pybamm.Symbol("test")
+        model.jacobian = jacobian
+        assert model.jacobian is jacobian
 
     def test_read_parameters(self):
         # Read parameters from different parts of the model
@@ -288,6 +333,7 @@ class TestBaseModel:
             ("sub2", "h", "Parameter"),
             ("sub1", "c", "FunctionParameter with inputs(s) ''"),
             ("sub2", "d", "FunctionParameter with inputs(s) ''"),
+            ("sub2", "sub1", "FunctionParameter with inputs(s) ''"),
             ("sub2", "i", "FunctionParameter with inputs(s) ''"),
         ],
     )
@@ -352,7 +398,7 @@ class TestBaseModel:
             def set_initial_conditions(self, variables):
                 d = pybamm.FunctionParameter("d", {})
                 v = variables["v"]
-                self.initial_conditions = {v: d}
+                self.initial_conditions = {v: d + pybamm.FunctionParameter("sub1", {})}
 
         sub1 = SubModel1(None)
         sub2 = SubModel2(None)
@@ -372,6 +418,8 @@ class TestBaseModel:
 
         assert "a" in parameter_info["sub1"]
         assert "b" in parameter_info["sub2"]
+        assert "e" in parameter_info["sub1"]
+        assert "e" not in parameter_info["sub2"]
         assert parameter_info[sub][key][1] == parameter_value
 
     def test_print_parameter_info(self):
@@ -496,10 +544,11 @@ class TestBaseModel:
         model.initial_conditions = {u: c, v: d}
         model.events = [pybamm.Event("u=e", u - e)]
         model.variables = {"v+f": v + f}
+        model.fixed_input_parameters = {pybamm.InputParameter("optional")}
 
-        assert {x.name for x in model.input_parameters} == {
-            x.name for x in [a, b, c, d, e, f]
-        }
+        required = {x.name for x in [a, b, c, d, e, f]}
+        assert {x.name for x in model.required_input_parameters} == required
+        assert {x.name for x in model.input_parameters} == required | {"optional"}
         assert all(isinstance(x, pybamm.InputParameter) for x in model.input_parameters)
 
     def test_read_input_parameters_of_removed_initial_condition(self):
@@ -600,6 +649,13 @@ class TestBaseModel:
         assert new_model.name == model.name
         assert new_model.use_jacobian == model.use_jacobian
         assert new_model.convert_to_format == model.convert_to_format
+
+    def test_new_copy_copies_calculate_sensitivities(self):
+        model = pybamm.BaseModel()
+        model.calculate_sensitivities = ["Current [A]"]
+        new_model = model.new_copy()
+        new_model.calculate_sensitivities.append("Voltage [V]")
+        assert model.calculate_sensitivities == ["Current [A]"]
 
     def test_check_no_repeated_keys(self):
         model = pybamm.BaseModel()
@@ -1352,6 +1408,38 @@ class TestBaseModel:
         with pytest.raises(pybamm.ModelError, match=r"must appear in the solution"):
             model.set_initial_conditions_from({"wrong var": 2})
 
+    def test_initial_conditions_without_variable_slices(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: 1}
+        pybamm.Discretisation().process_model(model)
+        # Loaded models keep the concatenated equations but have no variable slices.
+        model.y_slices = None
+        original = model.concatenated_initial_conditions
+        with pytest.raises(pybamm.ModelError, match=r"y_slices"):
+            model.set_initial_conditions_from({"var": 2})
+        assert model.concatenated_initial_conditions is original
+        assert model.initial_conditions[var].evaluate() == pytest.approx(1)
+
+    def test_set_initial_conditions_return_type(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var")
+        model.rhs = {var: -var}
+        model.initial_conditions = {var: pybamm.Scalar(1)}
+        solution = {"var": np.array([2.0, 3.0])}
+        initial_conditions, _ = model.set_initial_conditions_from(
+            solution, return_type="ics"
+        )
+        assert initial_conditions[var].evaluate() == pytest.approx(3)
+        positional, _ = model.set_initial_conditions_from(solution, None, False, "ics")
+        assert positional[var].evaluate() == pytest.approx(3)
+        with pytest.raises(
+            pybamm.ModelError, match=r"must be 'model' or 'ics', not 'dict'"
+        ):
+            model.set_initial_conditions_from(solution, return_type="dict")
+        assert model.initial_conditions[var] == pybamm.Scalar(1)
+
     def test_set_initial_conditions_4d_array(self):
         # Test 4D array handling in _extract_final_time_step
         model = pybamm.BaseModel()
@@ -1894,6 +1982,116 @@ class TestBaseModel:
         model = pybamm.BaseModel()
         assert model.y0 is None
 
+    def test_is_processed_is_a_bool(self):
+        model = pybamm.BaseModel()
+        assert model.is_processed is False
+        model.update_processed_variables({"x": pybamm.Scalar(1)})
+        assert model.is_processed is True
+
+    def test_discretised_state_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in (
+            "len_rhs_and_alg",
+            "concatenated_rhs",
+            "concatenated_algebraic",
+            "concatenated_initial_conditions",
+        ):
+            assert not hasattr(model, name)
+            with pytest.raises(pybamm.NotSetUpError):
+                getattr(model, name)
+
+        model.len_rhs_and_alg = 4
+        model.concatenated_rhs = pybamm.Vector(np.array([1.0]))
+        model.concatenated_algebraic = pybamm.Vector(np.array([2.0]))
+        model.concatenated_initial_conditions = pybamm.Vector(np.array([3.0]))
+        assert model.len_rhs_and_alg == 4
+        assert model.concatenated_rhs.entries == 1
+        assert model.concatenated_algebraic.entries == 2
+        assert model.concatenated_initial_conditions.entries == 3
+
+    def test_len_rhs_and_alg_legacy_state_loads(self):
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("_len_rhs_and_alg", None)
+        state["len_rhs_and_alg"] = 7
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert legacy.len_rhs_and_alg == 7
+
+    def test_get_processed_variable_or_event_suggests_names(self):
+        model = pybamm.BaseModel()
+        # A legacy pickle can hold _variables as a plain dict
+        model._variables = {"Voltage [V]": pybamm.Scalar(1)}
+        with pytest.raises(KeyError, match=r"Best matches are \['Voltage \[V\]'"):
+            model.get_processed_variable_or_event("Voltag [V]")
+
+    def test_y0_list_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        assert not hasattr(model, "y0_list")
+        with pytest.raises(pybamm.NotSetUpError, match="has no y0_list"):
+            model.y0_list
+
+        y0_list = [np.array([1.0, 2.0])]
+        model.y0_list = y0_list
+        assert model.y0_list is y0_list
+
+    def test_set_later_state_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in ("len_rhs", "len_alg", "bounds", "bcs", "schema_version"):
+            with pytest.raises(pybamm.NotSetUpError, match=f"has no {name}"):
+                getattr(model, name)
+
+    def test_param_and_jacobian_rhs_not_set_up_raises(self):
+        model = pybamm.BaseModel()
+        for name in ("param", "jacobian_rhs"):
+            assert not hasattr(model, name)
+            with pytest.raises(pybamm.NotSetUpError, match=f"has no {name}"):
+                getattr(model, name)
+
+        # Explicit None is a real value, as on a sabotaged simulation model
+        model.param = None
+        model.jacobian_rhs = None
+        assert model.param is None
+        assert model.jacobian_rhs is None
+
+    def test_bcs_are_set_on_discretisation(self):
+        model = pybamm.BaseModel()
+        var = pybamm.Variable("var", domain="negative electrode")
+        model.rhs = {var: pybamm.div(pybamm.grad(var))}
+        model.initial_conditions = {var: 1}
+        side = (pybamm.Scalar(0), "Neumann")
+        model.boundary_conditions = {var: {"left": side, "right": side}}
+        disc = get_discretisation_for_testing()
+        disc.process_model(model)
+        assert model.bcs is disc.bcs
+        assert set(model.bcs[var]) == {"left", "right"}
+
+    def test_default_property_without_a_getter_is_kept(self):
+        default = property(doc="No default geometry")
+
+        class NoDefaultGeometry(pybamm.BaseModel):
+            default_geometry = default
+
+        assert NoDefaultGeometry.__dict__["default_geometry"] is default
+
+    def test_y0_list_legacy_state_loads(self):
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("_y0_list", None)
+        state["y0_list"] = [np.array([3.0])]
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        np.testing.assert_array_equal(legacy.y0_list[0], np.array([3.0]))
+
+    def test_calculate_sensitivities_defaults_to_empty_from_legacy_state(self):
+        model = pybamm.BaseModel()
+        assert model.calculate_sensitivities == []
+
+        state = model.__getstate__()
+        state.pop("calculate_sensitivities", None)
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert legacy.calculate_sensitivities == []
+        assert legacy.calculate_sensitivities is not model.calculate_sensitivities
+
     def test_convert_to_format_validated(self):
         model = pybamm.BaseModel()
         for valid in ("python", "casadi", "jax", "rust"):
@@ -1970,3 +2168,16 @@ class TestModelSolutionObservability:
     def test_only_enabled_is_truthy(self):
         for reason in pybamm.ModelSolutionObservability:
             assert bool(reason) is (reason is pybamm.ModelSolutionObservability.ENABLED)
+
+    def test_loaded_model_legacy_state_loads_as_not_observable(self):
+        # A loaded model pickled before LOADED_MODEL existed stored False.
+        state = pybamm.BaseModel().__getstate__()
+        state.pop("calculate_sensitivities", None)
+        state["_solution_observable"] = False
+        legacy = pybamm.BaseModel.__new__(pybamm.BaseModel)
+        legacy.__setstate__(state)
+        assert (
+            legacy.solution_observable_status
+            is pybamm.ModelSolutionObservability.LOADED_MODEL
+        )
+        assert not legacy.solution_observable
