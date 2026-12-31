@@ -66,6 +66,45 @@ def _round_trip(experiment):
     return config
 
 
+class TestTimeDependentStepConfig:
+    @pytest.mark.parametrize(
+        ("factory", "initial"),
+        [
+            (pybamm.step.current, 0.1),
+            (pybamm.step.voltage, 3.8),
+            (pybamm.step.power, 1.2),
+            (pybamm.step.resistance, 10),
+            (pybamm.step.c_rate, 0.5),
+        ],
+    )
+    def test_step_time(self, factory, initial):
+        step = factory(lambda t: initial + 0.005 * t, duration=30)
+        experiment = pybamm.Experiment([step])
+        for _ in range(2):
+            config = json.loads(json.dumps(experiment.to_config()))
+            experiment = pybamm.Experiment.from_config(config)
+            value = experiment.steps[0].value.evaluate(t=25, inputs={"start time": 15})
+            np.testing.assert_allclose(value, initial + 0.05, rtol=1e-12, atol=1e-12)
+
+    def test_repeated_ramps(self):
+        up = pybamm.step.current(lambda t: 0.1 + 0.005 * t, duration=30)
+        down = pybamm.step.current(lambda t: 0.25 - 0.005 * t, duration=30)
+        experiment = pybamm.Experiment([(up, down)] * 2)
+        config = json.loads(json.dumps(experiment.to_config(compact=True)))
+        assert config["cycles"][0]["repeat"] == 2
+        loaded = pybamm.Experiment.from_config(config)
+        solution = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=loaded).solve(
+            calc_esoh=False
+        )
+        np.testing.assert_allclose(
+            solution["Current [A]"](np.array([0, 10, 40, 70, 100, 120])),
+            [0.1, 0.15, 0.2, 0.15, 0.2, 0.1],
+            rtol=1e-6,
+            atol=1e-8,
+        )
+        assert solution.t[-1] == pytest.approx(120)
+
+
 class TestCompactExperimentConfig:
     def test_default_is_not_compact(self):
         experiment = pybamm.Experiment([SEVEN_STEP_CYCLE] * 3)

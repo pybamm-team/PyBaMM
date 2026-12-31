@@ -2024,6 +2024,8 @@ class Serialise:
                         step_config["value"] = (
                             param_name if isinstance(param_name, str) else str(value)
                         )
+                    elif isinstance(value, pybamm.Symbol):
+                        step_config["value"] = convert_symbol_to_json(value)
                     elif isinstance(value, (int, float, str)):
                         step_config["value"] = value
                     else:
@@ -2167,6 +2169,8 @@ class Serialise:
                 raw = step_dict["value"]
                 if isinstance(raw, list):
                     value = np.array(raw)
+                elif isinstance(raw, dict):
+                    value = _require_symbol(raw)
                 else:
                     try:
                         value = float(raw)
