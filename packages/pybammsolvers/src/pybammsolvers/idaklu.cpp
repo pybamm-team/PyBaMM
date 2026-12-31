@@ -201,29 +201,14 @@ IDAKLUSolverGroup *create_casadi_solver_group(
     std::move(solvers), number_of_states, number_of_parameters, inputs_length);
 }
 
-// One IDAKLU solver per Rust evaluator, each over the Rust model's own tapes and Jacobian.
-// An int leads: without pybind11 headers, CodeQL parses a leading `py::object` as a variable initialiser
+// One IDAKLU solver per Rust evaluator, each sized from its evaluator's own function table.
+// A scalar leads: without pybind11 headers, CodeQL parses a leading `py::object` as a variable initialiser
 IDAKLUSolverGroup *create_rust_solver_group(
-    int number_of_states,
-    const py::sequence &rust_evaluators,
-    int number_of_inputs,
-    int number_of_sens_params,
-    int number_of_events,
-    int number_of_algebraic_states,
-    const std::vector<int> &output_lens,
-    const np_array_int &jac_colptrs,
-    const np_array_int &jac_rowvals,
-    int jac_nnz,
-    int jac_bandwidth_lower,
-    int jac_bandwidth_upper,
-    const np_array_int &alg_jac_rowvals,
-    const np_array_int &alg_jac_colvals,
-    int alg_jac_nnz,
-    const np_array &rhs_alg_id,
-    const np_array &atol_np,
     double rel_tol,
+    const py::sequence &rust_evaluators,
+    const np_array &atol_np,
     py::dict py_opts,
-    const std::vector<bool> &events_read_yp
+    bool algebraic_subblock
 ) {
     auto setup_opts = SetupOptions(py_opts);
     auto solver_opts = SolverOptions(py_opts);
@@ -236,69 +221,61 @@ IDAKLUSolverGroup *create_rust_solver_group(
             " evaluator(s) but num_solvers is " + std::to_string(num_solvers) +
             "; each solver needs its own evaluator.");
     }
-    // IDA sizes its vectors from atol and reads rhs_alg_id per state, while Rust writes
-    // number_of_states into them, so a shorter array would be overrun.
-    auto check_per_state = [number_of_states](const char *name, py::ssize_t size) {
-        if (size != number_of_states) {
-            throw std::invalid_argument(
-                std::string(name) + " has length " + std::to_string(size) +
-                " but number_of_states is " + std::to_string(number_of_states) + ".");
-        }
-    };
-    check_per_state("atol", atol_np.size());
-    check_per_state("rhs_alg_id", rhs_alg_id.size());
-    // The sub-block IC hands Rust a residual buffer sized from the algebraic ids.
-    if (number_of_algebraic_states != 0) {
-        auto ids = rhs_alg_id.unchecked<1>();
-        int n_alg_ids = 0;
-        for (py::ssize_t i = 0; i < ids.shape(0); ++i) {
-            n_alg_ids += is_algebraic(ids(i)) ? 1 : 0;
-        }
-        if (n_alg_ids != number_of_algebraic_states) {
-            throw std::invalid_argument(
-                "n_alg is " + std::to_string(number_of_algebraic_states) +
-                " but rhs_alg_id marks " + std::to_string(n_alg_ids) + " states algebraic.");
-        }
-    }
-
-    auto colptrs_ptr = jac_colptrs.unchecked<1>();
-    auto rowvals_ptr = jac_rowvals.unchecked<1>();
-    std::vector<int64_t> colptrs(colptrs_ptr.data(0),
-                                  colptrs_ptr.data(0) + colptrs_ptr.size());
-    std::vector<int64_t> rowvals(rowvals_ptr.data(0),
-                                  rowvals_ptr.data(0) + rowvals_ptr.size());
-    auto alg_rowvals_ptr = alg_jac_rowvals.unchecked<1>();
-    auto alg_colvals_ptr = alg_jac_colvals.unchecked<1>();
-    std::vector<int64_t> alg_rowvals(
-        alg_rowvals_ptr.data(0),
-        alg_rowvals_ptr.data(0) + alg_rowvals_ptr.size()
-    );
-    std::vector<int64_t> alg_colvals(
-        alg_colvals_ptr.data(0),
-        alg_colvals_ptr.data(0) + alg_colvals_ptr.size()
-    );
 
     std::vector<std::unique_ptr<IDAKLUSolver>> solvers;
     solvers.reserve(num_solvers);
+    int number_of_states = 0;
+    int number_of_sens_params = 0;
+    int number_of_inputs = 0;
     for (int i = 0; i < num_solvers; i++) {
         // One evaluator per solver: they share the compiled tape but not their scratch.
         auto functions = std::make_unique<RustFunctions>(
-            pybamm_rust_detail::claim_evaluator(rust_evaluators[i]), number_of_states,
-            number_of_inputs, number_of_sens_params, number_of_algebraic_states,
-            number_of_events, jac_nnz, colptrs, rowvals, alg_jac_nnz, alg_rowvals,
-            alg_colvals, output_lens, setup_opts, events_read_yp
-        );
+            pybamm_rust_detail::claim_evaluator(rust_evaluators[i]), setup_opts,
+            algebraic_subblock);
+        const int n_states = functions->number_of_states;
+        const int n_sens_params = functions->number_of_parameters;
+        const int n_inputs = static_cast<int>(functions->inputs.size());
+        if (i == 0) {
+            number_of_states = n_states;
+            number_of_sens_params = n_sens_params;
+            number_of_inputs = n_inputs;
+            // IDA reads one tolerance per state.
+            if (atol_np.size() != n_states) {
+                throw std::invalid_argument(
+                    "atol has length " + std::to_string(atol_np.size()) +
+                    " but the Rust model has " + std::to_string(n_states) + " states.");
+            }
+        } else if (n_states != number_of_states || n_sens_params != number_of_sens_params ||
+                   n_inputs != number_of_inputs) {
+            // The group sizes every solver's results from the first evaluator's counts.
+            throw std::invalid_argument(
+                "rust_evaluators must share one model's state, input and sensitivity counts, "
+                "but evaluator " + std::to_string(i) + " differs from evaluator 0.");
+        }
+
+        // Read before `functions` moves into the solver.
+        const np_array_int colptrs(
+            static_cast<py::ssize_t>(functions->jac_times_cjmass_colptrs.size()),
+            functions->jac_times_cjmass_colptrs.data());
+        const np_array_int rowvals(
+            static_cast<py::ssize_t>(functions->jac_times_cjmass_rowvals.size()),
+            functions->jac_times_cjmass_rowvals.data());
+        const np_array ids(static_cast<py::ssize_t>(n_states), functions->state_ids().data());
+        const int nnz = functions->number_of_nnz;
+        const int bandwidth_lower = functions->jac_bandwidth_lower;
+        const int bandwidth_upper = functions->jac_bandwidth_upper;
+        const int n_events = functions->number_of_events;
 
         solvers.emplace_back(
             std::unique_ptr<IDAKLUSolver>(
                 create_idaklu_solver(
                     std::move(functions),
-                    number_of_sens_params,
-                    jac_colptrs, jac_rowvals, jac_nnz,
-                    jac_bandwidth_lower, jac_bandwidth_upper,
-                    number_of_events,
-                    rhs_alg_id, atol_np, rel_tol,
-                    number_of_inputs,
+                    n_sens_params,
+                    colptrs, rowvals, nnz,
+                    bandwidth_lower, bandwidth_upper,
+                    n_events,
+                    ids, atol_np, rel_tol,
+                    n_inputs,
                     solver_opts, setup_opts
                 )
             )
@@ -366,26 +343,11 @@ PYBIND11_MODULE(idaklu, m)
 
   m.def("create_rust_solver_group", &create_rust_solver_group,
       "Create a Rust-backed IDAKLU solver group",
-      py::arg("number_of_states"),
-      py::arg("rust_evaluators"),
-      py::arg("number_of_inputs"),
-      py::arg("number_of_sens_params"),
-      py::arg("number_of_events"),
-      py::arg("n_alg"),
-      py::arg("output_lens"),
-      py::arg("jac_colptrs"),
-      py::arg("jac_rowvals"),
-      py::arg("jac_nnz"),
-      py::arg("jac_bandwidth_lower"),
-      py::arg("jac_bandwidth_upper"),
-      py::arg("alg_jac_rowvals"),
-      py::arg("alg_jac_colvals"),
-      py::arg("alg_jac_nnz"),
-      py::arg("rhs_alg_id"),
-      py::arg("atol"),
       py::arg("rtol"),
+      py::arg("rust_evaluators"),
+      py::arg("atol"),
       py::arg("options"),
-      py::arg("events_read_yp") = std::vector<bool>{},
+      py::arg("algebraic_subblock"),
       py::return_value_policy::take_ownership);
 
   m.def("observe", &observe,
@@ -498,12 +460,9 @@ PYBIND11_MODULE(idaklu, m)
          py::arg("max_iter"), py::arg("max_backtracks"),
          py::arg("eps_newt"), py::arg("use_sparse"),
          py::arg("klu_pivot_tolerance") = 0.1)
-    .def(py::init<py::object, int, int,
-                  std::vector<expr_int>, std::vector<expr_int>,
-                  std::vector<sunrealtype>, sunrealtype, sunrealtype,
+    .def(py::init<py::object, std::vector<sunrealtype>, sunrealtype, sunrealtype,
                   int, int, sunrealtype, bool, sunrealtype>(),
-         py::arg("rust_evaluator"), py::arg("n_rhs"), py::arg("n_alg"),
-         py::arg("jac_rows"), py::arg("jac_cols"),
+         py::arg("rust_evaluator"),
          py::arg("atol"), py::arg("rtol"), py::arg("step_tol"),
          py::arg("max_iter"), py::arg("max_backtracks"),
          py::arg("eps_newt"), py::arg("use_sparse"),

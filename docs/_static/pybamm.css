@@ -1,77 +1,663 @@
-/* Font */
+/* The pybamm.org look on the PyData Sphinx theme. The font, colours, header, footer and
+   chat dialog are copied from pybamm.org (assets/css/site.css and ask.css). */
 
-@import url("https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;0,900;1,400;1,700;1,900&family=Open+Sans:ital,wght@0,400;0,600;1,400;1,600&display=swap");
+/* -- Font and colours ------------------------------------------------------ */
 
-body {
-  font-family: "Open Sans", sans-serif;
+@font-face {
+  font-family: Inter;
+  src: url("fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
 }
 
-/* Main page overview cards */
-
-.sd-card {
-  background: #fff;
-  border-radius: 0;
-  padding: 30px 10px 20px 10px;
-  margin: 10px 0px;
+html,
+html[data-theme="light"] {
+  --ink: #182d3e;
+  --sub: #415668;
+  --paper: #fff;
+  --blue: #155982;
+  --line: #c7d2d9;
+  --wash: #f3f6f7;
+  --mark: #dc7346;
+}
+html[data-theme="dark"] {
+  --ink: #e9f1f8;
+  --sub: #bdcedc;
+  --paper: #101e2c;
+  --blue: #8cc9ff;
+  --line: #385166;
+  --wash: #1c3245;
+  --mark: #ffab76;
 }
 
-.sd-card .sd-card-header {
-  text-align: center;
+/* The theme sets its variables on html[data-theme], so these must match that selector. */
+html,
+html[data-theme="light"],
+html[data-theme="dark"] {
+  --font: Inter, system-ui, sans-serif;
+  /* The theme's page is 88rem wide with 1rem of padding */
+  --site-width: min(86rem, calc(100% - 2rem));
+  --pst-font-family-base: var(--font);
+  --pst-font-family-heading: var(--font);
+  --pst-font-weight-heading: 590;
+  --pst-color-primary: var(--blue);
+  --pst-color-secondary: var(--blue);
+  --pst-color-accent: var(--mark);
+  --pst-color-link: var(--blue);
+  --pst-color-link-hover: var(--ink);
+  --pst-color-text-base: var(--ink);
+  --pst-color-text-muted: var(--sub);
+  --pst-color-heading: var(--ink);
+  --pst-color-background: var(--paper);
+  --pst-color-on-background: var(--paper);
+  --pst-color-surface: var(--wash);
+  --pst-color-border: var(--line);
+  /* Ink, not the site's blue: in the docs most inline code sits beside code that links */
+  --pst-color-inline-code: var(--ink);
+  --docsearch-primary-color: var(--blue);
 }
 
-.sd-card .sd-card-header .sd-card-text {
-  margin: 0px;
+.bd-article :is(h1, h2, h3, h4) {
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.bd-article h1 {
+  font-weight: 560;
+  letter-spacing: -0.043em;
 }
 
-.sd-card .sd-card-img-top {
-  height: 52px;
-  width: 52px;
+/* The theme indents the article on wide screens, but not the "Last updated" line under it */
+@media (min-width: 1200px) {
+  .bd-footer-article .footer-article-items {
+    padding-left: 2rem;
+  }
+}
+
+/* -- Docs header ----------------------------------------------------------- */
+
+.docs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--ink);
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.docs-title:hover {
+  color: var(--blue);
+}
+.docs-version {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--sub);
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+@media (max-width: 360px) {
+  .docs-version {
+    display: none;
+  }
+}
+
+/* -- pybamm.org header (_templates/site-header.html) ----------------------- */
+
+.site-width {
+  width: var(--site-width);
+  margin-inline: auto;
+}
+.site-nav {
+  position: relative;
+  /* Above the sticky docs header, so the menus open over it */
+  z-index: 1031;
+  background: var(--paper);
+  font-family: var(--font);
+  line-height: 1.65;
+}
+.site-nav .site-width,
+.brand,
+#site-links {
+  display: flex;
+  align-items: center;
+}
+.site-nav .site-width {
+  min-height: 4.5rem;
+  gap: clamp(1.1rem, 2vw, 2rem);
+  border-bottom: 1px solid var(--line);
+}
+.site-nav a:not(.brand),
+.site-nav button,
+.site-nav summary {
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.9rem;
+  font-weight: 520;
+  cursor: pointer;
+}
+.site-nav a:hover,
+.site-nav summary:hover,
+.site-nav button:hover {
+  color: var(--blue);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+.brand {
+  gap: 0.55rem;
+  font-weight: 760;
+  letter-spacing: -0.045em;
+  font-size: 1.62rem;
+  line-height: 1.2;
+}
+.site-nav .brand {
+  color: var(--ink);
+  text-decoration: none;
+  margin-right: 1.5%;
+}
+#site-links {
+  flex: 1;
+  gap: clamp(1rem, 1.8vw, 1.75rem);
+}
+#site-links > a:last-child {
   margin-left: auto;
-  margin-right: auto;
+}
+.site-nav details {
+  position: relative;
+}
+.site-nav summary {
+  white-space: nowrap;
+  list-style: none;
+}
+.site-nav summary::-webkit-details-marker {
+  display: none;
+}
+.site-nav summary::after {
+  content: "";
+  display: inline-block;
+  width: 0.46em;
+  height: 0.46em;
+  border: solid;
+  border-width: 0 1.4px 1.4px 0;
+  transform: rotate(45deg);
+  margin: 0 0.12rem 0.22rem 0.5rem;
+}
+.site-nav details[open] summary::after {
+  transform: rotate(225deg);
+  margin-bottom: 0;
+}
+.sub-links {
+  position: absolute;
+  top: calc(100% + 0.9rem);
+  left: -1rem;
+  width: max-content;
+  max-width: 18rem;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 0.45rem 0;
+  box-shadow: 0 8px 20px #13293812;
+}
+.sub-links a {
+  display: block;
+  padding: 0.5rem 1rem;
+}
+.sub-links a:hover,
+.sub-links a[aria-current] {
+  background: var(--wash);
+}
+.grouped-links strong {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--sub);
+  margin: 0 1rem 0.4rem;
+}
+@media (min-width: 1001px) {
+  .grouped-links {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    left: -11rem;
+    max-width: none;
+    max-height: calc(100dvh - 5rem);
+    overflow-y: auto;
+    padding: 1.1rem 0;
+  }
+  .grouped-links > div {
+    padding-inline: 0.65rem;
+  }
+  .grouped-links > div + div {
+    border-left: 1px solid var(--line);
+  }
+}
+.site-nav button {
+  background: none;
+  padding: 0;
+  border: 0;
+  font-family: inherit;
+}
+#menu-toggle,
+.site-nav [hidden] {
+  display: none;
+}
+.site-nav a[aria-current] {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 0.35em;
+}
+@media (max-width: 1180px) {
+  .site-nav .brand {
+    margin-right: 0;
+  }
+  .site-nav .site-width,
+  #site-links {
+    gap: 1rem;
+  }
+}
+@media (max-width: 1100px) {
+  .site-nav .brand {
+    font-size: 1.4rem;
+  }
+  .site-nav .brand img {
+    width: 25px;
+    height: auto;
+  }
+}
+@media (max-width: 1000px) {
+  .site-nav .site-width {
+    min-height: 4rem;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .site-nav .brand {
+    margin-right: auto;
+  }
+  #menu-toggle:not([hidden]) {
+    display: block;
+    order: 2;
+    padding: 0.6rem;
+  }
+  #menu-toggle:not([hidden])[aria-expanded="false"] + #site-links {
+    display: none;
+  }
+  #site-links {
+    order: 3;
+    flex-basis: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    max-height: min(82dvh, 100dvh - 4.25rem);
+    overscroll-behavior: contain;
+    overflow: auto;
+    padding: 0.5rem 0 1rem;
+  }
+  #site-links > a:last-child {
+    margin: 0;
+  }
+  #site-links a,
+  #site-links summary {
+    padding: 0.62rem 0.25rem;
+    display: block;
+  }
+  .sub-links {
+    position: static;
+    border: 0;
+    box-shadow: none;
+    padding: 0 0 0 1rem;
+  }
+  .grouped-links {
+    width: 100%;
+    max-width: none;
+  }
+  .grouped-links strong {
+    margin: 0.6rem 0.25rem 0;
+  }
+  .grouped-links > div + div {
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 380px) {
+  .site-nav .brand {
+    gap: 0.32rem;
+    font-size: 1.12rem;
+  }
+  .site-nav .brand img {
+    width: 20px;
+  }
 }
 
-.sd-card .sd-card-header {
-  border: none;
-  background-color: white;
-  color: #150458 !important;
-  font-size: var(--pst-font-size-h5);
-  font-weight: bold;
-  padding: 2.5rem 0rem 0.5rem 0rem;
+/* -- pybamm.org footer (_templates/site-footer.html) ----------------------- */
+
+.site-footer {
+  padding: 2.75rem 0;
+  border-top: 1px solid #ffffff21;
+  background: #11283b;
+  color: #cbdbe7;
+  font-family: var(--font);
+  font-size: 0.89rem;
+  line-height: 1.65;
+}
+.site-footer .site-width {
+  display: grid;
+  grid-template-columns: 24% auto;
+}
+.site-footer nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+.site-footer h2 {
+  margin: 0.3rem 0 0.7rem;
+  font-size: 0.94rem;
+  letter-spacing: -0.01em;
+  font-weight: 620;
+  line-height: 1.65;
+  color: white;
+}
+.site-footer ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.site-footer a {
+  color: inherit;
+  text-decoration: none;
+}
+.site-footer li a,
+.site-footer .to-top {
+  display: inline-block;
+  padding: 0.24rem 0;
+  line-height: 1.5;
+}
+.site-footer a:hover {
+  color: white;
+  text-decoration: underline;
+}
+.site-footer a:focus-visible {
+  outline-color: white;
+}
+.site-footer .brand {
+  color: white;
+  font-size: 1.45rem;
+}
+.footer-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.social-links {
+  display: flex;
+  margin-left: -0.45rem;
+}
+.social-links a {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.social-links svg.icon {
+  fill: currentColor;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+}
+.footer-identity small,
+.to-top {
+  font-size: 0.825rem;
+}
+.footer-identity small a {
+  text-decoration: underline;
+}
+.to-top span {
+  margin-left: 0.25rem;
+}
+@media (max-width: 1000px) {
+  .site-footer {
+    padding: 2rem 0;
+  }
+  .site-footer .site-width {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+  .footer-identity {
+    display: grid;
+    grid-template-columns: auto auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+  }
+  .footer-identity :is(.social-links, .to-top) {
+    justify-self: end;
+  }
+  .social-links {
+    margin-left: 0;
+  }
+  .social-links a {
+    width: 2.5rem;
+    height: 2.75rem;
+  }
+  .site-footer li a {
+    padding: 0.45rem 0;
+  }
+}
+@media (max-width: 700px) {
+  .site-footer nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 1.25rem;
+  }
+  .site-footer h2 {
+    margin-bottom: 0.28rem;
+  }
+  .site-footer .brand {
+    font-size: 1.25rem;
+    gap: 0.4rem;
+  }
+  .site-footer .brand img {
+    width: 23px;
+    height: auto;
+  }
 }
 
-.sd-card .sd-card-footer {
-  border: none;
-  background-color: white;
+/* -- Ask PyBaMM (_templates/site-header.html and ask-dialog.html) ---------- */
+
+.nav-tools {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+#ask-launch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--blue);
+  font-weight: 590;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+#ask-launch:hover,
+#ask-launch:focus-visible {
+  background: var(--wash);
+  border-color: var(--blue);
+  text-decoration: none;
+}
+#ask-panel {
+  position: fixed;
+  inset: 0;
+  width: min(36rem, var(--site-width));
+  height: min(43rem, calc(100dvh - 7rem));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 5.5rem calc((100% - var(--site-width)) / 2) auto auto;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--blue);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 12px 42px #10283c29;
+  font-family: var(--font);
+}
+#ask-panel[open] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+#ask-panel::backdrop {
+  background: #11283b38;
+}
+html:has(#ask-panel[open]) {
+  overflow: hidden;
+}
+.ask-chat {
+  display: grid;
+  place-items: center;
+  /* Match the light background of the hosted chat header. */
+  background: white;
+  color: #415668;
+  padding-top: 0.5rem;
+}
+.ask-chat > * {
+  grid-area: 1 / 1;
+}
+.ask-chat iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  color-scheme: light;
+}
+.ask-chat p {
+  font-size: 0.9rem;
+}
+#ask-panel form {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 1.25rem;
+  background: var(--wash);
+  border-top: 1px solid var(--line);
+  font-size: 0.8125rem;
+}
+#ask-panel button {
+  background: none;
+  border: 0;
+  font: inherit;
+  color: var(--blue);
+  font-weight: 560;
+  min-height: 2.75rem;
+  padding: 0.5rem 0;
+  cursor: pointer;
+}
+#ask-panel button:hover {
+  text-decoration: underline;
+}
+@media (max-width: 1180px) {
+  .nav-tools {
+    gap: 0.5rem;
+  }
+}
+@media (max-width: 540px), (max-height: 560px) {
+  #ask-panel {
+    width: min(36rem, 100vw);
+    height: 100dvh;
+    margin: auto;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .ask-chat {
+    padding-top: max(0.625rem, env(safe-area-inset-top));
+  }
+}
+@media (max-width: 480px) {
+  #menu-toggle:not([hidden]) {
+    padding-inline: 0.25rem 0;
+  }
+  #ask-launch {
+    padding: 0.56rem 0.5rem;
+    font-size: 0.825rem;
+  }
+}
+@media (max-width: 480px), (min-width: 1001px) and (max-width: 1070px) {
+  #ask-launch svg {
+    display: none;
+  }
+}
+@media (max-width: 345px) {
+  .site-nav .site-width {
+    gap: 0.25rem;
+  }
+  #ask-launch {
+    padding-inline: 0.3rem;
+  }
 }
 
-.sd-card .sd-card-footer .sd-card-text {
-  max-width: 220px;
-  margin-left: auto;
-  margin-right: auto;
+/* -- Notebook pages (_templates/notebook-launch.html) ---------------------- */
+
+/* Beside the breadcrumbs, wrapping below them on narrow screens */
+.header-article-items:has(.notebook-launch) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.notebook-launch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.notebook-launch a {
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 0.85rem;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.notebook-launch a:hover {
+  background: var(--wash);
+  border-color: var(--blue);
 }
 
-/* Dark theme tweaking */
+/* -- Home page cards (index.rst) -------------------------------------------- */
 
-html[data-theme="dark"] .sd-card img[src*=".svg"] {
-  filter: invert(0.82) brightness(0.8) contrast(1.2);
+.pybamm-card {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+}
+.pybamm-card:hover {
+  border-color: var(--blue);
+  background: var(--wash);
+}
+.pybamm-card .sd-card-title {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+/* The home page's links to classes read as text, not as code */
+.pybamm-home-start a code.xref {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.pybamm-home-start .highlight {
+  margin-top: 0.5rem;
 }
 
-/* Main index page overview cards */
-
-html[data-theme="dark"] .sd-card {
-  background-color: var(--pst-color-background);
+.pybamm-card .sd-card-text {
+  color: var(--sub);
+  font-size: 0.92rem;
 }
 
-/* Inheritance diagram dropdown options */
-
-html[data-theme="dark"] .sd-card .sd-card-header {
-  background-color: var(--pst-color-background);
-  color: #459db9 !important;
-}
-
-html[data-theme="dark"] .sd-card .sd-card-footer {
-  background-color: var(--pst-color-background);
-}
+/* -- Inheritance diagram dropdowns ----------------------------------------- */
 
 details.sd-dropdown {
   box-shadow: none !important;
@@ -81,38 +667,16 @@ details.sd-dropdown {
   border-left: 0 !important;
 }
 
-/* Overrides for sphinx-hoverxref since it does not support a native dark theme, see */
-/* https://github.com/readthedocs/sphinx-hoverxref/issues/231 */
+/* -- Algolia DocSearch ------------------------------------------------------ */
 
-/* These will ensure that the tooltip inherits the PyData colours */
-
-.tooltipster-sidetip.tooltipster-shadow .tooltipster-box {
-  background: var(--pst-color-background) !important;
+/* The theme renders the search slot twice: the header's box, and a button for phones */
+.navbar-persistent--container .docsearch-phone,
+.navbar-persistent--mobile .docsearch-box {
+  display: none;
 }
 
-.tooltipster-sidetip.tooltipster-shadow .tooltipster-arrow {
-  background: none !important;
-  overflow: hidden;
-  position: absolute;
-}
-
-.tooltipster-sidetip.tooltipster-shadow.tooltipster-right .tooltipster-arrow-border {
-  border-right-color: var(--pst-color-background) !important;
-}
-
-.tooltipster-sidetip.tooltipster-shadow.tooltipster-left .tooltipster-arrow-border {
-  border-left-color: var(--pst-color-background) !important;
-}
-
-/* Custom styles for Algolia DocSearch v3 items and modals */
-/* to make them congruous with PST on light and dark themes */
-
-@import url("https://cdn.jsdelivr.net/npm/@docsearch/css@3");
-
-/* Remove the default PST search */
-
-div.search-button__wrapper.show {
-  visibility: hidden;
+.DocSearch-Button {
+  border-radius: 2px;
 }
 
 .DocSearch-Modal {
@@ -124,32 +688,8 @@ div.search-button__wrapper.show {
   z-index: 2000;
 }
 
-kbd.DocSearch-Commands-Key {
-  border: 0;
-  box-shadow: var(--docsearch-key-shadow);
-  margin: 1px 5px 1px 0px;
-  padding: inherit;
-}
-
-.DocSearch-Button-Key {
-  width: 24px;
-}
-
-/* Do not add custom padding for keyboard buttons */
-
-kbd:not(.compound) {
-  padding: 0rem 0rem;
-}
-
-html[data-theme="dark"] kbd.DocSearch-Commands-Key {
-  color: var(--pst-color-border);
-}
-
-html[data-theme="dark"] .DocSearch-Commands-Key {
-  background: linear-gradient(-26.5deg,#30474f,#31355b)
-}
-
-.DocSearch-Hit-source {
+.DocSearch-Hit-source,
+.DocSearch-Footer {
   background: var(--pst-color-background);
 }
 
@@ -157,40 +697,47 @@ html[data-theme="dark"] .DocSearch-Commands-Key {
   height: 30px;
 }
 
-.DocSearch-Button {
-  border-radius: 6px;
+.DocSearch-Button-Key {
+  width: 24px;
 }
 
-.DocSearch-Footer {
+kbd.DocSearch-Commands-Key {
+  border: 0;
+  box-shadow: var(--docsearch-key-shadow);
+  margin: 1px 5px 1px 0px;
+  padding: inherit;
+}
+
+/* Do not add custom padding for keyboard buttons */
+kbd:not(.compound) {
+  padding: 0rem 0rem;
+}
+
+:root {
+  --docsearch-searchbox-focus-background: var(--pst-color-background);
+  --docsearch-footer-background: var(--pst-color-on-background);
+}
+
+html[data-theme="dark"] .DocSearch-Button {
   background: var(--pst-color-background);
 }
 
-/* Should be for both light and dark */
-
-:root {
-  --docsearch-primary-color: var(--pst-color-info);
-  --docsearch-searchbox-focus-background: var(--pst-color-background);
-  --docsearch-footer-background: var(--pst-color-on-background)
+html[data-theme="dark"] kbd.DocSearch-Commands-Key {
+  color: var(--pst-color-border);
 }
 
-/* Logo in dark theme */
+html[data-theme="dark"] .DocSearch-Commands-Key {
+  background: linear-gradient(-26.5deg, #30474f, #31355b);
+}
 
 html[data-theme="dark"] .DocSearch-Logo svg path.cls-1,
 html[data-theme="dark"] .DocSearch-Logo svg path.cls-2,
 html[data-theme="dark"] .DocSearch-Logo svg rect.cls-1 {
- fill: var(--pst-color-white);
+  fill: var(--pst-color-white);
 }
-
-/* Logo in light theme */
 
 html[data-theme="light"] .DocSearch-Logo svg path.cls-1,
 html[data-theme="light"] .DocSearch-Logo svg path.cls-2,
 html[data-theme="light"] .DocSearch-Logo svg rect.cls-1 {
   fill: var(--pst-color-primary);
-}
-
-/* Search field dark theme corrections */
-
-html[data-theme="dark"] .DocSearch-Button {
-  background: var(--pst-color-background);
 }

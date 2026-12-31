@@ -21,7 +21,7 @@ fn row_gradient(tape: &AdjointTape, row: usize, y: &[f64], inputs: &[f64]) -> Ve
     let mut bar = vec![0.0; tape.scratch_len()];
     let mut grad = vec![0.0; y.len().max(1)];
     tape.eval_forward(&mut scratch, 0.5, y, &[], inputs);
-    tape.assemble_row(&scratch, &mut bar, &mut grad, row);
+    tape.assemble_row(&scratch, inputs, &mut bar, &mut grad, row);
     grad
 }
 

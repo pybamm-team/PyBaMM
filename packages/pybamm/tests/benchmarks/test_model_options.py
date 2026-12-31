@@ -25,18 +25,9 @@ def _build_model(parameter, model_class, option, value, additional_params=None):
         param.update(additional_params)
     model = model_class({option: value})
     param.process_model(model)
-    var_pts = {
-        "x_n": 20,
-        "x_s": 20,
-        "x_p": 20,
-        "r_n": 30,
-        "r_p": 30,
-        "y": 10,
-        "z": 10,
-    }
     geometry = model.default_geometry
     param.process_geometry(geometry)
-    mesh = pybamm.Mesh(geometry, model.default_submesh_types, var_pts)
+    mesh = pybamm.Mesh(geometry, model.default_submesh_types, model.default_var_pts)
     disc = pybamm.Discretisation(mesh, model.default_spatial_methods)
     disc.process_model(model)
     return model

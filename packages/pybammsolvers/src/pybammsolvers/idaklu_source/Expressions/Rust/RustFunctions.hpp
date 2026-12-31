@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -40,57 +42,22 @@ inline RustEvaluatorPtr claim_evaluator(py::handle capsule) {
     return RustEvaluatorPtr(static_cast<PybammRustEvaluator*>(handle));
 }
 
-/* Throw unless `given`, a count C++ sizes buffers from, equals the Rust model's `rust`. */
-inline void check_dim(const char* name, int64_t given, int64_t rust) {
-    if (given != rust) {
-        throw std::invalid_argument(
-            std::string("pybammsolvers: ") + name + " is " + std::to_string(given) +
-            " but the Rust model has " + std::to_string(rust) + ".");
-    }
+/* `indices` as the Expression index type, which is not int64_t on every platform. */
+inline std::vector<expr_int> to_expr_int(const std::vector<int64_t>& indices) {
+    return std::vector<expr_int>(indices.begin(), indices.end());
 }
 
-/* Throw unless CSC `(colptrs, rowvals)` holds `nnz` entries of an `n` x `n` matrix. */
-inline void check_csc_pattern(const std::vector<int64_t>& colptrs,
-                              const std::vector<int64_t>& rowvals, int nnz, int n) {
-    if (colptrs.size() != static_cast<size_t>(n) + 1 || colptrs.front() != 0 ||
-        colptrs.back() != nnz || rowvals.size() != static_cast<size_t>(nnz)) {
-        throw std::invalid_argument(
-            "pybammsolvers: the Jacobian pattern's " + std::to_string(colptrs.size()) +
-            " column pointers and " + std::to_string(rowvals.size()) +
-            " row indices do not fit a " + std::to_string(n) + " x " + std::to_string(n) +
-            " matrix with nnz = " + std::to_string(nnz) + ".");
+/* The COO pattern `alg_jac_assemble` fills: rows index the algebraic block, columns the state. */
+inline std::pair<std::vector<expr_int>, std::vector<expr_int>> read_alg_jac_pattern(
+    RustModelRef rust) {
+    const int nnz = PYBAMM_RUST_VALUE(rust, alg_jac_nnz, rust.model);
+    std::vector<int64_t> rows(nnz);
+    std::vector<int64_t> cols(nnz);
+    // Rust refuses a null buffer, which an empty vector may hand it.
+    if (nnz > 0) {
+        PYBAMM_RUST_CALL(rust, alg_jac_pattern, rust.model, rows.data(), cols.data());
     }
-    if (!std::is_sorted(colptrs.begin(), colptrs.end())) {
-        throw std::invalid_argument(
-            "pybammsolvers: the Jacobian pattern's column pointers must be non-decreasing.");
-    }
-    for (size_t k = 0; k < rowvals.size(); ++k) {
-        if (rowvals[k] < 0 || rowvals[k] >= n) {
-            throw std::invalid_argument(
-                "pybammsolvers: Jacobian entry " + std::to_string(k) + " has row " +
-                std::to_string(rowvals[k]) + ", outside its " + std::to_string(n) + " rows.");
-        }
-    }
-}
-
-/* Throw unless COO `(rows, cols)` holds `nnz` entries inside an `n_rows` x `n_cols` matrix. */
-inline void check_coo_pattern(const std::vector<expr_int>& rows,
-                              const std::vector<expr_int>& cols,
-                              int nnz, int n_rows, int n_cols) {
-    if (rows.size() != static_cast<size_t>(nnz) || cols.size() != static_cast<size_t>(nnz)) {
-        throw std::invalid_argument(
-            "pybammsolvers: the algebraic Jacobian pattern's rows and cols have lengths " +
-            std::to_string(rows.size()) + " and " + std::to_string(cols.size()) +
-            ", but nnz is " + std::to_string(nnz) + ".");
-    }
-    for (size_t k = 0; k < rows.size(); ++k) {
-        if (rows[k] < 0 || rows[k] >= n_rows || cols[k] < 0 || cols[k] >= n_cols) {
-            throw std::invalid_argument(
-                "pybammsolvers: algebraic Jacobian entry " + std::to_string(k) + " at (" +
-                std::to_string(rows[k]) + ", " + std::to_string(cols[k]) + ") lies outside its " +
-                std::to_string(n_rows) + " x " + std::to_string(n_cols) + " matrix.");
-        }
-    }
+    return {to_expr_int(rows), to_expr_int(cols)};
 }
 
 }  // namespace pybamm_rust_detail
@@ -302,13 +269,7 @@ private:
 class RustAlgResExpression : public RustExpression {
 public:
     RustAlgResExpression(RustModelRef rust, int n_alg)
-        : RustExpression(rust, n_alg) {
-        // Rust writes its own residual length into the IC solver's `n_alg` buffer.
-        if (n_alg != 0) {
-            pybamm_rust_detail::check_dim("n_alg", n_alg, PYBAMM_RUST_VALUE(rust, n_algebraic,
-                                                                            rust.model));
-        }
-    }
+        : RustExpression(rust, n_alg) {}
 
     void operator()() override {
         if (m_out_len > 0) {
@@ -326,24 +287,14 @@ public:
     }
 };
 
-/** Algebraic Jacobian, in the COO order of the `(row, col)` passed at construction. */
+/** Algebraic Jacobian, in the COO order of `(rows, cols)`: rows in the block, columns in y. */
 class RustAlgJacExpression : public RustExpression {
 public:
-    RustAlgJacExpression(RustModelRef rust, int nnz,
-                         std::vector<expr_int> rows,
+    RustAlgJacExpression(RustModelRef rust, std::vector<expr_int> rows,
                          std::vector<expr_int> cols)
-        : RustExpression(rust, nnz) {
+        : RustExpression(rust, static_cast<int>(rows.size())) {
         m_rows = std::move(rows);
         m_cols = std::move(cols);
-        // Rust writes its own non-zero count, and the IC solver reads the pattern at `nnz`; rows
-        // index the algebraic block and columns the full state.
-        pybamm_rust_detail::check_coo_pattern(
-            m_rows, m_cols, nnz, PYBAMM_RUST_VALUE(rust, n_algebraic, rust.model),
-            PYBAMM_RUST_VALUE(rust, n_states, rust.model));
-        if (nnz != 0) {
-            pybamm_rust_detail::check_dim(
-                "alg_jac_nnz", nnz, PYBAMM_RUST_VALUE(rust, alg_jac_nnz, rust.model));
-        }
     }
 
     void operator()() override {
@@ -365,13 +316,24 @@ public:
 /**
  * Base for the Newton adapters: the solver passes `F(t, y_alg, [y_diff; inputs])` but the Rust
  * FFI expects `g(t, y_full, inputs)`, so `[y_diff; y_alg]` is gathered into a full-state buffer.
+ * The algebraic states are the model's trailing `n_algebraic`.
  */
 class RustNewtonExpression : public RustExpression {
 public:
-    RustNewtonExpression(RustModelRef rust, int out_len, int n_rhs, int n_alg)
-        : RustExpression(rust, out_len), m_n_rhs(n_rhs),
-          m_n_alg(checked_split(rust, n_rhs, n_alg)),
-          m_y_full(static_cast<size_t>(n_rhs) + n_alg, 0.0) {}
+    RustNewtonExpression(RustModelRef rust, int out_len)
+        : RustExpression(rust, out_len), m_n_alg(block_size(rust)),
+          m_n_rhs(PYBAMM_RUST_VALUE(rust, n_states, rust.model) - m_n_alg),
+          m_y_full(static_cast<size_t>(m_n_rhs) + m_n_alg, 0.0) {}
+
+    /// The number of algebraic states the Newton system solves for.
+    static int block_size(RustModelRef rust) {
+        const int n_alg = PYBAMM_RUST_VALUE(rust, n_algebraic, rust.model);
+        if (n_alg == 0) {
+            throw std::invalid_argument(
+                "pybammsolvers: the Rust model has no algebraic block for the Newton solver.");
+        }
+        return n_alg;
+    }
 
     // Unhide the zero-argument overload the subclasses define and this one delegates to.
     using Expression::operator();
@@ -391,26 +353,15 @@ protected:
         return m_arg[2] + m_n_rhs;
     }
 
-    int m_n_rhs;
     int m_n_alg;
+    int m_n_rhs;
     std::vector<double> m_y_full;
-
-private:
-    // Rust reads `m_y_full` at its state count and writes its residual length, so both are
-    // checked before `m_y_full` is sized.
-    static int checked_split(RustModelRef rust, int n_rhs, int n_alg) {
-        pybamm_rust_detail::check_dim("n_alg", n_alg, PYBAMM_RUST_VALUE(rust, n_algebraic,
-                                                                        rust.model));
-        pybamm_rust_detail::check_dim("n_rhs + n_alg", static_cast<int64_t>(n_rhs) + n_alg,
-                                      PYBAMM_RUST_VALUE(rust, n_states, rust.model));
-        return n_alg;
-    }
 };
 
 class RustNewtonResExpression : public RustNewtonExpression {
 public:
-    RustNewtonResExpression(RustModelRef rust, int n_rhs, int n_alg)
-        : RustNewtonExpression(rust, n_alg, n_rhs, n_alg) {}
+    explicit RustNewtonResExpression(RustModelRef rust)
+        : RustNewtonExpression(rust, block_size(rust)) {}
 
     void operator()() override {
         const double* inputs = gather_full_state();
@@ -419,20 +370,24 @@ public:
     }
 };
 
-/** Fills the COO order of `(rows, cols)`, which BuildSparseResources consumes unchanged. */
+/** Fills the algebraic Jacobian's COO order, which BuildSparseResources consumes unchanged. */
 class RustNewtonJacExpression : public RustNewtonExpression {
 public:
-    RustNewtonJacExpression(RustModelRef rust, int n_rhs, int n_alg, int nnz,
-                            std::vector<expr_int> rows,
-                            std::vector<expr_int> cols)
-        : RustNewtonExpression(rust, nnz, n_rhs, n_alg) {
+    explicit RustNewtonJacExpression(RustModelRef rust)
+        : RustNewtonExpression(rust, PYBAMM_RUST_VALUE(rust, alg_jac_nnz, rust.model)) {
+        auto [rows, cols] = pybamm_rust_detail::read_alg_jac_pattern(rust);
+        // The Newton matrix indexes the block, so each state column moves to the block's own.
+        for (expr_int& col : cols) {
+            col -= m_n_rhs;
+            if (col < 0 || col >= m_n_alg) {
+                throw std::invalid_argument(
+                    "pybammsolvers: the Rust algebraic Jacobian reads state " +
+                    std::to_string(col + m_n_rhs) + ", outside the trailing " +
+                    std::to_string(m_n_alg) + " algebraic states the Newton solver gathers.");
+            }
+        }
         m_rows = std::move(rows);
         m_cols = std::move(cols);
-        // The Newton system indexes rows and columns within the algebraic block, and Rust
-        // writes its own non-zero count.
-        pybamm_rust_detail::check_coo_pattern(m_rows, m_cols, nnz, n_alg, n_alg);
-        pybamm_rust_detail::check_dim("alg_jac_nnz", nnz, PYBAMM_RUST_VALUE(rust, alg_jac_nnz,
-                                                                            rust.model));
     }
 
     void operator()() override {
@@ -442,102 +397,105 @@ public:
     }
 };
 
+/** What IDAKLU sizes itself from, read once through a Rust model's own table. */
+struct RustLayout {
+    int n_states = 0;
+    int n_inputs = 0;
+    int n_sens_params = 0;
+    // IDA's root count: every component of every event
+    int n_events = 0;
+    int nnz = 0;
+    int bandwidth_lower = 0;
+    int bandwidth_upper = 0;
+    // The CSC pattern of J - cj*M
+    std::vector<int64_t> colptrs;
+    std::vector<int64_t> rowvals;
+    // IDA's `id`: 1 differential, 0 algebraic
+    std::vector<sunrealtype> ids;
+    // Empty unless an event component reads yp
+    std::vector<bool> events_read_yp;
+    std::vector<int> output_lens;
+    // The algebraic sub-block the IC solves, or 0 and empty to solve the full system
+    int n_alg = 0;
+    std::vector<expr_int> alg_rows;
+    std::vector<expr_int> alg_cols;
+
+    /** `algebraic_subblock` asks for the sub-block, which only a model with one can give. */
+    static RustLayout read(RustModelRef rust, bool algebraic_subblock) {
+        RustLayout layout;
+        layout.n_states = PYBAMM_RUST_VALUE(rust, n_states, rust.model);
+        layout.n_inputs = PYBAMM_RUST_VALUE(rust, n_inputs, rust.model);
+        layout.n_sens_params = PYBAMM_RUST_VALUE(rust, n_sens_params, rust.model);
+        layout.n_events = PYBAMM_RUST_VALUE(rust, total_event_len, rust.model);
+        layout.nnz = PYBAMM_RUST_VALUE(rust, jac_nnz, rust.model);
+
+        // Rust refuses the null buffer an empty vector may hand it, so empty reads are skipped:
+        // zeroed column pointers already describe a pattern without entries.
+        layout.colptrs.assign(static_cast<size_t>(layout.n_states) + 1, 0);
+        layout.rowvals.assign(layout.nnz, 0);
+        if (layout.nnz > 0) {
+            PYBAMM_RUST_CALL(rust, jac_pattern, rust.model, layout.colptrs.data(),
+                             layout.rowvals.data());
+        }
+        for (int col = 0; col < layout.n_states; ++col) {
+            for (int64_t k = layout.colptrs[col]; k < layout.colptrs[col + 1]; ++k) {
+                const int offset = static_cast<int>(layout.rowvals[k]) - col;
+                layout.bandwidth_lower = std::max(layout.bandwidth_lower, offset);
+                layout.bandwidth_upper = std::max(layout.bandwidth_upper, -offset);
+            }
+        }
+
+        layout.ids.assign(layout.n_states, 1.0);
+        if (layout.n_states > 0) {
+            PYBAMM_RUST_CALL(rust, state_ids, rust.model, layout.ids.data());
+        }
+
+        if (layout.n_events > 0) {
+            std::vector<int> reads(layout.n_events);
+            PYBAMM_RUST_CALL(rust, events_read_y_dot, rust.model, reads.data());
+            // Kept only if one reads yp, which picks IDAKLU's derivative-aware root function
+            if (std::any_of(reads.begin(), reads.end(), [](int read) { return read != 0; })) {
+                layout.events_read_yp.assign(reads.begin(), reads.end());
+            }
+        }
+
+        const int n_outputs = PYBAMM_RUST_VALUE(rust, n_outputs, rust.model);
+        for (int i = 0; i < n_outputs; ++i) {
+            layout.output_lens.push_back(PYBAMM_RUST_VALUE(rust, output_len, rust.model, i));
+        }
+
+        const int n_alg = PYBAMM_RUST_VALUE(rust, n_algebraic, rust.model);
+        if (algebraic_subblock && n_alg > 0) {
+            // IDAKLU sizes the sub-block from the ids, but Rust may compile a block over only
+            // some of those states, which would leave residual entries unwritten.
+            const auto n_alg_ids = std::count_if(
+                layout.ids.begin(), layout.ids.end(), [](sunrealtype id) { return is_algebraic(id); });
+            if (n_alg != n_alg_ids) {
+                throw std::invalid_argument(
+                    "pybammsolvers: the Rust model's algebraic block covers " +
+                    std::to_string(n_alg) + " of the " + std::to_string(n_alg_ids) +
+                    " states its mass matrix marks algebraic; the IC sub-block needs all of them.");
+            }
+            layout.n_alg = n_alg;
+            std::tie(layout.alg_rows, layout.alg_cols) =
+                pybamm_rust_detail::read_alg_jac_pattern(rust);
+        }
+        return layout;
+    }
+};
+
 /**
- * ExpressionSet for Rust-backed models. Expressions are direct members, not unique_ptr: their
- * addresses are valid for the base constructor even though members initialise after it.
+ * ExpressionSet for Rust-backed models, sized from the evaluator's own table. Expressions are
+ * direct members, not unique_ptr: their addresses are valid for the base constructor even though
+ * members initialise after it.
  */
 class RustFunctions : public ExpressionSet<RustRhsExpression> {
 public:
-    /**
-     * `colptrs`/`rowvals` are the Jacobian's CSC pattern; `alg_rowvals`/`alg_colvals` are COO.
-     * `events_read_yp` says which events read yp, one entry each, or is empty if none does.
-     */
-    RustFunctions(
-        RustEvaluatorPtr evaluator,
-        int n_states,
-        int n_inputs,
-        int n_sens_params,
-        int n_alg,
-        int n_events,
-        int nnz,
-        const std::vector<int64_t>& colptrs,
-        const std::vector<int64_t>& rowvals,
-        int alg_jac_nnz,
-        const std::vector<int64_t>& alg_rowvals,
-        const std::vector<int64_t>& alg_colvals,
-        const std::vector<int>& output_lens,
-        const SetupOptions& options,
-        const std::vector<bool>& events_read_yp_arg = {}
-    ) :
-        ExpressionSet<RustRhsExpression>(
-            static_cast<Expression*>(&m_rhs),
-            static_cast<Expression*>(&m_jac),
-            nnz,
-            0,  // jac_bandwidth_lower (not used for sparse)
-            0,  // jac_bandwidth_upper (not used for sparse)
-            np_array_int(),  // empty, we store directly
-            np_array_int(),  // empty, we store directly
-            n_inputs,  // inputs_length
-            static_cast<Expression*>(&m_jac_action),
-            static_cast<Expression*>(&m_mass_action),
-            static_cast<Expression*>(&m_sens),
-            static_cast<Expression*>(&m_events),
-            // Checked as the base initialises, before any member is sized from these counts.
-            checked_dims(borrow(evaluator), n_states, n_inputs, nnz, n_sens_params),
-            checked_event_count(borrow(evaluator), n_events),
-            n_sens_params,  // n_parameters (forward sensitivities)
-            options,
-            static_cast<Expression*>(&m_alg_res),
-            static_cast<Expression*>(&m_alg_jac)
-        ),
-        m_evaluator(std::move(evaluator)),
-        m_rust(borrow(m_evaluator)),
-        m_n_sens_params(n_sens_params),
-        tmp_state_vector(n_states),
-        tmp_sparse_jacobian_data(nnz),
-        m_sens_directions(static_cast<size_t>(n_states) * n_sens_params),
-        m_sens_jac_actions(m_sens_directions.size()),
-        m_rhs(m_rust, n_states),
-        m_jac(m_rust, nnz,
-              convert_to_expr_int(rowvals),
-              csc_rowvals_to_coo_cols(colptrs, rowvals, nnz, n_states)),
-        m_jac_action(m_rust, n_states),
-        m_mass_action(m_rust, n_states),
-        m_events(m_rust, n_events),
-        m_sens(m_rust, n_states, n_sens_params),
-        m_alg_res(m_rust, n_alg),
-        m_alg_jac(m_rust, alg_jac_nnz,
-                  convert_to_expr_int(alg_rowvals),
-                  convert_to_expr_int(alg_colvals))
-    {
-        jac_times_cjmass_colptrs = colptrs;
-        jac_times_cjmass_rowvals = rowvals;
-        // The base ctor takes inputs_length but does not size `inputs` itself.
-        inputs.resize(n_inputs);
-
-        check_output_lens(m_rust, output_lens);
-        m_output_fcns.reserve(output_lens.size());
-        for (int i = 0; i < static_cast<int>(output_lens.size()); ++i) {
-            m_output_fcns.emplace_back(std::make_unique<RustOutputExpression>(output_lens[i]));
-            var_fcns.push_back(static_cast<Expression*>(m_output_fcns.back().get()));
-        }
-
-        // Left null without one, which turns IDAKLU's upsampling off.
-        if (checked_upsampling_len(m_rust) > 0) {
-            m_upsampling = std::make_unique<RustUpsamplingExpression>(m_rust);
-            upsampling_fcn = static_cast<Expression*>(m_upsampling.get());
-        }
-
-        if (!events_read_yp_arg.empty() &&
-            events_read_yp_arg.size() != static_cast<size_t>(n_events)) {
-            throw std::invalid_argument("events_read_yp must have one entry per event");
-        }
-        // Kept only if an event reads yp, which picks IDAKLU's derivative-aware root function
-        if (std::find(events_read_yp_arg.begin(), events_read_yp_arg.end(), true) !=
-            events_read_yp_arg.end()) {
-            events_read_yp = events_read_yp_arg;
-        }
-    }
+    /** `algebraic_subblock` lets the IC solve the algebraic sub-block of a model with one. */
+    RustFunctions(RustEvaluatorPtr evaluator, const SetupOptions& options,
+                  bool algebraic_subblock)
+        : RustFunctions(std::move(evaluator), options,
+                        RustLayout::read(borrow(evaluator), algebraic_subblock)) {}
 
     sunrealtype* get_tmp_state_vector() override {
         return tmp_state_vector.data();
@@ -546,6 +504,9 @@ public:
     sunrealtype* get_tmp_sparse_jacobian_data() override {
         return tmp_sparse_jacobian_data.data();
     }
+
+    /** IDA's `id` for each state: 1 differential, 0 algebraic. */
+    const std::vector<sunrealtype>& state_ids() const { return m_state_ids; }
 
     static constexpr bool kNativeKernels = true;
 
@@ -576,10 +537,69 @@ public:
     }
 
 private:
+    // `evaluator` is only bound here, so the public constructor reads it before it moves.
+    RustFunctions(RustEvaluatorPtr&& evaluator, const SetupOptions& options, RustLayout layout)
+        : ExpressionSet<RustRhsExpression>(
+              static_cast<Expression*>(&m_rhs),
+              static_cast<Expression*>(&m_jac),
+              layout.nnz,
+              layout.bandwidth_lower,
+              layout.bandwidth_upper,
+              np_array_int(),  // empty, we store directly
+              np_array_int(),  // empty, we store directly
+              layout.n_inputs,  // inputs_length
+              static_cast<Expression*>(&m_jac_action),
+              static_cast<Expression*>(&m_mass_action),
+              static_cast<Expression*>(&m_sens),
+              static_cast<Expression*>(&m_events),
+              layout.n_states,
+              layout.n_events,
+              layout.n_sens_params,  // n_parameters (forward sensitivities)
+              options,
+              static_cast<Expression*>(&m_alg_res),
+              static_cast<Expression*>(&m_alg_jac)),
+          m_evaluator(std::move(evaluator)),
+          m_rust(borrow(m_evaluator)),
+          m_n_sens_params(layout.n_sens_params),
+          m_state_ids(layout.ids),
+          tmp_state_vector(layout.n_states),
+          tmp_sparse_jacobian_data(layout.nnz),
+          m_sens_directions(static_cast<size_t>(layout.n_states) * layout.n_sens_params),
+          m_sens_jac_actions(m_sens_directions.size()),
+          m_rhs(m_rust, layout.n_states),
+          m_jac(m_rust, layout.nnz, pybamm_rust_detail::to_expr_int(layout.rowvals),
+                coo_columns(layout.colptrs, layout.nnz)),
+          m_jac_action(m_rust, layout.n_states),
+          m_mass_action(m_rust, layout.n_states),
+          m_events(m_rust, layout.n_events),
+          m_sens(m_rust, layout.n_states, layout.n_sens_params),
+          m_alg_res(m_rust, layout.n_alg),
+          m_alg_jac(m_rust, layout.alg_rows, layout.alg_cols)
+    {
+        jac_times_cjmass_colptrs = std::move(layout.colptrs);
+        jac_times_cjmass_rowvals = std::move(layout.rowvals);
+        // The base ctor takes inputs_length but does not size `inputs` itself.
+        inputs.resize(layout.n_inputs);
+        events_read_yp = std::move(layout.events_read_yp);
+
+        m_output_fcns.reserve(layout.output_lens.size());
+        for (int len : layout.output_lens) {
+            m_output_fcns.emplace_back(std::make_unique<RustOutputExpression>(len));
+            var_fcns.push_back(static_cast<Expression*>(m_output_fcns.back().get()));
+        }
+
+        // Left null without one, which turns IDAKLU's upsampling off.
+        if (checked_upsampling_len(m_rust) > 0) {
+            m_upsampling = std::make_unique<RustUpsamplingExpression>(m_rust);
+            upsampling_fcn = static_cast<Expression*>(m_upsampling.get());
+        }
+    }
+
     // Declared first, so the expressions borrowing it are destroyed before it is released.
     RustEvaluatorPtr m_evaluator;
     RustModelRef m_rust;
     int m_n_sens_params;
+    std::vector<sunrealtype> m_state_ids;
 
     std::vector<sunrealtype> tmp_state_vector;
     std::vector<sunrealtype> tmp_sparse_jacobian_data;
@@ -599,30 +619,6 @@ private:
     std::vector<std::unique_ptr<RustOutputExpression>> m_output_fcns;
     std::unique_ptr<RustUpsamplingExpression> m_upsampling;
 
-    // Rust borrows every buffer sized from these at its own counts, so a mismatch would overrun.
-    static int checked_dims(RustModelRef rust, int n_states, int n_inputs, int nnz,
-                            int n_sens_params) {
-        using pybamm_rust_detail::check_dim;
-        check_dim("number_of_states", n_states, PYBAMM_RUST_VALUE(rust, n_states, rust.model));
-        check_dim("number_of_inputs", n_inputs, PYBAMM_RUST_VALUE(rust, n_inputs, rust.model));
-        check_dim("jac_nnz", nnz, PYBAMM_RUST_VALUE(rust, jac_nnz, rust.model));
-        check_dim("number_of_sens_params", n_sens_params,
-                  PYBAMM_RUST_VALUE(rust, n_sens_params, rust.model));
-        return n_states;
-    }
-
-    // IDA sizes its root buffer by `n_events`, so each Rust event must be one scalar.
-    static int checked_event_count(RustModelRef rust, int n_events) {
-        const int total_event_len = PYBAMM_RUST_VALUE(rust, total_event_len, rust.model);
-        if (total_event_len != n_events) {
-            throw std::invalid_argument(
-                "pybammsolvers: number_of_events is " + std::to_string(n_events) +
-                " but the Rust model's events have " + std::to_string(total_event_len) +
-                " components; every termination event must be scalar.");
-        }
-        return n_events;
-    }
-
     // IDAKLU evaluates the upsampling output into one scalar, so Rust must write at most one.
     static int checked_upsampling_len(RustModelRef rust) {
         const int len = PYBAMM_RUST_VALUE(rust, upsampling_len, rust.model);
@@ -634,40 +630,10 @@ private:
         return len;
     }
 
-    // Output buffers are sized from `output_lens`, so each must match what Rust writes.
-    static void check_output_lens(RustModelRef rust, const std::vector<int>& output_lens) {
-        const int n_outputs = PYBAMM_RUST_VALUE(rust, n_outputs, rust.model);
-        if (static_cast<int>(output_lens.size()) != n_outputs) {
-            throw std::invalid_argument(
-                "pybammsolvers: " + std::to_string(output_lens.size()) +
-                " output lengths were given for a Rust model with " +
-                std::to_string(n_outputs) + " output variables.");
-        }
-        for (int i = 0; i < n_outputs; ++i) {
-            const int len = PYBAMM_RUST_VALUE(rust, output_len, rust.model, i);
-            if (output_lens[i] != len) {
-                throw std::invalid_argument(
-                    "pybammsolvers: output_lens[" + std::to_string(i) + "] is " +
-                    std::to_string(output_lens[i]) + " but Rust output variable " +
-                    std::to_string(i) + " has " + std::to_string(len) + " elements.");
-            }
-        }
-    }
-
-    static std::vector<expr_int> convert_to_expr_int(const std::vector<int64_t>& v) {
-        return std::vector<expr_int>(v.begin(), v.end());
-    }
-
-    // The column of each CSC entry, after refusing a pattern that would index past `nnz`.
-    static std::vector<expr_int> csc_rowvals_to_coo_cols(
-        const std::vector<int64_t>& colptrs,
-        const std::vector<int64_t>& rowvals,
-        int nnz,
-        int n_states
-    ) {
-        pybamm_rust_detail::check_csc_pattern(colptrs, rowvals, nnz, n_states);
+    // The column of each CSC entry.
+    static std::vector<expr_int> coo_columns(const std::vector<int64_t>& colptrs, int nnz) {
         std::vector<expr_int> cols(nnz);
-        int n_cols = static_cast<int>(colptrs.size()) - 1;
+        const int n_cols = static_cast<int>(colptrs.size()) - 1;
         for (int col = 0; col < n_cols; ++col) {
             for (int64_t k = colptrs[col]; k < colptrs[col + 1]; ++k) {
                 cols[k] = static_cast<expr_int>(col);

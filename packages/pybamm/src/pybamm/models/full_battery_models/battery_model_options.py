@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Mapping
 from functools import cached_property
 from typing import Any
@@ -611,8 +612,11 @@ def _rename_option(
         return
     renamed = replace_option_leaf(value, old_name, new_name)
     if renamed != value:
-        pybamm.logger.warning(
-            f"The '{old_name}' {option_name} model has been renamed to '{new_name}'"
+        warnings.warn(
+            f"The '{old_name}' {option_name} option is deprecated and will be "
+            f"removed in 27.2. Use '{new_name}' instead.",
+            DeprecationWarning,
+            stacklevel=pybamm.util.user_stacklevel(),
         )
         options_dict[option_name] = renamed
 

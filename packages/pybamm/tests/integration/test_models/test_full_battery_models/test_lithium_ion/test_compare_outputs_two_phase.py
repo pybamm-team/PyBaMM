@@ -340,7 +340,6 @@ class TestCompareOutputsTwoPhase:
         # thermal properties are per layer, but the set only has per-phase densities
         parameter_values.update(
             {"Negative electrode density [kg.m-3]": 1657.0},
-            check_already_exists=False,
         )
         # the shipped graphite OCP is a cubic Interpolant, whose derivative cannot
         # yet be converted for the solver, so use the analytic Chen2020 fit
@@ -358,8 +357,9 @@ class TestCompareOutputsTwoPhase:
             for heat_of_mixing in ["false", "true"]
         }
 
+        # the initial concentrations are uniform, so no heat of mixing at t = 0
         heat_of_mixing = solutions["true"]["Volume-averaged heat of mixing [W.m-3]"](
-            t_interp
+            t_interp[1:]
         )
         heat_of_mixing = heat_of_mixing[~np.isnan(heat_of_mixing)]
         assert np.all(heat_of_mixing > 0)

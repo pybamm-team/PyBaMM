@@ -113,8 +113,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TITLE: Broken links found by the weekly link check
         run: |
-          existing=$(gh issue list --state open --search "in:title $TITLE" \
-            --json number --jq '.[0].number // empty')
+          # The search matches words anywhere in a title, so keep only the exact title
+          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" \
+            --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body-file ./lychee/out.md
           else

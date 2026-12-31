@@ -42,6 +42,7 @@ API Reference
 
 .. autoclass:: pybamm.ParameterValues
   :members:
+  :special-members: __getitem__, __setitem__
 
 .. autofunction:: pybamm.serialize_parameter_value
 

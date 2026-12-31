@@ -171,3 +171,158 @@ class TestSizeDistributionParameters:
             ),
         ):
             pybamm.get_size_distribution_parameters(values, composite="negative")
+
+    @pytest.mark.parametrize(
+        ("input_as", "power"),
+        [("area", 0), ("number", 2), ("volume", -1)],
+    )
+    def test_input_as_weighting_conversion(self, input_as, power):
+        sd = 0.3
+        values = pybamm.lithium_ion.BaseModel().default_parameter_values
+        values = pybamm.get_size_distribution_parameters(
+            values, sd_n=sd, sd_p=sd, input_as=input_as
+        )
+        r_in = values.evaluate(pybamm.Parameter("Negative particle radius [m]"))
+        expected_r_a = r_in * (1 + sd**2) ** power
+
+        r_max = values.evaluate(
+            pybamm.Parameter("Negative maximum particle radius [m]")
+        )
+        assert r_max == pytest.approx(2.5 * expected_r_a)
+
+        # Compare converted area-weighted PDF directly against R**power * f_in(R)
+        radii = np.linspace(1e-12, 6 * expected_r_a, 40001)
+        f_a = values.evaluate(
+            pybamm.FunctionParameter(
+                "Negative area-weighted particle-size distribution [m-1]",
+                {"R": pybamm.Vector(radii)},
+            )
+        ).ravel()
+        f_in = (
+            pybamm.parameters.size_distribution_parameters.lognormal(
+                pybamm.Vector(radii), r_in, sd * r_in
+            )
+            .evaluate()
+            .ravel()
+        )
+        weighted = (radii**power) * f_in
+        expected_f_a = weighted / np.trapezoid(weighted, radii)
+
+        np.testing.assert_allclose(f_a, expected_f_a, rtol=1e-4, atol=1e-12)
+        mean_a = np.trapezoid(radii * f_a, radii) / np.trapezoid(f_a, radii)
+        assert mean_a == pytest.approx(expected_r_a, rel=1e-3)
+
+    @pytest.mark.parametrize("input_as", ["number", "volume"])
+    def test_input_as_symbolic_radius_and_composite(self, input_as):
+        sd = 0.25
+        factor = (1 + sd**2) ** 2 if input_as == "number" else 1 / (1 + sd**2)
+        values = pybamm.ParameterValues("Chen2020_composite")
+        values.update(
+            {
+                "Primary: Positive particle radius [m]": 1e-6,
+                "Secondary: Positive particle radius [m]": 2e-6,
+                "Negative particle radius [m]": 1e-6,
+            }
+        )
+        values = pybamm.get_size_distribution_parameters(
+            values,
+            sd_n_prim=sd,
+            sd_p_prim=sd,
+            composite="both",
+            input_as=input_as,
+        )
+        r_max_n = pybamm.Parameter("Primary: Negative maximum particle radius [m]")
+        values.update({"Primary: Negative particle radius [m]": "[input]"})
+        processed = values.process_symbol(r_max_n)
+        assert processed.evaluate(
+            inputs={"Primary: Negative particle radius [m]": 2e-6}
+        ) == pytest.approx((1 + 5 * sd) * 2e-6 * factor)
+
+    def test_invalid_input_as_raises(self):
+        values = pybamm.ParameterValues("Chen2020")
+        with pytest.raises(
+            ValueError,
+            match="input_as must be 'area', 'number', or 'volume'",
+        ):
+            pybamm.get_size_distribution_parameters(values, input_as="mass")
+
+    @pytest.mark.parametrize("input_as", ["area", "number", "volume"])
+    def test_explicit_limits_stay_relative_to_input_mean(self, input_as):
+        r_n_av = 5e-6
+        r_p_av = 4e-6
+        values = pybamm.lithium_ion.BaseModel().default_parameter_values
+        values = pybamm.get_size_distribution_parameters(
+            values,
+            R_n_av=r_n_av,
+            R_p_av=r_p_av,
+            sd_n=0.3,
+            sd_p=0.3,
+            R_min_n=0.8,
+            R_max_n=1.2,
+            R_min_p=0.5,
+            R_max_p=1.5,
+            input_as=input_as,
+        )
+        assert values["Negative minimum particle radius [m]"] == pytest.approx(
+            0.8 * r_n_av
+        )
+        assert values["Negative maximum particle radius [m]"] == pytest.approx(
+            1.2 * r_n_av
+        )
+        assert values["Positive minimum particle radius [m]"] == pytest.approx(
+            0.5 * r_p_av
+        )
+        assert values["Positive maximum particle radius [m]"] == pytest.approx(
+            1.5 * r_p_av
+        )
+
+        # Also check composite branches preserve explicit limits relative to input mean
+        comp = pybamm.ParameterValues("Chen2020_composite")
+        comp.update(
+            {
+                "Primary: Positive particle radius [m]": 1e-6,
+                "Secondary: Positive particle radius [m]": 2e-6,
+                "Negative particle radius [m]": 1e-6,
+            }
+        )
+        comp = pybamm.get_size_distribution_parameters(
+            comp,
+            R_n_av_prim=5e-6,
+            R_n_av_sec=6e-6,
+            R_p_av_prim=3e-6,
+            R_p_av_sec=4e-6,
+            R_min_n_prim=0.8,
+            R_max_n_prim=1.2,
+            R_min_n_sec=0.7,
+            R_max_n_sec=1.3,
+            R_min_p_prim=0.6,
+            R_max_p_prim=1.4,
+            R_min_p_sec=0.5,
+            R_max_p_sec=1.5,
+            composite="both",
+            input_as=input_as,
+        )
+        assert comp["Primary: Negative minimum particle radius [m]"] == pytest.approx(
+            0.8 * 5e-6
+        )
+        assert comp["Primary: Negative maximum particle radius [m]"] == pytest.approx(
+            1.2 * 5e-6
+        )
+        assert comp["Secondary: Negative minimum particle radius [m]"] == pytest.approx(
+            0.7 * 6e-6
+        )
+        assert comp["Secondary: Negative maximum particle radius [m]"] == pytest.approx(
+            1.3 * 6e-6
+        )
+        assert comp["Primary: Positive minimum particle radius [m]"] == pytest.approx(
+            0.6 * 3e-6
+        )
+        assert comp["Primary: Positive maximum particle radius [m]"] == pytest.approx(
+            1.4 * 3e-6
+        )
+        assert comp["Secondary: Positive minimum particle radius [m]"] == pytest.approx(
+            0.5 * 4e-6
+        )
+        assert comp["Secondary: Positive maximum particle radius [m]"] == pytest.approx(
+            1.5 * 4e-6
+        )

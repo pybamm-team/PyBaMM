@@ -54,9 +54,7 @@ class SensitivityCase:
 
     def build(self) -> pybamm.BaseModel:
         parameter_values = self.parameter_values()
-        parameter_values.update(
-            {name: "[input]" for name in self.inputs}, check_already_exists=False
-        )
+        parameter_values.update({name: "[input]" for name in self.inputs})
         simulation = pybamm.Simulation(
             self.model(), parameter_values=parameter_values, var_pts=self.var_pts
         )
@@ -86,7 +84,7 @@ class SensitivityCase:
 def _parameter_values(name, **updates):
     def parameter_values():
         parameter_values = pybamm.ParameterValues(name)
-        parameter_values.update(updates, check_already_exists=False)
+        parameter_values.update(updates)
         return parameter_values
 
     return parameter_values

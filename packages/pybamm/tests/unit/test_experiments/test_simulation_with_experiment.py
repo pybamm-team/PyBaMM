@@ -5,12 +5,14 @@ import os
 import re
 from datetime import datetime
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import casadi
 import numpy as np
 import pytest
 
 import pybamm
+from tests import assert_sub_solutions_meet
 
 
 class ShortDurationCRate(pybamm.step.CRate):
@@ -19,23 +21,65 @@ class ShortDurationCRate(pybamm.step.CRate):
         return 1
 
 
-def _unified_rhs_jac_n_instructions(unique_step_strings):
-    """rhs_algebraic and jacobian top-function instruction counts for a unified-mode
-    SPM experiment with the given distinct steps."""
+class _TopFunctionSize(NamedTuple):
+    """A unified-model top function's instruction count and its control-flow nodes."""
+
+    n_instructions: int
+    n_control_flow: int
+
+    @property
+    def always_run_work(self) -> int:
+        return self.n_instructions - self.n_control_flow
+
+
+def _casadi_switch_calls(fn):
+    """How many of ``fn``'s instructions call another function; its Switch is one."""
+    return sum(
+        1 for k in range(fn.n_instructions()) if fn.instruction_id(k) == casadi.OP_CALL
+    )
+
+
+def _unified_rhs_jac_n_instructions(unique_step_strings, convert_to_format):
+    """Unified-model residual and Jacobian top-function sizes for one backend."""
     experiment = pybamm.Experiment([tuple(unique_step_strings)])
+    model = pybamm.lithium_ion.SPM()
+    model.convert_to_format = convert_to_format
     sim = pybamm.Simulation(
-        pybamm.lithium_ion.SPM(),
+        model,
         experiment=experiment,
         solver=pybamm.IDAKLUSolver(),
         experiment_model_mode="unified",
     )
     sim.solve()
     assert sim._experiment_uses_unified_model
-    model = sim._built_experiment_model
+    if convert_to_format == "casadi":
+        model = sim._built_experiment_model
+        return tuple(
+            _TopFunctionSize(fn.n_instructions(), _casadi_switch_calls(fn))
+            for fn in (model.rhs_algebraic_eval, model.jac_rhs_algebraic_eval)
+        )
+
+    model = sim._built_experiment_solver._setup["rust_model"]
+    stats = model.jacobian_stats()
     return (
-        model.rhs_algebraic_eval.n_instructions(),
-        model.jac_rhs_algebraic_eval.n_instructions(),
+        _TopFunctionSize(model.rhs.n_instructions, model.rhs.n_dispatches),
+        _TopFunctionSize(
+            stats["split_eval_total_instructions"], stats["split_eval_dispatch_count"]
+        ),
     )
+
+
+def _assert_no_always_run_growth(base, extended, what):
+    """Assert adding control modes did not grow the always-run tape."""
+    assert extended.always_run_work <= base.always_run_work, (
+        f"{what} grew the always-run tape: {base} -> {extended}"
+    )
+
+
+def _native_jacobian_instruction_count(sim):
+    """Instruction count for IDAKLU's Rust-native Jacobian artifact."""
+    model = sim._built_experiment_solver._setup["rust_model"]
+    return model.jacobian_stats()["split_eval_total_instructions"]
 
 
 def _largest_generated_fn_lines(fn):
@@ -88,6 +132,22 @@ class TestSimulationExperiment:
         assert np.all(np.diff(sol.t) > 0)  # monotonic time preserved
         assert len(sol.cycles) == 5  # cycles wiring preserved
         assert sol.summary_variables is not None
+
+    def test_experiment_steps_meet(self):
+        experiment = pybamm.Experiment(
+            [
+                "Discharge at 1C until 3.6 V",
+                "Rest for 10 minutes",
+                "Charge at 1C until 4.0 V",
+                "Hold at 4.0 V until C/20",
+            ]
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve()
+
+        assert len(solution.cycles) == 4
+        assert_sub_solutions_meet(solution)
 
     def test_unified_model_mode_validation_and_blockers(self):
         with pytest.raises(ValueError, match="experiment_model_mode must be one of"):
@@ -666,37 +726,57 @@ class TestSimulationExperiment:
             assert set(indices) == set(range(1, n_unique + 1))
             assert indices == [(i % n_unique) + 1 for i in range(len(indices))]
 
-    def test_unified_switch_top_functions_flat_in_unique_steps(self):
-        # Per-branch dispatch keeps the top rhs/jac flat in unique step count.
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_switch_top_functions_flat_in_unique_steps(self, convert_to_format):
         rhs_1, jac_1 = _unified_rhs_jac_n_instructions(
-            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(1)]
+            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(1)],
+            convert_to_format,
         )
         rhs_8, jac_8 = _unified_rhs_jac_n_instructions(
-            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(8)]
+            [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(8)],
+            convert_to_format,
         )
-        assert rhs_8 <= rhs_1 + 2, (
-            f"unified rhs top function grows with unique steps: {rhs_1} -> {rhs_8}"
-        )
-        assert jac_8 <= jac_1 + 2, (
-            f"unified jac top function grows with unique steps: {jac_1} -> {jac_8}"
-        )
+        _assert_no_always_run_growth(rhs_1, rhs_8, "8 unique steps in the rhs")
+        _assert_no_always_run_growth(jac_1, jac_8, "8 unique steps in the jac")
 
-    def test_unified_active_branch_independent_of_other_modes(self):
-        # Each mode is a separate branch function, so adding modes doesn't grow the top
-        # rhs/jac and inactive modes aren't evaluated during an active step.
-        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(["Discharge at 1C for 10 s"])
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_active_branch_independent_of_other_modes(self, convert_to_format):
+        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(
+            ["Discharge at 1C for 10 s"], convert_to_format
+        )
         rhs_multi, jac_multi = _unified_rhs_jac_n_instructions(
             [
                 "Discharge at 1C for 10 s",
                 "Charge at 0.5C until 4.2 V",
                 "Hold at 4.2 V until C/50",
-            ]
+            ],
+            convert_to_format,
         )
-        assert rhs_multi <= rhs_cc + 2, (
-            f"adding modes grew the rhs top function: {rhs_cc} -> {rhs_multi}"
+        _assert_no_always_run_growth(rhs_cc, rhs_multi, "adding modes to the rhs")
+        _assert_no_always_run_growth(jac_cc, jac_multi, "adding modes to the jac")
+
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_voltage_and_power_modes_share_no_active_work(
+        self, convert_to_format
+    ):
+        # Voltage and power both need the voltage expression, so CSE shares that
+        # cone; without privatisation it is unowned and stays in the always-run tape.
+        rhs_cc, jac_cc = _unified_rhs_jac_n_instructions(
+            ["Discharge at 1C for 10 s"], convert_to_format
         )
-        assert jac_multi <= jac_cc + 2, (
-            f"adding modes grew the jac top function: {jac_cc} -> {jac_multi}"
+        rhs_multi, jac_multi = _unified_rhs_jac_n_instructions(
+            [
+                "Discharge at 1C for 10 s",
+                "Hold at 4.2 V until C/50",
+                "Discharge at 5 W for 10 s",
+            ],
+            convert_to_format,
+        )
+        _assert_no_always_run_growth(
+            rhs_cc, rhs_multi, "voltage+power modes in the rhs"
+        )
+        _assert_no_always_run_growth(
+            jac_cc, jac_multi, "voltage+power modes in the jac"
         )
 
     def test_unified_switch_matches_legacy_voltage(self):
@@ -723,15 +803,14 @@ class TestSimulationExperiment:
 
         assert voltage("unified") == pytest.approx(voltage("legacy"), abs=1e-6)
 
-    def test_unified_control_row_jacobian_is_sparse(self):
-        # CasADi declares a Switch's jacobian structurally dense, so the control
-        # equation would otherwise be a full-bandwidth row and balloon KLU work. The
-        # solver projects it back onto the true (union-of-branches) sparsity; assert no
-        # jacobian row spans the full bandwidth.
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_control_row_jacobian_is_sparse(self, convert_to_format):
         from collections import Counter
 
+        model = pybamm.lithium_ion.DFN()
+        model.convert_to_format = convert_to_format
         sim = pybamm.Simulation(
-            pybamm.lithium_ion.DFN(),
+            model,
             experiment=pybamm.Experiment(
                 [("Discharge at 1C until 3.3 V", "Hold at 3.3 V until C/20")]
             ),
@@ -739,9 +818,16 @@ class TestSimulationExperiment:
             experiment_model_mode="unified",
         )
         sim.solve()
-        sparsity = sim._built_experiment_model.jac_rhs_algebraic_eval.sparsity_out(0)
-        n = sparsity.size2()
-        densest_row_nnz = max(Counter(sparsity.get_triplet()[0]).values())
+        if convert_to_format == "casadi":
+            jacobian = sim._built_experiment_model.jac_rhs_algebraic_eval
+            sparsity = jacobian.sparsity_out(0)
+            rows = sparsity.get_triplet()[0]
+            n = sparsity.size2()
+        else:
+            model = sim._built_experiment_solver._setup["rust_model"]
+            _, rows = model.csc_sparsity_pattern()
+            n = model.rhs.n_states
+        densest_row_nnz = max(Counter(rows).values())
         assert densest_row_nnz <= n // 2, (
             f"a jacobian row has {densest_row_nnz}/{n} nonzeros (near full bandwidth); "
             "the control-row union-sparsity projection did not take effect"
@@ -793,27 +879,30 @@ class TestSimulationExperiment:
             model.build_casadi_jacobian(expr, x), casadi.jacobian(expr, x), 20
         )
 
-    def test_unified_aot_compile_bounded_in_unique_steps(self):
-        # -O3 is superlinear in single-function size, so per-branch dispatch must keep
-        # the largest generated jac function flat as unique steps grow. Deterministic.
-        def largest_jac_fn_lines(n):
+    @pytest.mark.parametrize("convert_to_format", ["casadi", "rust"])
+    def test_unified_aot_compile_bounded_in_unique_steps(self, convert_to_format):
+        def jacobian_size(n):
             ops = [f"Discharge at {0.4 + 0.1 * i:.2f}C for 10 s" for i in range(n)]
+            model = pybamm.lithium_ion.SPMe()
+            model.convert_to_format = convert_to_format
             sim = pybamm.Simulation(
-                pybamm.lithium_ion.SPMe(),
+                model,
                 experiment=pybamm.Experiment([tuple(ops)]),
                 solver=pybamm.IDAKLUSolver(),
                 experiment_model_mode="unified",
             )
             sim.solve()
-            return _largest_generated_fn_lines(
-                sim._built_experiment_model.jac_rhs_algebraic_eval
-            )
+            if convert_to_format == "casadi":
+                return _largest_generated_fn_lines(
+                    sim._built_experiment_model.jac_rhs_algebraic_eval
+                )
+            return _native_jacobian_instruction_count(sim)
 
-        big_2 = largest_jac_fn_lines(2)
-        big_8 = largest_jac_fn_lines(8)
+        big_2 = jacobian_size(2)
+        big_8 = jacobian_size(8)
         assert big_8 <= big_2 + 50, (
-            "largest unified jac function grew with unique steps: "
-            f"{big_2} -> {big_8} lines (per-branch dispatch should keep it flat)"
+            "unified Jacobian compilation grew with equivalent steps: "
+            f"{big_2} -> {big_8}"
         )
 
     def test_experiment_state_mapper_has_full_state_size_for_2d_current_collector(self):
@@ -1241,8 +1330,15 @@ class TestSimulationExperiment:
         sol = sim.solve()
         assert sol.termination == "Event exceeded in initial conditions"
 
-    def test_skip_ok_with_multiple_infeasible_terminations_in_unified_model(self):
+    @pytest.mark.parametrize(
+        ("convert_to_format", "solver_class"),
+        [("casadi", pybamm.CasadiSolver), ("rust", pybamm.IDAKLUSolver)],
+    )
+    def test_skip_ok_with_multiple_infeasible_terminations_in_unified_model(
+        self, convert_to_format, solver_class
+    ):
         model = pybamm.lithium_ion.SPM()
+        model.convert_to_format = convert_to_format
         experiment = pybamm.Experiment(
             [
                 pybamm.step.Current(
@@ -1256,7 +1352,7 @@ class TestSimulationExperiment:
         sim = pybamm.Simulation(
             model,
             experiment=experiment,
-            solver=pybamm.CasadiSolver(),
+            solver=solver_class(),
             experiment_model_mode="unified",
         )
 
@@ -1348,15 +1444,12 @@ class TestSimulationExperiment:
         )
         assert solution["Voltage [V]"](solution.t).shape == solution.t.shape
 
-        # The steps' sums cannot be joined, so only reading the variable raises
-        sum_of_squares = solution["Voltage sum of squares [V2]"]
-        match = r"ExplicitTimeIntegral"
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.entries
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares()
-        with pytest.raises(NotImplementedError, match=match):
-            sum_of_squares.sensitivities
+        # The steps' sums join; 1800 s is after the experiment ends
+        np.testing.assert_allclose(
+            solution["Voltage sum of squares [V2]"](),
+            full_solution["Voltage sum of squares [V2]"](),
+            rtol=1e-6,
+        )
 
     def test_run_experiment_output_variables_repeated_step(self):
         # Repeated steps share one built model, which the second step solves again
@@ -1837,6 +1930,106 @@ class TestSimulationExperiment:
         assert sensitivity_keys == {input_param_name}
         assert not (sensitivity_keys & internal_inputs)
 
+    @staticmethod
+    def _diffusivity_simulation(experiment, **kwargs):
+        name = "Negative particle diffusivity [m2.s-1]"
+        parameter_values = pybamm.ParameterValues("Chen2020")
+        parameter_values.update({name: "[input]"})
+        simulation = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            parameter_values=parameter_values,
+            experiment=experiment,
+            **kwargs,
+        )
+        return simulation, {name: 3.3e-14}
+
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_step_after_event_starts_at_a_moving_time(self, experiment_model_mode):
+        simulation, inputs = self._diffusivity_simulation(
+            ["Discharge at 1C until 3.6 V", "Rest for 5 minutes"],
+            experiment_model_mode=experiment_model_mode,
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, rest = (cycle.steps[0] for cycle in sol.cycles)
+        dt_event = discharge.t_event_sensitivities
+        assert dt_event["all"].shape == (1, 1)
+        assert dt_event["all"][0, 0] > 0
+        # The rest lasts 5 minutes, so it ends as late as it starts
+        name = next(iter(inputs))
+        np.testing.assert_allclose(
+            rest.last_state["Time [s]"].sensitivities[name],
+            dt_event[name][0],
+            rtol=1e-12,
+        )
+        assert rest.t_event_sensitivities is None
+
+    @pytest.mark.parametrize("rest", ["Rest for 1 hour", "Rest for 1 minute"])
+    def test_steps_that_end_at_a_scheduled_time_do_not_move(self, rest):
+        # The rest is either cut short by the next step's start time or padded up to it
+        simulation, inputs = self._diffusivity_simulation(
+            [
+                pybamm.step.string(
+                    "Discharge at 1C until 3.6 V",
+                    start_time=datetime(2023, 1, 1, 8, 0, 0),
+                ),
+                rest,
+                pybamm.step.string(
+                    "Charge at 1C for 1 minute",
+                    start_time=datetime(2023, 1, 1, 9, 0, 0),
+                ),
+            ]
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, rest_step, charge = (cycle.steps[0] for cycle in sol.cycles)
+        assert discharge.t_event_sensitivities is not None
+        np.testing.assert_allclose(
+            rest_step.last_state["Time [s]"].sensitivities["all"], 0
+        )
+        assert charge._all_time_sensitivities is None
+
+    @pytest.mark.parametrize(
+        ("solver", "warns"), [(pybamm.IDAKLUSolver, False), (pybamm.DummySolver, True)]
+    )
+    def test_moving_event_times_warn_only_without_idaklu(self, caplog, solver, warns):
+        simulation, _ = self._diffusivity_simulation(
+            ["Discharge at 1C until 3.6 V", "Rest for 5 minutes"], solver=solver()
+        )
+        with caplog.at_level(logging.WARNING, logger="pybamm.logger"):
+            simulation.build_for_experiment(
+                solve_kwargs={"calculate_sensitivities": True}
+            )
+        assert ("termination condition based on an event" in caplog.text) is warns
+
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_output_current_tracks_the_moving_drive_cycle(self, mode):
+        time = np.arange(0, 61, 10.0)
+        current = 1 + 0.01 * time
+        simulation, inputs = self._diffusivity_simulation(
+            [
+                "Discharge at 1C until 3.6 V",
+                pybamm.step.current(np.column_stack([time, current])),
+            ],
+            solver=pybamm.IDAKLUSolver(output_variables=["Current [A]"]),
+            experiment_model_mode=mode,
+        )
+        sol = simulation.solve(
+            inputs=inputs, calculate_sensitivities=True, calc_esoh=False
+        )
+        discharge, drive = (cycle.steps[0] for cycle in sol.cycles)
+        name = next(iter(inputs))
+        assert drive.sensitivity_names == [name]
+        assert drive.t.size > 2
+        expected = -0.01 * discharge.t_event_sensitivities[name].item()
+        np.testing.assert_allclose(
+            drive["Current [A]"].sensitivities[name][1:-1],
+            expected,
+            rtol=1e-6,
+        )
+
     def test_unified_ambient_temperature_scalar_value(self):
         # Unified mode reads ambient temperature as a solver input; a pybamm.Scalar
         # value (vs a float) must be coerced or it breaks the casadi call.
@@ -2116,6 +2309,22 @@ class TestSimulationExperiment:
             assert sol.cycles[cycle_num] is not None
         # Summary variables are not None
         assert sol.summary_variables["Capacity [A.h]"] is not None
+
+    def test_a_read_between_saved_cycles_has_no_value(self):
+        experiment = pybamm.Experiment(
+            [("Discharge at 1C for 10 minutes", "Rest for 10 minutes")] * 3
+        )
+        sim = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=experiment)
+
+        solution = sim.solve(save_at_cycles=[1])
+
+        assert solution.cycles[1] is None
+        end, start = solution.cycles[0].t[-1], solution.cycles[2].t[0]
+        # The steps within each saved cycle touch
+        np.testing.assert_array_equal(solution._gaps, ((end, start),))
+        voltage = solution["Voltage [V]"](np.array([end, (end + start) / 2, start]))
+        assert np.isnan(voltage[1])
+        assert np.isfinite(voltage[[0, 2]]).all()
 
     def test_cycle_summary_variables(self):
         # Test cycle_summary_variables works for different combinations of data and

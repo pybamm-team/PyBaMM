@@ -1,115 +1,57 @@
 //! Forward sensitivities: the shared `df/dp` tape and its columns.
 
-use crate::arena::DagRef;
+use std::sync::Arc;
+
+use crate::derivation::Simplified;
 use crate::error::CoreError;
-use crate::eval::{SplitCompiledExpr, TangentInputs};
-use crate::jacobian::tangent_dag;
 use crate::observable::seed_param_tangent;
-use crate::params::ParamIdx;
-use crate::simplify::simplify_pipeline;
-use crate::tangent::tangent_wrt_params;
-use crate::tangent_batch::{LanePlan, Seeding, unit_param_columns};
+use crate::params::{ParamIdx, ParamRegistry};
+use crate::tangent::Wrt;
+use crate::tangent_sweep::{Seeding, TangentSweep};
 
 use super::{CompiledModel, FOREIGN_WORKSPACE, Workspace, check_len};
 
-/// A [`CompiledModel`]'s `df/dp` tape paired with a workspace's sensitivity buffers.
-#[derive(Debug)]
-struct SensModel<'a> {
-    expr: &'a SplitCompiledExpr,
-    /// Registration index of each sensitivity column, in column order.
-    columns: &'a [ParamIdx],
-    scratch: &'a mut [f64],
-    /// The parameter seed vector, in registration space.
-    dp: &'a mut [f64],
-    /// How the columns walk `expr`, and the buffers of its batched walks.
-    lanes: LanePlan,
-    tangent_lanes: &'a mut [f64],
-    seed_lanes: &'a mut Vec<f64>,
-    #[cfg(test)]
-    primal_passes: &'a mut usize,
+/// Refuse sensitivity columns that are not distinct, registered, width-1 parameters.
+///
+/// Any other slot is not one column, and a repeat would turn the subset scatter into an
+/// accumulate.
+pub(super) fn verify_sensitivities(
+    params: &ParamRegistry,
+    sens_param_indices: &[ParamIdx],
+) -> Result<(), CoreError> {
+    let mut seen = vec![false; params.index_extent()];
+    for &idx in sens_param_indices {
+        let Some(slot) = params.slot(idx) else {
+            return Err(CoreError::SensParamIndex {
+                index: idx.index(),
+                n_registered: params.n_registered(),
+            });
+        };
+        if slot.width.get() != 1 {
+            return Err(CoreError::SensParamVector {
+                index: idx.index(),
+                width: slot.width.index(),
+            });
+        }
+        if std::mem::replace(&mut seen[idx.index()], true) {
+            return Err(CoreError::SensParamRepeated { index: idx.index() });
+        }
+    }
+    Ok(())
 }
 
-impl SensModel<'_> {
-    /// Every column at one point, sharing a single primal pass and batched by `lanes`.
-    ///
-    /// Column `i` lands in `output[i * stride..]`; `output` must hold one stride per column.
-    fn all_columns(self, t: f64, y: &[f64], inputs: &[f64], stride: usize, output: &mut [f64]) {
-        assert!(
-            output.len() >= self.columns.len() * stride,
-            "df/dp output holds {} elements but {} columns of {stride} were requested",
-            output.len(),
-            self.columns.len(),
-        );
-        #[cfg(test)]
-        {
-            *self.primal_passes += 1;
-        }
-        let mut primal = self.expr.eval_primal(self.scratch, t, y, &[], inputs);
-        unit_param_columns(
-            &mut primal,
-            self.lanes,
-            self.columns,
-            self.dp,
-            self.tangent_lanes,
-            self.seed_lanes,
-            stride,
-            output,
-        );
-    }
-
-    /// `df/dp @ v`, where `v[i]` weighs sensitivity column `i`.
-    fn action(self, t: f64, y: &[f64], inputs: &[f64], v: &[f64], output: &mut [f64]) {
-        seed_param_tangent(self.dp, self.columns, v);
-        let tangent = TangentInputs {
-            dy: None,
-            dp: Some(self.dp),
-        };
-        let result = self
-            .expr
-            .eval_with_tangent(self.scratch, t, y, &[], inputs, &tangent);
-        output[..result.len()].copy_from_slice(result);
-    }
+/// The shared `df/dp` tape, or `None` without sensitivity columns.
+pub(super) fn compile_sensitivities(
+    rhs: Simplified<'_>,
+    sens_param_indices: &[ParamIdx],
+) -> Option<TangentSweep> {
+    (!sens_param_indices.is_empty()).then(|| {
+        let tape = Arc::new(rhs.split_tangent_tape(Wrt::Params));
+        TangentSweep::new(tape, Seeding::Units)
+    })
 }
 
 impl CompiledModel {
-    /// Compile the shared `df/dp` tape for the requested sensitivity columns.
-    ///
-    /// Each index must name a registered width-1 parameter; any other slot is not one column.
-    pub(super) fn compile_sensitivities(
-        &mut self,
-        rhs: DagRef<'_>,
-        sens_param_indices: &[ParamIdx],
-    ) -> Result<(), CoreError> {
-        if sens_param_indices.is_empty() {
-            return Ok(());
-        }
-        let mut seen = vec![false; self.params.index_extent()];
-        for &idx in sens_param_indices {
-            let Some(slot) = self.params.slot(idx) else {
-                return Err(CoreError::SensParamIndex {
-                    index: idx.index(),
-                    n_registered: self.params.n_registered(),
-                });
-            };
-            if slot.width.get() != 1 {
-                return Err(CoreError::SensParamVector {
-                    index: idx.index(),
-                    width: slot.width.index(),
-                });
-            }
-            if std::mem::replace(&mut seen[idx.index()], true) {
-                return Err(CoreError::SensParamRepeated { index: idx.index() });
-            }
-        }
-
-        let df_dp = simplify_pipeline(tangent_dag(rhs, tangent_wrt_params));
-        let sens_expr = SplitCompiledExpr::compile(df_dp.as_ref());
-        self.sens_lanes = LanePlan::new(&sens_expr, Seeding::Sparse);
-        self.sens_expr = Some(sens_expr);
-        self.sens_param_indices = sens_param_indices.to_vec();
-        Ok(())
-    }
-
     /// Number of sensitivity columns; zero without sensitivities.
     #[inline]
     pub const fn n_sens_params(&self) -> usize {
@@ -122,26 +64,8 @@ impl CompiledModel {
         &self.sens_param_indices
     }
 
-    /// This model's sensitivity half paired with `ws`'s buffers.
-    fn sens<'a>(&'a self, ws: &'a mut Workspace) -> SensModel<'a> {
-        let expr = self
-            .sens_expr
-            .as_ref()
-            .expect("this model was compiled without sensitivities");
-        SensModel {
-            expr,
-            columns: &self.sens_param_indices,
-            scratch: ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE),
-            dp: &mut ws.sens_dp_buffer,
-            lanes: self.sens_lanes,
-            tangent_lanes: &mut ws.sens_tangent_lanes,
-            seed_lanes: &mut ws.sens_seed_lanes,
-            #[cfg(test)]
-            primal_passes: &mut ws.sens_primal_passes,
-        }
-    }
-
-    /// Evaluate ∂f/∂p for all configured sensitivity parameters into `output`.
+    /// Evaluate ∂f/∂p for all configured sensitivity parameters into `output`, sharing one
+    /// primal pass.
     ///
     /// Layout: `output[i*n_states + j] = ∂f_j/∂p_i`.
     pub(crate) fn eval_sens_all(
@@ -152,11 +76,24 @@ impl CompiledModel {
         inputs: &[f64],
         output: &mut [f64],
     ) {
-        if self.n_sens_params() == 0 {
+        self.check_point(y, inputs);
+        check_len("output", output.len(), self.n_sens_params() * self.n_states);
+        let Some(sens) = &self.sens else {
             return;
+        };
+        #[cfg(test)]
+        {
+            ws.sens_primal_passes += 1;
         }
-        let n_states = self.n_states;
-        self.sens(ws).all_columns(t, y, inputs, n_states, output);
+        let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
+        let (params, n_states) = (&self.sens_param_indices, self.n_states);
+        sens.at(scratch, t, y, &[], inputs).walk_units(
+            &mut ws.sens_lanes,
+            &mut ws.sens_dp_buffer,
+            params.len(),
+            |k| [params[k].index()],
+            |k, column| column.copy_to(&mut output[k * n_states..]),
+        );
     }
 
     /// Compute the sensitivity action `df/dp @ v`, where `v[i]` weighs sensitivity column `i`.
@@ -172,7 +109,13 @@ impl CompiledModel {
         self.check_point(y, inputs);
         check_len("v", v.len(), self.sens_param_indices.len());
         check_len("output", output.len(), self.n_states);
-        self.sens(ws).action(t, y, inputs, v, output);
+        let sens = self
+            .sens
+            .as_ref()
+            .expect("this model was compiled without sensitivities");
+        seed_param_tangent(&mut ws.sens_dp_buffer, &self.sens_param_indices, v);
+        let scratch = ws.sens_scratch.as_mut().expect(FOREIGN_WORKSPACE);
+        output.copy_from_slice(sens.eval_along(scratch, t, y, &[], inputs, &ws.sens_dp_buffer));
     }
 }
 
@@ -183,7 +126,7 @@ mod tests {
         input,
     };
     use super::*;
-    use crate::arena::Arena;
+    use crate::arena::{Arena, DagRef};
     use crate::model::CompiledModelOptions;
     use crate::node::Node;
     use crate::params::PackedWidth;
@@ -238,7 +181,7 @@ mod tests {
 
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(2)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
@@ -262,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_sens_column_on_an_input_not_one_wide_is_rejected() {
-        // A zero-width input was let through, and its derivative came out one row wide.
+        // A zero-width input has no column to differentiate; a wide one has several.
         for width in [3, 0] {
             let mut arena = Arena::new();
             let y = arena.alloc(Node::StateVector { start: 0, end: 2 });
@@ -272,7 +215,7 @@ mod tests {
 
             let options = CompiledModelOptions {
                 sensitivities: &[ParamIdx::new(0)],
-                algebraic: None,
+                ..CompiledModelOptions::default()
             };
             let err = CompiledModel::new(
                 DagRef::new(&arena, rhs),
@@ -298,7 +241,7 @@ mod tests {
         let rhs = arena.alloc(Node::Mul(a, y));
         let options = CompiledModelOptions {
             sensitivities: &[ParamIdx::new(0), ParamIdx::new(0)],
-            algebraic: None,
+            ..CompiledModelOptions::default()
         };
         let err = CompiledModel::new(
             DagRef::new(&arena, rhs),
@@ -421,9 +364,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "tangent length must match")]
+    #[should_panic(expected = "v holds 2 values; the model takes 1")]
     fn a_sens_action_direction_of_another_length_is_refused() {
-        // Silently zipped down to the column count before, dropping the second entry.
+        // A zip would drop the second entry rather than refuse it.
         let (model, y) = build_trailing_param_sens_model();
         let mut out = [0.0; 2];
         let mut ws = model.create_workspace();

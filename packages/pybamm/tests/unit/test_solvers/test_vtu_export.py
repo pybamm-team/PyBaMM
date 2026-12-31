@@ -7,6 +7,7 @@ import pytest
 
 import pybamm
 from pybamm.solvers import vtu_export
+from tests import get_secondary_unstructured_solution_for_testing
 
 vtk = pytest.importorskip("vtk")
 from vtk.util.numpy_support import vtk_to_numpy
@@ -162,6 +163,11 @@ class TestSaveVtu:
             # 0D variables and the time are stored as field data
             np.testing.assert_allclose(vtu.field_data["TimeValue"], [t])
             np.testing.assert_allclose(vtu.field_data["Voltage [V]"], [4 - t])
+
+    def test_secondary_unstructured_variable_raises(self, tmp_path):
+        solution = get_secondary_unstructured_solution_for_testing()
+        with pytest.raises(pybamm.OptionError, match=r"secondary unstructured"):
+            solution.save_vtu(tmp_path / "out.pvd", ["field"])
 
     def test_times_are_written_in_chunks(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vtu_export, "_TIME_CHUNK_SIZE", 2)

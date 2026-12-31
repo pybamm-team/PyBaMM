@@ -47,8 +47,7 @@ class TestMPM:
             parameter_values = model.default_parameter_values
             parameter_values.update({name: "[input]"})
             submesh_types = model.default_submesh_types
-            for domain in ["negative particle", "negative particle size"]:
-                submesh_types[domain] = pybamm.SymbolicUniform1DSubMesh
+            submesh_types["negative particle size"] = pybamm.SymbolicUniform1DSubMesh
             sim = pybamm.Simulation(
                 model,
                 parameter_values=parameter_values,
@@ -135,13 +134,13 @@ class TestMPM:
         with pytest.raises(NotImplementedError):
             pybamm.lithium_ion.MPM(options)
 
-    def test_reversible_plating_with_porosity_not_implemented(self):
+    def test_reversible_plating_with_porosity(self):
         options = {
             "lithium plating": "reversible",
             "lithium plating porosity change": "true",
         }
-        with pytest.raises(pybamm.OptionError, match=r"distributions"):
-            pybamm.lithium_ion.MPM(options)
+        model = pybamm.lithium_ion.MPM(options)
+        model.check_well_posedness()
 
     def test_msmr(self):
         options = {
@@ -234,10 +233,10 @@ class TestMPMWithSEI:
         model = pybamm.lithium_ion.MPM(options)
         model.check_well_posedness()
 
-    def test_ec_reaction_limited_not_implemented(self):
+    def test_ec_reaction_limited_with_porosity(self):
         options = {
             "SEI": "ec reaction limited",
             "SEI porosity change": "true",
         }
-        with pytest.raises(pybamm.OptionError, match=r"distributions"):
-            pybamm.lithium_ion.MPM(options)
+        model = pybamm.lithium_ion.MPM(options)
+        model.check_well_posedness()

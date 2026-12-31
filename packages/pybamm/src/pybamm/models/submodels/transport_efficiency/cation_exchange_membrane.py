@@ -8,7 +8,15 @@ from .base_transport_efficiency import BaseModel
 
 class CationExchangeMembrane(BaseModel):
     """Submodel for Cation Exchange Membrane transport_efficiency,
-    :footcite:t:`Bruggeman1935`, :footcite:t:`Shen2007`
+    :footcite:t:`Mackie1955`, :footcite:t:`Shen2007`
+
+    The transport efficiency of a phase with volume fraction ``eps`` is ``eps / tau``,
+    with the tortuosity factor ``tau = ((2 - eps) / eps) ** 2``.
+
+    The relation is also applied to the electrode conductivity, which should therefore
+    be a bulk value. If it is already an effective value, use the
+    ``"tortuosity factor"`` option instead, with the electrode tortuosity factor set to
+    ``1 - porosity``.
 
     Parameters
     ----------
@@ -31,7 +39,8 @@ class CationExchangeMembrane(BaseModel):
             for domain in self.options.whole_cell_domains:
                 Domain = domain.capitalize()
                 eps_k = variables[f"{Domain} porosity"]
-                tor_k = ((2 - eps_k) / eps_k) ** 2
+                tau_k = ((2 - eps_k) / eps_k) ** 2
+                tor_k = eps_k / tau_k
                 tor_dict[domain] = tor_k
         elif self.component == "Electrode":
             tor_dict = {}
@@ -41,7 +50,8 @@ class CationExchangeMembrane(BaseModel):
                 else:
                     Domain = domain.capitalize()
                     phi_k = 1 - variables[f"{Domain} porosity"]
-                    tor_k = ((2 - phi_k) / phi_k) ** 2
+                    tau_k = ((2 - phi_k) / phi_k) ** 2
+                    tor_k = phi_k / tau_k
                 tor_dict[domain] = tor_k
         variables.update(self._get_standard_transport_efficiency_variables(tor_dict))
 

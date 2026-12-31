@@ -7,11 +7,12 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use pybamm_core::ffi::{pybamm_rust_jac_action_batch, pybamm_rust_output_sens_project};
+use pybamm_core::ffi::{
+    FfiEvaluator, pybamm_rust_jac_action_batch, pybamm_rust_output_sens_project,
+};
 use pybamm_core::{
     Arena, CompiledModel, CompiledModelOptions, CsrData, DagRef, DagSnapshot, InterpolantData,
-    JacobianData, JacobianScratch, ModelEvaluator, Node, NodeId, ObservableKind, PackedWidth,
-    ParamIdx, Shape,
+    JacobianData, JacobianScratch, Node, NodeId, PackedWidth, ParamIdx, Shape,
 };
 
 /// Sensitivity parameters the output benches differentiate by.
@@ -81,30 +82,28 @@ fn outputs(arena: &mut Arena, rhs: NodeId, params: &[NodeId], n: usize, edge: bo
 }
 
 /// A fixture compiled with sensitivities, behind the C ABI's evaluator.
-fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (ModelEvaluator, usize) {
+fn sensitivity_evaluator(snap: &DagSnapshot, edge: bool) -> (FfiEvaluator, usize) {
     let n = snap.n_states;
     let mut arena = snap.dag().arena().clone();
     let (rhs, params) = parametrised_rhs(&mut arena, snap.dag().root());
     let sens: Vec<ParamIdx> = (0..N_SENS)
         .map(|i| ParamIdx::new(u32::try_from(i).expect("few parameters")))
         .collect();
-    let mut model = CompiledModel::new(
+    let roots = outputs(&mut arena, rhs, &params, n, edge);
+    let model = CompiledModel::new(
         DagRef::new(&arena, rhs),
         helpers::identity_mass_matrix(n),
         n,
         PackedWidth::new(N_SENS),
         CompiledModelOptions {
             sensitivities: &sens,
-            algebraic: None,
+            outputs: &roots,
+            ..CompiledModelOptions::default()
         },
     )
     .expect("a valid fixture");
-    let roots = outputs(&mut arena, rhs, &params, n, edge);
-    model
-        .set_observables(ObservableKind::Outputs, &arena, &roots)
-        .expect("valid outputs");
     let n_out = model.total_output_len();
-    (ModelEvaluator::from_compiled(Arc::new(model)), n_out)
+    (FfiEvaluator::new(Arc::new(model)), n_out)
 }
 
 /// `output_sens_project` at one output point: what every sensitivity solve pays per point.
@@ -192,13 +191,13 @@ fn bench_dense_block(c: &mut Criterion) {
     for n in [200, 1000] {
         for (label, interpolated) in [("tanh", false), ("interpolant", true)] {
             let (arena, root) = dense_block(n, interpolated);
-            let n_rows = n + 16;
+            let rhs = helpers::simplified(&arena, root);
             let y: Vec<f64> = (0..n).map(|i| 0.5 + i as f64 / n as f64).collect();
             group.bench_with_input(BenchmarkId::new(format!("build_{label}"), n), &n, |b, _| {
-                b.iter(|| JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n));
+                b.iter(|| JacobianData::new_wrt_states(rhs.root(0), n));
             });
 
-            let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n_rows, n);
+            let jac = JacobianData::new_wrt_states(rhs.root(0), n);
             let layout = jac.layout();
             let mut scratch = JacobianScratch::new(&jac);
             let mut out = vec![0.0; layout.n_slots()];
@@ -261,7 +260,7 @@ fn bench_colour_sweep(c: &mut Criterion) {
     for n in [20, 200, 2000] {
         for (k, below, above) in [(3, 1, 1), (5, 2, 2), (6, 2, 3), (7, 3, 3)] {
             let (arena, root) = band(n, below, above);
-            let jac = JacobianData::new_wrt_states(DagRef::new(&arena, root), n - below - above, n);
+            let jac = JacobianData::new_wrt_states(helpers::simplified(&arena, root).root(0), n);
             assert_eq!(jac.n_colors(), k, "the band must need {k} colours");
             let layout = jac.layout();
             let mut scratch = JacobianScratch::new(&jac);
@@ -302,7 +301,7 @@ fn bench_jac_action_batch(c: &mut Criterion) {
             CompiledModelOptions::default(),
         )
         .expect("a valid fixture");
-        let mut evaluator = ModelEvaluator::from_compiled(Arc::new(model));
+        let mut evaluator = FfiEvaluator::new(Arc::new(model));
         let user_data = std::ptr::from_mut(&mut evaluator).cast::<std::ffi::c_void>();
         let (y, _) = helpers::fixture_state(n, 0);
         for k in [3, 5, 6, 7] {

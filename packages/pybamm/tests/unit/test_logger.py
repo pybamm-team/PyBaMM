@@ -62,3 +62,18 @@ class TestLogger:
     def test_exceptions(self):
         with pytest.raises(ValueError):
             pybamm.get_new_logger("test", None)
+
+    def test_new_logger_looks_up_get_logger_when_called(self, monkeypatch, tmp_path):
+        created = logging.getLogger("test_patched_target")
+        get_logger = logging.getLogger
+        monkeypatch.setattr(
+            logging,
+            "getLogger",
+            lambda name=None: created if name == "test_patched" else get_logger(name),
+        )
+
+        new_logger = pybamm.get_new_logger("test_patched", tmp_path / "log.txt")
+
+        assert new_logger is created
+        for handler in new_logger.handlers:
+            handler.close()

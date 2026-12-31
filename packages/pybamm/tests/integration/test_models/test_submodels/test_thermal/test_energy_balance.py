@@ -58,7 +58,6 @@ class TestEnergyBalance:
         okane2022 = pybamm.ParameterValues("OKane2022")
         param.update(
             {k: okane2022[k] for k in okane2022 if k not in param},
-            check_already_exists=False,
         )
         param.update(
             {

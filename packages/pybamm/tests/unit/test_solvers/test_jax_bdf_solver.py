@@ -112,7 +112,7 @@ class TestJaxBDFSolver:
         grad_solve_bdf = jax.jit(jax.grad(solve_bdf))
         grad_bdf = grad_solve_bdf(rate)
 
-        assert grad_bdf == pytest.approx(grad_num, abs=0.001)
+        np.testing.assert_allclose(grad_bdf, grad_num, rtol=0, atol=0.001)
 
     def test_mass_matrix_with_sensitivities(self):
         # Solve
@@ -145,7 +145,7 @@ class TestJaxBDFSolver:
         grad_solve_bdf = jax.jit(jax.grad(solve_bdf))
         grad_bdf = grad_solve_bdf(rate)
 
-        assert grad_bdf == pytest.approx(grad_num, abs=0.001)
+        np.testing.assert_allclose(grad_bdf, grad_num, rtol=0, atol=0.001)
 
     def test_solver_with_inputs(self):
         # Create model

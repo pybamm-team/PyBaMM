@@ -8,8 +8,8 @@ use common::cases::{
 };
 use proptest::prelude::*;
 use pybamm_core::{
-    Arena, CompiledExpr, DagRef, NodeId, SplitCompiledExpr, TangentInputs,
-    detect_sparsity_per_output, tangent_wrt_states,
+    Arena, CompiledExpr, DagRef, NodeId, SplitCompiledExpr, TangentInputs, Wrt,
+    detect_sparsity_per_output, tangent_wrt,
 };
 
 /// One forward sweep per unit seed, against the pattern's rows.
@@ -21,7 +21,7 @@ fn check_pattern_covers_every_sweep(arena: &Arena, root: NodeId, y: &[f64], inpu
     let pattern = detect_sparsity_per_output(DagRef::new(arena, root), n_rows, n_states);
 
     let mut tangent_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut tangent_arena, root);
+    let tangent_root = tangent_wrt(&mut tangent_arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&tangent_arena, tangent_root));
     let mut scratch = vec![0.0; compiled.scratch_len()];
     let mut sweep = |seed: &[f64]| {

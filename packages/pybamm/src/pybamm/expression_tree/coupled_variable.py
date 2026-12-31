@@ -1,5 +1,9 @@
+from __future__ import annotations
+
+from typing import Self
+
 import pybamm
-from pybamm.type_definitions import DomainType
+from pybamm.type_definitions import ChildValue, DomainType
 
 
 class CoupledVariable(pybamm.Symbol):
@@ -30,7 +34,7 @@ class CoupledVariable(pybamm.Symbol):
     ) -> None:
         super().__init__(name, domain=domain)
 
-    def _evaluate_for_shape(self):
+    def _evaluate_for_shape(self) -> ChildValue:
         """
         Returns the scalar 'NaN' to represent the shape of a parameter.
         See :meth:`pybamm.Symbol.evaluate_for_shape()`
@@ -41,11 +45,11 @@ class CoupledVariable(pybamm.Symbol):
         self,
         new_children: list[pybamm.Symbol] | None = None,
         perform_simplifications: bool = True,
-    ):
+    ) -> Self:
         """Creates a new copy of the coupled variable."""
         return type(self)(self.name, self._domains["primary"])
 
-    def _diff(self, variable):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         # Only reached for time: resolved, like this variable, from model.variables
         return CoupledVariableDot(self.name + "'", self._domains["primary"])
 
@@ -71,7 +75,7 @@ class CoupledVariableDot(CoupledVariable):
         """Returns the :class:`CoupledVariable` this is the time derivative of."""
         return CoupledVariable(self.name[:-1], self._domains["primary"])
 
-    def _diff(self, variable):
+    def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:
         raise pybamm.ModelError(
             "cannot take second time derivative of a CoupledVariable"
         )

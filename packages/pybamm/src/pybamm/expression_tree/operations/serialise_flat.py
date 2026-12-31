@@ -6,13 +6,23 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 
 from pybamm.expression_tree.operations import serialise_kernel
 from pybamm.expression_tree.operations.serialise_kernel import TAG
 
+if TYPE_CHECKING:
+    from pybamm.type_definitions import DomainsType
+
 _REF = "$ref"
+
+
+class _Tables(TypedDict):
+    types: list[str]
+    domains: list[Any]
+    nodes: list[dict[str, Any]]
 
 
 class FlatEncoder:
@@ -29,18 +39,18 @@ class FlatEncoder:
         Fallback passed to ``json.dumps`` for values that are not JSON-native.
     """
 
-    def __init__(self, default: Callable | None = None):
-        self.nodes: list[dict] = []
+    def __init__(self, default: Callable[[Any], Any] | None = None) -> None:
+        self.nodes: list[dict[str, Any]] = []
         self._default = default
         self._types: dict[str, int] = {}
         self._domains: dict[str, int] = {}
         self._interned_domains: dict[int, int] = {}
-        self._by_object: dict[int, dict] = {}
+        self._by_object: dict[int, dict[str, Any]] = {}
         self._by_content: dict[bytes, int] = {}
         # keeps memoised objects alive so their id() cannot be reused
-        self._seen: list = []
+        self._seen: list[object] = []
 
-    def encode(self, obj):
+    def encode(self, obj: object) -> Any:
         """Encode ``obj``; registered objects become a reference into the table."""
         if obj is None or isinstance(obj, bool | int | str):
             return obj
@@ -76,7 +86,7 @@ class FlatEncoder:
             return {key: self.encode(value) for key, value in obj.items()}
         return serialise_kernel.encode(obj)  # raises the kernel's no-codec error
 
-    def _domains_index(self, obj, domains) -> int:
+    def _domains_index(self, obj: object, domains: DomainsType) -> int:
         # symbol domains are interned objects, so identity finds the entry
         interned = getattr(obj, "_domains", None)
         if interned is not None and interned == domains:
@@ -89,7 +99,7 @@ class FlatEncoder:
             self._interned_domains[id(interned)] = position
         return position
 
-    def tables(self) -> dict:
+    def tables(self) -> _Tables:
         """The ``types``, ``domains`` and ``nodes`` tables built so far."""
         return {
             "types": list(self._types),
@@ -98,7 +108,7 @@ class FlatEncoder:
         }
 
 
-def resolve_reference(reference, nodes: Sequence):
+def resolve_reference(reference: object, nodes: Sequence[object]) -> object:
     """
     The entry of ``nodes`` that ``{"$ref": reference}`` points to.
 
@@ -116,7 +126,7 @@ def resolve_reference(reference, nodes: Sequence):
     return nodes[reference]
 
 
-def decode_nodes(document: dict) -> list:
+def decode_nodes(document: dict[str, Any]) -> list[object]:
     """
     Build every node of a flat document, each exactly once.
 
@@ -141,9 +151,9 @@ def decode_nodes(document: dict) -> list:
             f"Flat document is missing the {error.args[0]!r} table"
         ) from error
     classes = [serialise_kernel._resolve_class(path) for path in types]
-    objects: list = []
+    objects: list[object] = []
 
-    def decode(raw):
+    def decode(raw: Any) -> Any:
         if isinstance(raw, list):
             return [decode(item) for item in raw]
         if not isinstance(raw, dict):
@@ -172,7 +182,7 @@ def decode_nodes(document: dict) -> list:
     return objects
 
 
-def to_nested(document: dict):
+def to_nested(document: dict[str, Any]) -> dict[str, Any]:
     """
     Expand a flat document into the nested kernel JSON it is equivalent to.
 
@@ -188,9 +198,9 @@ def to_nested(document: dict):
         The other entries with every reference replaced by its nested node.
     """
     types, domains = document["types"], document["domains"]
-    expanded: list[dict] = []
+    expanded: list[dict[str, Any]] = []
 
-    def resolve(value):
+    def resolve(value: Any) -> Any:
         if isinstance(value, list):
             return [resolve(item) for item in value]
         if not isinstance(value, dict):

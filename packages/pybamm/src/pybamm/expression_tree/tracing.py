@@ -18,6 +18,7 @@ separate, explicit step.
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 _tracing: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -31,7 +32,7 @@ def is_tracing() -> bool:
 
 
 @contextmanager
-def tracing():
+def tracing() -> Iterator[None]:
     """Disable FP-reordering simplifications while building an expression tree.
 
     Use this when tracing a callable to capture its computation graph

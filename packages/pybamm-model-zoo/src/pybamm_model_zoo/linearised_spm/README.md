@@ -40,7 +40,11 @@ parameter_values["Positive particle diffusivity [m2.s-1]"] = 1e-14
 simulation = pybamm.Simulation(
     model,
     parameter_values=parameter_values,
-    var_pts={**model.default_var_pts, "r_p": 200},
+    var_pts={**model.default_var_pts, "r_p": 20},
+    submesh_types={
+        **model.default_submesh_types,
+        "positive particle": pybamm.SymmetricPolynomialGalerkin1DSubMesh,
+    },
 )
 solution = simulation.solve([0, 5])
 

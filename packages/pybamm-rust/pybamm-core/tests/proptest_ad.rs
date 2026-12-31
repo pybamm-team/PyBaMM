@@ -2,13 +2,13 @@ mod common;
 
 use common::cases::{
     ALL_EXTRAS, DagCase, TangentCase, arb_eval_case_with, arb_smooth_tangent_case,
-    arb_smooth_tangent_case_with, eval_dag,
+    arb_smooth_tangent_case_with, eval_dag, simplified_roots,
 };
 use proptest::prelude::*;
 use pybamm_core::{
     Arena, ArrayData, CompiledExpr, CsrData, CubicInterpolantData, DagRef, InterpolantData,
     JacobianData, JacobianScratch, NdInterpolantData, Node, NodeId, Shape, SplitCompiledExpr,
-    TangentInputs, adjoint::AdjointTape, tangent_wrt_states,
+    TangentInputs, Wrt, adjoint::AdjointTape, tangent_wrt,
 };
 
 /// The gradient of a scalar `root` from one reverse pass.
@@ -33,7 +33,7 @@ fn assert_reverse_matches_forward_and_fd(
     let grad = reverse_gradient(arena, root, y, inputs);
 
     let mut ad_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut ad_arena, root);
+    let tangent_root = tangent_wrt(&mut ad_arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
     let mut s = vec![0.0; compiled.scratch_len()];
     let mut seed = vec![0.0; n];
@@ -76,7 +76,7 @@ fn assert_reverse_and_forward_are_zero(ctx: &str, arena: &Arena, root: NodeId, y
     let grad = reverse_gradient(arena, root, y, &[]);
 
     let mut ad_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut ad_arena, root);
+    let tangent_root = tangent_wrt(&mut ad_arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
     let mut ad_scratch = vec![0.0; compiled.scratch_len()];
     let mut seed = vec![0.0; n];
@@ -119,7 +119,7 @@ fn check_jacobian_matches_fd(case: &TangentCase) {
     } = case;
     let primal = CompiledExpr::new(DagRef::new(arena, *root));
     let n_rows = primal.output_len();
-    let jac = JacobianData::new_wrt_states(DagRef::new(arena, *root), n_rows, *n_states);
+    let jac = JacobianData::new_wrt_states(case.simplified_roots().root(0), *n_states);
 
     let layout = jac.layout();
     let mut scratch = JacobianScratch::new(&jac);
@@ -194,7 +194,7 @@ proptest! {
     fn forward_and_reverse_rows_agree_with_every_extra(case in arb_eval_case_with(ALL_EXTRAS)) {
         let DagCase { mut arena, root, y, inputs, .. } = case;
         let mut ad_arena = arena.clone();
-        let tangent_root = tangent_wrt_states(&mut ad_arena, root);
+        let tangent_root = tangent_wrt(&mut ad_arena, root, Wrt::States);
         let tangent = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
         let mut scratch = vec![0.0; tangent.scratch_len()];
         let unseeded = TangentInputs { dy: Some(&vec![0.0; y.len()]), dp: None };
@@ -233,9 +233,7 @@ proptest! {
         let scaled = arena.alloc(Node::Mul(root, p0));
         let grafted = arena.alloc(Node::Add(scaled, p1));
 
-        let primal = CompiledExpr::new(DagRef::new(&arena, grafted));
-        let n_rows = primal.output_len();
-        let jac = JacobianData::new_wrt_params(DagRef::new(&arena, grafted), n_rows, 2);
+        let jac = JacobianData::new_wrt_params(simplified_roots(&arena, grafted).root(0), 2);
 
         let p = [1.7, -0.3];
         let layout = jac.layout();
@@ -472,7 +470,7 @@ fn assert_modes_agree(label: &str, arena: &Arena, root: NodeId, y: &[f64], input
     }
     let reverse = reverse_gradient(arena, root, y, inputs);
     let mut ad_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut ad_arena, root);
+    let tangent_root = tangent_wrt(&mut ad_arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
     let mut scratch = vec![0.0; compiled.scratch_len()];
     for (col, &want) in reverse.iter().enumerate() {
@@ -641,7 +639,7 @@ fn reverse_matches_forward_over_a_sub_ulp_interpolant_segment() {
     tape.assemble(&mut scratch, &mut bar, &mut grad, 0.5, &y, &[], &[]);
 
     let mut ad_arena = arena.clone();
-    let tangent_root = tangent_wrt_states(&mut ad_arena, root);
+    let tangent_root = tangent_wrt(&mut ad_arena, root, Wrt::States);
     let compiled = SplitCompiledExpr::compile(DagRef::new(&ad_arena, tangent_root));
     let mut ad_scratch = vec![0.0; compiled.scratch_len()];
     let jvp = compiled.eval_with_tangent(

@@ -77,6 +77,16 @@ class TestDFN(BaseUnitTestLithiumIon):
         }
         self.check_well_posedness(options)
 
+    @pytest.mark.parametrize("phases", ["1", ("2", "1")])
+    def test_well_posed_size_distribution_average_sei_film_resistance(self, phases):
+        options = {
+            "particle size": "distribution",
+            "particle phases": phases,
+            "SEI": "constant",
+            "SEI film resistance": "average",
+        }
+        self.check_well_posedness(options)
+
     def test_well_posed_size_distribution_uniform_profile(self):
         options = {"particle size": "distribution", "particle": "uniform profile"}
         self.check_well_posedness(options)

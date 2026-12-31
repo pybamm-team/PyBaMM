@@ -8,7 +8,7 @@ import numpy as np
 
 import pybamm
 from pybamm.models.base_model import ModelSolutionObservability
-from pybamm.util import _is_flux_boundary_condition
+from pybamm.util import _is_flux_boundary_condition, is_sparse
 
 if TYPE_CHECKING:
     from pybamm.type_definitions import Numeric
@@ -131,7 +131,10 @@ class ParameterSubstitutor:
             if isinstance(reference, pybamm.Vector):
                 # address numpy 1.25 deprecation warning: array should have ndim=0
                 # before conversion
-                reference = pybamm.Scalar(reference.entries.item())
+                entries = reference.entries
+                if is_sparse(entries):
+                    entries = entries.toarray()
+                reference = pybamm.Scalar(entries.item())
             return symbol.create_copy(
                 scale=scale, reference=reference, bounds=tuple(bounds)
             )
@@ -384,7 +387,11 @@ class ParameterSubstitutor:
 
         # Apply post_processor if provided (e.g., for regularisation)
         if symbol.post_processor is not None:
-            function = symbol.post_processor(function, inputs=inputs)
+            input_dict = dict(zip(symbol.input_names, new_children, strict=True))
+            # The post-processor can add parameters, such as regularisation scales
+            function = self.process_symbol(
+                symbol.post_processor(function, inputs=input_dict)
+            )
 
         # Differentiate if necessary
         if symbol.diff_variable is None:

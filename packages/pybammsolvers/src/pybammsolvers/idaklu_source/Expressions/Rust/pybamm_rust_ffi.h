@@ -60,6 +60,10 @@ typedef struct PybammRustFfi {
     int (*events_eval)(double, const double*, const double*, const double*, double*, void*);
     int (*upsampling_len)(const void*);
     int (*upsampling_eval)(double, const double*, const double*, double*, void*);
+    int (*jac_pattern)(const void*, int64_t*, int64_t*);
+    int (*state_ids)(const void*, double*);
+    int (*alg_jac_pattern)(const void*, int64_t*, int64_t*);
+    int (*events_read_y_dot)(const void*, int*);
 } PybammRustFfi;
 
 /* Mirrors `EvaluatorHandle` in ffi.rs; `ffi` leads in every version. */

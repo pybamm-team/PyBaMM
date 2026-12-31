@@ -1,0 +1,53 @@
+{#- The pybamm.org navigation bar, from site_navigation.json. #}
+{%- set site = pybamm_site %}
+{%- set nav_docs = site.navbar | selectattr("doc", "defined") | map(attribute="doc") | list %}
+{%- set current_doc = pagename if pagename in nav_docs else root_doc %}
+{%- macro menu_links(links) %}
+  {%- for link in links %}
+    <a href="{{ pathto(link.doc) if link.doc else link.url }}"{% if link.doc == pagename %} aria-current="page"{% endif %}>{{ link.title }}</a>
+  {%- endfor %}
+{%- endmacro %}
+<nav class="site-nav d-print-none" aria-label="pybamm.org">
+  <div class="site-width">
+    <a class="brand" href="{{ site.home }}">
+      <img width="29" height="34" src="{{ pathto('_static/pybamm_icon.svg', 1) }}" alt="">
+      PyBaMM
+    </a>
+    <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="site-links" hidden>Menu</button>
+    <div id="site-links">
+      {%- for item in site.navbar %}
+        {%- if item.sublinks or item.groups %}
+          <details name="navigation">
+            <summary>{{ item.title }}</summary>
+            <div class="sub-links{% if item.groups %} grouped-links{% endif %}">
+              {%- for group in item.groups %}
+                <div role="group" aria-label="{{ group.title }}">
+                  <strong>{{ group.title }}</strong>
+                  {{ menu_links(group.links) }}
+                </div>
+              {%- else %}
+                {{ menu_links(item.sublinks) }}
+              {%- endfor %}
+            </div>
+          </details>
+        {%- elif item.doc %}
+          <a href="{{ pathto(item.doc) }}"{% if item.doc == current_doc %} aria-current="{{ 'page' if item.doc == pagename else 'true' }}"{% endif %}>{{ item.title }}</a>
+        {%- else %}
+          <a href="{{ item.url }}">{{ item.title }}</a>
+        {%- endif %}
+      {%- endfor %}
+    </div>
+    <div class="nav-tools">
+      {#- Opens the chat in ask-dialog.html; without JavaScript it links to the hosted chat. #}
+      <a id="ask-launch" href="{{ site.ask.url }}">
+        <svg viewBox="0 0 30 18" width="26" height="16" fill="none" aria-hidden="true">
+          <path d="M1 2C3 7 10 3 16 14V7C19 3 24 3 29 3" stroke="currentColor" stroke-width="1.8"/>
+          <circle cx="16" cy="14" r="2.7" fill="var(--mark)"/>
+        </svg>
+        Ask PyBaMM
+      </a>
+    </div>
+  </div>
+</nav>
+{#- Runs before the first paint, so the mobile menu never shows expanded. #}
+<script src="{{ pathto('_static/site-navigation.js', 1) }}"></script>

@@ -17,15 +17,15 @@ def plot_summary_variables(
     ----------
     solutions : (iter of) :class:`pybamm.Solution`
         The solution(s) for the model(s) from which to extract summary variables.
-    output_variables: list (optional)
+    output_variables : list, optional
         A list of variables to plot automatically. If None, the default ones are used.
-    labels: list (optional)
+    labels : list, optional
         A list of labels to be added to the legend. No labels are added by default.
     show_plot : bool, optional
         Whether to show the plots. Default is True. Set to False if you want to
-        only display the plot after plt.show() has been called.
+        only display the plot after ``matplotlib.pyplot.show()`` has been called.
     kwargs_fig
-        Keyword arguments, passed to plt.subplots.
+        Keyword arguments, passed to :func:`matplotlib.pyplot.subplots`.
 
     """
     plt = import_optional_dependency("matplotlib.pyplot")

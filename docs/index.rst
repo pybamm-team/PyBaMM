@@ -19,98 +19,96 @@ PyBaMM documentation
    Model Zoo <source/model_zoo/index>
    Contributing <source/user_guide/contributing>
 
-**Version**: |version|
+PyBaMM solves physics-based battery models, from the single particle model to the
+Doyle-Fuller-Newman model, with parameter sets, experiments and solvers built in.
 
-**Useful links**:
-`Project Home Page <https://pybamm.org/>`_ |
-`Installation <source/user_guide/installation/index.rst>`_ |
-`Source Repository <https://github.com/pybamm-team/pybamm>`_ |
-`Issue Tracker <https://github.com/pybamm-team/pybamm/issues>`_ |
-`Discussions <https://pybamm.discourse.group/>`_
+.. grid:: 1 1 2 2
+   :gutter: 4
+   :class-container: pybamm-home-start
 
-PyBaMM (Python Battery Mathematical Modelling) is an open-source battery simulation package
-written in Python. Our mission is to accelerate battery modelling research by
-providing open-source tools for multi-institutional, interdisciplinary collaboration.
-Broadly, PyBaMM consists of
+   .. grid-item::
 
-#. a framework for writing and solving systems of differential equations,
-#. a library of battery models and parameters, and
-#. specialized tools for simulating battery-specific experiments and visualizing the results.
+      **Install**
 
-Together, these enable flexible model definitions and fast battery simulations, allowing users to
-explore the effect of different battery designs and modeling assumptions under a variety of operating scenarios.
+      .. code-block:: bash
 
-.. grid:: 2
+         pip install "pybamm[plot,cite]"
 
-   .. grid-item-card::
-      :img-top: _static/index-images/getting_started.svg
+      **Run a simulation**
 
-      User Guide
-      ^^^^^^^^^^
+      .. code-block:: python
 
-      The user guide is the best place to start learning PyBaMM. It contains an installation
-      guide, an introduction to the main concepts and links to additional tutorials.
+         import pybamm
 
-      +++
+         model = pybamm.lithium_ion.DFN()
+         sim = pybamm.Simulation(model)
+         sim.solve([0, 3600])
+         sim.plot()
 
-      .. button-ref:: source/user_guide/index
-         :expand:
-         :color: secondary
-         :click-parent:
+      :doc:`Getting started <source/user_guide/getting_started>` goes on from here.
 
-         To the user guide
+   .. grid-item::
 
-   .. grid-item-card::
-      :img-top: _static/index-images/examples.svg
+      **Go straight to**
 
-      Examples
-      ^^^^^^^^
+      - :doc:`Common tasks <source/user_guide/fundamentals/public_api>`: the call for each
+        everyday task
+      - :class:`Model options <pybamm.BatteryModelOptions>`: every option and its values
+      - :ref:`Parameter sets <parameter_sets>`: the sets that come with PyBaMM
+      - :class:`Experiments <pybamm.Experiment>`: cycling protocols in plain English
+      - :class:`Solutions <pybamm.Solution>`: reading variables from a solve
+      - :class:`Solver options <pybamm.IDAKLUSolver>`: tolerances and outputs
+      - :ref:`Getting help <getting-help>`: GitHub Q&A and the issue tracker
+      - `Cite PyBaMM <https://pybamm.org/publications/>`__: the papers to cite
 
-      Examples and tutorials can be viewed on the GitHub examples page,
-      which also provides a link to run them online through Google Colab.
 
-      +++
+.. grid:: 1 2 3 3
+   :gutter: 3
 
-      .. button-ref:: source/examples/index
-         :expand:
-         :color: secondary
-         :click-parent:
+   .. grid-item-card:: Get started
+      :link: source/user_guide/getting_started
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-         To the examples
+      Run a 1C discharge with the DFN model, then change the model, parameters and experiment.
 
-   .. grid-item-card::
-      :img-top: _static/index-images/api.svg
+   .. grid-item-card:: User guide
+      :link: source/user_guide/index
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-      API Documentation
-      ^^^^^^^^^^^^^^^^^
+      Installation, the main concepts and how models, parameters and solvers fit together.
 
-      The reference guide contains a detailed description of the functions,
-      modules, and objects included in PyBaMM. The reference describes how the
-      methods work and which parameters can be used.
+   .. grid-item-card:: Examples
+      :link: source/examples/index
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-      +++
+      Notebooks on models, parameters, experiments and solvers, each one runnable in Google Colab.
 
-      .. button-ref:: source/api/index
-         :expand:
-         :color: secondary
-         :click-parent:
+   .. grid-item-card:: API reference
+      :link: source/api/index
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-         To the API documentation
+      The classes, functions and modules in PyBaMM, and what each one does.
 
-   .. grid-item-card::
-      :img-top: _static/index-images/contributor.svg
+   .. grid-item-card:: Model Zoo
+      :link: source/model_zoo/index
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-      Contributor's Guide
-      ^^^^^^^^^^^^^^^^^^^
+      Models contributed by the community and partners, installed separately from PyBaMM.
 
-      Contributions to PyBaMM and its development are welcome! If you have ideas for
-      features, bug fixes, models, spatial methods, or solvers, we would love to hear from you.
+   .. grid-item-card:: Contributing
+      :link: source/user_guide/contributing
+      :link-type: doc
+      :class-card: pybamm-card
+      :shadow: none
 
-      +++
-
-      .. button-ref:: source/user_guide/contributing
-         :expand:
-         :color: secondary
-         :click-parent:
-
-         To the contributor's guide
+      Set up a development environment, run the tests and open a pull request.

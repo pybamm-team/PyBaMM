@@ -1,0 +1,131 @@
+{
+  "home": "https://pybamm.org/",
+  "navbar": [
+    {
+      "title": "Install",
+      "url": "https://docs.pybamm.org/en/stable/source/user_guide/installation/index.html"
+    },
+    { "title": "Documentation", "url": "https://docs.pybamm.org/en/stable/" },
+    {
+      "title": "Learn",
+      "groups": [
+        {
+          "title": "Get started",
+          "links": [
+            { "title": "Your first simulation", "url": "/learn/" },
+            {
+              "title": "Example notebooks",
+              "url": "https://docs.pybamm.org/en/stable/source/examples/index.html"
+            },
+            { "title": "Workshops and training", "url": "/training/" }
+          ]
+        },
+        {
+          "title": "Battery modelling",
+          "links": [
+            { "title": "Battery modelling guide", "url": "/battery-modelling/" },
+            { "title": "DFN model", "url": "/battery-modelling/dfn/" },
+            { "title": "Parameter sets", "url": "/battery-modelling/parameter-sets/" }
+          ]
+        },
+        {
+          "title": "Resources",
+          "links": [
+            { "title": "Upgrade PyBaMM", "url": "/upgrade/" },
+            { "title": "Release notes", "url": "/changelog/" },
+            { "title": "Cite PyBaMM", "url": "/publications/" }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Community",
+      "sublinks": [
+        { "title": "Contact", "url": "/community/" },
+        { "title": "Contribute", "url": "/contribute/" },
+        { "title": "Ecosystem", "url": "/ecosystem/" },
+        { "title": "Conference", "url": "/conference/" },
+        { "title": "Code of Conduct", "url": "/code-of-conduct/" },
+        { "title": "Release Policy", "url": "/release-policy/" },
+        { "title": "Model Zoo Policy", "url": "/model-zoo-policy/" },
+        { "title": "Open-Source Programs", "url": "/open-source-programs/" }
+      ]
+    },
+    {
+      "title": "About",
+      "sublinks": [
+        { "title": "About PyBaMM", "url": "/about/" },
+        { "title": "Maintainers", "url": "/teams/" },
+        { "title": "Ionworks", "url": "https://ionworks.com/" },
+        { "title": "Governance", "url": "/governance/" },
+        { "title": "Telemetry", "url": "/telemetry/" }
+      ]
+    },
+    { "title": "News", "url": "/news/" },
+    { "title": "Jobs", "url": "/jobs/" },
+    { "title": "GitHub", "url": "https://github.com/pybamm-team/PyBaMM" }
+  ],
+  "footer": {
+    "socialmedia": [
+      { "text": "GitHub", "link": "https://github.com/pybamm-team/", "icon": "github" },
+      { "text": "LinkedIn", "link": "https://www.linkedin.com/company/pybamm/", "icon": "linkedin" },
+      { "text": "Bluesky", "link": "https://bsky.app/profile/pybamm.org/", "icon": "bluesky" },
+      { "text": "YouTube", "link": "https://www.youtube.com/@pybamm_/", "icon": "youtube" }
+    ],
+    "quicklinks": [
+      {
+        "title": "Learn",
+        "links": [
+          { "text": "Get started", "link": "/learn/" },
+          { "text": "Battery modelling guide", "link": "/battery-modelling/" },
+          {
+            "text": "Install PyBaMM",
+            "link": "https://docs.pybamm.org/en/stable/source/user_guide/installation/index.html"
+          },
+          { "text": "Documentation", "link": "https://docs.pybamm.org/en/stable/" },
+          {
+            "text": "Examples",
+            "link": "https://docs.pybamm.org/en/stable/source/examples/index.html"
+          },
+          { "text": "Training", "link": "/training/" }
+        ]
+      },
+      {
+        "title": "Resources",
+        "links": [
+          { "text": "Cite PyBaMM", "link": "/publications/" },
+          { "text": "Upgrading", "link": "/upgrade/" },
+          { "text": "Release notes", "link": "/changelog/" },
+          { "text": "Ecosystem", "link": "/ecosystem/" }
+        ]
+      },
+      {
+        "title": "Community",
+        "links": [
+          { "text": "Contact", "link": "/community/" },
+          {
+            "text": "GitHub Q&A",
+            "link": "https://github.com/pybamm-team/PyBaMM/discussions/categories/q-a"
+          },
+          { "text": "Ask PyBaMM", "link": "https://ionworks.com/experts/expert/pybamm" },
+          { "text": "Contribute", "link": "/contribute/" },
+          { "text": "Conference", "link": "/conference/" }
+        ]
+      },
+      {
+        "title": "Project",
+        "links": [
+          { "text": "About PyBaMM", "link": "/about/" },
+          { "text": "Teams", "link": "/teams/" },
+          { "text": "Governance", "link": "/governance/" },
+          { "text": "News", "link": "/news/" },
+          { "text": "Ionworks", "link": "https://ionworks.com/" }
+        ]
+      }
+    ]
+  },
+  "ask": {
+    "url": "https://ionworks.com/experts/expert/pybamm",
+    "embed": "https://ionworks.com/experts/embed?to=pybamm"
+  }
+}

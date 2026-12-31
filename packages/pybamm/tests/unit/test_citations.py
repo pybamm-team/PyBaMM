@@ -73,6 +73,20 @@ class TestCitations:
         with pytest.warns(UserWarning, match=r"not a citation"):
             pybamm.print_citations()
 
+    @pytest.mark.parametrize("output_format", ["text", "bibtex"])
+    def test_print_citations_non_ascii(
+        self, citation_database, tmp_path, output_format
+    ):
+        pybamm.citations._reset()
+        pybamm.citations.register("@misc{Example2026, author={Wałęsa}, title={李}}")
+        filename = tmp_path / "citations.txt"
+
+        pybamm.print_citations(filename, output_format)
+
+        output = filename.read_text(encoding="utf-8")
+        assert "Wałęsa" in output
+        assert "李" in output
+
     def test_overwrite_citation(self):
         # Unknown citation
         fake_citation = r"@article{NotACitation, title = {This Doesn't Exist}}"
@@ -678,6 +692,21 @@ class TestCitations:
         assert "Downstream2026" in citations._papers_to_cite
         assert "Downstream2026" not in citations._unknown_citations
         assert citations._citation_tags["Downstream2026"] == {"Before loading"}
+
+    def test_parse_citation_known_by_parse_time(self, citation_database):
+        citations = pybamm.citations
+        citations._reset()
+        key = "Downstream2026"
+        citations.register(key)
+        assert key in citations._unknown_citations
+        # Fix the order that print() leaves to set iteration: raw BibTeX first
+        citations._parse_citation("@misc{Downstream2026, title={Example}}")
+        citations._papers_to_cite.discard(key)
+
+        citations._parse_citation(key)
+
+        assert key in citations._papers_to_cite
+        assert key not in citations._unknown_citations
 
     @pytest.mark.parametrize("key_first", [True, False])
     def test_key_and_raw_bibtex_registration_order(self, citation_database, key_first):

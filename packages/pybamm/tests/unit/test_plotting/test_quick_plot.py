@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import pybamm
+from tests import get_secondary_unstructured_solution_for_testing
 
 
 class TestQuickPlot:
@@ -518,27 +519,32 @@ class TestQuickPlot:
         quick_plot.slider_update(1)
 
         # check 2D (y,z space) variables update properly for different time units
-        # Note: these should be the transpose of the entries in the processed variable
-        phi_n = solution["Negative current collector potential [V]"].entries
+        # Note: these should be the transpose of the variable on the plot grid
+        name = "Negative current collector potential [V]"
+        phi_n = solution[name]
+        centroids = phi_n.mesh.cell_centroids
+
+        def assert_matches_cells(qp_data, grid, t_index):
+            # the pixel nearest each cell centroid shows that cell's value
+            cells = phi_n.entries[:, t_index]
+            i = np.abs(grid["y"][:, None] - centroids[:, 0]).argmin(axis=0)
+            j = np.abs(grid["z"][:, None] - centroids[:, 1]).argmin(axis=0)
+            atol = 0.05 * np.ptp(cells) + 1e-12
+            np.testing.assert_allclose(qp_data.T[i, j], cells, rtol=0, atol=atol)
+            assert np.nanmin(qp_data) >= cells.min() - 1e-12
+            assert np.nanmax(qp_data) <= cells.max() + 1e-12
 
         for unit, scale in zip(
             ["seconds", "minutes", "hours"], [1, 60, 3600], strict=False
         ):
-            quick_plot = pybamm.QuickPlot(
-                solution, ["Negative current collector potential [V]"], time_unit=unit
-            )
+            quick_plot = pybamm.QuickPlot(solution, [name], time_unit=unit)
+            grid = quick_plot.spatial_variable_dict[(name,)]
             quick_plot.plot(0)
-            qp_data = quick_plot.plots[("Negative current collector potential [V]",)][
-                0
-            ][1]
-            np.testing.assert_allclose(qp_data.T, phi_n[:, :, 0], rtol=1e-7, atol=1e-6)
+            assert_matches_cells(quick_plot.plots[(name,)][0][1], grid, 0)
             quick_plot.slider_update(t_eval[-1] / scale)
-            qp_data = quick_plot.plots[("Negative current collector potential [V]",)][
-                0
-            ][1]
-            np.testing.assert_allclose(qp_data.T, phi_n[:, :, -1], rtol=1e-7, atol=1e-6)
+            assert_matches_cells(quick_plot.plots[(name,)][0][1], grid, -1)
 
-        with pytest.raises(NotImplementedError, match=r"Shape not recognized for"):
+        with pytest.raises(NotImplementedError, match=r"tertiary domain"):
             pybamm.QuickPlot(solution, ["Negative particle concentration [mol.m-3]"])
 
         pybamm.close_plots()
@@ -653,6 +659,13 @@ class TestQuickPlot:
             np.union1d(solution.t, solution.t_additive),
             rtol=1e-14,
         )
+
+    def test_secondary_unstructured_variable_hint_names_its_coordinates(self):
+        solution = get_secondary_unstructured_solution_for_testing()
+        with pytest.raises(
+            NotImplementedError, match=r"\(t, x=\.\.\., y=\.\.\., z=\.\.\.\)"
+        ):
+            pybamm.QuickPlot(solution, ["field"])
 
 
 class TestQuickPlotAxes:

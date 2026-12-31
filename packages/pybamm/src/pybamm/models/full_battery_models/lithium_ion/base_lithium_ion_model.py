@@ -397,7 +397,7 @@ class BaseModel(pybamm.BaseBatteryModel):
                 if len(phases) > 1:
                     self.submodels[f"{domain} total lithium plating"] = (
                         pybamm.lithium_plating.TotalLithiumPlating(
-                            self.param, domain, self.options
+                            self.param, domain, options=self.options
                         )
                     )
 

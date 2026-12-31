@@ -109,8 +109,9 @@ class BaseModel(BaseInterface):
             if self.reaction_loc == "interface":
                 c_sei_0 = L_sei_0 / V_bar_sei  # mol.m-2
             else:
-                c_sei_0 = L_sei_0 * phase_param.a_typ / V_bar_sei  # mol.m-3
-                c_sei_cr0 = phase_param.L_sei_cr0 * phase_param.a_typ / V_bar_sei
+                a_init = pybamm.xyz_average(self._get_initial_surface_area())
+                c_sei_0 = L_sei_0 * a_init / V_bar_sei  # mol.m-3
+                c_sei_cr0 = phase_param.L_sei_cr0 * a_init / V_bar_sei
 
         if self.reaction == "SEI":
             delta_c_sei = c_sei_av - c_sei_0
@@ -126,7 +127,7 @@ class BaseModel(BaseInterface):
 
         # Multiply delta_n_SEI by V_k to get total moles of SEI formed
         # Multiply by z_sei to get total lithium moles consumed by SEI
-        V_k = L_k * self.param.L_y * self.param.L_z
+        V_k = L_k * self.param.A_cc
         Q_sei = delta_c_sei * V_k * z_sei
 
         variables.update(
