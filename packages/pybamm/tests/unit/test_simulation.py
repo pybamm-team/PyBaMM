@@ -2139,3 +2139,154 @@ class TestSimulationInitialSocSensitivities:
             [0, 10], inputs=inputs, initial_soc=0.5, calculate_sensitivities=True
         )
         np.testing.assert_allclose(solution["SoC"].sensitivities["OCV shift [V]"], 0)
+
+
+class TestStepCapacityAndEnergy:
+    def test_single_solve_matches_discharge_capacity_and_energy(self):
+        model_with_energy = pybamm.lithium_ion.SPM(
+            {"calculate discharge energy": "true"}
+        )
+        sol = pybamm.Simulation(model_with_energy).solve([0, 600])
+        np.testing.assert_allclose(
+            sol["Step capacity [A.h]"].entries,
+            sol["Discharge capacity [A.h]"].entries,
+        )
+        np.testing.assert_allclose(
+            sol["Step energy [W.h]"].entries,
+            sol["Discharge energy [W.h]"].entries,
+        )
+
+        model_no_energy = pybamm.lithium_ion.SPM()
+        sol_no_energy = pybamm.Simulation(model_no_energy).solve([0, 600])
+        np.testing.assert_allclose(
+            sol_no_energy["Step capacity [A.h]"].entries,
+            sol_no_energy["Discharge capacity [A.h]"].entries,
+        )
+        np.testing.assert_allclose(sol_no_energy["Step energy [W.h]"].entries, 0.0)
+
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_experiment_resets_each_step(self, mode):
+        model = pybamm.lithium_ion.SPM({"calculate discharge energy": "true"})
+        exp = pybamm.Experiment(
+            [
+                (
+                    "Discharge at 1C for 10 minutes",
+                    "Rest for 5 minutes",
+                    "Charge at 1C for 5 minutes",
+                )
+            ]
+            * 2
+        )
+        sim = pybamm.Simulation(model, experiment=exp, experiment_model_mode=mode)
+        sol = sim.solve()
+
+        for cycle in sol.cycles:
+            for step_sol in cycle.steps:
+                q_cum = step_sol["Discharge capacity [A.h]"].entries
+                e_cum = step_sol["Discharge energy [W.h]"].entries
+                q_step = step_sol["Step capacity [A.h]"].entries
+                e_step = step_sol["Step energy [W.h]"].entries
+
+                np.testing.assert_allclose(q_step[0], 0.0, atol=1e-12)
+                np.testing.assert_allclose(e_step[0], 0.0, atol=1e-12)
+                np.testing.assert_allclose(q_step, q_cum - q_cum[0], atol=1e-10)
+                np.testing.assert_allclose(e_step, e_cum - e_cum[0], atol=1e-10)
+
+        # Rest step stays at zero
+        rest_step = sol.cycles[0].steps[1]
+        np.testing.assert_allclose(
+            rest_step["Step capacity [A.h]"].entries, 0.0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            rest_step["Step energy [W.h]"].entries, 0.0, atol=1e-12
+        )
+
+        # Full concatenated solution also resets at each step
+        assert sol["Step capacity [A.h]"].entries.shape == sol.t.shape
+        assert sol["Step energy [W.h]"].entries.shape == sol.t.shape
+
+    @pytest.mark.parametrize("mode", ["legacy", "unified"])
+    def test_custom_termination_on_step_capacity_and_energy(self, mode):
+        model = pybamm.lithium_ion.SPM({"calculate discharge energy": "true"})
+        cap_term = pybamm.step.CustomTermination(
+            "0.1 Ah charged", lambda v: 0.1 + v["Step capacity [A.h]"]
+        )
+        energy_term = pybamm.step.CustomTermination(
+            "0.2 Wh discharged", lambda v: 0.2 - v["Step energy [W.h]"]
+        )
+        exp = pybamm.Experiment(
+            [
+                (
+                    "Discharge at 1C for 15 minutes",
+                    pybamm.step.c_rate(-1, duration="30 minutes", termination=cap_term),
+                    pybamm.step.c_rate(
+                        1, duration="30 minutes", termination=energy_term
+                    ),
+                )
+            ]
+        )
+        sim = pybamm.Simulation(model, experiment=exp, experiment_model_mode=mode)
+        sol = sim.solve()
+
+        charge_step = sol.cycles[0].steps[1]
+        assert charge_step.termination == "event: 0.1 Ah charged [experiment]"
+        np.testing.assert_allclose(
+            charge_step["Step capacity [A.h]"].entries[-1], -0.1, atol=1e-5
+        )
+
+        discharge_step = sol.cycles[0].steps[2]
+        assert discharge_step.termination == "event: 0.2 Wh discharged [experiment]"
+        np.testing.assert_allclose(
+            discharge_step["Step energy [W.h]"].entries[-1], 0.2, atol=1e-5
+        )
+
+    def test_starting_solution_resets_step_capacity(self):
+        model = pybamm.lithium_ion.SPM({"calculate discharge energy": "true"})
+        sim1 = pybamm.Simulation(
+            model, experiment=pybamm.Experiment(["Discharge at 1C for 10 minutes"])
+        )
+        sol1 = sim1.solve()
+
+        sim2 = pybamm.Simulation(
+            model, experiment=pybamm.Experiment(["Charge at 1C for 5 minutes"])
+        )
+        sol2 = sim2.solve(starting_solution=sol1)
+        new_step = sol2.cycles[-1].steps[0]
+        np.testing.assert_allclose(
+            new_step["Step capacity [A.h]"].entries[0], 0.0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            new_step["Step energy [W.h]"].entries[0], 0.0, atol=1e-12
+        )
+
+    def test_output_variables_experiment_step_capacity(self):
+        exp = pybamm.Experiment(
+            [
+                (
+                    "Discharge at 1C for 10 minutes",
+                    "Rest for 5 minutes",
+                    "Discharge at 1C for 10 minutes",
+                )
+            ]
+        )
+        solver_v = pybamm.IDAKLUSolver(output_variables=["Voltage [V]"])
+        sol_v = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), experiment=exp, solver=solver_v
+        ).solve(calc_esoh=False)
+        assert len(sol_v.cycles[0].steps) == 3
+
+        solver_q = pybamm.IDAKLUSolver(output_variables=["Step capacity [A.h]"])
+        sol_q = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(), experiment=exp, solver=solver_q
+        ).solve(calc_esoh=False)
+        sol_full = pybamm.Simulation(pybamm.lithium_ion.SPM(), experiment=exp).solve(
+            calc_esoh=False
+        )
+        for s_out, s_full in zip(
+            sol_q.cycles[0].steps, sol_full.cycles[0].steps, strict=True
+        ):
+            np.testing.assert_allclose(
+                s_out["Step capacity [A.h]"].entries[-1],
+                s_full["Step capacity [A.h]"].entries[-1],
+                rtol=1e-5,
+            )

@@ -19,6 +19,7 @@ class DischargeThroughput(BaseModel):
         variables = {
             "Discharge capacity [A.h]": Q_Ah,
             "Throughput capacity [A.h]": Qt_Ah,
+            "Step capacity [A.h]": Q_Ah,
         }
         if self.options["calculate discharge energy"] == "true":
             Q_Wh = pybamm.Variable("Discharge energy [W.h]")
@@ -28,6 +29,7 @@ class DischargeThroughput(BaseModel):
                 {
                     "Discharge energy [W.h]": Q_Wh,
                     "Throughput energy [W.h]": Qt_Wh,
+                    "Step energy [W.h]": Q_Wh,
                 }
             )
         else:
@@ -35,6 +37,7 @@ class DischargeThroughput(BaseModel):
                 {
                     "Discharge energy [W.h]": pybamm.Scalar(0),
                     "Throughput energy [W.h]": pybamm.Scalar(0),
+                    "Step energy [W.h]": pybamm.Scalar(0),
                 }
             )
         return variables

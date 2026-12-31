@@ -35,6 +35,8 @@ class Simulation(BaseSimulation):
     """
 
     _START_TIME_INPUT = "start time"
+    _START_CAPACITY_INPUT = "start capacity"
+    _START_ENERGY_INPUT = "start energy"
     _INITIAL_TEMPERATURE_INPUT = "Initial temperature [K]"
     _AMBIENT_TEMPERATURE_INPUT = "Ambient temperature [K]"
     _CURRENT_CONTROL = pybamm.step.CURRENT_CONTROL
@@ -53,6 +55,8 @@ class Simulation(BaseSimulation):
     _INTERNAL_EXPERIMENT_INPUTS = frozenset(
         {
             _START_TIME_INPUT,
+            _START_CAPACITY_INPUT,
+            _START_ENERGY_INPUT,
             _AMBIENT_TEMPERATURE_INPUT,
             _INITIAL_TEMPERATURE_INPUT,
             _STEP_INDEX_INPUT,
@@ -552,6 +556,22 @@ class Simulation(BaseSimulation):
         for step in self.experiment.unique_steps:
             self.experiment_unique_steps_to_model[step.basic_repr()] = processed_model
 
+    def _step_start_capacity_and_energy(self, solution) -> tuple[float, float]:
+        """Return cumulative discharge capacity and energy at the end of `solution`."""
+        if solution is None or isinstance(solution, pybamm.EmptySolution):
+            return 0.0, 0.0
+        last_state = solution.last_state
+        start_capacity = 0.0
+        start_energy = 0.0
+        if "Discharge capacity [A.h]" in self._model.variables:
+            start_capacity = float(last_state["Discharge capacity [A.h]"].entries[-1])
+        if (
+            "Discharge energy [W.h]" in self._model.variables
+            and self._model.options.get("calculate discharge energy") == "true"
+        ):
+            start_energy = float(last_state["Discharge energy [W.h]"].entries[-1])
+        return start_capacity, start_energy
+
     def _build_experiment_step_inputs(
         self,
         user_inputs: dict[str, Number],
@@ -559,10 +579,23 @@ class Simulation(BaseSimulation):
         start_time: float,
         active_step_index: int | None = None,
         include_temperature: bool = True,
+        start_capacity: float = 0.0,
+        start_energy: float = 0.0,
     ):
         inputs = user_inputs.copy()
 
         inputs[self._START_TIME_INPUT] = start_time
+        if (
+            "Step capacity [A.h]" in self._model.variables
+            and "Discharge capacity [A.h]" in self._model.variables
+        ):
+            inputs[self._START_CAPACITY_INPUT] = start_capacity
+        if (
+            "Step energy [W.h]" in self._model.variables
+            and "Discharge energy [W.h]" in self._model.variables
+            and self._model.options.get("calculate discharge energy") == "true"
+        ):
+            inputs[self._START_ENERGY_INPUT] = start_energy
         if include_temperature and self._experiment_uses_ambient_input:
             ambient = (
                 step.temperature
@@ -740,19 +773,35 @@ class Simulation(BaseSimulation):
     def _model_with_experiment_controls(self):
         """
         The model with each control of the experiment, other than the current, as a
-        variable, so that the solution of every step has it.
+        variable, so that the solution of every step has it, and per-step capacity
+        and energy variables offset by each step's starting values.
         """
         parameters = controls_module.control_parameters(self._model)
-        controls = {
+        updates = {
             control: parameters[control]
             for step in self.experiment.steps
             for control in step.controls
             if control != self._CURRENT_CONTROL and control not in self._model.variables
         }
-        if not controls:
+        if (
+            "Step capacity [A.h]" in self._model.variables
+            and "Discharge capacity [A.h]" in self._model.variables
+        ):
+            updates["Step capacity [A.h]"] = self._model.variables[
+                "Discharge capacity [A.h]"
+            ] - pybamm.InputParameter(self._START_CAPACITY_INPUT)
+        if (
+            "Step energy [W.h]" in self._model.variables
+            and "Discharge energy [W.h]" in self._model.variables
+            and self._model.options.get("calculate discharge energy") == "true"
+        ):
+            updates["Step energy [W.h]"] = self._model.variables[
+                "Discharge energy [W.h]"
+            ] - pybamm.InputParameter(self._START_ENERGY_INPUT)
+        if not updates:
             return self._model
         model = self._model.new_copy()
-        model.variables.update(controls)
+        model.variables.update(updates)
         return model
 
     def _set_up_and_parameterise_experiment(self, solve_kwargs=None):
@@ -1244,11 +1293,16 @@ class Simulation(BaseSimulation):
                     )
                 ).total_seconds()
                 if rest_time > 0:
+                    start_capacity, start_energy = self._step_start_capacity_and_energy(
+                        current_solution
+                    )
                     inputs = self._build_experiment_step_inputs(
                         user_inputs,
                         step,
                         current_solution.t[-1],
                         self._experiment_padding_rest_index,
+                        start_capacity=start_capacity,
+                        start_energy=start_energy,
                     )
 
                     steps = current_solution.cycles[-1].steps
@@ -1345,12 +1399,17 @@ class Simulation(BaseSimulation):
                 callbacks.on_step_start(logs)
 
                 active_step_index = step_indices[idx] if uses_unified else None
+                start_capacity, start_energy = self._step_start_capacity_and_energy(
+                    current_solution
+                )
                 inputs = self._build_experiment_step_inputs(
                     user_inputs,
                     step,
                     start_time,
                     active_step_index,
                     include_temperature=uses_unified,
+                    start_capacity=start_capacity,
+                    start_energy=start_energy,
                 )
 
                 t_eval, t_interp_processed = step.setup_timestepping(
@@ -1420,6 +1479,8 @@ class Simulation(BaseSimulation):
                             step,
                             step_solution.t[-1],
                             self._experiment_padding_rest_index,
+                            start_capacity=start_capacity,
+                            start_energy=start_energy,
                         )
 
                         step_solution_with_rest = self.run_padding_rest(
