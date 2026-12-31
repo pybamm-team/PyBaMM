@@ -604,6 +604,57 @@ class TestFiniteVolumeIntegration:
             left_boundary_value_disc.evaluate(y=c_exact), 0, rtol=1e-7, atol=1e-6
         )
 
+    @pytest.mark.parametrize(
+        "submesh", [pybamm.Chebyshev1DSubMesh, pybamm.Exponential1DSubMesh]
+    )
+    def test_indefinite_integral_non_uniform_mesh(self, submesh):
+        # The first and last nodes sit half of their own cell from the boundary, so a
+        # unit integrand integrates to the distance from the boundary it starts at,
+        # and the integral vanishes there.
+        x = pybamm.SpatialVariable("x", ["negative electrode"])
+        geometry = {
+            "negative electrode": {
+                x: {"min": pybamm.Scalar(0), "max": pybamm.Scalar(1)}
+            }
+        }
+        mesh = pybamm.Mesh(geometry, {"negative electrode": submesh}, {"x": 15})
+        disc = pybamm.Discretisation(
+            mesh, {"negative electrode": pybamm.FiniteVolume()}
+        )
+
+        phi = pybamm.Variable("phi", domain=["negative electrode"])
+        disc.set_variable_slices([phi])
+        disc.bcs = {
+            phi: {
+                "left": (pybamm.Scalar(1), "Neumann"),
+                "right": (pybamm.Scalar(1), "Neumann"),
+            }
+        }
+        # phi = x, so grad(phi) is one on every edge
+        i = pybamm.grad(phi)
+        submesh_x = mesh["negative electrode"]
+        phi_exact = submesh_x.nodes[:, np.newaxis]
+
+        forward = pybamm.IndefiniteIntegral(i, x)
+        np.testing.assert_allclose(
+            disc.process_symbol(forward).evaluate(y=phi_exact),
+            (submesh_x.nodes - submesh_x.edges[0])[:, np.newaxis],
+            rtol=1e-14,
+            atol=1e-15,
+        )
+        backward = pybamm.BackwardIndefiniteIntegral(i, x)
+        np.testing.assert_allclose(
+            disc.process_symbol(backward).evaluate(y=phi_exact),
+            (submesh_x.edges[-1] - submesh_x.nodes)[:, np.newaxis],
+            rtol=1e-14,
+            atol=1e-15,
+        )
+        for integral, side in [(forward, "left"), (backward, "right")]:
+            boundary_value = disc.process_symbol(pybamm.BoundaryValue(integral, side))
+            np.testing.assert_allclose(
+                boundary_value.evaluate(y=phi_exact), 0, rtol=1e-14, atol=1e-15
+            )
+
     def test_backward_indefinite_integral(self):
         # create discretisation
         mesh = get_mesh_for_testing()

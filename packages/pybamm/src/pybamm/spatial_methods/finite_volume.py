@@ -615,7 +615,8 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         Hence we must have
 
-        - :math:`F_0 = du_{1/2} * f_{1/2} / 2`
+        - :math:`F_0 = dx_0 * f_{1/2} / 2`, where :math:`dx_0` is the width of the
+          first cell, since its node sits half a cell from the boundary
         - :math:`F_{i+1} = F_i + du_{i+1/2} * f_{i+1/2}`
 
         Note that :math:`f_{-1/2}` and :math:`f_{end+1/2}` are included in the discrete
@@ -639,7 +640,8 @@ class FiniteVolume(pybamm.SpatialMethod):
 
         Hence we must have
 
-        - :math:`F_{end} = du_{end+1/2} * f_{end-1/2} / 2`
+        - :math:`F_{end} = dx_{end} * f_{end-1/2} / 2`, where :math:`dx_{end}` is the
+          width of the last cell
         - :math:`F_{i-1} = F_i + du_{i-1/2} * f_{i-1/2}`
 
         Note that :math:`f_{-1/2}` and :math:`f_{end+1/2}` are included in the discrete
@@ -664,7 +666,11 @@ class FiniteVolume(pybamm.SpatialMethod):
         main_integral_matrix = spdiags(np.ones((offset.size, n - 1)), offset, n, n - 1)
         bc_offset_matrix = lil_matrix((n, n - 1))
         bc_offset_matrix[:, bc_column] = 1.0
-        sub_matrix = main_integral_matrix + bc_offset_matrix / 2
+        # The boundary node sits half of its own cell from the boundary, so the
+        # first step is that half-width. The column carries the node spacing, so
+        # scale by their ratio, which a symbolic length leaves unchanged.
+        half_step = submesh.d_edges[bc_column] / submesh.d_nodes[bc_column] / 2
+        sub_matrix = main_integral_matrix + bc_offset_matrix * half_step
         # add a column of zeros at each end
         zero_col = csr_matrix((n, 1))
         sub_matrix = hstack([zero_col, sub_matrix, zero_col])
