@@ -1351,6 +1351,10 @@ class BatteryModelOptions(pybamm.FuzzyDict):
             raise pybamm.OptionError(
                 f"X-full thermal submodels do not yet support {n}D current collectors"
             )
+        if options["thermal"] == "x-lumped" and options["dimensionality"] == 3:
+            raise pybamm.OptionError(
+                "X-lumped thermal submodels do not yet support 3D current collectors"
+            )
 
         if (
             options["use lumped thermal capacity"] == "true"
