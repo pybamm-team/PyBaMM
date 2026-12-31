@@ -655,7 +655,8 @@ class BaseThermal(pybamm.BaseSubModel):
             "left": (pybamm.Scalar(0), "Neumann"),
             "right": (U_surf, "Dirichlet"),
         }
-        return -pybamm.inner(N_s, pybamm.grad(U_eq))
+        # Multiply on faces so radial integration preserves the discrete energy balance.
+        return -N_s * pybamm.grad(U_eq)
 
     def set_boundary_conditions(self, variables):
         self.boundary_conditions.update(self._heat_of_mixing_bcs)

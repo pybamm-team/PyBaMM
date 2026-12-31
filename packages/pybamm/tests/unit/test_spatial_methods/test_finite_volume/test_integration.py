@@ -214,7 +214,12 @@ class TestFiniteVolumeIntegration:
             "r", ["particle"], auxiliary_domains=auxiliary_domains, coord_sys=coord_sys
         )
         x = pybamm.SpatialVariable("x", ["electrode"], coord_sys="cartesian")
-        expressions = [pybamm.Integral(c, r), pybamm.Integral(c, x)]
+        grad_c = pybamm.grad(c)
+        expressions = [
+            pybamm.Integral(c, r),
+            pybamm.Integral(c, x),
+            pybamm.Integral(grad_c * grad_c, r),
+        ]
         column = pybamm.DefiniteIntegralVector(c, vector_type="column")
 
         def discretise(radius, length):
@@ -222,6 +227,12 @@ class TestFiniteVolumeIntegration:
                 radius, electrode_length=length, coord_sys=coord_sys
             )
             disc.set_variable_slices([c])
+            disc.bcs = {
+                c: {
+                    "left": (pybamm.Scalar(0), "Neumann"),
+                    "right": (pybamm.Scalar(0.5), "Neumann"),
+                }
+            }
             return [disc.process_symbol(expr) for expr in [*expressions, column]]
 
         *symbolic, symbolic_column = discretise(
@@ -884,3 +895,66 @@ class TestFiniteVolumeIntegration:
                 rtol=1e-7,
                 atol=1e-6,
             )
+
+    @pytest.mark.parametrize(
+        "coord_sys", ["cartesian", "cylindrical polar", "spherical polar"]
+    )
+    @pytest.mark.parametrize(
+        "submesh_type",
+        [
+            pybamm.Uniform1DSubMesh,
+            pybamm.MeshGenerator(pybamm.Chebyshev1DSubMesh),
+            pybamm.MeshGenerator(pybamm.Exponential1DSubMesh, {"side": "right"}),
+        ],
+        ids=["uniform", "chebyshev", "exponential"],
+    )
+    def test_definite_integral_on_edges_summation_by_parts(
+        self, coord_sys, submesh_type
+    ):
+        r_min, r_max = (0.25 if coord_sys == "cartesian" else 0.0), 1.5
+        r = pybamm.SpatialVariable("r", domain=["particle"], coord_sys=coord_sys)
+        c = pybamm.Variable("c", domain=["particle"])
+        U = pybamm.Variable("U", domain=["particle"])
+        N = -pybamm.grad(c)
+        mesh = pybamm.Mesh(
+            {
+                "particle": {
+                    r: {"min": pybamm.Scalar(r_min), "max": pybamm.Scalar(r_max)}
+                }
+            },
+            {"particle": submesh_type},
+            {r: 5},
+        )
+        disc = pybamm.Discretisation(mesh, {"particle": pybamm.FiniteVolume()})
+        disc.set_variable_slices([c, U])
+
+        fl, fr, ul, ur = (0.0 if coord_sys != "cartesian" else -0.3), 0.4, 0.2, 0.7
+        u_lbc = (
+            (pybamm.Scalar(ul), "Dirichlet")
+            if coord_sys == "cartesian"
+            else (pybamm.Scalar(0), "Neumann")
+        )
+        disc.bcs = {
+            c: {
+                "left": (pybamm.Scalar(-fl), "Neumann"),
+                "right": (pybamm.Scalar(-fr), "Neumann"),
+            },
+            U: {"left": u_lbc, "right": (pybamm.Scalar(ur), "Dirichlet")},
+        }
+        face_int = disc.process_symbol(pybamm.Integral(-N * pybamm.grad(U), r))
+        div_int = disc.process_symbol(pybamm.Integral(U * pybamm.div(N), r))
+        y = np.linspace(0.8, 0.1, 10)[:, None]
+        areas = {
+            "spherical polar": 4 * np.pi * r_max**2,
+            "cylindrical polar": 2 * np.pi * r_max,
+            "cartesian": 1.0,
+        }
+        boundary = areas[coord_sys] * fr * ur - (
+            fl * ul if coord_sys == "cartesian" else 0.0
+        )
+        np.testing.assert_allclose(
+            face_int.evaluate(0, y),
+            div_int.evaluate(0, y) - boundary,
+            rtol=1e-13,
+            atol=1e-14,
+        )
