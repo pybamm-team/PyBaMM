@@ -1367,21 +1367,24 @@ def calculate_theoretical_energy(
         The number of points at which to calculate voltage.
     tol: float
         Tolerance for the solver used in calculating initial and final stoichiometries.
+    inputs : dict, optional
+        A dictionary of input parameters passed to the model.
     Returns
     -------
     E
         The total energy of the cell in Wh
     """
+    inputs = inputs or {}
     esoh_solver = ElectrodeSOHSolver(parameter_values)
     x_100, y_100 = esoh_solver.get_initial_stoichiometries(
-        initial_soc, direction="discharge", tol=tol
+        initial_soc, direction="discharge", tol=tol, inputs=inputs
     )
     x_0, y_0 = esoh_solver.get_initial_stoichiometries(
-        final_soc, direction="discharge", tol=tol
+        final_soc, direction="discharge", tol=tol, inputs=inputs
     )
     Q_p = parameter_values.evaluate(esoh_solver.param.p.prim.Q_init, inputs=inputs)
     return esoh_solver.theoretical_energy_integral(
-        {"x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p},
+        {**inputs, "x_100": x_100, "x_0": x_0, "y_100": y_100, "y_0": y_0, "Q_p": Q_p},
         points=points,
     )
 
