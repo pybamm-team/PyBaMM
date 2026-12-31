@@ -1257,6 +1257,69 @@ class TestSimulationExperiment:
             atol=5e-5,
         )
 
+    @pytest.mark.parametrize("experiment_model_mode", ["legacy", "unified"])
+    def test_run_experiment_step_capacity_and_energy_terminations(
+        self, experiment_model_mode
+    ):
+        experiment = pybamm.Experiment(
+            [
+                (
+                    "Discharge at 1C until 0.5 Ah",
+                    "Rest for 10 minutes",
+                    "Charge at 0.5C until 200 mAh",
+                    "Charge at 1 A until 4.1 V",
+                    "Hold at 4.1 V until 0.05 Ah",
+                    "Discharge at 2 W until 1 Wh",
+                )
+            ]
+            * 2
+        )
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM({"calculate discharge energy": "true"}),
+            experiment=experiment,
+            experiment_model_mode=experiment_model_mode,
+        )
+        sol = sim.solve(calc_esoh=False)
+
+        expected = {
+            0: ("capacity", 0.5),
+            2: ("capacity", 0.2),
+            4: ("capacity", 0.05),
+            5: ("energy", 1.0),
+        }
+        throughput = {
+            "capacity": "Throughput capacity [A.h]",
+            "energy": "Throughput energy [W.h]",
+        }
+        for cycle in sol.cycles:
+            for index, (quantity, value) in expected.items():
+                step = cycle.steps[index]
+                assert step.termination.startswith(f"event: Step {quantity} >")
+                passed = step[throughput[quantity]].entries
+                np.testing.assert_allclose(passed[-1] - passed[0], value, rtol=1e-6)
+
+        # A starting solution carries the throughput into the next solve
+        sol = sim.solve(calc_esoh=False, starting_solution=sol)
+        passed = sol.cycles[-1].steps[0]["Throughput capacity [A.h]"].entries
+        np.testing.assert_allclose(passed[-1] - passed[0], 0.5, rtol=1e-6)
+
+    def test_step_start_inputs_are_internal(self):
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=pybamm.Experiment(["Discharge at 1C until 0.1 Ah"]),
+        )
+        start_input = "Throughput capacity [A.h] at step start"
+        assert sim._is_internal_experiment_input(start_input)
+        assert sim._step_start_values(None) == {start_input: 0.0}
+        assert sim._step_start_values(pybamm.EmptySolution()) == {start_input: 0.0}
+
+        sim = pybamm.Simulation(
+            pybamm.lithium_ion.SPM(),
+            experiment=pybamm.Experiment(["Discharge at 1C for 1 minute"]),
+        )
+        assert not sim._is_internal_experiment_input(start_input)
+        assert sim._step_start_values(None) == {}
+
     def test_run_unified_resistance_branch_is_safe_when_inactive_at_zero_current(self):
         experiment = pybamm.Experiment(
             [("Rest for 5 minutes", "Discharge at 4 Ohm for 5 minutes")]

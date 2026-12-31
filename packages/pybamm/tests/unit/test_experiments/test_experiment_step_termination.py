@@ -211,3 +211,56 @@ class TestExperimentStepTermination:
                 f"unique_steps={len(exp.unique_steps)} for n_cycles={n_cycles}, "
                 f"expected {n_unique} (steps must scale with template, not cycles)"
             )
+
+    @pytest.mark.parametrize(
+        ("term_class", "variable_name", "unit", "quantity"),
+        [
+            (
+                pybamm.step.CapacityTermination,
+                "Throughput capacity [A.h]",
+                "A.h",
+                "capacity",
+            ),
+            (
+                pybamm.step.EnergyTermination,
+                "Throughput energy [W.h]",
+                "W.h",
+                "energy",
+            ),
+        ],
+    )
+    def test_step_capacity_and_energy_termination(
+        self, term_class, variable_name, unit, quantity
+    ):
+        term = term_class(0.5)
+        assert term.value == 0.5
+        assert term.operator is None
+        assert repr(term) == f"{term_class.__name__}(0.5)"
+        assert term.get_event_name(None) == (
+            f"Step {quantity} > 0.5 [{unit}] [experiment]"
+        )
+
+        # The event counts the throughput since the start of the step
+        variables = {variable_name: pybamm.InputParameter("throughput")}
+        event = term.get_event(variables, None)
+        start_input = pybamm.step.step_termination.step_start_input(variable_name)
+        assert start_input == f"{variable_name} at step start"
+        inputs = {"throughput": 2.2, start_input: 2.0}
+        assert event.expression.evaluate(inputs=inputs) == pytest.approx(0.3)
+        inputs[start_input] = 1.7
+        assert event.expression.evaluate(inputs=inputs) == pytest.approx(0)
+
+        with pytest.raises(ValueError, match=f"{quantity} termination does not take"):
+            term_class(0.5, operator=">")
+        with pytest.raises(ValueError, match=f"{quantity} termination must be"):
+            term_class(0)
+
+    def test_energy_termination_needs_discharge_energy(self):
+        term = pybamm.step.EnergyTermination(1)
+        variables = {"Throughput energy [W.h]": pybamm.Scalar(0)}
+        with pytest.raises(pybamm.ModelError, match="calculate discharge energy"):
+            term.get_event(variables, None)
+
+    def test_read_termination_rejects_unsupported_type(self):
+        with pytest.raises(ValueError, match="cannot terminate on power"):
+            pybamm.step.step_termination._read_termination((None, "power", 1))
