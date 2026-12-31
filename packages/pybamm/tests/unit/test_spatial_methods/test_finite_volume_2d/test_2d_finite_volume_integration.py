@@ -104,10 +104,14 @@ class TestFiniteVolumeIntegration:
         )
         spatial_method.build(mesh)
         with pytest.raises(
-            ValueError,
+            pybamm.DiscretisationError,
             match=r"Integration variable must be provided for 2D integration",
         ):
             spatial_method.definite_integral_matrix(child)
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Integration variable must"
+        ):
+            spatial_method.definite_integral_matrix(child, integration_variable=[])
 
     def test_area_integral(self, mesh_2d):
         mesh = mesh_2d

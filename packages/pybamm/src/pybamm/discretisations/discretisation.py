@@ -30,8 +30,10 @@ from pybamm.type_definitions import (
 )
 from pybamm.util import _is_flux_boundary_condition
 
-# The handler registry is heterogeneous, so each handler keeps its own signature
-DiscretisationHandler: TypeAlias = Callable[..., pybamm.Symbol]
+_SymbolT = TypeVar("_SymbolT", bound="pybamm.Symbol")
+DiscretisationHandler: TypeAlias = Callable[
+    ["Discretisation", _SymbolT, tuple[pybamm.Symbol, ...]], pybamm.Symbol
+]
 
 # A processed equation's key: a state variable, or a name in a variables dict
 _KeyT = TypeVar("_KeyT", "pybamm.Symbol", str)
@@ -1149,17 +1151,22 @@ class Discretisation:
         )
 
     # classes whose handler discretises what it needs itself (see is_leaf)
-    _self_discretising: ClassVar[tuple[type, ...]] = ()
-    # assigned after the class body, once the handler methods exist
-    _handlers: ClassVar[dict[type, DiscretisationHandler]]
+    _self_discretising: ClassVar[tuple[type[pybamm.Symbol], ...]] = ()
+    # Each entry has a different symbol type, checked by _register_handler.
+    _handlers: ClassVar[dict[type[pybamm.Symbol], DiscretisationHandler[Any]]] = {}
+
+    @classmethod
+    def _handler_for(
+        cls, symbol_class: type[_SymbolT]
+    ) -> DiscretisationHandler[_SymbolT]:
+        return cls._handlers[cls._registered_base(symbol_class)]
 
     @classmethod
     @functools.cache
-    def _handler_for(cls, symbol_class: type) -> DiscretisationHandler:
+    def _registered_base(cls, symbol_class: type[pybamm.Symbol]) -> type[pybamm.Symbol]:
         for klass in symbol_class.__mro__:
-            handler = cls._handlers.get(klass)
-            if handler is not None:
-                return handler
+            if klass in cls._handlers:
+                return klass
         raise pybamm.DiscretisationError(  # pragma: no cover
             f"No discretisation handler registered for {symbol_class.__name__}"
         )
@@ -1908,48 +1915,59 @@ class Discretisation:
         return model
 
 
-# {class: handler(disc, symbol, disc_children)}; subclasses use their nearest
-# registered base class's handler
-Discretisation._handlers = {
-    pybamm.Symbol: Discretisation._disc_default,
-    pybamm.BinaryOperator: Discretisation._disc_binary,
-    pybamm._BaseAverage: Discretisation._disc_average,
-    pybamm.UnaryOperator: Discretisation._disc_unary_default,
-    pybamm.Gradient: Discretisation._disc_gradient,
-    pybamm.Divergence: Discretisation._disc_divergence,
-    pybamm.Laplacian: Discretisation._disc_laplacian,
-    pybamm.GradientSquared: Discretisation._disc_gradient_squared,
-    pybamm.Mass: Discretisation._disc_mass,
-    pybamm.BoundaryMass: Discretisation._disc_boundary_mass,
-    pybamm.IndefiniteIntegral: Discretisation._disc_indefinite_integral,
-    pybamm.BackwardIndefiniteIntegral: Discretisation._disc_backward_indefinite_integral,
-    pybamm.Integral: Discretisation._disc_integral,
-    pybamm.DefiniteIntegralVector: Discretisation._disc_definite_integral_vector,
-    pybamm.OneDimensionalIntegral: Discretisation._disc_one_dimensional_integral,
-    pybamm.BoundaryIntegral: Discretisation._disc_boundary_integral,
-    pybamm.Broadcast: Discretisation._disc_broadcast,
-    pybamm.DeltaFunction: Discretisation._disc_delta_function,
-    pybamm.BoundaryOperator: Discretisation._disc_boundary_operator,
-    pybamm.EvaluateAt: Discretisation._disc_evaluate_at,
-    pybamm.UpwindDownwind2D: Discretisation._disc_upwind_downwind_2d,
-    pybamm.NodeToEdge2D: Discretisation._disc_node_to_edge_2d,
-    pybamm.UpwindDownwind: Discretisation._disc_upwind_downwind,
-    pybamm.NotConstant: Discretisation._disc_not_constant,
-    pybamm.Component: Discretisation._disc_component,
-    pybamm.Norm: Discretisation._disc_norm,
-    pybamm.Magnitude: Discretisation._disc_magnitude,
-    pybamm.Function: Discretisation._disc_children_copy,
-    pybamm.Conditional: Discretisation._disc_children_copy,
-    pybamm.VariableDot: Discretisation._disc_variable_dot,
-    pybamm.Variable: Discretisation._disc_variable,
-    pybamm.SpatialVariable: Discretisation._disc_spatial_variable,
-    pybamm.ConcatenationVariable: Discretisation._disc_concatenation_variable,
-    pybamm.Concatenation: Discretisation._disc_concatenation,
-    pybamm.InputParameter: Discretisation._disc_input_parameter,
-    pybamm.CoupledVariable: Discretisation._disc_coupled_variable,
-    pybamm.TensorField: Discretisation._disc_children_copy,
-    pybamm.Constant: Discretisation._disc_constant,
-}
+def _register_handler(
+    symbol_class: type[_SymbolT], handler: DiscretisationHandler[_SymbolT]
+) -> None:
+    """Register a handler for a symbol class and its subclasses."""
+    Discretisation._handlers[symbol_class] = handler
+
+
+_register_handler(pybamm.Symbol, Discretisation._disc_default)
+_register_handler(pybamm.BinaryOperator, Discretisation._disc_binary)
+_register_handler(pybamm._BaseAverage, Discretisation._disc_average)
+_register_handler(pybamm.UnaryOperator, Discretisation._disc_unary_default)
+_register_handler(pybamm.Gradient, Discretisation._disc_gradient)
+_register_handler(pybamm.Divergence, Discretisation._disc_divergence)
+_register_handler(pybamm.Laplacian, Discretisation._disc_laplacian)
+_register_handler(pybamm.GradientSquared, Discretisation._disc_gradient_squared)
+_register_handler(pybamm.Mass, Discretisation._disc_mass)
+_register_handler(pybamm.BoundaryMass, Discretisation._disc_boundary_mass)
+_register_handler(pybamm.IndefiniteIntegral, Discretisation._disc_indefinite_integral)
+_register_handler(
+    pybamm.BackwardIndefiniteIntegral, Discretisation._disc_backward_indefinite_integral
+)
+_register_handler(pybamm.Integral, Discretisation._disc_integral)
+_register_handler(
+    pybamm.DefiniteIntegralVector, Discretisation._disc_definite_integral_vector
+)
+_register_handler(
+    pybamm.OneDimensionalIntegral, Discretisation._disc_one_dimensional_integral
+)
+_register_handler(pybamm.BoundaryIntegral, Discretisation._disc_boundary_integral)
+_register_handler(pybamm.Broadcast, Discretisation._disc_broadcast)
+_register_handler(pybamm.DeltaFunction, Discretisation._disc_delta_function)
+_register_handler(pybamm.BoundaryOperator, Discretisation._disc_boundary_operator)
+_register_handler(pybamm.EvaluateAt, Discretisation._disc_evaluate_at)
+_register_handler(pybamm.UpwindDownwind2D, Discretisation._disc_upwind_downwind_2d)
+_register_handler(pybamm.NodeToEdge2D, Discretisation._disc_node_to_edge_2d)
+_register_handler(pybamm.UpwindDownwind, Discretisation._disc_upwind_downwind)
+_register_handler(pybamm.NotConstant, Discretisation._disc_not_constant)
+_register_handler(pybamm.Component, Discretisation._disc_component)
+_register_handler(pybamm.Norm, Discretisation._disc_norm)
+_register_handler(pybamm.Magnitude, Discretisation._disc_magnitude)
+_register_handler(pybamm.Function, Discretisation._disc_children_copy)
+_register_handler(pybamm.Conditional, Discretisation._disc_children_copy)
+_register_handler(pybamm.VariableDot, Discretisation._disc_variable_dot)
+_register_handler(pybamm.Variable, Discretisation._disc_variable)
+_register_handler(pybamm.SpatialVariable, Discretisation._disc_spatial_variable)
+_register_handler(
+    pybamm.ConcatenationVariable, Discretisation._disc_concatenation_variable
+)
+_register_handler(pybamm.Concatenation, Discretisation._disc_concatenation)
+_register_handler(pybamm.InputParameter, Discretisation._disc_input_parameter)
+_register_handler(pybamm.CoupledVariable, Discretisation._disc_coupled_variable)
+_register_handler(pybamm.TensorField, Discretisation._disc_children_copy)
+_register_handler(pybamm.Constant, Discretisation._disc_constant)
 
 Discretisation._self_discretising = (
     pybamm._BaseAverage,

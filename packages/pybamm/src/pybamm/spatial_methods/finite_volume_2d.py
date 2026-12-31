@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Never, Self, overload
 
 import numpy as np
 from scipy.sparse import (
@@ -456,16 +456,47 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             )
         return direction
 
-    # Returns the raw matrix its integrals use; DefiniteIntegralVector is 1D only
-    def definite_integral_matrix(  # pyrefly: ignore[bad-override]
+    # A DefiniteIntegralVector supplies no spatial variable, so it cannot select a 2D axis.
+    @overload
+    def definite_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        vector_type: str = "row",
+        integration_dimension: IntegrationDimension = "primary",
+        integration_variable: None = None,
+    ) -> Never: ...
+
+    @overload
+    def definite_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        vector_type: str = "row",
+        integration_dimension: IntegrationDimension = "primary",
+        *,
+        integration_variable: list[pybamm.SpatialVariable],
+    ) -> SparseMatrix: ...
+
+    @overload
+    def definite_integral_matrix(
+        self,
+        child: pybamm.Symbol,
+        vector_type: str,
+        integration_dimension: IntegrationDimension,
+        integration_variable: list[pybamm.SpatialVariable],
+        /,
+    ) -> SparseMatrix: ...
+
+    def definite_integral_matrix(
         self,
         child: pybamm.Symbol,
         vector_type: str = "row",
         integration_dimension: IntegrationDimension = "primary",
         integration_variable: list[pybamm.SpatialVariable] | None = None,
     ) -> SparseMatrix:
-        if integration_variable is None:
-            raise ValueError("Integration variable must be provided for 2D integration")
+        if not integration_variable:
+            raise pybamm.DiscretisationError(
+                "Integration variable must be provided for 2D integration"
+            )
 
         domains = child.domains
         domain = child.domains[integration_dimension]
@@ -1013,19 +1044,17 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             top_ghost_vector = None
 
         if lbc[1] == "Dirichlet" or rbc[1] == "Dirichlet":
-            sub_matrix = vstack(
-                [left_ghost_vector, eye(n_lr, dtype=np.float64), right_ghost_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+            sub_matrix = self._stack_rows(
+                left_ghost_vector, eye(n_lr, dtype=np.float64), right_ghost_vector
             )
             sub_matrix = block_diag((sub_matrix,) * n_tb)
         else:
-            sub_matrix = vstack(
-                [  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
-                    left_ghost_vector,
-                    bottom_ghost_vector,
-                    eye(n, dtype=np.float64),
-                    top_ghost_vector,
-                    right_ghost_vector,
-                ]
+            sub_matrix = self._stack_rows(
+                left_ghost_vector,
+                bottom_ghost_vector,
+                eye(n, dtype=np.float64),
+                top_ghost_vector,
+                right_ghost_vector,
             )
 
         # repeat matrix for secondary dimensions
@@ -1267,13 +1296,13 @@ class FiniteVolume2D(pybamm.SpatialMethod):
             bottom_vector = None
 
         if lbc[1] == "Neumann" or rbc[1] == "Neumann":
-            sub_matrix = vstack(
-                [left_vector, eye(n_lr - 1, dtype=np.float64), right_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+            sub_matrix = self._stack_rows(
+                left_vector, eye(n_lr - 1, dtype=np.float64), right_vector
             )
             sub_matrix = block_diag((sub_matrix,) * n_tb)
         elif tbc[1] == "Neumann" or bbc[1] == "Neumann":
-            sub_matrix = vstack(
-                [bottom_vector, eye((n_tb - 1) * n_lr, dtype=np.float64), top_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+            sub_matrix = self._stack_rows(
+                bottom_vector, eye((n_tb - 1) * n_lr, dtype=np.float64), top_vector
             )
         else:
             raise pybamm.DiscretisationError(

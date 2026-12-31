@@ -69,6 +69,11 @@ class SpatialMethod:
         return mesh_pts
 
     @staticmethod
+    def _stack_rows(*blocks: SparseMatrix | None) -> SparseMatrix:
+        """Stack the rows contributed by the selected boundary conditions."""
+        return vstack([block for block in blocks if block is not None])
+
+    @staticmethod
     def _block_diagonal(
         block: SparseMatrix | npt.NDArray[np.float64], repeats: int
     ) -> csr_matrix:

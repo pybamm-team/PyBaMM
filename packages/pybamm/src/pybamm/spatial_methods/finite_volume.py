@@ -1018,8 +1018,8 @@ class FiniteVolume(pybamm.SpatialMethod):
             )
         else:
             right_ghost_vector = None
-        sub_matrix = vstack(
-            [left_ghost_vector, eye(n, dtype=np.float64), right_ghost_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+        sub_matrix = self._stack_rows(
+            left_ghost_vector, eye(n, dtype=np.float64), right_ghost_vector
         )
 
         # repeat matrix for secondary dimensions
@@ -1124,8 +1124,8 @@ class FiniteVolume(pybamm.SpatialMethod):
             right_vector = csr_matrix((1, n))
         else:
             right_vector = None
-        sub_matrix = vstack(
-            [left_vector, eye(n, dtype=np.float64), right_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+        sub_matrix = self._stack_rows(
+            left_vector, eye(n, dtype=np.float64), right_vector
         )
 
         # repeat matrix for secondary dimensions
@@ -1190,8 +1190,8 @@ class FiniteVolume(pybamm.SpatialMethod):
             )
         else:
             right_vector = None
-        sub_matrix = vstack(
-            [left_vector, eye(n, dtype=np.float64), right_vector]  # pyrefly: ignore[bad-argument-type] scipy skips None blocks; scipy-stubs does not
+        sub_matrix = self._stack_rows(
+            left_vector, eye(n, dtype=np.float64), right_vector
         )
 
         # repeat matrix for secondary dimensions
@@ -2319,7 +2319,7 @@ class FiniteVolume(pybamm.SpatialMethod):
         elif direction == "downwind":
             bc_side = "right"
         else:
-            raise ValueError(f"Direction {direction!r} not supported")
+            raise pybamm.DiscretisationError(f"Direction {direction!r} not supported")
 
         if bcs[symbol][bc_side][1] != "Dirichlet":
             raise pybamm.ModelError(

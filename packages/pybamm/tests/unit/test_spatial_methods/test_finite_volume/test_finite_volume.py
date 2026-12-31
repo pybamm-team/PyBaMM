@@ -940,7 +940,9 @@ class TestFiniteVolume:
             fin_vol.node_to_edge(var, direction="tb")
         with pytest.raises(NotImplementedError, match=r"Top-bottom upwinding"):
             fin_vol.upwind_or_downwind(var, var, {}, "upwind", "upwind")
-        with pytest.raises(ValueError, match=r"Direction 'sideways' not supported"):
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Direction 'sideways' not supported"
+        ):
             fin_vol.upwind_or_downwind(var, var, {var: {}}, "sideways")
 
     def test_upwind_downwind_auxiliary_domains(self):

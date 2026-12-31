@@ -692,7 +692,9 @@ class TestFiniteVolume2D:
         var = pybamm.Variable("var", domain=["negative electrode"])
         disc = pybamm.Discretisation(mesh_2d, {"negative electrode": spatial_method})
         disc.set_variable_slices([var])
-        with pytest.raises(ValueError, match=r"Integration variable must be provided"):
+        with pytest.raises(
+            pybamm.DiscretisationError, match=r"Integration variable must be provided"
+        ):
             disc.process_symbol(pybamm.DefiniteIntegralVector(var))
 
     def test_upwind_downwind_2d_boundary_values(self, mesh_2d):
