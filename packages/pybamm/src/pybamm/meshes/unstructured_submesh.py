@@ -1,12 +1,25 @@
+from __future__ import annotations
+
 import hashlib
 import itertools
+from collections.abc import Mapping
 from enum import StrEnum
+from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict
 
 import numpy as np
+import numpy.typing as npt
 
 import pybamm
+from pybamm.geometry.geometry import numeric_tabs, spatial_limits
+from pybamm.type_definitions import DomainGeometry, GeometryLimit, SubMeshPointCounts
 
 from .meshes import MeshGenerator, SubMesh
+
+if TYPE_CHECKING:
+    import pathlib
+    from collections.abc import Sequence
+
+    from matplotlib.path import Path
 
 # (query points x boundary triangles) pairs evaluated per chunk in contains_points_3d;
 # each pair carries ~10 float64 temporaries, so this keeps a chunk under ~20 MB
@@ -37,7 +50,7 @@ class ElementType(StrEnum):
     HEXAHEDRON = "hexahedron"
 
     @property
-    def meshio_name(self):
+    def meshio_name(self) -> str:
         """This element type's cell-type name in meshio's vocabulary."""
         return "tetra" if self is ElementType.TETRAHEDRON else self.value
 
@@ -84,23 +97,27 @@ class UnstructuredSubMesh(SubMesh):
         :attr:`resolved_axis_names`), and may pair with a mesh in any plane.
     """
 
+    # None until contains_points fills it; class-level so meshes unpickled from
+    # older versions get it too
+    _cached_boundary_loops: list[Path] | None = None
+
     def __init__(
         self,
-        vertices,
-        elements,
-        coord_sys="cartesian",
-        boundary_faces=None,
-        axis_names=None,
-    ):
+        vertices: npt.NDArray[np.float64],
+        elements: npt.NDArray[np.int64],
+        coord_sys: str = "cartesian",
+        boundary_faces: dict[str, npt.NDArray[np.int64]] | None = None,
+        axis_names: list[str] | None = None,
+    ) -> None:
         super().__init__()
-        self.vertices = np.asarray(vertices, dtype=float)
-        self.elements = np.asarray(elements, dtype=int)
-        self.dimension = self.vertices.shape[1]
-        self.coord_sys = coord_sys
+        self.vertices: npt.NDArray[np.float64] = np.asarray(vertices, dtype=float)
+        self.elements: npt.NDArray[np.int64] = np.asarray(elements, dtype=int)
+        self.dimension: int = self.vertices.shape[1]
+        self.coord_sys: str = coord_sys
 
         verts_per_cell = self.elements.shape[1]
         if self.dimension == 2 and verts_per_cell == 4:
-            self.element_type = ElementType.QUAD
+            self.element_type: ElementType = ElementType.QUAD
         elif self.dimension == 2 and verts_per_cell == 3:
             self.element_type = ElementType.TRIANGLE
         elif self.dimension == 3 and verts_per_cell == 4:
@@ -112,11 +129,31 @@ class UnstructuredSubMesh(SubMesh):
                 f"Unsupported: {verts_per_cell} vertices per cell in {self.dimension}D"
             )
 
-        self._compute_cell_geometry()
-        self._build_face_connectivity()
-        self._compute_face_geometry()
+        self.cell_centroids: npt.NDArray[np.float64]
+        self.cell_volumes: npt.NDArray[np.float64]
+        self.cell_centroids, self.cell_volumes = self._compute_cell_geometry()
+        self.faces: npt.NDArray[np.int64]
+        self.face_owner: npt.NDArray[np.int64]
+        self.face_neighbor: npt.NDArray[np.int64]
+        self.n_internal_faces: int
+        (
+            self.faces,
+            self.face_owner,
+            self.face_neighbor,
+            self.n_internal_faces,
+            self._n_boundary_faces,
+        ) = self._build_face_connectivity()
+        self._boundary_face_start = self.n_internal_faces
+        self.face_centroids: npt.NDArray[np.float64]
+        self.face_areas: npt.NDArray[np.float64]
+        self.face_normals: npt.NDArray[np.float64]
+        self.face_centroids, self.face_areas, self.face_normals = (
+            self._compute_face_geometry()
+        )
 
-        self.boundary_faces = boundary_faces if boundary_faces is not None else {}
+        self.boundary_faces: dict[str, npt.NDArray[np.int64]] = (
+            boundary_faces if boundary_faces is not None else {}
+        )
         if axis_names is not None:
             if len(axis_names) != self.dimension:
                 raise pybamm.GeometryError(
@@ -124,23 +161,23 @@ class UnstructuredSubMesh(SubMesh):
                     f"{self.dimension}"
                 )
             axis_names = list(axis_names)
-        self.axis_names = axis_names
+        self.axis_names: list[str] | None = axis_names
 
-        self.npts = len(self.elements)
-        self.npts_lr = self.npts
-        self.npts_tb = 1
-        self.internal_boundaries = []
-        self.interface_data = {}
+        self.npts: int = len(self.elements)
+        self.npts_lr: int = self.npts
+        self.npts_tb: int = 1
+        self.internal_boundaries: list[float] = []
+        self.interface_data: dict[str, InterfaceData] = {}
 
     @property
-    def resolved_axis_names(self):
+    def resolved_axis_names(self) -> list[str]:
         """:attr:`axis_names`, or ``["x", "z"]`` (2D) / ``["x", "y", "z"]``
         (3D) when they are unknown."""
         if self.axis_names is not None:
             return self.axis_names
         return ["x", "z"] if self.dimension == 2 else ["x", "y", "z"]
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         """
         Return a JSON-serialisable dict that reconstructs this submesh.
 
@@ -167,7 +204,7 @@ class UnstructuredSubMesh(SubMesh):
         }
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         """
         Reconstruct a submesh from the dict returned by :meth:`to_json`.
 
@@ -196,7 +233,7 @@ class UnstructuredSubMesh(SubMesh):
             tuple(face): index
             for index, face in enumerate(np.sort(submesh.faces, axis=1).tolist())
         }
-        boundary_faces = {}
+        boundary_faces: dict[str, npt.NDArray[np.int64]] = {}
         for name, faces in snippet["boundary_faces"].items():
             keys = [tuple(sorted(face)) for face in faces]
             missing = [key for key in keys if key not in face_index]
@@ -216,20 +253,29 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_cell_geometry(self):
+        """
+        Compute each cell's centroid and area (2D) or volume (3D).
+
+        Returns
+        -------
+        tuple
+            ``(cell_centroids, cell_volumes)``, of shapes ``(n_cells, d)`` and
+            ``(n_cells,)``.
+        """
         # Contiguous (n_cells, d) array per local vertex
         verts = [
             self.vertices[self.elements[:, i]] for i in range(self.elements.shape[1])
         ]
         # Vertex mean is the exact centroid for simplices (triangles, tets);
         # quads and hexes overwrite it with the true area/volume centroid.
-        self.cell_centroids = np.mean(verts, axis=0)
+        cell_centroids = np.mean(verts, axis=0)
 
         if self.element_type == ElementType.TRIANGLE:
             v0, v1, v2 = verts
             cross = (v1[:, 0] - v0[:, 0]) * (v2[:, 1] - v0[:, 1]) - (
                 v1[:, 1] - v0[:, 1]
             ) * (v2[:, 0] - v0[:, 0])
-            self.cell_volumes = 0.5 * np.abs(cross)
+            cell_volumes = 0.5 * np.abs(cross)
         elif self.element_type == ElementType.QUAD:
             # Shoelace formula for arbitrary simple quadrilaterals
             # Vertices ordered: v0, v1, v2, v3 (counterclockwise or clockwise)
@@ -240,12 +286,12 @@ class UnstructuredSubMesh(SubMesh):
             y_next = np.roll(y, -1, axis=1)
             cross = x * y_next - x_next * y
             signed_area = 0.5 * np.sum(cross, axis=1)
-            self.cell_volumes = np.abs(signed_area)
+            cell_volumes = np.abs(signed_area)
             # Polygon centroid (exact for non-parallelogram quads, where the
             # vertex mean is not)
             cx = np.sum((x + x_next) * cross, axis=1) / (6.0 * signed_area)
             cy = np.sum((y + y_next) * cross, axis=1) / (6.0 * signed_area)
-            self.cell_centroids = np.column_stack([cx, cy])
+            cell_centroids = np.column_stack([cx, cy])
         elif self.element_type == ElementType.TETRAHEDRON:
             v0, v1, v2, v3 = verts
             d1 = v1 - v0
@@ -256,9 +302,9 @@ class UnstructuredSubMesh(SubMesh):
                 - d1[:, 1] * (d2[:, 0] * d3[:, 2] - d2[:, 2] * d3[:, 0])
                 + d1[:, 2] * (d2[:, 0] * d3[:, 1] - d2[:, 1] * d3[:, 0])
             )
-            self.cell_volumes = np.abs(det) / 6.0
-        elif self.element_type == ElementType.HEXAHEDRON:
-            # 5-tet split, exact for planar-faced hexes; signed sum so an
+            cell_volumes = np.abs(det) / 6.0
+        else:
+            # Hexahedra: 5-tet split, exact for planar faces; signed sum so an
             # inverted cell cannot cancel into a plausible positive volume
             vol = np.zeros(len(self.elements))
             moment = np.zeros((len(self.elements), 3))
@@ -269,19 +315,32 @@ class UnstructuredSubMesh(SubMesh):
                 # Volume-weighted tet centroids: exact for planar-faced hexes
                 # such as frusta, where the vertex mean is not
                 moment += tet_vol[:, None] * (p0 + p1 + p2 + p3) / 4.0
-            self.cell_volumes = np.abs(vol)
+            cell_volumes = np.abs(vol)
             safe_vol = np.where(vol == 0.0, 1.0, vol)
             nonzero = (vol != 0.0)[:, None]
-            self.cell_centroids = np.where(
-                nonzero, moment / safe_vol[:, None], self.cell_centroids
+            cell_centroids = np.where(
+                nonzero, moment / safe_vol[:, None], cell_centroids
             )
+
+        return cell_centroids, cell_volumes
 
     # ------------------------------------------------------------------
     # Face-cell connectivity
     # ------------------------------------------------------------------
 
     def _build_face_connectivity(self):
-        """Extract faces, identify internal / boundary, record owner-neighbor."""
+        """
+        Extract the faces, split them into internal and boundary faces, and return
+        each face's owner and neighbour cells.
+
+        Returns
+        -------
+        tuple
+            ``(faces, face_owner, face_neighbor, n_internal_faces,
+            n_boundary_faces)``: the face vertex indices, internal faces first; the
+            owner cell of every face; the neighbour cell of each internal face; and
+            the internal and boundary face counts.
+        """
         if self.element_type == ElementType.HEXAHEDRON:
             n_verts_per_face = 4
         else:
@@ -297,7 +356,7 @@ class UnstructuredSubMesh(SubMesh):
             local = np.array([[1, 2], [0, 2], [0, 1]])  # skip vertex 0, 1, 2
         elif self.element_type == ElementType.TETRAHEDRON:
             local = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
-        elif self.element_type == ElementType.HEXAHEDRON:
+        else:
             local = np.array(self._HEX_FACES)
         n_fpc = len(local)
 
@@ -333,12 +392,14 @@ class UnstructuredSubMesh(SubMesh):
         n_internal = len(internal_owner)
         n_boundary = len(bnd_owners)
 
-        self.faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
-        self.face_owner = np.concatenate([internal_owner, bnd_owners])
-        self.face_neighbor = internal_neighbor
-        self.n_internal_faces = n_internal
-        self._n_boundary_faces = n_boundary
-        self._boundary_face_start = n_internal
+        faces = np.concatenate([internal_face_verts, bnd_face_verts], axis=0)
+        return (
+            faces,
+            np.concatenate([internal_owner, bnd_owners]),
+            internal_neighbor,
+            n_internal,
+            n_boundary,
+        )
 
     # Standard hex vertex ordering:
     #   0=(i,j,k)   1=(i+1,j,k)   2=(i+1,j+1,k)   3=(i,j+1,k)
@@ -363,16 +424,26 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     def _compute_face_geometry(self):
+        """
+        Compute each face's centroid, length (2D) or area (3D), and unit normal
+        pointing out of its owner cell.
+
+        Returns
+        -------
+        tuple
+            ``(face_centroids, face_areas, face_normals)``, of shapes
+            ``(n_faces, d)``, ``(n_faces,)`` and ``(n_faces, d)``.
+        """
         # Contiguous (n_faces, d) array per local vertex
         face_verts = [
             self.vertices[self.faces[:, i]] for i in range(self.faces.shape[1])
         ]
-        self.face_centroids = np.mean(face_verts, axis=0)
+        face_centroids = np.mean(face_verts, axis=0)
 
         if self.dimension == 2:
             v0, v1 = face_verts
             edge = v1 - v0
-            self.face_areas = np.linalg.norm(edge, axis=1)
+            face_areas = np.linalg.norm(edge, axis=1)
             normals = np.column_stack([edge[:, 1], -edge[:, 0]])
         elif self.element_type == ElementType.HEXAHEDRON:
             # Face = quad: 4 vertices. Area via cross product of diagonals.
@@ -401,7 +472,7 @@ class UnstructuredSubMesh(SubMesh):
             diag1 = v2 - v0
             diag2 = v3 - v1
             cross = _cross(diag1, diag2)
-            self.face_areas = 0.5 * np.sqrt(_dot(cross, cross))
+            face_areas = 0.5 * np.sqrt(_dot(cross, cross))
             normals = cross
 
             # Area-weighted centroid over the (0,1,2)/(0,2,3) triangle split:
@@ -420,12 +491,12 @@ class UnstructuredSubMesh(SubMesh):
                 area1[:, None] * (v0 + v1 + v2) + area2[:, None] * (v0 + v2 + v3)
             ) / (3.0 * safe_total[:, None])
             nonzero = np.abs(total) >= 1e-30
-            self.face_centroids[nonzero] = weighted[nonzero]
+            face_centroids[nonzero] = weighted[nonzero]
         else:
             # Face = triangle: 3 vertices
             v0, v1, v2 = face_verts
             cross = np.cross(v1 - v0, v2 - v0)
-            self.face_areas = 0.5 * np.linalg.norm(cross, axis=1)
+            face_areas = 0.5 * np.linalg.norm(cross, axis=1)
             normals = cross
 
         # Normalize
@@ -436,18 +507,18 @@ class UnstructuredSubMesh(SubMesh):
         # Orient outward from owner cell: if the normal points from the
         # owner centroid toward the face centroid, keep it; otherwise flip.
         owner_centroids = self.cell_centroids[self.face_owner]
-        to_face = self.face_centroids - owner_centroids
+        to_face = face_centroids - owner_centroids
         dot = np.sum(normals * to_face, axis=1)
         flip = dot < 0
         normals[flip] *= -1
 
-        self.face_normals = normals
+        return face_centroids, face_areas, normals
 
     # ------------------------------------------------------------------
     # Boundary identification
     # ------------------------------------------------------------------
 
-    def detect_box_boundaries(self):
+    def detect_box_boundaries(self) -> None:
         """Tag boundary faces of an axis-aligned box by outward normal.
 
         Assigns ``left``/``right`` (x), ``front``/``back`` (y, 3D only),
@@ -498,7 +569,7 @@ class UnstructuredSubMesh(SubMesh):
     # ------------------------------------------------------------------
 
     @classmethod
-    def combine(cls, submeshes):
+    def combine(cls, submeshes: list[Self]) -> Self:
         """
         Weld a list of :class:`UnstructuredSubMesh` objects into one mesh.
 
@@ -617,7 +688,7 @@ class UnstructuredSubMesh(SubMesh):
 
         return combined
 
-    def optimize_ordering(self):
+    def optimize_ordering(self) -> None:
         """Reorder cells using Reverse Cuthill-McKee to reduce Jacobian bandwidth.
 
         Permutes all cell-indexed arrays (elements, centroids, volumes,
@@ -665,7 +736,9 @@ class UnstructuredSubMesh(SubMesh):
                 if mirror.get("other_mesh") is self:
                     mirror["right_cells"] = permuted
 
-    def contains_points(self, query_pts):
+    def contains_points(
+        self, query_pts: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.bool_] | None:
         """Boolean mask of ``query_pts`` lying inside the domain.
 
         In 2D the boundary loops are cached on the mesh and containment uses
@@ -687,7 +760,7 @@ class UnstructuredSubMesh(SubMesh):
         if self.dimension == 3:
             inside = self.contains_points_3d(query_pts)
         else:
-            if not hasattr(self, "_cached_boundary_loops"):
+            if self._cached_boundary_loops is None:
                 self._cached_boundary_loops = self.boundary_loops()
             loops = self._cached_boundary_loops
             if loops is None or len(loops) == 0:
@@ -695,10 +768,11 @@ class UnstructuredSubMesh(SubMesh):
             radius = 1e-9 * max(
                 np.ptp(self.vertices, axis=0).max(), np.finfo(float).tiny
             )
-            containment_count = sum(
-                path.contains_points(query_pts[:, :2], radius=radius).astype(int)
-                for path in loops
-            )
+            containment_count = np.zeros(len(query_pts), dtype=int)
+            for path in loops:
+                containment_count += path.contains_points(
+                    query_pts[:, :2], radius=radius
+                ).astype(int)
             inside = (containment_count % 2) == 1
 
         if len(cache) >= _CONTAINS_POINTS_CACHE_SIZE:
@@ -706,7 +780,7 @@ class UnstructuredSubMesh(SubMesh):
         cache[cache_key] = inside.copy()
         return inside
 
-    def boundary_loops(self):
+    def boundary_loops(self) -> list[Path] | None:
         """Return boundary loops as a list of ``matplotlib.path.Path`` (2D only).
 
         Walks boundary edges to extract one or more closed loops.  The first
@@ -752,7 +826,7 @@ class UnstructuredSubMesh(SubMesh):
                     break
             loops.append(loop)
 
-        def signed_area(pts):
+        def signed_area(pts: npt.NDArray[np.float64]) -> np.float64:
             x, y = pts[:, 0], pts[:, 1]
             return 0.5 * np.sum(x[:-1] * y[1:] - x[1:] * y[:-1])
 
@@ -772,7 +846,9 @@ class UnstructuredSubMesh(SubMesh):
             paths.append(Path(pts, codes))
         return paths
 
-    def contains_points_3d(self, query_pts):
+    def contains_points_3d(
+        self, query_pts: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.bool_]:
         """Test whether 3D points lie inside the mesh domain.
 
         Uses the generalized winding number (Van Oosterom--Strackee signed
@@ -885,36 +961,50 @@ class UnstructuredMeshGenerator(MeshGenerator):
         in 2D and ``"hexahedron"`` in 3D.
     """
 
-    def __init__(self, coord_sys="cartesian", element_type=None):
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
-        self.coord_sys = coord_sys
+    def __init__(
+        self, coord_sys: str = "cartesian", element_type: str | None = None
+    ) -> None:
+        super().__init__(UnstructuredSubMesh)
+        self.coord_sys: str = coord_sys
         self._element_type = element_type
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: DomainGeometry,
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         spatial_vars, spatial_lims = self._parse_lims(lims)
+        if not isinstance(npts, Mapping):
+            raise pybamm.GeometryError(
+                "UnstructuredMeshGenerator needs a number of cells for each spatial variable"
+            )
+        counts: dict[str, int] = {}
         for var in spatial_vars:
-            if npts.get(var.name) is None:
+            count = npts.get(var.name)
+            if count is None:
                 raise pybamm.GeometryError(
                     f"UnstructuredMeshGenerator needs a number of cells for "
                     f"'{var.name}', got None. 3D pouch models now default to "
                     "finite volumes; to use scikit-fem instead, set "
                     "ScikitFemGenerator3D and ScikitFiniteElement3D() for 'cell'."
                 )
+            counts[var.name] = count
+        raw_tabs = lims.get("tabs")
+        tabs = None if raw_tabs is None else numeric_tabs(raw_tabs)
         dim = len(spatial_vars)
         if dim == 2:
-            return self._generate_2d(spatial_vars, spatial_lims, npts, lims.get("tabs"))
+            return self._generate_2d(spatial_vars, spatial_lims, counts, tabs)
         elif dim == 3:
-            return self._generate_3d(spatial_vars, spatial_lims, npts)
+            return self._generate_3d(spatial_vars, spatial_lims, counts)
         else:
             raise pybamm.GeometryError(
                 f"UnstructuredMeshGenerator supports 2D and 3D, got {dim} spatial variables"
             )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "Generator for UnstructuredSubMesh"
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Return the constructor arguments that rebuild this generator.
 
@@ -928,23 +1018,31 @@ class UnstructuredMeshGenerator(MeshGenerator):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _parse_lims(lims):
-        spatial_vars = []
-        spatial_lims = []
+    def _parse_lims(
+        lims: DomainGeometry,
+    ) -> tuple[list[pybamm.SpatialVariable], list[dict[str, GeometryLimit]]]:
+        spatial_vars: list[pybamm.SpatialVariable] = []
+        spatial_lims: list[dict[str, GeometryLimit]] = []
         for var, var_lims in lims.items():
             if var == "tabs":
                 continue
             if isinstance(var, str):
                 var = getattr(pybamm.standard_spatial_vars, var)
             spatial_vars.append(var)
-            spatial_lims.append(var_lims)
+            spatial_lims.append(spatial_limits(var, var_lims))
         return spatial_vars, spatial_lims
 
     # ------------------------------------------------------------------
     # 2D
     # ------------------------------------------------------------------
 
-    def _generate_2d(self, spatial_vars, spatial_lims, npts, tabs=None):
+    def _generate_2d(
+        self,
+        spatial_vars: list[pybamm.SpatialVariable],
+        spatial_lims: list[dict[str, GeometryLimit]],
+        npts: dict[str, int],
+        tabs: dict[str, dict[str, float]] | None = None,
+    ) -> pybamm.UnstructuredSubMesh:
         var_x, var_z = spatial_vars
         lim_x, lim_z = spatial_lims
         nx = npts[var_x.name]
@@ -952,11 +1050,16 @@ class UnstructuredMeshGenerator(MeshGenerator):
 
         x_edges = np.linspace(lim_x["min"], lim_x["max"], nx + 1)
         z_edges = np.linspace(lim_z["min"], lim_z["max"], nz + 1)
+        located_tabs: list[_LocatedTab] = []
         if tabs:
             # tab ends become cell edges, so the mesh can have more cells than npts
-            tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
-            x_edges = _snap_edges(x_edges, [t["ends"] for t in tabs if t["along"] == 0])
-            z_edges = _snap_edges(z_edges, [t["ends"] for t in tabs if t["along"] == 1])
+            located_tabs = _locate_tabs(tabs, spatial_vars, [x_edges, z_edges])
+            x_edges = _snap_edges(
+                x_edges, [t.ends for t in located_tabs if t.along == 0]
+            )
+            z_edges = _snap_edges(
+                z_edges, [t.ends for t in located_tabs if t.along == 1]
+            )
 
         etype = self._element_type or ElementType.TRIANGLE
         if etype == ElementType.QUAD:
@@ -973,15 +1076,20 @@ class UnstructuredMeshGenerator(MeshGenerator):
         )
         # The generator's output is an axis-aligned box by construction
         submesh.detect_box_boundaries()
-        if tabs:
-            _tag_tabs(submesh, tabs)
+        if located_tabs:
+            _tag_tabs(submesh, located_tabs)
         return submesh
 
     # ------------------------------------------------------------------
     # 3D
     # ------------------------------------------------------------------
 
-    def _generate_3d(self, spatial_vars, spatial_lims, npts):
+    def _generate_3d(
+        self,
+        spatial_vars: list[pybamm.SpatialVariable],
+        spatial_lims: list[dict[str, GeometryLimit]],
+        npts: dict[str, int],
+    ) -> pybamm.UnstructuredSubMesh:
         var_x, var_y, var_z = spatial_vars
         lim_x, lim_y, lim_z = spatial_lims
         nx = npts[var_x.name]
@@ -1041,24 +1149,24 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
     def __init__(
         self,
-        filepath,
-        subdomain_mapping=None,
-        boundary_mapping=None,
-        coord_sys="cartesian",
-        merge_tolerance=1e-12,
-    ):
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
-        self.filepath = filepath
-        self.subdomain_mapping = subdomain_mapping or {}
-        self.boundary_mapping = boundary_mapping or {}
-        self.coord_sys = coord_sys
-        self.merge_tolerance = merge_tolerance
-        self._cached_mesh = None
-        self._cached_cells = None
-        self._cached_cells_source = None
+        filepath: str,
+        subdomain_mapping: dict[str, int] | None = None,
+        boundary_mapping: dict[str, int] | None = None,
+        coord_sys: str = "cartesian",
+        merge_tolerance: float | None = 1e-12,
+    ) -> None:
+        super().__init__(UnstructuredSubMesh)
+        self.filepath: str = filepath
+        self.subdomain_mapping: dict[str, int] = subdomain_mapping or {}
+        self.boundary_mapping: dict[str, int] = boundary_mapping or {}
+        self.coord_sys: str = coord_sys
+        self.merge_tolerance: float | None = merge_tolerance
+        # meshio objects are untyped, so the cached mesh is Any
+        self._cached_mesh: Any = None
+        self._cached_cells: tuple[npt.NDArray[np.int64], ElementType] | None = None
+        self._cached_cells_source: Any = None
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Refuse to serialise: the mesh lives in an external file.
 
@@ -1073,7 +1181,11 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
             "each domain's UnstructuredSubMesh and pass it in submesh_types instead."
         )
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: DomainGeometry,
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         meshio = pybamm.import_optional_dependency("meshio")
 
         if self._cached_mesh is None:
@@ -1086,10 +1198,12 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         domain_name = self._domain_name_from_lims(lims)
 
         # Extract (and validate) supported cells once per loaded mesh
-        if self._cached_cells_source is not mesh:
-            self._cached_cells = self._extract_supported_cells(mesh)
+        cached_cells = self._cached_cells
+        if cached_cells is None or self._cached_cells_source is not mesh:
+            cached_cells = self._extract_supported_cells(mesh)
+            self._cached_cells = cached_cells
             self._cached_cells_source = mesh
-        cells, cell_type = self._cached_cells
+        cells, cell_type = cached_cells
 
         if domain_name and domain_name in self.subdomain_mapping:
             tag_value = self.subdomain_mapping[domain_name]
@@ -1100,6 +1214,7 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
         # Weld coincident nodes across cell blocks so touching regions
         # (e.g. body-tab interfaces) are thermally connected.
+        welded_index: npt.NDArray[np.int64] | None = None
         if self.merge_tolerance is not None and self.merge_tolerance > 0:
             scale = 1.0 / self.merge_tolerance
             quantized = np.round(nodes * scale).astype(np.int64)
@@ -1107,9 +1222,9 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
                 quantized, axis=0, return_index=True, return_inverse=True
             )
             # numpy 2.0.0 returns inverse with shape (n, 1); 2.0.1+ (n,)
-            inverse = inverse.reshape(-1)
+            welded_index = inverse.reshape(-1)
             nodes = nodes[unique_idx]
-            elements = inverse[elements]
+            elements = welded_index[elements]
 
         # Re-index nodes to compact numbering
         unique_nodes = np.unique(elements)
@@ -1145,8 +1260,8 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
                     f"facets found in {self.filepath}; no boundary tags set"
                 )
             else:
-                if self.merge_tolerance is not None and self.merge_tolerance > 0:
-                    facets = inverse[facets]
+                if welded_index is not None:
+                    facets = welded_index[facets]
                 facets = node_map[facets]
                 # Facets of other subdomains reference nodes outside this
                 # submesh and cannot match
@@ -1165,11 +1280,13 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
 
         return submesh
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"UserSuppliedUnstructuredMesh({self.filepath})"
 
     @staticmethod
-    def _domain_name_from_lims(lims):
+    def _domain_name_from_lims(
+        lims: DomainGeometry,
+    ) -> str | None:
         for var in lims:
             if var == "tabs":
                 continue
@@ -1188,7 +1305,9 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         return None
 
     @staticmethod
-    def _extract_supported_cells(mesh):
+    def _extract_supported_cells(
+        mesh: Any,
+    ) -> tuple[npt.NDArray[np.int64], ElementType]:
         # Any other volume cell (wedge, pyramid, polyhedron, higher-order)
         # would otherwise be dropped silently, leaving holes in the mesh
         volume_types = sorted(
@@ -1233,7 +1352,9 @@ class UserSuppliedUnstructuredMesh(MeshGenerator):
         )
 
     @staticmethod
-    def _get_cell_mask(mesh, cell_type, tag_value):
+    def _get_cell_mask(
+        mesh: Any, cell_type: ElementType, tag_value: int
+    ) -> npt.NDArray[np.bool_]:
         for data_list in mesh.cell_data.values():
             matching = [
                 data
@@ -1290,20 +1411,25 @@ class TaggedSubMeshGenerator(MeshGenerator):
         it the submesh carries no boundary tags.
     """
 
-    _mesh_cache: dict = {}
+    # meshio meshes are untyped, and a path is keyed as it was passed in
+    _mesh_cache: dict[str | pathlib.Path, Any] = {}
 
     def __init__(
-        self, region, mesh_path, scale=1.0, coord_sys="cartesian", boundary_mapping=None
-    ):
-        self.submesh_type = UnstructuredSubMesh
-        self.submesh_params = {}
+        self,
+        region: str,
+        mesh_path: str | pathlib.Path,
+        scale: float = 1.0,
+        coord_sys: str = "cartesian",
+        boundary_mapping: dict[str, str | int] | None = None,
+    ) -> None:
+        super().__init__(UnstructuredSubMesh)
         self._mesh_path = mesh_path
         self._region = region
         self._scale = float(scale)
-        self.coord_sys = coord_sys
-        self.boundary_mapping = boundary_mapping or {}
+        self.coord_sys: str = coord_sys
+        self.boundary_mapping: dict[str, str | int] = boundary_mapping or {}
 
-    def generator_params(self) -> dict:
+    def generator_params(self) -> dict[str, Any]:
         """
         Refuse to serialise: the mesh lives in an external file.
 
@@ -1319,13 +1445,17 @@ class TaggedSubMeshGenerator(MeshGenerator):
         )
 
     @classmethod
-    def _read(cls, path):
+    def _read(cls, path: str | pathlib.Path) -> Any:
         if path not in cls._mesh_cache:
             meshio = pybamm.import_optional_dependency("meshio")
             cls._mesh_cache[path] = meshio.read(str(path))
         return cls._mesh_cache[path]
 
-    def __call__(self, lims, npts):
+    def __call__(
+        self,
+        lims: DomainGeometry,
+        npts: SubMeshPointCounts,
+    ) -> UnstructuredSubMesh:
         m = self._read(self._mesh_path)
         if self._region not in m.field_data:
             raise pybamm.GeometryError(
@@ -1392,7 +1522,14 @@ class TaggedSubMeshGenerator(MeshGenerator):
 # ======================================================================
 
 
-def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
+def link_paired_interface(
+    a_mesh: UnstructuredSubMesh,
+    b_mesh: UnstructuredSubMesh,
+    a_faces: npt.NDArray[np.int64],
+    b_faces: npt.NDArray[np.int64],
+    a_name: str,
+    b_name: str,
+) -> None:
     """
     Store the interface data for two submeshes from their matched faces.
 
@@ -1431,7 +1568,24 @@ def link_paired_interface(a_mesh, b_mesh, a_faces, b_faces, a_name, b_name):
         }
 
 
-def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=None):
+class InterfaceData(TypedDict):
+    """Coupling record between two adjacent submeshes at their shared interface."""
+
+    left_cells: npt.NDArray[np.int64]
+    right_cells: npt.NDArray[np.int64]
+    left_faces: npt.NDArray[np.int64]
+    right_faces: npt.NDArray[np.int64]
+    face_areas: npt.NDArray[np.float64]
+    cell_distances: npt.NDArray[np.float64]
+    other_mesh: UnstructuredSubMesh
+
+
+def compute_interface_data(
+    left_mesh: UnstructuredSubMesh,
+    right_mesh: UnstructuredSubMesh,
+    left_name: str | None = None,
+    right_name: str | None = None,
+) -> InterfaceData:
     """
     Compute coupling data for the interface between two adjacent
     :class:`UnstructuredSubMesh` objects.
@@ -1454,9 +1608,10 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
 
     Returns
     -------
-    dict
+    InterfaceData
         Keys: ``"left_cells"``, ``"right_cells"``, ``"left_faces"``,
-        ``"right_faces"``, ``"face_areas"``, ``"cell_distances"``.
+        ``"right_faces"``, ``"face_areas"``, ``"cell_distances"``,
+        ``"other_mesh"``.
     """
     left_bnd = left_mesh.boundary_faces.get("right", np.array([], dtype=int))
     right_bnd = right_mesh.boundary_faces.get("left", np.array([], dtype=int))
@@ -1508,7 +1663,7 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
     cell_distances = np.linalg.norm(right_cell_centroids - left_cell_centroids, axis=1)
 
     right_faces = right_bnd[right_indices]
-    result = {
+    result: InterfaceData = {
         "left_cells": left_cells,
         "right_cells": right_cells,
         "left_faces": left_bnd,
@@ -1534,13 +1689,15 @@ def compute_interface_data(left_mesh, right_mesh, left_name=None, right_name=Non
     return result
 
 
-def _axis_names(spatial_vars):
+def _axis_names(spatial_vars: list[pybamm.SpatialVariable]) -> list[str]:
     """Axis name of each spatial variable: its leading name token (e.g.
     ``x_n`` -> ``"x"``)."""
     return [var.name.split("_")[0] for var in spatial_vars]
 
 
-def _share_coordinate_frame(a_mesh, b_mesh):
+def _share_coordinate_frame(
+    a_mesh: UnstructuredSubMesh, b_mesh: UnstructuredSubMesh
+) -> bool:
     """Whether two submeshes' vertex columns can describe the same space.
 
     Meshes of different dimension never can; meshes whose known axis names
@@ -1558,7 +1715,7 @@ def _share_coordinate_frame(a_mesh, b_mesh):
 # ======================================================================
 
 
-def _is_volume_cell_type(meshio_type):
+def _is_volume_cell_type(meshio_type: str) -> bool:
     """Whether a meshio cell-type name denotes a 3D (volume) cell.
 
     Parameters
@@ -1577,7 +1734,12 @@ def _is_volume_cell_type(meshio_type):
     return name.startswith(("tetra", "hexahedron", "wedge", "pyramid", "polyhedron"))
 
 
-def _quad_face_warp(v0, v1, v2, v3):
+def _quad_face_warp(
+    v0: npt.NDArray[np.float64],
+    v1: npt.NDArray[np.float64],
+    v2: npt.NDArray[np.float64],
+    v3: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
     """Relative non-planarity of quadrilateral faces.
 
     The deviation is measured relative to the longer diagonal, so on a long,
@@ -1611,7 +1773,9 @@ def _quad_face_warp(v0, v1, v2, v3):
     return warp, degenerate
 
 
-def _check_hexahedra_planar(points, hexahedra):
+def _check_hexahedra_planar(
+    points: npt.NDArray[np.float64], hexahedra: npt.NDArray[np.int64]
+) -> None:
     """Raise if any hexahedron has a degenerate or warped face.
 
     Parameters
@@ -1651,7 +1815,9 @@ def _check_hexahedra_planar(points, hexahedra):
         )
 
 
-def _geometric_tolerance(submeshes, rel=1e-3):
+def _geometric_tolerance(
+    submeshes: Sequence[UnstructuredSubMesh], rel: float = 1e-3
+) -> float:
     """Distance below which two points of these meshes are the same point.
 
     Scaled to the shortest element edge: distinct nodes (and face
@@ -1681,7 +1847,9 @@ def _geometric_tolerance(submeshes, rel=1e-3):
 # ======================================================================
 
 
-def _extract_tagged_facets(mesh, facet_type):
+def _extract_tagged_facets(
+    mesh: Any, facet_type: str
+) -> tuple[npt.NDArray[np.int64] | None, npt.NDArray[np.int64] | None]:
     """Concatenate a meshio mesh's facet blocks and their integer tags.
 
     Returns ``(facets, tags)`` arrays, or ``(None, None)`` if the mesh has
@@ -1702,7 +1870,9 @@ def _extract_tagged_facets(mesh, facet_type):
     return facets, tags
 
 
-def _match_facets_to_boundary_faces(facets, submesh):
+def _match_facets_to_boundary_faces(
+    facets: npt.NDArray[np.int64], submesh: UnstructuredSubMesh
+) -> npt.NDArray[np.int64]:
     """Return submesh boundary-face indices whose vertex sets match ``facets``."""
     bnd_start = submesh._boundary_face_start
     lookup = {
@@ -1717,7 +1887,22 @@ def _match_facets_to_boundary_faces(facets, submesh):
     return np.array(sorted(matched), dtype=int)
 
 
-def _locate_tabs(tabs, spatial_vars, edges):
+class _LocatedTab(NamedTuple):
+    """A tab as a segment of one side of the box."""
+
+    tag: str
+    normal: int
+    position: float
+    along: int
+    ends: npt.NDArray[np.float64]
+    tol: float
+
+
+def _locate_tabs(
+    tabs: dict[str, dict[str, float]],
+    spatial_vars: list[pybamm.SpatialVariable],
+    edges: list[npt.NDArray[np.float64]],
+) -> list[_LocatedTab]:
     """Return each tab as its name, the box side it sits on and its end points.
 
     Each tab is a segment of the box boundary centred on
@@ -1730,7 +1915,7 @@ def _locate_tabs(tabs, spatial_vars, edges):
     edge_tol = 1e-6 * np.max(upper - lower)
     located = []
     for name, tab in tabs.items():
-        centre = np.array([float(tab[f"{var.name}_centre"]) for var in spatial_vars])
+        centre = np.array([tab[f"{var.name}_centre"] for var in spatial_vars])
         on_lower = np.isclose(centre, lower, rtol=0, atol=edge_tol)
         on_upper = np.isclose(centre, upper, rtol=0, atol=edge_tol)
         if (on_lower | on_upper).sum() != 1:
@@ -1739,26 +1924,29 @@ def _locate_tabs(tabs, spatial_vars, edges):
             )
         normal = int(np.argmax(on_lower | on_upper))
         along = 1 - normal
-        half_width = float(tab["width"]) / 2
+        half_width = tab["width"] / 2
         ends = np.clip(
             [centre[along] - half_width, centre[along] + half_width],
             lower[along],
             upper[along],
         )
         located.append(
-            {
-                "tag": f"{name} tab",
-                "normal": normal,
-                "position": (upper if on_upper[normal] else lower)[normal],
-                "along": along,
-                "ends": ends,
-                "tol": tol,
-            }
+            _LocatedTab(
+                tag=f"{name} tab",
+                normal=normal,
+                position=(upper if on_upper[normal] else lower)[normal],
+                along=along,
+                ends=ends,
+                tol=tol,
+            )
         )
     return located
 
 
-def _snap_edges(edges, tab_ends):
+def _snap_edges(
+    edges: npt.NDArray[np.float64],
+    tab_ends: Sequence[npt.NDArray[np.float64]],
+) -> npt.NDArray[np.float64]:
     """Make every tab end point a cell edge.
 
     Moves the nearest interior edge onto each end point, or inserts the end
@@ -1779,30 +1967,30 @@ def _snap_edges(edges, tab_ends):
     return np.unique(np.concatenate([edges, inserted]))
 
 
-def _tag_tabs(submesh, tabs):
+def _tag_tabs(submesh: UnstructuredSubMesh, tabs: list[_LocatedTab]) -> None:
     """Move the boundary faces under each tab into a ``"<name> tab"`` bucket."""
     centroids = submesh.face_centroids
     for tab in tabs:
-        start, end = tab["ends"]
-        tol = tab["tol"]
+        start, end = tab.ends
+        tol = tab.tol
         for side, indices in list(submesh.boundary_faces.items()):
             c = centroids[indices]
             in_tab = (
-                (np.abs(c[:, tab["normal"]] - tab["position"]) < tol)
-                & (c[:, tab["along"]] > start)
-                & (c[:, tab["along"]] < end)
+                (np.abs(c[:, tab.normal] - tab.position) < tol)
+                & (c[:, tab.along] > start)
+                & (c[:, tab.along] < end)
             )
             if in_tab.any():
-                submesh.boundary_faces[tab["tag"]] = np.concatenate(
-                    [submesh.boundary_faces.get(tab["tag"], []), indices[in_tab]]
+                submesh.boundary_faces[tab.tag] = np.concatenate(
+                    [submesh.boundary_faces.get(tab.tag, []), indices[in_tab]]
                 ).astype(int)
                 if in_tab.all():
                     # an empty side would silently drop any BC given on it
                     del submesh.boundary_faces[side]
                 else:
                     submesh.boundary_faces[side] = indices[~in_tab]
-        if tab["tag"] not in submesh.boundary_faces:
-            raise pybamm.GeometryError(f"no boundary faces under the {tab['tag']}")
+        if tab.tag not in submesh.boundary_faces:
+            raise pybamm.GeometryError(f"no boundary faces under the {tab.tag}")
 
 
 # ======================================================================
@@ -1810,7 +1998,9 @@ def _tag_tabs(submesh, tabs):
 # ======================================================================
 
 
-def _make_quad_grid(x_edges, z_edges):
+def _make_quad_grid(
+    x_edges: npt.NDArray[np.float64], z_edges: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Build a structured quadrilateral mesh on a rectangle.
 
@@ -1835,7 +2025,9 @@ def _make_quad_grid(x_edges, z_edges):
     return nodes, elements
 
 
-def _quad_to_tri(x_edges, z_edges):
+def _quad_to_tri(
+    x_edges: npt.NDArray[np.float64], z_edges: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Triangulate a rectangle defined by ``x_edges`` and ``z_edges``.
 
@@ -1862,7 +2054,11 @@ def _quad_to_tri(x_edges, z_edges):
     return nodes, elements
 
 
-def _hex_grid(x_edges, y_edges, z_edges):
+def _hex_grid(
+    x_edges: npt.NDArray[np.float64],
+    y_edges: npt.NDArray[np.float64],
+    z_edges: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Create a hexahedral grid from edge arrays.
 
@@ -1906,7 +2102,11 @@ def _hex_grid(x_edges, y_edges, z_edges):
     return nodes, elements
 
 
-def _hex_to_tet(x_edges, y_edges, z_edges):
+def _hex_to_tet(
+    x_edges: npt.NDArray[np.float64],
+    y_edges: npt.NDArray[np.float64],
+    z_edges: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Tetrahedralise a rectangular prism defined by edge arrays.
 
@@ -1966,19 +2166,25 @@ def _hex_to_tet(x_edges, y_edges, z_edges):
     return nodes, elements
 
 
-def _cross(a, b):
+def _cross(
+    a: npt.NDArray[np.float64], b: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
     """Row-wise cross product of two ``(n, 3)`` arrays, faster than ``np.cross``."""
     a0, a1, a2 = a[:, 0], a[:, 1], a[:, 2]
     b0, b1, b2 = b[:, 0], b[:, 1], b[:, 2]
     return np.column_stack([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0])
 
 
-def _dot(a, b):
+def _dot(
+    a: npt.NDArray[np.float64], b: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
     """Row-wise dot product of two ``(n, d)`` arrays."""
     return np.einsum("ij,ij->i", a, b)
 
 
-def _group_rows(rows):
+def _group_rows(
+    rows: npt.NDArray[np.int64],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """
     Stably sort the rows of a 2D array so equal rows are adjacent, and count them.
 

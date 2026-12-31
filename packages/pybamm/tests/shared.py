@@ -3,6 +3,7 @@
 #
 import importlib.metadata as importlib_metadata
 import itertools
+import pickle
 import re
 import socket
 
@@ -521,6 +522,16 @@ def assert_domain_equal(a, b):
     a_dict = {k: v for k, v in a.items() if v != []}
     b_dict = {k: v for k, v in b.items() if v != []}
     assert a_dict == b_dict
+
+
+def pickle_with_state(cls, state):
+    """
+    A pickle of an instance of ``cls`` with ``state``, as an earlier version that
+    held that state wrote it.
+    """
+    instance = object.__new__(cls)
+    vars(instance).update(state)
+    return pickle.dumps(instance)
 
 
 def get_mesh_for_testing_symbolic():

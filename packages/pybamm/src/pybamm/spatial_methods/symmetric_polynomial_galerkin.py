@@ -99,7 +99,10 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
                 f"SymmetricPolynomialGalerkin1DSubMesh, but '{domain}' has a "
                 f"{type(submesh).__name__}"
             )
-        radius = getattr(submesh, "length", submesh.edges[-1])
+        if isinstance(submesh, pybamm.SymbolicSubMesh1D):
+            radius = submesh.length
+        else:
+            radius = submesh.edges[-1]
         return radius, _operators(submesh.npts - 1)
 
     def _stack(self, block, domains):
@@ -121,7 +124,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         :meth:`pybamm.SpatialMethod.spatial_variable`.
         """
         submesh = self.mesh[symbol.domain]
-        if not hasattr(submesh, "length"):
+        if not isinstance(submesh, pybamm.SymbolicSubMesh1D):
             return super().spatial_variable(symbol)
         points = (
             submesh.edges if symbol.evaluates_on_edges("primary") else submesh.nodes

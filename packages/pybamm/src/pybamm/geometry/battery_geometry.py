@@ -1,14 +1,20 @@
 #
 # Function to create battery geometries
 #
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
 import pybamm
+from pybamm.type_definitions import BatteryModelOptionsLike, DomainGeometry
 
 
 def battery_geometry(
-    include_particles=True,
-    options=None,
-    form_factor="pouch",
-):
+    include_particles: bool = True,
+    options: Mapping[str, Any] | None = None,
+    form_factor: str = "pouch",
+) -> pybamm.Geometry:
     """
     A convenience function to create battery geometries.
 
@@ -28,8 +34,11 @@ def battery_geometry(
         A geometry class for the battery
 
     """
-    if options is None or type(options) == dict:
-        options = pybamm.BatteryModelOptions(options)
+    model_options: pybamm.BatteryModelOptions | BatteryModelOptionsLike
+    if isinstance(options, BatteryModelOptionsLike):
+        model_options = options
+    else:
+        model_options = pybamm.BatteryModelOptions(options)
     geo = pybamm.GeometricParameters(options)
     L_n = geo.n.L
     L_s = geo.s.L
@@ -38,7 +47,7 @@ def battery_geometry(
     L_n_L_s.print_name = "L_n + L_s"
 
     # Set up electrode/separator/electrode geometry
-    geometry = {
+    geometry: dict[str, DomainGeometry] = {
         "negative electrode": {"x_n": {"min": 0, "max": L_n}},
         "separator": {"x_s": {"min": L_n, "max": L_n_L_s}},
         "positive electrode": {"x_p": {"min": L_n_L_s, "max": geo.L_x}},
@@ -47,8 +56,8 @@ def battery_geometry(
     # Add particle domains
     if include_particles is True:
         for domain in ["negative", "positive"]:
-            if options.electrode_types[domain] == "porous":
-                geo_domain = geo.domain_params[domain]
+            if model_options.electrode_types[domain] == "porous":
+                geo_domain = geo.n if domain == "negative" else geo.p
                 d = domain[0]
                 geometry.update(
                     {
@@ -57,7 +66,7 @@ def battery_geometry(
                         },
                     }
                 )
-                phases = int(getattr(options, domain)["particle phases"])
+                phases = int(getattr(model_options, domain)["particle phases"])
                 if phases >= 2:
                     geometry.update(
                         {
@@ -72,9 +81,8 @@ def battery_geometry(
 
     # Add particle size domains
     if (
-        options is not None
-        and options.negative["particle size"] == "distribution"
-        and options.electrode_types["negative"] == "porous"
+        model_options.negative["particle size"] == "distribution"
+        and model_options.electrode_types["negative"] == "porous"
     ):
         R_min_n = geo.n.prim.R_min
         R_max_n = geo.n.prim.R_max
@@ -83,7 +91,7 @@ def battery_geometry(
                 "negative particle size": {"R_n": {"min": R_min_n, "max": R_max_n}},
             }
         )
-        phases = int(options.negative["particle phases"])
+        phases = int(model_options.negative["particle phases"])
         if phases >= 2:
             R_min_n_sec = geo.n.sec.R_min
             R_max_n_sec = geo.n.sec.R_max
@@ -98,9 +106,8 @@ def battery_geometry(
                 }
             )
     if (
-        options is not None
-        and options.positive["particle size"] == "distribution"
-        and options.electrode_types["positive"] == "porous"
+        model_options.positive["particle size"] == "distribution"
+        and model_options.electrode_types["positive"] == "porous"
     ):
         R_min_p = geo.p.prim.R_min
         R_max_p = geo.p.prim.R_max
@@ -109,7 +116,7 @@ def battery_geometry(
                 "positive particle size": {"R_p": {"min": R_min_p, "max": R_max_p}},
             }
         )
-        phases = int(options.positive["particle phases"])
+        phases = int(model_options.positive["particle phases"])
         if phases >= 2:
             R_min_p_sec = geo.p.sec.R_min
             R_max_p_sec = geo.p.sec.R_max
@@ -125,7 +132,7 @@ def battery_geometry(
             )
 
     # Add current collector domains
-    current_collector_dimension = options["dimensionality"]
+    current_collector_dimension = model_options["dimensionality"]
     if form_factor == "pouch":
         if current_collector_dimension == 0:
             geometry["current collector"] = {"z": {"position": 1}}

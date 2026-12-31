@@ -155,6 +155,8 @@ from .meshes.one_dimensional_submeshes import (
     UserSupplied1DSubMesh,
     SpectralVolume1DSubMesh,
     SymmetricPolynomialGalerkin1DSubMesh,
+    SymbolicSubMesh1D,
+    SymbolicSymmetricPolynomialGalerkin1DSubMesh,
     SymbolicUniform1DSubMesh,
 )
 from .meshes.two_dimensional_submeshes import (

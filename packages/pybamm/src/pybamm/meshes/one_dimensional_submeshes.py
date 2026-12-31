@@ -6,12 +6,22 @@ from __future__ import annotations
 import copy
 import functools
 import itertools
+import warnings
+from collections.abc import Mapping
+from typing import Any, Self, TypeVar
 
 import numpy as np
 import numpy.typing as npt
 
 import pybamm
+from pybamm.geometry.geometry import numeric_limit, spatial_limits, tab_positions
 from pybamm.solvers.grid_interpolation import Basis
+from pybamm.type_definitions import (
+    DomainGeometry,
+    GeometryLimit,
+    GeometryLimits,
+    Numeric,
+)
 
 from .meshes import SubMesh
 
@@ -33,26 +43,55 @@ class SubMesh1D(SubMesh):
         the tabs
     """
 
-    def __init__(self, edges, coord_sys, tabs=None):
-        self.edges = edges
-        self.nodes = (self.edges[1:] + self.edges[:-1]) / 2
-        self.d_edges = np.diff(self.edges)
-        self.d_nodes = np.diff(self.nodes)
-        self.npts = self.nodes.size
-        self.coord_sys = coord_sys
-        self.internal_boundaries = []
-        self.dimension = 1
+    # The side ("left" or "right") of each tab, for a mesh with tabs
+    tabs: dict[str, str] | None = None
+
+    def __init__(
+        self,
+        edges: npt.NDArray[np.float64],
+        coord_sys: str | None,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
+    ) -> None:
+        self.edges: npt.NDArray[np.float64] = edges
+        self.nodes: npt.NDArray[np.float64] = (self.edges[1:] + self.edges[:-1]) / 2
+        self.d_edges: npt.NDArray[np.float64] = np.diff(self.edges)
+        self.d_nodes: npt.NDArray[np.float64] = np.diff(self.nodes)
+        self.npts: int = self.nodes.size
+        self.coord_sys: str | None = coord_sys
+        self.internal_boundaries: list[float] = []
+        self.dimension: int = 1
 
         # Add tab locations in terms of "left" and "right"
+        if tabs is not None and not isinstance(tabs, Mapping):
+            raise pybamm.GeometryError(
+                f"The tabs must be a dict of positions, not {tabs!r}"
+            )
         if tabs and "negative tab" not in tabs:
             self.tabs = {}
             l_z = self.edges[-1]
 
-            def near(x, point, tol=3e-16):
+            def near(x: Numeric, point: Numeric, tol: float = 3e-16) -> bool:
                 return abs(x - point) < tol
 
             for tab in ["negative", "positive"]:
-                tab_location = tabs[tab]["z_centre"]
+                raw_position: object = tabs[tab]
+                if isinstance(raw_position, str):
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' is the side {raw_position!r}, but must be a dict "
+                        "of positions"
+                    )
+                if not isinstance(raw_position, Mapping):
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' is {raw_position!r}, but must be a dict of "
+                        "positions"
+                    )
+                if "z_centre" not in raw_position:
+                    raise pybamm.GeometryError(
+                        f"Tab '{tab}' has no 'z_centre' position"
+                    )
+                tab_location = numeric_limit(
+                    f"The position 'z_centre' of tab '{tab}'", raw_position["z_centre"]
+                )
                 if near(tab_location, 0):
                     self.tabs[tab + " tab"] = "left"
                 elif near(tab_location, l_z):
@@ -64,7 +103,7 @@ class SubMesh1D(SubMesh):
                     )
         elif tabs:
             # tabs have already been calculated by a serialised model
-            self.tabs = tabs
+            self.tabs = _tab_sides(tabs)
 
     @property
     def n_edges(self) -> int:
@@ -84,22 +123,17 @@ class SubMesh1D(SubMesh):
         """The points to plot values at."""
         return self.edges
 
-    def at_inputs(self, inputs: dict) -> SubMesh1D:
+    def at_inputs(self, inputs: dict[str, Any]) -> SubMesh1D:
         """
-        This submesh in physical coordinates. A submesh whose length depends on input
-        parameters stores its points on the unit interval, so they are scaled by the
-        length and shifted by the minimum evaluated at ``inputs``.
+        This submesh in physical coordinates for ``inputs``. Its points are physical
+        coordinates already, unless it sets ``length`` without subclassing
+        :class:`SymbolicSubMesh1D`, which is deprecated.
         """
-        length = getattr(self, "length", None)
+        length = vars(self).get("length")
         if length is None:
             return self
-
-        def evaluate(value):
-            if isinstance(value, pybamm.Symbol):
-                value = value.evaluate(inputs=inputs)
-            return float(np.squeeze(value))
-
-        scale, offset = evaluate(length), evaluate(getattr(self, "min", 0))
+        scale = _evaluate_limit(length, inputs)
+        offset = _evaluate_limit(vars(self).get("min", 0), inputs)
         submesh = copy.copy(self)
         vars(submesh).pop("length")
         submesh.edges = offset + scale * self.edges
@@ -108,11 +142,17 @@ class SubMesh1D(SubMesh):
         submesh.d_nodes = scale * self.d_nodes
         return submesh
 
-    def read_lims(self, lims):
+    def read_lims(
+        self, lims: DomainGeometry
+    ) -> tuple[
+        pybamm.SpatialVariable,
+        dict[str, GeometryLimit],
+        dict[str, GeometryLimits] | None,
+    ]:
         # Separate limits and tabs
         # Read and remove tabs. If "tabs" is not a key in "lims", then tabs is set to
         # "None" and nothing is removed from lims
-        tabs = lims.pop("tabs", None)
+        raw_tabs = lims.pop("tabs", None)
 
         # check that only one variable passed in
         if len(lims) != 1:
@@ -123,44 +163,188 @@ class SubMesh1D(SubMesh):
         if isinstance(spatial_var, str):
             spatial_var = getattr(pybamm.standard_spatial_vars, spatial_var)
 
-        return spatial_var, spatial_lims, tabs
+        tabs = None if raw_tabs is None else tab_positions(raw_tabs)
+        return spatial_var, spatial_limits(spatial_var, spatial_lims), tabs
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         json_dict = {
             "edges": self.edges.tolist(),
             "coord_sys": self.coord_sys,
         }
 
-        if hasattr(self, "tabs"):
+        if self.tabs is not None:
             json_dict["tabs"] = self.tabs
 
-        if hasattr(self, "length"):
-            json_dict["length"] = _limit_to_json(self.length)
-            json_dict["min"] = _limit_to_json(self.min)
+        if "length" in vars(self):
+            json_dict["length"] = _limit_to_json(vars(self)["length"])
+            json_dict["min"] = _limit_to_json(vars(self)["min"])
 
         return json_dict
 
-    def create_ghost_cell(self, side):
+    def create_ghost_cell(self, side: str) -> SubMesh1D:
+        return pybamm.SubMesh1D(self._ghost_cell_edges(side), self.coord_sys)
+
+    def _ghost_cell_edges(self, side: str) -> npt.NDArray[np.float64]:
+        """The edges of the ghost cell on ``side`` of this submesh."""
         edges = self.edges
         if side == "left":
-            gs_edges = np.array([2 * edges[0] - edges[1], edges[0]])
+            return np.array([2 * edges[0] - edges[1], edges[0]])
         elif side == "right":
-            gs_edges = np.array([edges[-1], 2 * edges[-1] - edges[-2]])
-        else:
-            raise NotImplementedError(
-                "Only left and right ghost cells are implemented for 1D submeshes"
-            )
-        gs_submesh = pybamm.SubMesh1D(gs_edges, self.coord_sys)
-        if hasattr(self, "length") and getattr(self, "length", None) is not None:
-            gs_submesh.length = self.length
-            gs_submesh.min = self.min
-        return gs_submesh
+            return np.array([edges[-1], 2 * edges[-1] - edges[-2]])
+        raise NotImplementedError(
+            "Only left and right ghost cells are implemented for 1D submeshes"
+        )
+
+    @classmethod
+    def _symbolic_class(cls) -> type[SymbolicSubMesh1D]:
+        """
+        The class of a submesh of this kind whose limits are symbolic. A custom class
+        is combined with :class:`SymbolicSubMesh1D`.
+        """
+        return _symbolic_subclass(cls, SymbolicSubMesh1D)
+
+    def __setstate__(
+        self,
+        state: dict[str, Any] | tuple[dict[str, Any] | None, dict[str, Any] | None],
+    ) -> None:
+        # Before the symbolic classes, a submesh had symbolic limits if it had a length.
+        # Pyrefly types self.__class__ as type[Self], so it is set through object.
+        mapping = state[0] if isinstance(state, tuple) else state
+        symbolic = mapping is not None and "length" in mapping
+        if symbolic and not isinstance(self, SymbolicSubMesh1D):
+            object.__setattr__(self, "__class__", self._symbolic_class())
+        elif not symbolic and isinstance(self, SymbolicSubMesh1D):
+            object.__setattr__(self, "__class__", self.numeric_class())
+        super().__setstate__(state)
+
+    def _migrate_old_style_symbolic(self) -> None:
+        """Give a deprecated submesh that sets length the symbolic class."""
+        if "length" in vars(self) and not isinstance(self, SymbolicSubMesh1D):
+            object.__setattr__(self, "__class__", self._symbolic_class())
 
 
-class SymbolicUniform1DSubMesh(SubMesh1D):
+class SymbolicSubMesh1D(SubMesh1D):
+    """
+    A 1D submesh whose limits may depend on input parameters. Its points are scaled:
+    in the submesh of one domain, or a ghost cell, the point ``x`` is at
+    ``min + length * x`` in physical coordinates, and the domain runs from 0 to 1. A
+    submesh that combines several domains keeps the scaled points of each, with the
+    ``min`` of the first and their total ``length``. A custom submesh with symbolic
+    limits subclasses this class, and overrides :meth:`numeric_class` if its physical
+    points need their own methods.
+
+    Parameters
+    ----------
+    edges : array_like
+        An array containing the points corresponding to the edges of the submesh, in
+        scaled coordinates
+    coord_sys : string
+        The coordinate system of the submesh
+    length : :class:`pybamm.Symbol` or float
+        The length of the submesh
+    min : :class:`pybamm.Symbol` or float
+        The position of the first edge of the submesh
+    tabs : dict, optional
+        A dictionary that contains information about the size and location of
+        the tabs
+    """
+
     supports_symbolic_limits = True
 
-    def __init__(self, lims, npts, tabs=None):
+    def __init__(
+        self,
+        edges: npt.NDArray[np.float64],
+        coord_sys: str | None,
+        length: GeometryLimit,
+        min: GeometryLimit,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(edges, coord_sys, tabs=tabs)
+        self.length: GeometryLimit = length
+        self.min: GeometryLimit = min
+
+    def at_inputs(self, inputs: dict[str, Any]) -> SubMesh1D:
+        """
+        This submesh in physical coordinates for ``inputs``: its points are scaled by
+        the length and shifted by the minimum, evaluated at ``inputs``.
+        """
+        scale = _evaluate_limit(self.length, inputs)
+        offset = _evaluate_limit(self.min, inputs)
+        submesh = object.__new__(self.numeric_class())
+        vars(submesh).update(vars(self))
+        del vars(submesh)["length"], vars(submesh)["min"]
+        submesh.edges = offset + scale * self.edges
+        submesh.nodes = offset + scale * self.nodes
+        submesh.d_edges = scale * self.d_edges
+        submesh.d_nodes = scale * self.d_nodes
+        return submesh
+
+    @classmethod
+    def numeric_class(cls) -> type[SubMesh1D]:
+        """
+        The class of this submesh's points in physical coordinates, which
+        :meth:`at_inputs` returns. :class:`SubMesh1D` by default. A subclass whose
+        physical submesh needs its own methods overrides this to return a
+        :class:`SubMesh1D` subclass with those methods.
+
+        Returns
+        -------
+        type[:class:`SubMesh1D`]
+            The numeric submesh class.
+        """
+        return SubMesh1D
+
+    def to_json(self) -> dict[str, Any]:
+        # tabs is a constructor argument, so the serialiser needs it even when None
+        return {
+            **super().to_json(),
+            "tabs": self.tabs,
+            "length": _limit_to_json(self.length),
+            "min": _limit_to_json(self.min),
+        }
+
+    @classmethod
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
+        instance = object.__new__(cls)
+        SymbolicSubMesh1D.__init__(
+            instance,
+            np.array(snippet["edges"]),
+            snippet["coord_sys"],
+            _limit_from_json(snippet["length"]),
+            _limit_from_json(snippet["min"]),
+            tabs=snippet.get("tabs"),
+        )
+        return instance
+
+    def create_ghost_cell(self, side: str) -> SymbolicSubMesh1D:
+        return SymbolicSubMesh1D(
+            self._ghost_cell_edges(side), self.coord_sys, self.length, self.min
+        )
+
+
+class SymbolicUniform1DSubMesh(SymbolicSubMesh1D):
+    """
+    A uniform submesh on a 1D domain whose limits may depend on input parameters,
+    such as a length that is a :class:`pybamm.InputParameter`.
+
+    Parameters
+    ----------
+    lims : dict
+        A dictionary that contains the limits of the spatial variables
+    npts : dict
+        A dictionary that contains the number of points to be used on each
+        spatial variable. Note: the number of nodes (located at the cell centres)
+        is npts, and the number of edges is npts+1.
+    tabs : dict, optional
+        Not supported by this submesh; tabs in ``lims`` raise an error
+    """
+
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+        tabs: dict[str, GeometryLimits] | None = None,
+    ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         coord_sys = spatial_var.coord_sys
         x0 = spatial_lims["min"]
@@ -170,18 +354,9 @@ class SymbolicUniform1DSubMesh(SubMesh1D):
             raise pybamm.GeometryError(
                 "Symbolic uniform submesh with non-cartesian coordinates and non-zero minimum not supported"
             )
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
         length = spatial_lims["max"] - x0
-        self.edges = np.linspace(0, 1, npts + 1)
-        self.length = length
-        self.min = x0
-        self.nodes = (self.edges[1:] + self.edges[:-1]) / 2
-        self.d_edges = np.diff(self.edges)
-        self.d_nodes = np.diff(self.nodes)
-        self.npts = self.nodes.size
-        self.coord_sys = coord_sys
-        self.internal_boundaries = []
-        self.dimension = 1
+        super().__init__(np.linspace(0, 1, var_npts + 1), coord_sys, length, x0)
 
 
 class Uniform1DSubMesh(SubMesh1D):
@@ -198,18 +373,18 @@ class Uniform1DSubMesh(SubMesh1D):
         is npts, and the number of edges is npts+1.
     """
 
-    def __init__(self, lims, npts):
+    def __init__(self, lims: DomainGeometry, npts: dict[str, int]) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
-        edges = np.linspace(spatial_lims["min"], spatial_lims["max"], npts + 1)
+        edges = np.linspace(spatial_lims["min"], spatial_lims["max"], var_npts + 1)
 
         coord_sys = spatial_var.coord_sys
 
         super().__init__(edges, coord_sys=coord_sys, tabs=tabs)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
         instance = cls.__new__(cls)
 
         tabs = snippet.get("tabs", None)
@@ -274,41 +449,44 @@ class Exponential1DSubMesh(SubMesh1D):
         default stretch is 2.3.
     """
 
-    def __init__(self, lims, npts, side="symmetric", stretch=None):
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+        side: str = "symmetric",
+        stretch: float | None = None,
+    ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         a = spatial_lims["min"]
         b = spatial_lims["max"]
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
         coord_sys = spatial_var.coord_sys
 
         # Set stretch if not provided
         if not stretch:
-            if side == "symmetric":
-                stretch = 1.15
-            elif side in ["left", "right"]:
-                stretch = 2.3
+            stretch = 1.15 if side == "symmetric" else 2.3
 
         # Create edges according to "side"
         if side == "left":
-            ii = np.array(range(npts + 1))
-            edges = a + (b - a) * (np.exp(stretch * ii / npts) - 1) / (
+            ii = np.array(range(var_npts + 1))
+            edges = a + (b - a) * (np.exp(stretch * ii / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
         elif side == "right":
-            ii = np.array(range(npts + 1))
-            edges = b - (b - a) * (np.exp(stretch * (npts - ii) / npts) - 1) / (
+            ii = np.array(range(var_npts + 1))
+            edges = b - (b - a) * (np.exp(stretch * (var_npts - ii) / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
         elif side == "symmetric":
             # Mesh half-interval [a, (a+b)/2]
-            if npts % 2 == 0:
-                ii = np.array(range(int((npts) / 2)))
+            if var_npts % 2 == 0:
+                ii = np.array(range(int((var_npts) / 2)))
             else:
-                ii = np.array(range(int((npts + 1) / 2)))
+                ii = np.array(range(int((var_npts + 1) / 2)))
             midpoint = (a + b) / 2
-            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / npts) - 1) / (
+            x_exp_left = a + (midpoint - a) * (np.exp(stretch * ii / var_npts) - 1) / (
                 np.exp(stretch) - 1
             )
 
@@ -317,10 +495,15 @@ class Exponential1DSubMesh(SubMesh1D):
 
             # Combine left and right halves of the mesh, adding a node at the
             # centre if npts is even (odd number of edges)
-            if npts % 2 == 0:
+            if var_npts % 2 == 0:
                 edges = np.concatenate((x_exp_left, [midpoint], x_exp_right))
             else:
                 edges = np.concatenate((x_exp_left, x_exp_right))
+        else:
+            raise pybamm.GeometryError(
+                f"Invalid side '{side}' for Exponential1DSubMesh (should be 'left', "
+                "'right' or 'symmetric')"
+            )
 
         super().__init__(edges, coord_sys=coord_sys, tabs=tabs)
 
@@ -352,12 +535,17 @@ class Chebyshev1DSubMesh(SubMesh1D):
         the tabs
     """
 
-    def __init__(self, lims, npts, tabs=None):
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+        tabs: dict[str, GeometryLimits] | None = None,
+    ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
         # Create N Chebyshev nodes in the interval (a,b)
-        N = npts - 1
+        N = var_npts - 1
         ii = np.array(range(1, N + 1))
         a = spatial_lims["min"]
         b = spatial_lims["max"]
@@ -388,17 +576,22 @@ class UserSupplied1DSubMesh(SubMesh1D):
         The array of points which correspond to the edges of the mesh.
     """
 
-    def __init__(self, lims, npts, edges=None):
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+        edges: npt.NDArray[np.float64] | None = None,
+    ) -> None:
         if edges is None:
             raise pybamm.GeometryError("User mesh requires parameter 'edges'")
 
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
-        if (npts + 1) != len(edges):
+        if (var_npts + 1) != len(edges):
             raise pybamm.GeometryError(
                 "User-suppled edges has should have length (npts + 1) but has length "
-                f"{len(edges)}.Number of points (npts) for domain {spatial_var.domain} is {npts}.".replace(
+                f"{len(edges)}.Number of points (npts) for domain {spatial_var.domain} is {var_npts}.".replace(
                     "\n                ", " "
                 )
             )
@@ -447,18 +640,24 @@ class SpectralVolume1DSubMesh(SubMesh1D):
         Spectral Volume method don't match, the method will fail.
     """
 
-    def __init__(self, lims, npts, edges=None, order=2):
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+        edges: npt.NDArray[np.float64] | None = None,
+        order: int = 2,
+    ) -> None:
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
-        npts = npts[spatial_var.name]
+        var_npts = npts[spatial_var.name]
 
         # default: Spectral Volumes of equal size
         if edges is None:
-            edges = np.linspace(spatial_lims["min"], spatial_lims["max"], npts + 1)
+            edges = np.linspace(spatial_lims["min"], spatial_lims["max"], var_npts + 1)
         # check that npts + 1 equals number of user-supplied edges
-        elif (npts + 1) != len(edges):
+        elif (var_npts + 1) != len(edges):
             raise pybamm.GeometryError(
                 "User-suppled edges should have length (npts + 1) but has len"
-                f"gth {len(edges)}. Number of points (npts) for domain {spatial_var.domain} is {npts}."
+                f"gth {len(edges)}. Number of points (npts) for domain {spatial_var.domain} is {var_npts}."
             )
 
         # check end points of edges agree with spatial_lims
@@ -494,11 +693,11 @@ class SpectralVolume1DSubMesh(SubMesh1D):
             ]
         )
 
-        self.sv_edges = edges
-        self.sv_nodes = (edges[:-1] + edges[1:]) / 2
-        self.d_sv_edges = np.diff(self.sv_edges)
-        self.d_sv_nodes = np.diff(self.sv_nodes)
-        self.order = 2
+        self.sv_edges: npt.NDArray[np.float64] = edges
+        self.sv_nodes: npt.NDArray[np.float64] = (edges[:-1] + edges[1:]) / 2
+        self.d_sv_edges: npt.NDArray[np.float64] = np.diff(self.sv_edges)
+        self.d_sv_nodes: npt.NDArray[np.float64] = np.diff(self.sv_nodes)
+        self.order: int = 2
         # The Control Volume edges and nodes are assigned to the
         # "edges" and "nodes" properties. This makes some of the
         # code of FiniteVolume directly applicable.
@@ -514,8 +713,8 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
     :meth:`gauss_rule`, and the last node is the surface. The edges, where fluxes are
     evaluated, are the points of the rule with ``2 (npts - 1)`` points followed by the
     surface, so there are ``2 npts - 1`` edges rather than ``npts + 1``. A radius
-    that depends on input parameters is kept as ``length``, and the points are then
-    those of the unit sphere.
+    that depends on input parameters gives a
+    :class:`pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh`.
 
     Parameters
     ----------
@@ -529,7 +728,53 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
 
     supports_symbolic_limits = True
 
-    def __init__(self, lims: dict, npts: dict):
+    def __new__(cls, lims: object = None, *args: object, **kwargs: object) -> Self:
+        # A radius that depends on input parameters needs the symbolic class. Pickles
+        # and copies call this without limits, and subclasses may take more arguments.
+        if _has_symbolic_max(lims) and not issubclass(cls, SymbolicSubMesh1D):
+            symbolic_class = cls._symbolic_class()
+            if issubclass(symbolic_class, cls):
+                if issubclass(symbolic_class, _CustomSymbolicSubMesh1D):
+                    warnings.warn(
+                        f"{cls.__name__} has a radius that depends on input "
+                        "parameters but does not subclass "
+                        "pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh. This is "
+                        "deprecated; subclass "
+                        "pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh instead.",
+                        DeprecationWarning,
+                        stacklevel=pybamm.util.user_stacklevel(),
+                    )
+                return object.__new__(symbolic_class)
+        return object.__new__(cls)
+
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+    ) -> None:
+        if isinstance(self, SymbolicSymmetricPolynomialGalerkin1DSubMesh):
+            # A custom subclass may call this initialiser on a symbolic instance
+            SymbolicSymmetricPolynomialGalerkin1DSubMesh.__init__(self, lims, npts)
+            return
+        radius, n_interior, coord_sys, tabs = self._read_sphere(lims, npts)
+        if isinstance(radius, pybamm.Symbol):
+            raise pybamm.GeometryError(
+                f"{type(self).__name__} needs a radius that does not depend on input "
+                "parameters. Subclass "
+                "pybamm.SymbolicSymmetricPolynomialGalerkin1DSubMesh for one that does."
+            )
+        flux_points = self.gauss_rule(2 * n_interior)[0]
+        self._set_edges(float(radius) * np.append(flux_points, 1.0), coord_sys, tabs)
+
+    def _read_sphere(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+    ) -> tuple[GeometryLimit, int, str, dict[str, GeometryLimits] | None]:
+        """
+        The radius, the number of Gauss points, the coordinate system and the tabs
+        given by ``lims`` and ``npts``.
+        """
         spatial_var, spatial_lims, tabs = self.read_lims(lims)
         if spatial_var.coord_sys != "spherical polar" or spatial_lims["min"] != 0:
             raise pybamm.GeometryError(
@@ -540,15 +785,23 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
             raise pybamm.GeometryError(
                 "SymmetricPolynomialGalerkin1DSubMesh needs at least 2 points"
             )
-        radius = spatial_lims["max"]
-        if isinstance(radius, pybamm.Symbol):
-            self.length, self.min, radius = radius, 0, 1.0
-        flux_points = self.gauss_rule(2 * n_interior)[0]
-        edges = radius * np.append(flux_points, 1.0)
-        super().__init__(edges, coord_sys=spatial_var.coord_sys, tabs=tabs)
+        return spatial_lims["max"], n_interior, spatial_var.coord_sys, tabs
+
+    def _set_edges(
+        self,
+        edges: npt.NDArray[np.float64],
+        coord_sys: str | None,
+        tabs: dict[str, GeometryLimits] | dict[str, str] | None,
+    ) -> None:
+        """Set the edges, and the nodes they give."""
+        SubMesh1D.__init__(self, edges, coord_sys=coord_sys, tabs=tabs)
         self._set_nodes()
 
-    def _set_nodes(self):
+    @classmethod
+    def _symbolic_class(cls) -> type[SymbolicSymmetricPolynomialGalerkin1DSubMesh]:
+        return _symbolic_subclass(cls, SymbolicSymmetricPolynomialGalerkin1DSubMesh)
+
+    def _set_nodes(self) -> None:
         n_interior = (self.edges.size - 1) // 2
         self.nodes = self.edges[-1] * np.append(self.gauss_rule(n_interior)[0], 1.0)
         self.d_nodes = np.diff(self.nodes)
@@ -648,16 +901,135 @@ class SymmetricPolynomialGalerkin1DSubMesh(SubMesh1D):
         return np.linspace(0, self.nodes[-1], 20 * (self.npts - 1) + 1)
 
     @classmethod
-    def _from_json(cls, snippet: dict):
-        instance = cls.__new__(cls)
-        super(SymmetricPolynomialGalerkin1DSubMesh, instance).__init__(
-            np.array(snippet["edges"]), snippet["coord_sys"], tabs=snippet.get("tabs")
-        )
-        instance._set_nodes()
+    def _from_json(
+        cls, snippet: dict[str, Any]
+    ) -> SymmetricPolynomialGalerkin1DSubMesh:
+        # Files from before the symbolic class store an input radius as "length"
         if "length" in snippet:
-            instance.length = _limit_from_json(snippet["length"])
-            instance.min = _limit_from_json(snippet["min"])
+            return cls._symbolic_class()._from_json(snippet)
+        instance = object.__new__(cls)
+        instance._set_edges(
+            np.array(snippet["edges"]), snippet["coord_sys"], snippet.get("tabs")
+        )
         return instance
+
+
+class SymbolicSymmetricPolynomialGalerkin1DSubMesh(
+    SymbolicSubMesh1D, SymmetricPolynomialGalerkin1DSubMesh
+):
+    """
+    A :class:`pybamm.SymmetricPolynomialGalerkin1DSubMesh` whose radius may depend
+    on input parameters. Its points are those of the unit sphere, and the radius is
+    its ``length``. :class:`pybamm.SymmetricPolynomialGalerkin1DSubMesh` gives one
+    for a radius that depends on input parameters.
+
+    Parameters
+    ----------
+    lims : dict
+        A dictionary that contains the limits of the spatial variables
+    npts : dict
+        A dictionary that contains the number of points to be used on each
+        spatial variable. Here npts is the number of nodes, which is also the number
+        of states per particle, and must be at least 2.
+    """
+
+    def __init__(
+        self,
+        lims: DomainGeometry,
+        npts: dict[str, int],
+    ) -> None:
+        radius, n_interior, coord_sys, tabs = self._read_sphere(lims, npts)
+        flux_points = self.gauss_rule(2 * n_interior)[0]
+        self._set_edges(np.append(flux_points, 1.0), coord_sys, tabs)
+        self.length: GeometryLimit = radius
+        self.min: GeometryLimit = 0
+
+    @classmethod
+    def numeric_class(cls) -> type[SymmetricPolynomialGalerkin1DSubMesh]:
+        return SymmetricPolynomialGalerkin1DSubMesh
+
+    @classmethod
+    def _from_json(cls, snippet: dict[str, Any]) -> Self:
+        instance = object.__new__(cls)
+        instance._set_edges(
+            np.array(snippet["edges"]), snippet["coord_sys"], snippet.get("tabs")
+        )
+        instance.length = _limit_from_json(snippet["length"])
+        instance.min = _limit_from_json(snippet["min"])
+        return instance
+
+
+class _CustomSymbolicSubMesh1D(SymbolicSubMesh1D):
+    """
+    The base that gives symbolic limits to a custom submesh class that does not
+    subclass :class:`SymbolicSubMesh1D`, which is deprecated. Its points in physical
+    coordinates, and its pickles, have the custom class.
+    """
+
+    # The custom class, set on each class that combines it with this one
+    _custom_class: type[SubMesh1D] = SubMesh1D
+
+    @classmethod
+    def numeric_class(cls) -> type[SubMesh1D]:
+        return cls._custom_class
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # Pickles and copies hold the custom class, which __setstate__ combines again
+        return (object.__new__, (self._custom_class,), self.__getstate__())
+
+    def to_json(self) -> dict[str, Any]:
+        # JSON names the custom class, which reads it back
+        custom_class = self._custom_class
+        if not hasattr(custom_class, "_from_json"):
+            raise pybamm.SerialisationError(
+                f"{custom_class.__module__}.{custom_class.__qualname__} is missing "
+                "_from_json, so it cannot round-trip."
+            )
+        return super().to_json()
+
+
+_SymbolicT = TypeVar("_SymbolicT", bound=SymbolicSubMesh1D)
+
+_symbolic_subclasses: dict[tuple[type, type], type] = {}
+
+
+def _symbolic_subclass(
+    cls: type[SubMesh1D], symbolic: type[_SymbolicT]
+) -> type[_SymbolicT]:
+    """
+    The class of a submesh of class ``cls`` whose limits are symbolic: ``cls`` if it
+    is symbolic, ``symbolic`` if that subclasses ``cls``, and otherwise a subclass of
+    both, with the name of ``cls``, made once.
+    """
+    if issubclass(cls, symbolic):
+        return cls
+    if issubclass(symbolic, cls):
+        return symbolic
+    combined = _symbolic_subclasses.get((cls, symbolic))
+    if combined is None:
+        namespace = {
+            "__module__": cls.__module__,
+            "__qualname__": cls.__qualname__,
+            "__doc__": cls.__doc__,
+            "_custom_class": cls,
+        }
+        bases = (cls, _CustomSymbolicSubMesh1D, symbolic)
+        combined = type(cls.__name__, bases, namespace)
+        _symbolic_subclasses[cls, symbolic] = combined
+    return combined
+
+
+def _has_symbolic_max(lims: object) -> bool:
+    """Whether the first spatial variable in ``lims`` has a maximum that is a symbol."""
+    if not isinstance(lims, dict):
+        return False
+    for key, limits in lims.items():
+        # Only strings are compared with "tabs", as comparing a symbol is slow
+        if not (isinstance(key, str) and key == "tabs"):
+            return isinstance(limits, dict) and isinstance(
+                limits.get("max"), pybamm.Symbol
+            )
+    return False
 
 
 def _symmetric_polynomial_matrix(
@@ -687,7 +1059,34 @@ def _symmetric_polynomial_edge_matrix(
     return x[..., None] * legendre @ series
 
 
-def _limit_to_json(limit):
+def _evaluate_limit(value: GeometryLimit, inputs: dict[str, Any]) -> float:
+    """Evaluate a limit, which may be a symbol, at ``inputs`` as a float."""
+    if isinstance(value, pybamm.Symbol):
+        evaluated = value.evaluate(inputs=inputs)
+    else:
+        evaluated = value
+    return float(np.squeeze(evaluated))
+
+
+def _tab_sides(tabs: Mapping[str, GeometryLimits | str]) -> dict[str, str]:
+    """
+    Return the side ("left" or "right") of each tab.
+
+    Raises
+    ------
+    :class:`pybamm.GeometryError`
+        If a side is not a string.
+    """
+    sides = {tab: side for tab, side in tabs.items() if isinstance(side, str)}
+    if len(sides) < len(tabs):
+        names = sorted(tab for tab in tabs if tab not in sides)
+        raise pybamm.GeometryError(
+            f"The sides of the tabs {names} are not strings such as 'left' or 'right'"
+        )
+    return sides
+
+
+def _limit_to_json(limit: GeometryLimit) -> Any:
     from pybamm.expression_tree.operations.serialise import convert_symbol_to_json
 
     if isinstance(limit, pybamm.Symbol):
@@ -695,7 +1094,7 @@ def _limit_to_json(limit):
     return float(limit)
 
 
-def _limit_from_json(limit):
+def _limit_from_json(limit: Any) -> pybamm.Symbol | Numeric:
     from pybamm.expression_tree.operations.serialise import convert_symbol_from_json
 
     if isinstance(limit, dict):

@@ -2,12 +2,51 @@
 # Test for the Finite Volume Mesh class
 #
 
+import copy
+import pickle
 import re
+import warnings
 
 import numpy as np
 import pytest
 
 import pybamm
+from pybamm.expression_tree.operations.serialise_kernel import encode
+from tests import pickle_with_state
+
+
+class LengthSubMesh(pybamm.SubMesh1D):
+    """A custom submesh that sets its length, as symbolic submeshes once did."""
+
+    supports_symbolic_limits = True
+
+    def __init__(self, lims, npts):
+        spatial_var, spatial_lims, _ = self.read_lims(lims)
+        points = npts[spatial_var.name]
+        super().__init__(np.linspace(0, 1, points + 1), spatial_var.coord_sys)
+        self.length = spatial_lims["max"] - spatial_lims["min"]
+        self.min = spatial_lims["min"]
+
+    def describe(self):
+        return f"{self.npts} points"
+
+
+class SlottedSubMesh(pybamm.SubMesh):
+    __slots__ = ("extra",)
+
+    def __init__(self):
+        self._npts = 2
+        self._dimension = 1
+        self.coord_sys = "cartesian"
+        self.extra = "hello"
+
+
+class SlottedSubMesh1D(pybamm.SubMesh1D):
+    __slots__ = ("extra",)
+
+    def __init__(self):
+        super().__init__(np.linspace(0, 1, 3), "cartesian")
+        self.extra = "hello"
 
 
 def get_param():
@@ -236,11 +275,228 @@ class TestMesh:
         mesh = pybamm.Mesh(geometry, new_submesh_types, var_pts)
         submesh = mesh[("negative electrode", "separator")]
         mesh.combine_submeshes("negative electrode", "separator")
+        assert type(submesh) is pybamm.SymbolicSubMesh1D
         assert (
             submesh.length
             == mesh["separator"].length + mesh["negative electrode"].length
         )
         assert submesh.min == mesh["negative electrode"].min
+        assert submesh.internal_boundaries == [mesh["separator"].min]
+        ghost = mesh[("negative electrode_left ghost cell", "negative electrode")]
+        assert type(ghost) is pybamm.SymbolicSubMesh1D
+        assert ghost.length == mesh["negative electrode"].length
+
+    @pytest.mark.parametrize("symbolic", ["negative electrode", "separator"])
+    def test_combine_symbolic_and_numerical_submeshes_raises(self, symbolic):
+        # A numerical submesh first used to give wrong points, and a symbolic one
+        # first an AttributeError
+        x_n = pybamm.SpatialVariable(
+            "x_n", ["negative electrode"], coord_sys="cartesian"
+        )
+        x_s = pybamm.SpatialVariable("x_s", ["separator"], coord_sys="cartesian")
+        geometry = {
+            "negative electrode": {x_n: {"min": 0, "max": 1}},
+            "separator": {x_s: {"min": 1, "max": 2}},
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        submesh_types[symbolic] = pybamm.SymbolicUniform1DSubMesh
+        mesh = pybamm.Mesh(geometry, submesh_types, {x_n: 3, x_s: 3})
+        (numerical,) = set(geometry) - {symbolic}
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=re.escape(
+                f"Cannot combine the submeshes of ['{numerical}'], whose limits are "
+                f"numbers, with the symbolic submeshes of ['{symbolic}']"
+            ),
+        ):
+            mesh[("negative electrode", "separator")]
+
+    @staticmethod
+    def make_input_length_mesh(submesh_type):
+        """A mesh of one domain whose length is an input, with ``submesh_type``."""
+        x = pybamm.SpatialVariable("x", ["negative electrode"], coord_sys="cartesian")
+        geometry = {
+            "negative electrode": {x: {"min": 1, "max": pybamm.InputParameter("L")}}
+        }
+        return pybamm.Mesh(geometry, {"negative electrode": submesh_type}, {x: 4})
+
+    def test_submesh_setting_length_is_deprecated(self):
+        with pytest.warns(DeprecationWarning, match=r"LengthSubMesh sets length"):
+            mesh = self.make_input_length_mesh(LengthSubMesh)
+        expected = self.make_input_length_mesh(pybamm.SymbolicUniform1DSubMesh)
+        submesh = mesh["negative electrode"]
+        assert isinstance(submesh, LengthSubMesh)
+        assert isinstance(submesh, pybamm.SymbolicSubMesh1D)
+        assert type(submesh).__name__ == "LengthSubMesh"
+        assert submesh.describe() == "4 points"
+        ghost = mesh["negative electrode_left ghost cell"]
+        assert type(ghost) is pybamm.SymbolicSubMesh1D
+        for domain in ["negative electrode", "negative electrode_left ghost cell"]:
+            assert mesh[domain].length == expected[domain].length
+            assert mesh[domain].min == expected[domain].min
+            np.testing.assert_array_equal(mesh[domain].edges, expected[domain].edges)
+
+        physical = submesh.at_inputs({"L": 3.0})
+        assert type(physical) is LengthSubMesh
+        assert not hasattr(physical, "length")
+        np.testing.assert_array_equal(physical.edges, [1, 1.5, 2, 2.5, 3])
+
+    def test_submesh_setting_length_is_stored_as_is(self):
+        x = pybamm.SpatialVariable("x", ["negative electrode"], coord_sys="cartesian")
+        lims = {x: {"min": 0, "max": pybamm.InputParameter("L")}}
+        submesh = LengthSubMesh(lims, {"x": 4})
+        mesh = self.make_input_length_mesh(pybamm.SymbolicUniform1DSubMesh)
+        with pytest.warns(DeprecationWarning, match=r"LengthSubMesh sets length"):
+            mesh["negative electrode"] = submesh
+        assert mesh["negative electrode"] is submesh
+        assert isinstance(submesh, pybamm.SymbolicSubMesh1D)
+
+    def test_submesh_setting_length_discretises_as_symbolic(self):
+        results = []
+        for submesh_type in [LengthSubMesh, pybamm.SymbolicUniform1DSubMesh]:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                mesh = self.make_input_length_mesh(submesh_type)
+            disc = pybamm.Discretisation(
+                mesh, {"negative electrode": pybamm.FiniteVolume()}
+            )
+            var = pybamm.Variable("c", domain="negative electrode")
+            disc.bcs = {
+                var: {
+                    "left": (pybamm.Scalar(0), "Neumann"),
+                    "right": (pybamm.Scalar(1), "Dirichlet"),
+                }
+            }
+            disc.set_variable_slices([var])
+            symbol = disc.process_symbol(pybamm.div(pybamm.grad(var)))
+            y = np.linspace(0, 1, 4) ** 2
+            results.append(symbol.evaluate(None, y, inputs={"L": 3.0}))
+        np.testing.assert_array_equal(results[0], results[1])
+
+    def test_submesh_setting_length_pickles(self):
+        with pytest.warns(DeprecationWarning, match=r"LengthSubMesh sets length"):
+            mesh = self.make_input_length_mesh(LengthSubMesh)
+        submesh = mesh["negative electrode"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            loaded = pickle.loads(pickle.dumps(mesh))["negative electrode"]
+            copied = copy.copy(submesh)
+        for other in [loaded, copied]:
+            assert type(other) is type(submesh)
+            assert other.length == submesh.length
+            assert other.describe() == "4 points"
+
+    def test_submesh_setting_length_without_json_hooks_fails_to_save(self):
+        # As before SymbolicSubMesh1D: the custom class cannot read the file back
+        with pytest.warns(DeprecationWarning, match=r"LengthSubMesh sets length"):
+            mesh = self.make_input_length_mesh(LengthSubMesh)
+        with pytest.raises(
+            pybamm.SerialisationError, match=r"LengthSubMesh is missing _from_json"
+        ):
+            encode(mesh["negative electrode"])
+
+    def test_old_pickle_of_submesh_setting_length(self):
+        # Before SymbolicSubMesh1D, a pickle held the custom class itself
+        x = pybamm.SpatialVariable("x", ["negative electrode"], coord_sys="cartesian")
+        lims = {x: {"min": 0, "max": pybamm.InputParameter("L")}}
+        submesh = LengthSubMesh(lims, {"x": 4})
+        state = {key: value for key, value in vars(submesh).items() if key != "_npts"}
+        state["npts"] = submesh.npts
+        loaded = pickle.loads(pickle_with_state(LengthSubMesh, state))
+        assert isinstance(loaded, LengthSubMesh)
+        assert isinstance(loaded, pybamm.SymbolicSubMesh1D)
+        assert loaded.length == submesh.length
+        assert loaded.describe() == "4 points"
+
+    def test_combine_submeshes_unsupported_dimension(self, submesh_types):
+        class Block(pybamm.SubMesh):
+            def __init__(self):
+                self.npts = 1
+                self.dimension = 3
+                self.coord_sys = "cartesian"
+
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+        mesh["block"] = Block()
+        with pytest.raises(
+            pybamm.GeometryError, match=r"Cannot combine submeshes of types \['Block'\]"
+        ):
+            mesh.combine_submeshes("block")
+
+    def test_submeshes_of_kind_checks_every_submesh(self, submesh_types):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+        names = ("negative electrode",)
+        assert mesh._submeshes_of_kind(names, pybamm.SubMesh1D) == [mesh[names[0]]]
+        with pytest.raises(pybamm.GeometryError, match=r"types \['Uniform1DSubMesh'\]"):
+            mesh._submeshes_of_kind(names, pybamm.SubMesh2D)
+
+    def test_limit_that_is_a_dict(self, submesh_types):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": {"value": 1}}}}
+        with pytest.raises(
+            pybamm.GeometryError, match=r"The limits \['max'\] of 'x_n' are dicts"
+        ):
+            pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+
+    def test_tab_that_is_not_a_dict(self):
+        geometry = {
+            "current collector": {
+                "z": {"min": 0, "max": 1},
+                "tabs": {"negative": 0.5, "positive": {"z_centre": 1}},
+            }
+        }
+        with pytest.raises(
+            pybamm.GeometryError, match=r"The tabs \['negative'\] are not dicts"
+        ):
+            pybamm.Mesh(
+                geometry, {"current collector": pybamm.Uniform1DSubMesh}, {"z": 10}
+            )
+
+    @pytest.mark.parametrize("submesh_type", ["Uniform1DSubMesh", dict])
+    def test_submesh_type_neither_submesh_class_nor_generator(self, submesh_type):
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"domain 'negative electrode'.*neither a pybamm.SubMesh class",
+        ):
+            pybamm.Mesh(geometry, {"negative electrode": submesh_type}, {"x_n": 10})
+
+    def test_combine_submeshes_of_kinds_that_do_not_combine(self, submesh_types):
+        class Sheet(pybamm.SubMesh):
+            def __init__(self):
+                self.npts = 1
+                self.dimension = 2
+                self.coord_sys = "cartesian"
+
+        geometry = {"negative electrode": {"x_n": {"min": 0, "max": 1}}}
+        mesh = pybamm.Mesh(geometry, submesh_types, {"x_n": 10})
+        mesh["left sheet"] = Sheet()
+        mesh["right sheet"] = Sheet()
+        with pytest.raises(
+            pybamm.GeometryError, match=r"Cannot combine submeshes of types \['Sheet'\]"
+        ):
+            mesh.combine_submeshes("left sheet", "right sheet")
+
+        mesh["left point"] = pybamm.SubMesh0D({"x": {"position": 0}})
+        mesh["right point"] = pybamm.SubMesh0D({"x": {"position": 0}})
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"Cannot combine submeshes of types \['SubMesh0D'\]",
+        ):
+            mesh.combine_submeshes("left point", "right point")
+
+    def test_numeric_limit_after_symbolic_limit(self):
+        r = pybamm.SpatialVariable(
+            "r", domain=["negative particle"], coord_sys="spherical polar"
+        )
+        # A limit that is neither a symbol nor a number is used as it is
+        geometry = {
+            "negative particle": {r: {"min": pybamm.Scalar(0), "max": np.array(1.0)}}
+        }
+        mesh = pybamm.Mesh(
+            geometry, {"negative particle": pybamm.Uniform1DSubMesh}, {r: 10}
+        )
+        np.testing.assert_allclose(mesh["negative particle"].edges[[0, -1]], [0, 1])
 
     def test_combine_submeshes_2d(self):
         # 2D geometry
@@ -503,11 +759,11 @@ class TestMesh:
             f"{thickness}; 'separator' (Uniform1DSubMesh) depends on {thickness}; "
             f"'positive electrode' (Uniform1DSubMesh) depends on {thickness}; "
             f"'negative particle' (Uniform1DSubMesh) depends on {radius}. Use "
-            "pybamm.SymbolicUniform1DSubMesh for these domains, or set "
-            "supports_symbolic_limits = True on a custom SubMesh that accepts "
-            "symbolic limits."
+            "pybamm.SymbolicUniform1DSubMesh for ['negative electrode', "
+            "'separator', 'positive electrode', 'negative particle'], or a custom "
+            "submesh that subclasses pybamm.SymbolicSubMesh1D."
         )
-        with pytest.raises(pybamm.GeometryError, match=match):
+        with pytest.raises(pybamm.GeometryError, match=match + "$"):
             make_mesh(dict(submesh_types))
 
         symbolic_domains = [
@@ -524,6 +780,62 @@ class TestMesh:
         )
         assert isinstance(mesh["negative particle"].length, pybamm.InputParameter)
         assert mesh["positive particle"].edges[-1] == pytest.approx(0.5)
+
+    def test_input_dependent_geometry_names_the_domains_that_meet(self):
+        # Following the advice must not lead to combining symbolic and numerical
+        # submeshes, so the domains that meet the input-dependent one are named too
+        param = get_param()
+        param.update({"Positive electrode thickness [m]": "[input]"})
+        geometry = pybamm.battery_geometry()
+        param.process_geometry(geometry)
+        var_pts = {"x_n": 10, "x_s": 10, "x_p": 12, "r_n": 5, "r_p": 6}
+        submesh_types = {
+            **dict.fromkeys(geometry, pybamm.Uniform1DSubMesh),
+            "current collector": pybamm.SubMesh0D,
+        }
+        x_domains = ["negative electrode", "separator", "positive electrode"]
+        match = re.escape(
+            f"Use pybamm.SymbolicUniform1DSubMesh for {x_domains}, or a custom "
+            "submesh that subclasses pybamm.SymbolicSubMesh1D. This includes the "
+            "domains that meet them, as a symbolic submesh cannot be combined with a "
+            "numerical one."
+        )
+        with pytest.raises(pybamm.GeometryError, match=match):
+            pybamm.Mesh(geometry, dict(submesh_types), var_pts)
+
+        submesh_types.update(dict.fromkeys(x_domains, pybamm.SymbolicUniform1DSubMesh))
+        mesh = pybamm.Mesh(geometry, submesh_types, var_pts)
+        combined = mesh[tuple(x_domains)]
+        assert isinstance(combined, pybamm.SymbolicSubMesh1D)
+
+    def test_input_dependent_limit_does_not_meet_a_number(self):
+        geometry = {
+            "negative electrode": {"x_n": {"min": 0, "max": 1}},
+            "positive electrode": {
+                "x_p": {"min": pybamm.InputParameter("L"), "max": 2}
+            },
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        with pytest.raises(
+            pybamm.GeometryError,
+            match=r"Use pybamm.SymbolicUniform1DSubMesh for \['positive electrode'\]",
+        ):
+            pybamm.Mesh(geometry, submesh_types, {"x_n": 3, "x_p": 3})
+
+    def test_input_dependent_geometry_with_array_limit_raises(self):
+        x_n = pybamm.SpatialVariable(
+            "x_n", ["negative electrode"], coord_sys="cartesian"
+        )
+        x_s = pybamm.SpatialVariable("x_s", ["separator"], coord_sys="cartesian")
+        geometry = {
+            "negative electrode": {x_n: {"min": 0, "max": pybamm.InputParameter("L")}},
+            "separator": {x_s: {"min": 1, "max": np.array([2.0, 3.0])}},
+        }
+        submesh_types = dict.fromkeys(geometry, pybamm.Uniform1DSubMesh)
+        with pytest.raises(
+            pybamm.GeometryError, match=r"'negative electrode' \(Uniform1DSubMesh\)"
+        ):
+            pybamm.Mesh(geometry, submesh_types, {x_n: 3, x_s: 3})
 
     def test_input_dependent_tabs_raise(self):
         z = pybamm.SpatialVariable("z", ["current collector"])
@@ -699,6 +1011,61 @@ class TestMesh:
         electrode_thicknesses = {"negative electrode": 100e-6}
         with pytest.raises(ValueError):
             compute_var_pts_from_thicknesses(electrode_thicknesses, -1e-6)
+
+
+class TestSubMesh:
+    def test_npts_not_set(self):
+        class NoPoints(pybamm.SubMesh):
+            pass
+
+        with pytest.raises(pybamm.NotSetUpError, match=r"NoPoints has not set npts"):
+            NoPoints().npts
+        assert not hasattr(NoPoints(), "npts")
+
+    def test_old_pickle_keeps_npts_and_supplies_zero_dimension(self):
+        # Pickles from before npts was a property hold it under its own name
+        submesh = pybamm.SubMesh0D({"x": {"position": 0.5}})
+        state = {
+            key: value
+            for key, value in vars(submesh).items()
+            if key not in ("_npts", "_dimension")
+        }
+        data = pickle_with_state(pybamm.SubMesh0D, {**state, "npts": 1})
+        loaded = pickle.loads(data)
+        assert loaded.npts == 1
+        assert loaded.dimension == 0
+        assert "npts" not in vars(loaded)
+        np.testing.assert_array_equal(loaded.nodes, submesh.nodes)
+
+    def test_slotted_submesh_pickle(self):
+        for obj in [SlottedSubMesh(), SlottedSubMesh1D()]:
+            loaded = pickle.loads(pickle.dumps(obj))
+            assert type(loaded) is type(obj)
+            assert loaded.extra == "hello"
+            assert loaded.npts == obj.npts
+            assert loaded.dimension == obj.dimension
+
+    def test_dimension_not_set(self):
+        class NoDimension(pybamm.SubMesh):
+            pass
+
+        with pytest.raises(
+            pybamm.NotSetUpError, match=r"NoDimension has not set dimension"
+        ):
+            NoDimension().dimension
+
+    def test_old_pickle_keeps_dimension(self):
+        # Pickles from before dimension was a property hold it under its own name
+        submesh = pybamm.SubMesh1D(np.linspace(0, 1, 5), "cartesian")
+        state = {
+            key: value
+            for key, value in vars(submesh).items()
+            if key not in ("_npts", "_dimension")
+        }
+        data = pickle_with_state(pybamm.SubMesh1D, {**state, "npts": 4, "dimension": 1})
+        loaded = pickle.loads(data)
+        assert loaded.dimension == 1
+        assert "dimension" not in vars(loaded)
 
 
 class TestMeshGenerator:

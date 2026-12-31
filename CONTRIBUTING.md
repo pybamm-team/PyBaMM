@@ -139,6 +139,8 @@ Fix errors in the code. Silence one only when the code is right and the types ca
 
 Type coverage is the share of parameters, return values and attributes annotated with a type other than `Any`. When your change raises a package's coverage, record it with `nox -s type-check -- --update-coverage`, which raises floors and never lowers them.
 
+A package is locked once every function, method and attribute in it is annotated: a `[[tool.pyrefly.sub-config]]` entry in `packages/pybamm/pyproject.toml` checks it with Pyrefly's `strict` preset, so new code there must be annotated too. `meshes` and `geometry` are locked.
+
 ### Naming
 
 Naming is hard. In general, we aim for descriptive class, method, and argument names. Avoid abbreviations when possible without making names overly long, so `mean` is better than `mu`, but a class name like `MyClass` is fine.
