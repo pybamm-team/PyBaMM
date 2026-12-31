@@ -683,7 +683,7 @@ class ProcessedVariable1D(ProcessedVariable):
 
     Parameters
     ----------
-    variable : str
+    name : str
         The name of the variable
     base_variables : list of :class:`pybamm.Symbol`
         A list of base variables with a method `evaluate(t,y)`, each entry of which
@@ -698,6 +698,8 @@ class ProcessedVariable1D(ProcessedVariable):
         :class:`casadi.Function` is also accepted.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
+    time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
+        Not none if the variable holds a time integral (default is None)
     """
 
     def __init__(
@@ -758,7 +760,7 @@ class ProcessedVariable2D(ProcessedVariable):
 
     Parameters
     ----------
-    variable : str
+    name : str
         The name of the variable
     base_variables : list of :class:`pybamm.Symbol`
         A list of base variables with a method `evaluate(t,y)`, each entry of which
@@ -773,6 +775,8 @@ class ProcessedVariable2D(ProcessedVariable):
         :class:`casadi.Function` is also accepted.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
+    time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
+        Not none if the variable holds a time integral (default is None)
     """
 
     def __init__(
@@ -891,7 +895,7 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
 
     Parameters
     ----------
-    variable : str
+    name : str
         The name of the variable
     base_variables : list of :class:`pybamm.Symbol`
         A list of base variables with a method `evaluate(t,y)`, each entry of which
@@ -906,6 +910,8 @@ class ProcessedVariable2DSciKitFEM(ProcessedVariable2D):
         :class:`casadi.Function` is also accepted.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
+    time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
+        Not none if the variable holds a time integral (default is None)
     """
 
     def __init__(
@@ -1249,7 +1255,7 @@ class ProcessedVariable3D(ProcessedVariable):
 
     Parameters
     ----------
-    variable : str
+    name : str
         The name of the variable
     base_variables : list of :class:`pybamm.Symbol`
         A list of base variables with a method `evaluate(t,y)`, each entry of which
@@ -1264,6 +1270,8 @@ class ProcessedVariable3D(ProcessedVariable):
         :class:`casadi.Function` is also accepted.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
+    time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
+        Not none if the variable holds a time integral (default is None)
     """
 
     def __init__(
@@ -1444,7 +1452,7 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
 
     Parameters
     ----------
-    variable : str
+    name : str
         The name of the variable
     base_variables : list of :class:`pybamm.Symbol`
         A list of base variables with a method `evaluate(t,y)`, each entry of which
@@ -1459,6 +1467,8 @@ class ProcessedVariable3DSciKitFEM(ProcessedVariable3D):
         :class:`casadi.Function` is also accepted.
     solution : :class:`pybamm.Solution`
         The solution object to be used to create the processed variables
+    time_integral : :class:`pybamm.ProcessedVariableTimeIntegral`, optional
+        Not none if the variable holds a time integral (default is None)
     """
 
     def __init__(
