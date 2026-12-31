@@ -1394,6 +1394,9 @@ class Simulation(BaseSimulation):
                         # Otherwise, just stop this cycle
                         break
 
+                # Read before any padding rest is added, which makes a skipped step
+                # non-empty
+                skipped = isinstance(step_solution, pybamm.EmptySolution)
                 if uses_unified:
                     step_termination = self._decode_combined_step_termination(
                         step_solution, step, model, inputs
@@ -1462,7 +1465,7 @@ class Simulation(BaseSimulation):
                     break
 
                 elif not (
-                    isinstance(step_solution, pybamm.EmptySolution)
+                    skipped
                     or step_termination == self._TERMINATION_FINAL_TIME
                     or self._TERMINATION_EXPERIMENT_TAG in step_termination
                 ):
