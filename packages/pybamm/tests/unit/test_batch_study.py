@@ -136,3 +136,16 @@ class TestBatchStudy:
         # create a GIF after calling the plot method
         bs.plot(show_plot=False)
         bs.create_gif(number_of_images=3, duration=1, output_filename=test_file)
+
+    def test_create_gif_after_solving_again(self, mocker):
+        # only the plotted results matter here, so skip drawing the GIF
+        mocker.patch.object(pybamm.QuickPlot, "create_gif")
+        bs = pybamm.BatchStudy({"spm": pybamm.lithium_ion.SPM()})
+
+        bs.solve([0, 10])
+        bs.create_gif()
+        assert bs.quick_plot.max_t == 10
+
+        bs.solve([0, 20])
+        bs.create_gif()
+        assert bs.quick_plot.max_t == 20

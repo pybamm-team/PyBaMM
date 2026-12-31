@@ -115,6 +115,8 @@ class BatchStudy:
         See :meth:`pybamm.Simulation.solve`
         """
         self.sims = []
+        # Plots of an earlier solve are out of date
+        self.quick_plot = None
         iter_func = product if self.permutations else zip
 
         # Instantiate items in INPUT_LIST based on the value of self.permutations
