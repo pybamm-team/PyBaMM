@@ -1621,3 +1621,68 @@ class TestDiscretise:
         np.testing.assert_array_equal(
             integral.evaluate(y=np.array([7.0]), y_dot=np.array([3.0])), [[3.0]]
         )
+
+    def test_missing_mesh_and_spatial_method_errors(self):
+        mesh = get_mesh_for_testing()
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"spatial_methods must be provided when mesh is not None",
+        ):
+            pybamm.Discretisation(mesh=mesh, spatial_methods=None)
+
+        disc = pybamm.Discretisation()
+        var = pybamm.Variable("c", domain="negative electrode")
+        model = pybamm.BaseModel()
+        model.boundary_conditions = {
+            var: {
+                "left": (pybamm.Scalar(0), "Neumann"),
+                "right": (pybamm.Scalar(0), "Neumann"),
+            }
+        }
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.process_boundary_conditions(model)
+
+        cc_var = pybamm.Variable("phi_s_cn", domain="current collector")
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.check_tab_conditions(
+                cc_var,
+                {"negative tab": (pybamm.Scalar(0), "Neumann")},
+            )
+
+        with pytest.raises(pybamm.DiscretisationError, match=r"A mesh is required"):
+            disc.process_symbol(pybamm.Vector([1, 2, 3], domain="negative electrode"))
+
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"Spatial method has not been given",
+        ):
+            disc.process_symbol(pybamm.standard_spatial_vars.x_n)
+
+        size_var = pybamm.Variable("c_s", domain="negative particle size")
+        with pytest.raises(
+            pybamm.DiscretisationError,
+            match=r"SizeAverage requires a particle-size distribution weight",
+        ):
+            disc.process_symbol(pybamm.SizeAverage(size_var, f_a_dist=None))
+
+    def test_dict_inputs_are_copied(self):
+        mesh = get_mesh_for_testing()
+        methods = {
+            "macroscale": pybamm.FiniteVolume(),
+            "negative particle": pybamm.FiniteVolume(),
+            "positive particle": pybamm.FiniteVolume(),
+            "current collector": pybamm.ZeroDimensionalSpatialMethod(),
+        }
+        disc = pybamm.Discretisation(mesh, methods)
+        assert "negative electrode" not in methods
+        assert "negative electrode" in disc.spatial_methods
+
+        var = pybamm.Variable("c", domain="negative electrode")
+        bcs = {var: {"left": (pybamm.Scalar(0), "Neumann")}}
+        disc.bcs = bcs
+        assert disc.bcs is not bcs
+        assert disc.bcs[var] is not bcs[var]
+
+        y_slices = {var: [slice(0, 1)]}
+        disc.y_slices = y_slices
+        assert disc.y_slices is not y_slices
