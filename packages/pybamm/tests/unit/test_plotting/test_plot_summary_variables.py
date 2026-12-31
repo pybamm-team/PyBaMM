@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import pybamm
 
@@ -72,3 +73,9 @@ class TestPlotSummaryVariables:
                 cycle_number, sol.summary_variables.cycle_number
             )
             np.testing.assert_allclose(sol.summary_variables[output_var], var)
+
+    def test_solution_without_summary_variables(self):
+        # Used to fail with AttributeError: 'NoneType' has no 'cycle_number'
+        solution = pybamm.Simulation(pybamm.lithium_ion.SPM()).solve([0, 10])
+        with pytest.raises(ValueError, match=r"only calculated for a solution"):
+            pybamm.plot_summary_variables(solution, show_plot=False)
