@@ -10,6 +10,7 @@ against what it *should* contain instead of merely asserting it exists.
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -244,13 +245,35 @@ def index_page(entries: list[ModelEntry], status: dict) -> str:
     )
 
 
+def _example_sections(entry: ModelEntry) -> str:
+    """Render an Examples section listing each ``examples/*.py`` script."""
+    examples_dir = entry.path / "examples"
+    scripts = sorted(examples_dir.glob("*.py")) if examples_dir.is_dir() else []
+    if not scripts:
+        return ""
+    blocks = ["\n## Examples\n"]
+    for script in scripts:
+        doc = ast.get_docstring(ast.parse(script.read_text(encoding="utf-8")))
+        parts = [f"### `{script.name}`\n"]
+        if doc:
+            parts.append(f"{doc}\n")
+        parts.append(
+            f"```{{literalinclude}} {README_PREFIX}/{entry.slug}/examples/{script.name}\n"
+            ":language: python\n"
+            "```\n"
+        )
+        blocks.append("\n".join(parts))
+    return "\n".join(blocks)
+
+
 def model_page(entry: ModelEntry) -> str:
-    """A per-model page that includes the model's own README verbatim."""
+    """A per-model page that includes the model's README and example scripts."""
     return (
         f"(model-zoo-{entry.slug})=\n\n"
         f"{GENERATED_BY}\n\n"
         f"```{{include}} {README_PREFIX}/{entry.slug}/README.md\n"
         f"```\n"
+        f"{_example_sections(entry)}"
     )
 
 

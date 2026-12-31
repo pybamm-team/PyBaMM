@@ -4,3 +4,30 @@
 
 ```{include} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/multilayer_3d_thermal/README.md
 ```
+
+## Examples
+
+### `compare_electrochemistry.py`
+
+Compare SPM, SPMe, and DFN zones in the same asymmetrically cooled stack.
+
+The zones' electrochemistry sets how much heat each generates and how strongly
+its current responds to temperature, so the three fidelities predict different
+through-stack gradients and current splits for the same stack and cooling.
+
+```{literalinclude} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/multilayer_3d_thermal/examples/compare_electrochemistry.py
+:language: python
+```
+
+### `run_multilayer_3d_thermal.py`
+
+Cool a pouch stack through one face, and follow the current through it.
+
+A cold plate on the left face and insulation everywhere else leave the stack
+coolest next to the plate. Kinetics and diffusion are faster where it is warm,
+so for most of the discharge the warm zones carry more of the current; they run
+down sooner for it, and near the end hand the current back to the cool zones.
+
+```{literalinclude} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/multilayer_3d_thermal/examples/run_multilayer_3d_thermal.py
+:language: python
+```
