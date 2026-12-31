@@ -55,7 +55,7 @@ def plot_summary_variables(
     m = int(np.ceil(length / n))
 
     # create subplots
-    fig, axes = plt.subplots(n, m, **kwargs_fig)
+    fig, axes = plt.subplots(n, m, squeeze=False, **kwargs_fig)
 
     # loop through the subplots and plot the output_variables
     for var, ax in zip(output_variables, axes.flat, strict=False):
