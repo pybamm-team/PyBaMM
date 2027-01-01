@@ -57,6 +57,10 @@ def plot_summary_variables(
     # create subplots
     fig, axes = plt.subplots(n, m, **kwargs_fig)
 
+    last_cycle = max(
+        solution.summary_variables.cycle_number[-1] for solution in solutions
+    )
+
     # loop through the subplots and plot the output_variables
     for var, ax in zip(output_variables, axes.flat, strict=False):
         # loop through the solutions to compare output_variables
@@ -69,7 +73,7 @@ def plot_summary_variables(
         # label the axes
         ax.set_xlabel("Cycle number")
         ax.set_ylabel(var)
-        ax.set_xlim([1, solution.summary_variables.cycle_number[-1]])
+        ax.set_xlim([1, last_cycle])
 
     fig.tight_layout()
 

@@ -72,3 +72,26 @@ class TestPlotSummaryVariables:
                 cycle_number, sol.summary_variables.cycle_number
             )
             np.testing.assert_allclose(sol.summary_variables[output_var], var)
+
+    def test_different_number_of_cycles(self):
+        long, short = [
+            pybamm.Simulation(
+                pybamm.lithium_ion.SPM(),
+                experiment=pybamm.Experiment(
+                    ["Discharge at C/10 for 10 seconds"] * number_of_cycles
+                ),
+            ).solve(calc_esoh=False)
+            for number_of_cycles in [4, 2]
+        ]
+
+        for solutions in [[long, short], [short, long]]:
+            axes = pybamm.plot_summary_variables(
+                solutions,
+                output_variables=[
+                    "Throughput capacity [A.h]",
+                    "Loss of lithium inventory [%]",
+                ],
+                show_plot=False,
+            )
+            for ax in axes.flat:
+                assert ax.get_xlim() == (1, 4)
