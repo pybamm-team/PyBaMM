@@ -213,6 +213,8 @@ class Negate(UnaryOperator):
 
     def __str__(self) -> str:
         """See :meth:`pybamm.Symbol.__str__()`."""
+        if isinstance(self.child, pybamm.BinaryOperator):
+            return f"{self.name}({self.child!s})"
         return f"{self.name}{self.child!s}"
 
     def _diff(self, variable: pybamm.Symbol) -> pybamm.Symbol:

@@ -53,7 +53,13 @@ class TestLegacyPickles:
             symbol = case["symbol"]
             assert type(symbol).__qualname__ == class_name
             assert {k: list(v) for k, v in symbol.domains.items()} == case["domains"]
-            assert str(symbol) == case["str"]
+            expected_str = case["str"]
+            if isinstance(symbol, pybamm.Negate) and isinstance(
+                symbol.child, pybamm.BinaryOperator
+            ):
+                # the fixture predates brackets around a negated binary operator
+                expected_str = f"-({expected_str[1:]})"
+            assert str(symbol) == expected_str
             assert pybamm.replace(symbol, {}) is symbol
             # Check that any new properties added to the class are set to their default values
             new_props = new_properties.get(class_name, {})
