@@ -1,0 +1,1 @@
+`pybamm.lithium_ion.Yang2017` is deprecated and will be removed in a future release. The parameters needed to reproduce the paper are not publicly available, so use `pybamm.lithium_ion.DFN` with the SEI and lithium plating options given in the warning message, and the `OKane2022` parameter set. Until it is removed, `Yang2017` defaults to `OKane2022`.
