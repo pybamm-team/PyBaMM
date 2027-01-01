@@ -1,0 +1,1 @@
+`Serialise.load_model` only calls `deserialise` on the class named by a file's `"$type"` if it is a `pybamm.BaseModel` subclass, and raises `InvalidModelJSONError` otherwise. Before, it called it on any importable class. Part of [#6283](https://github.com/pybamm-team/PyBaMM/issues/6283).

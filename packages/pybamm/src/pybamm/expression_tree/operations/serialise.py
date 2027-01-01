@@ -401,7 +401,15 @@ class Serialise:
             model_framework = (
                 _resolve_class(tag) if "." in tag else _resolve_class(f"pybamm.{tag}")
             )
-            # deserialise is a BaseModel classmethod inherited by every model class.
+            # The tag comes from the file and its deserialise is called, so only
+            # allow models
+            if not (
+                isinstance(model_framework, type)
+                and issubclass(model_framework, pybamm.BaseModel)
+            ):
+                raise pybamm.InvalidModelJSONError(
+                    f"{tag!r} is not a subclass of pybamm.BaseModel"
+                )
             return model_framework.deserialise(recon_model_dict)
 
         raise TypeError("The PyBaMM battery model to use has not been provided.")
