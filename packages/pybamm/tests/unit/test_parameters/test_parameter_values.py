@@ -619,12 +619,26 @@ class TestParameterValues:
             parameter_values.process_symbol(x)
 
         parameter_values = pybamm.ParameterValues({"x": np.nan})
-        with pytest.raises(ValueError, match=r"Parameter 'x' not found"):
+        with pytest.raises(ValueError, match=r"Parameter 'x' has a NaN value"):
             x = pybamm.Parameter("x")
             parameter_values.process_symbol(x)
-        with pytest.raises(ValueError, match=r"possibly a function"):
+        with pytest.raises(ValueError, match=r"Parameter 'x' has a NaN value"):
             x = pybamm.FunctionParameter("x", {})
             parameter_values.process_symbol(x)
+
+        # Parameter with None value
+        parameter_values = pybamm.ParameterValues({"x": None})
+        with pytest.raises(
+            TypeError, match=r"Cannot process parameter 'x' with value 'None'"
+        ):
+            parameter_values.process_symbol(pybamm.Parameter("x"))
+
+        # FunctionParameter with NaN value
+        parameter_values = pybamm.ParameterValues({"f": float("nan")})
+        with pytest.raises(ValueError, match=r"Parameter 'f' has a NaN value"):
+            parameter_values.process_symbol(
+                pybamm.FunctionParameter("f", {"x": pybamm.Scalar(1)})
+            )
 
     def test_process_parameter_in_parameter(self):
         parameter_values = pybamm.ParameterValues(
