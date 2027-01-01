@@ -8,6 +8,7 @@ import numpy.typing as npt
 from numpy.polynomial import legendre
 
 import pybamm
+from pybamm.util import _is_flux_boundary_condition
 
 
 def _is_elementwise(symbol):
@@ -164,8 +165,9 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         """
         Gradient at the edges, from the polynomial through the nodal values. A
         Neumann condition at the surface sets the surface value of the gradient, and a
-        Dirichlet condition replaces the surface value of the polynomial. See
-        :meth:`pybamm.SpatialMethod.gradient`.
+        Dirichlet condition replaces the surface value of the polynomial. A Flux
+        condition leaves the gradient as it is, and sets the surface value of the flux
+        in :meth:`divergence`. See :meth:`pybamm.SpatialMethod.gradient`.
         """
         bcs = boundary_conditions.get(symbol, {})
         left, right = bcs.get("left"), bcs.get("right")
@@ -179,7 +181,7 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
         domains = symbol.domains
         radius, operators = self._operators(domains["primary"])
         gradient, scale = operators.gradient, 1 / radius
-        if right is None:
+        if right is None or _is_flux_boundary_condition(right[1]):
             return self._apply(gradient, domains, discretised_symbol, scale)
         value, kind = right
         if kind == "Neumann":
@@ -193,18 +195,42 @@ class SymmetricPolynomialGalerkin(pybamm.SpatialMethod):
                 f"Boundary condition of type '{kind}' is not supported by "
                 "SymmetricPolynomialGalerkin"
             )
+        interior = self._apply(gradient, domains, discretised_symbol, scale)
+        return self._add_surface_value(interior, surface, domains, value, surface_scale)
+
+    def _add_surface_value(self, interior, surface, domains, value, scale=1.0):
+        """``interior`` plus ``surface`` times the boundary ``value``."""
         if value.evaluates_to_number():
             repeats = self._get_auxiliary_domain_repeats(domains)
             value = value * pybamm.Vector(np.ones(repeats))
-        interior = self._apply(gradient, domains, discretised_symbol, scale)
-        boundary = self._apply(surface, domains, value, surface_scale)
+        boundary = self._apply(surface, domains, value, scale)
         return interior + boundary.with_domains(interior)
+
+    def _set_surface_flux(self, symbol, discretised_symbol, boundary_conditions):
+        """The flux at the edges, with its surface value from any Flux condition."""
+        for bcs in boundary_conditions.values():
+            value, kind = bcs.get("right", (None, None))
+            if _is_flux_boundary_condition(kind) and kind[1] == symbol:
+                domains = symbol.domains
+                identity = np.eye(self.mesh[domains["primary"]].edges.size)
+                interior = self._apply(
+                    np.vstack([identity[:-1], 0 * identity[-1]]),
+                    domains,
+                    discretised_symbol,
+                )
+                return self._add_surface_value(
+                    interior, identity[:, -1:], domains, value
+                )
+        return discretised_symbol
 
     def divergence(self, symbol, discretised_symbol, boundary_conditions):
         """
-        Divergence of a radial flux at the edges, in the weak form. See
-        :meth:`pybamm.SpatialMethod.divergence`.
+        Divergence of a radial flux at the edges, in the weak form. A Flux condition on
+        ``symbol`` sets its surface value. See :meth:`pybamm.SpatialMethod.divergence`.
         """
+        discretised_symbol = self._set_surface_flux(
+            symbol, discretised_symbol, boundary_conditions
+        )
         domains = symbol.domains
         radius, operators = self._operators(domains["primary"])
         return self._apply(
