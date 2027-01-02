@@ -742,7 +742,8 @@ class BaseBatteryModel(pybamm.BaseModel):
         eta_sei_p_av = self.variables[
             f"X-averaged positive electrode {phase_p}SEI film overpotential [V]"
         ]
-        eta_sei_av = eta_sei_n_av + eta_sei_p_av
+        # In each electrode, phi_s - phi_e = U + eta_r - eta_sei.
+        eta_sei_av = eta_sei_n_av - eta_sei_p_av
 
         # TODO: add current collector losses to the voltage in 3D
 
