@@ -241,3 +241,48 @@ class TestGeneratedFiles:
             "out of date, run `nox -s zoo-docs`: "
             f"{sorted(str(path) for path in outdated + _docs.stale(files))}"
         )
+
+
+class TestExamplesSection:
+    """A model's examples are shown on its page, not only in the repository."""
+
+    @staticmethod
+    def example_scripts(entry: ModelEntry) -> list:
+        folder = entry.path / "examples"
+        if not folder.is_dir():
+            return []
+        return sorted(
+            path for path in folder.glob("*.py") if path.name != "__init__.py"
+        )
+
+    def test_every_example_script_is_shown_on_its_page(self):
+        for entry in zoo.all_entries():
+            if entry.external:
+                continue
+            page = _docs.model_page(entry)
+            for script in self.example_scripts(entry):
+                assert f"examples/{script.name}" in page, (
+                    f"{entry.slug}: {script.name} is not on the model page"
+                )
+                source = script.read_text(encoding="utf-8").rstrip()
+                assert source in page, (
+                    f"{entry.slug}: the code of {script.name} is not on the model page"
+                )
+
+    def test_a_model_without_examples_has_no_empty_section(self):
+        for entry in zoo.all_entries():
+            if entry.external or self.example_scripts(entry):
+                continue
+            assert "## Examples" not in _docs.model_page(entry)
+
+    def test_the_example_summary_is_the_first_paragraph_of_the_docstring(self):
+        for entry in zoo.all_entries():
+            if entry.external:
+                continue
+            page = _docs.model_page(entry)
+            for script in self.example_scripts(entry):
+                summary = _docs._summary(script)
+                if summary:
+                    assert summary in page, (
+                        f"{entry.slug}: the summary of {script.name} is missing"
+                    )
