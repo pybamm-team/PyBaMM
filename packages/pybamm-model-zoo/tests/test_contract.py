@@ -286,3 +286,39 @@ class TestExamplesSection:
                     assert summary in page, (
                         f"{entry.slug}: the summary of {script.name} is missing"
                     )
+
+
+class TestExamplesSectionEdges:
+    """What happens to a script with no docstring, or one with several paragraphs."""
+
+    @staticmethod
+    def entry(tmp_path, slug="demo"):
+        folder = tmp_path / slug
+        (folder / "examples").mkdir(parents=True)
+        return ModelEntry(slug=slug, name=slug, path=folder)
+
+    def test_a_script_without_a_docstring_still_shows_its_code(self, tmp_path):
+        entry = self.entry(tmp_path)
+        script = entry.path / "examples" / "plain.py"
+        script.write_text("print('hello')\n", encoding="utf-8")
+        page = _docs.model_page(entry)
+        assert "examples/plain.py" in page
+        assert "print('hello')" in page
+
+    def test_only_the_first_docstring_paragraph_is_the_summary(self, tmp_path):
+        entry = self.entry(tmp_path)
+        script = entry.path / "examples" / "two.py"
+        script.write_text(
+            '"""First paragraph.\n\nSecond paragraph.\n"""\nprint(1)\n',
+            encoding="utf-8",
+        )
+        assert _docs._summary(script) == "First paragraph."
+        prose, _, code = _docs.examples_section(entry).partition("```python")
+        assert "First paragraph." in prose
+        assert "Second paragraph." not in prose
+        # the whole docstring is still part of the code that is shown
+        assert "Second paragraph." in code
+
+    def test_a_folder_without_scripts_gets_no_section(self, tmp_path):
+        entry = self.entry(tmp_path)
+        assert _docs.examples_section(entry) == ""
