@@ -144,3 +144,61 @@ def test_time_not_starting_at_zero_with_experiment():
     )
 
     pybamm.close_plots()
+
+
+class TestSEIFilmVoltageBalance:
+    @pytest.mark.parametrize("split", [False, True])
+    @pytest.mark.parametrize(
+        "resistance,current", [("distributed", 5), ("average", -5), ("none", 5)]
+    )
+    def test_two_electrodes_in_series(self, split, resistance, current):
+        model = pybamm.lithium_ion.SPM(
+            {
+                "SEI": ("constant", "constant"),
+                "SEI film resistance": resistance,
+                "total interfacial current density as a state": "true",
+            }
+        )
+        params = pybamm.ParameterValues("OKane2022")
+        params.update(
+            {
+                "Number of cells connected in series to make a battery": 2,
+                "Current function [A]": current,
+            }
+        )
+        sol = pybamm.Simulation(model, parameter_values=params).solve(
+            [0, 60], initial_soc=0.5
+        )
+        fig, ax = sol.plot_voltage_components(show_plot=False, split_by_electrode=split)
+        try:
+            n = len(sol.t)
+            edge = ax.collections[-1].get_paths()[0].vertices[1 : n + 1, 1]
+            np.testing.assert_allclose(
+                edge, 2 * sol["Terminal voltage [V]"](sol.t), rtol=0, atol=1e-7
+            )
+            film_n = sol["X-averaged negative electrode SEI film overpotential [V]"](
+                sol.t
+            )
+            film_p = sol["X-averaged positive electrode SEI film overpotential [V]"](
+                sol.t
+            )
+            np.testing.assert_allclose(
+                sol["X-averaged SEI film overpotential [V]"](sol.t),
+                film_n - film_p,
+                rtol=0,
+                atol=1e-12,
+            )
+            layers = [c for c in ax.collections if "SEI" in c.get_label()]
+            increments = [2 * film_n, -2 * film_p] if split else [2 * (film_n - film_p)]
+            if resistance == "none":
+                assert not layers
+            else:
+                for collection, increment in zip(layers, increments, strict=True):
+                    path = collection.get_paths()[0].vertices
+                    lower = path[1 : n + 1, 1]
+                    upper = path[n + 2 : 2 * n + 2, 1][::-1]
+                    np.testing.assert_allclose(
+                        lower - upper, increment, rtol=0, atol=1e-12
+                    )
+        finally:
+            plt.close(fig)

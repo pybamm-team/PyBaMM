@@ -58,8 +58,10 @@ def plot_voltage_components(
     for i in [0, 1]:
         if number_of_phases[i] == "1":
             electrode_phases[i] = ""
-        else:
+        elif split_by_electrode:
             electrode_phases[i] += " "
+        else:
+            electrode_phases[i] = "primary "
     num_cells = (
         solution["Battery voltage [V]"].entries[0] / solution["Voltage [V]"].entries[0]
     )
@@ -169,6 +171,31 @@ def plot_voltage_components(
         bottom = top + multiplier * solution[overpotential].entries
         ax.fill_between(time, bottom, top, **kwargs_fill, label=label)
         top = bottom
+
+    # The film term enters the interfacial potential jump with the opposite
+    # sign to the reaction overpotential in each electrode.
+    negative_film = (
+        f"X-averaged negative electrode {electrode_phases[0]}SEI film overpotential [V]"
+        if full_cell
+        else "Negative electrode SEI film overpotential [V]"
+    )
+    positive_film = (
+        f"X-averaged positive electrode {electrode_phases[1]}SEI film overpotential [V]"
+    )
+    film_n = num_cells * solution[negative_film](solution.t)
+    film_p = -num_cells * solution[positive_film](solution.t)
+    if split_by_electrode:
+        films = [
+            ("Negative SEI film overpotential", film_n),
+            ("Positive SEI film overpotential", film_p),
+        ]
+    else:
+        films = [("SEI film overpotential", film_n + film_p)]
+    for label, contribution in films:
+        if not np.allclose(contribution, 0, atol=1e-12):
+            bottom = top + contribution
+            ax.fill_between(time, bottom, top, **kwargs_fill, label=label)
+            top = bottom
 
     V = solution["Battery voltage [V]"].entries
     ax.plot(time, V, "k--", label="Voltage")
