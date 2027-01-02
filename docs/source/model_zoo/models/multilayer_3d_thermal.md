@@ -4,3 +4,145 @@
 
 ```{include} ../../../../packages/pybamm-model-zoo/src/pybamm_model_zoo/multilayer_3d_thermal/README.md
 ```
+
+## Examples
+
+The scripts in this model's `examples/` folder, run on every pull request by `tests/test_examples.py`.
+
+### `examples/compare_electrochemistry.py`
+
+Compare SPM, SPMe, and DFN zones in the same asymmetrically cooled stack.
+
+```python
+"""Compare SPM, SPMe, and DFN zones in the same asymmetrically cooled stack.
+
+The zones' electrochemistry sets how much heat each generates and how strongly
+its current responds to temperature, so the three fidelities predict different
+through-stack gradients and current splits for the same stack and cooling.
+"""
+
+import pybamm
+from pybamm_model_zoo.multilayer_3d_thermal import (
+    MultiLayer3DThermalDFN,
+    MultiLayer3DThermalSPM,
+    MultiLayer3DThermalSPMe,
+)
+
+NUM_PHYSICAL_LAYERS = 12
+NUM_SUBDIVISIONS = 4
+
+solutions = {}
+for model_class in (
+    MultiLayer3DThermalSPM,
+    MultiLayer3DThermalSPMe,
+    MultiLayer3DThermalDFN,
+):
+    model = model_class(NUM_PHYSICAL_LAYERS, NUM_SUBDIVISIONS)
+    parameter_values = model.apply_stack_scaling(model.default_parameter_values)
+    parameter_values.update(
+        {
+            model.CONTACT_RESISTANCE_PARAM: 5e-3,
+            "Left face heat transfer coefficient [W.m-2.K-1]": 50.0,
+            **{
+                f"{face} face heat transfer coefficient [W.m-2.K-1]": 0.5
+                for face in ("Right", "Front", "Back", "Bottom", "Top")
+            },
+        }
+    )
+    simulation = pybamm.Simulation(
+        model,
+        parameter_values=parameter_values,
+        experiment=pybamm.Experiment(["Discharge at 3C until 2.8 V"]),
+    )
+    solutions[model_class.__name__.removeprefix("MultiLayer3DThermal")] = (
+        simulation.solve()
+    )
+
+print(f"{NUM_PHYSICAL_LAYERS} unit cells in {NUM_SUBDIVISIONS} zones, 3C to 2.8 V")
+print("  model   end [s]   T spread [K]   T max [K]")
+for name, solution in solutions.items():
+    end = solution.t[-1]
+    print(
+        f"  {name:5s}   {end:7.0f}   {solution['Temperature spread [K]'](end):12.3f}"
+        f"   {solution['Maximum layer-averaged temperature [K]'](end):9.3f}"
+    )
+
+print("\nCurrent fraction half way through, zone 0 on the cold plate")
+print("  zone " + "".join(f"{name:>10s}" for name in solutions))
+for i in range(NUM_SUBDIVISIONS):
+    fractions = "".join(
+        f"{solution[f'Layer {i} current fraction'](solution.t[-1] / 2):10.5f}"
+        for solution in solutions.values()
+    )
+    print(f"  {i:4d} {fractions}")
+```
+
+### `examples/run_multilayer_3d_thermal.py`
+
+Cool a pouch stack through one face, and follow the current through it.
+
+```python
+"""Cool a pouch stack through one face, and follow the current through it.
+
+A cold plate on the left face and insulation everywhere else leave the stack
+coolest next to the plate. Kinetics and diffusion are faster where it is warm,
+so for most of the discharge the warm zones carry more of the current; they run
+down sooner for it, and near the end hand the current back to the cool zones.
+"""
+
+import numpy as np
+
+import pybamm
+import pybamm_model_zoo as zoo
+
+# 24 unit cells, lumped into 6 zones of 4.
+model = zoo.load("MultiLayer3DThermalSPM")(num_physical_layers=24, num_subdivisions=6)
+parameter_values = model.apply_stack_scaling(model.default_parameter_values)
+parameter_values.update(
+    {
+        # An adhesive or air gap between layers, which lets a gradient build.
+        model.CONTACT_RESISTANCE_PARAM: 1e-2,
+        "Left face heat transfer coefficient [W.m-2.K-1]": 50.0,
+        **{
+            f"{face} face heat transfer coefficient [W.m-2.K-1]": 0.1
+            for face in ("Right", "Front", "Back", "Bottom", "Top")
+        },
+    }
+)
+simulation = pybamm.Simulation(
+    model,
+    parameter_values=parameter_values,
+    experiment=pybamm.Experiment(["Discharge at 3C until 2.8 V"]),
+)
+solution = simulation.solve()
+end = solution.t[-1]
+middle = end / 2
+
+print(
+    f"{model.num_subdivisions} zones of {model.layers_per_zone} unit cells, "
+    f"3C to 2.8 V in {end:.0f} s; zone 0 is on the cold plate"
+)
+print("                        current fraction")
+print(f"  zone   T end [K]   t = {middle:4.0f} s   t = {end:4.0f} s")
+for i in range(model.num_subdivisions):
+    temperature = solution[f"Layer {i} average temperature [K]"](end)
+    fraction = solution[f"Layer {i} current fraction"]
+    print(
+        f"  {i:4d}   {temperature:9.3f}   {fraction(middle):10.5f}   "
+        f"{fraction(end):10.5f}"
+    )
+print(f"temperature spread {solution['Temperature spread [K]'](end):.3f} K")
+
+# Each zone's field is 3D, so it can be read anywhere inside the zone: here along
+# the stack's centreline, through its thickness.
+width = parameter_values["Electrode width [m]"]
+height = parameter_values["Electrode height [m]"]
+print("\n  x [mm]   T [K] on the centreline")
+for i in range(model.num_subdivisions):
+    temperature = solution[f"Layer {i} temperature [K]"]
+    # The cell centres through the zone's thickness
+    x = np.unique(temperature.mesh.cell_centroids[:, 0].round(12))
+    values = temperature(t=end, x=x, y=width / 2, z=height / 2)
+    for position, value in zip(x, np.ravel(values), strict=True):
+        print(f"  {position * 1e3:6.3f}   {value:7.3f}")
+```

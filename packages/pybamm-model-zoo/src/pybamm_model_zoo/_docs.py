@@ -10,6 +10,7 @@ against what it *should* contain instead of merely asserting it exists.
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -244,13 +245,49 @@ def index_page(entries: list[ModelEntry], status: dict) -> str:
     )
 
 
+def _summary(script: Path) -> str:
+    """The first paragraph of a script's module docstring, or an empty string."""
+    try:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return ""
+    docstring = ast.get_docstring(tree) or ""
+    return docstring.strip().split("\n\n")[0].strip()
+
+
+def examples_section(entry: ModelEntry) -> str:
+    """The model's examples, so a reader does not have to find them on GitHub."""
+    folder = entry.path / "examples"
+    if not folder.is_dir():
+        return ""
+    scripts = sorted(path for path in folder.glob("*.py") if path.name != "__init__.py")
+    if not scripts:
+        return ""
+    parts = [
+        "## Examples\n",
+        (
+            "The scripts in this model's `examples/` folder, run on every pull "
+            "request by `tests/test_examples.py`.\n"
+        ),
+    ]
+    for script in scripts:
+        parts.append(f"### `examples/{script.name}`\n")
+        summary = _summary(script)
+        if summary:
+            parts.append(f"{summary}\n")
+        source = script.read_text(encoding="utf-8").rstrip()
+        parts.append(f"```python\n{source}\n```\n")
+    return "\n".join(parts)
+
+
 def model_page(entry: ModelEntry) -> str:
-    """A per-model page that includes the model's own README verbatim."""
+    """A per-model page: the model's own README, then its examples."""
     return (
         f"(model-zoo-{entry.slug})=\n\n"
         f"{GENERATED_BY}\n\n"
         f"```{{include}} {README_PREFIX}/{entry.slug}/README.md\n"
-        f"```\n"
+        f"```\n\n"
+        f"{examples_section(entry)}"
     )
 
 
